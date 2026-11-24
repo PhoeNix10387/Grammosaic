@@ -1,0 +1,49 @@
+"""Interface instructions load only as an explicit skill part, without execution tools."""
+
+from uuid import uuid4
+
+import pytest
+
+from grammosaic.app.research.contracts import CreateResearch
+from grammosaic.assistant.skills.registry import SkillRegistry
+from grammosaic.assistant.tasks.autoresearch import permitted
+from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
+
+
+@pytest.mark.parametrize("part", ["operations", "history"])
+def test_workbench_part_is_verified_discoverable_and_loaded_on_demand(tools, part):
+    registry = SkillRegistry()
+    catalogue = registry.catalogue()
+    workbench = next(item for item in catalogue if item["id"] == "workbench")
+    assert {"operations", "visualization", "chart-format"} <= set(workbench["parts"])
+    assert registry.loaded == []
+    entry = registry.load("workbench")
+    guide = registry.load("workbench", part)
+    assert guide["sha256"] == entry["sha256"]
+    assert guide["content"] and guide["content"] != entry["content"]
+    assert "tools" not in guide
+
+
+@pytest.mark.parametrize("part", ["operations", "history"])
+def test_workbench_knowledge_does_not_open_tools_and_tool_discovery_is_independent(tools, part):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    ctx = tools.begin("alice", study["id"])
+    agent = ResearchAgent(
+        tools,
+        ctx,
+        TaskRequirements(discoverable_tools=sorted(permitted(tools.tools, None)), allowed_tools=[]),
+    )
+    assert agent.requirements.allowed_tools == []
+    loaded = agent.activate("workbench", part)
+    assert loaded["available_tools"] == []
+    functions, _, _ = agent.native_surface()
+    assert "workspace__read" not in {item["name"] for item in functions}
+    agent.open_tools(["workspace.read"])
+    functions, _, _ = agent.native_surface()
+    native_names = {item["name"] for item in functions}
+    assert "workspace__read" in native_names
+    assert "analysis__start" not in native_names
+    assert "workspace__plan__start" not in native_names
+    assert "workspace__report__progress" not in native_names
+    assert agent.active_skills[0]["part"] == part

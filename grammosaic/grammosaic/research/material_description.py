@@ -1,0 +1,152 @@
+"""Describe exact research uses while preserving source measurement identities."""
+
+import json
+
+from grammosaic.data.exploration.descriptive import describe
+from grammosaic.data.exploration.reader import read_observations
+from grammosaic.data.exploration.selection import apply_category_selection, selection_counts
+from grammosaic.data.exploration.types import (
+    ExplorationQuery,
+    ExplorationResult,
+    ObservationPopulation,
+)
+from grammosaic.data.measurements.models import ContentReference
+from grammosaic.research.materials import derive_scope
+
+
+def _topology(populations):
+    """Union scoped forests by original node and object identities, never by columns."""
+    first = populations[0].topology
+    nodes, edges, languages = {}, {}, {}
+    for population in populations:
+        topology = population.topology
+        for node in topology.nodes:
+            previous = nodes.get(node.id)
+            nodes[node.id] = node.model_copy(
+                update={
+                    "ancestor_only": node.ancestor_only
+                    and (previous.ancestor_only if previous else True)
+                }
+            )
+        edges.update({(edge.parent_id, edge.child_id): edge for edge in topology.edges})
+        languages.update({language.object_key: language for language in topology.languages})
+    return first.model_copy(
+        update={
+            "nodes": list(nodes.values()),
+            "edges": list(edges.values()),
+            "languages": list(languages.values()),
+            "language_count": len(languages),
+            "unknown_language_count": sum(v.state != "mapped" for v in languages.values()),
+            "display_root_ids": sorted(
+                node.id for node in nodes.values() if node.parent_id not in nodes
+            ),
+            "missing_node_ids": sorted(
+                {
+                    identity
+                    for population in populations
+                    for identity in population.topology.missing_node_ids
+                }
+            ),
+        }
+    )
+
+
+def read_material_population(assets, catalog, request, inputs, products):
+    """Read exact adopted columns without joining, paginating or describing their rows."""
+    populations, variables, observations = [], [], []
+    readings = {}
+    for material, reading in inputs:
+        identity = reading.measurement.id
+        query = ExplorationQuery(
+            variables=[identity],
+            society_collection_id=request.society_collection_id,
+            **derive_scope([material]).model_dump(exclude_none=True),
+        )
+        # Identical scientific reads can share source work even if the materials
+        # have different names or identities. This cache lasts one request only.
+        key = json.dumps(
+            {
+                "measurement": reading.measurement_ref.model_dump(mode="json"),
+                "interpretations": [
+                    ref.model_dump(mode="json") for ref in reading.interpretation_refs
+                ],
+                "query": query.model_dump(mode="json"),
+            },
+            sort_keys=True,
+        )
+        if key not in readings:
+            readings[key] = read_observations(
+                assets,
+                catalog,
+                query,
+                products=products,
+                interpretations={identity: reading.interpretations},
+                measurement_definitions={identity: reading.measurement},
+            )
+        population = readings[key]
+        populations.append(population)
+        variable = next(v for v in population.variables if v.variable_id == identity)
+        included_codes = material.get("included_codes")
+        rows = apply_category_selection(
+            [row for row in population.observations if row.variable_id == identity], included_codes
+        )
+        variables.append(
+            variable.model_copy(
+                update={
+                    "column_id": material["id"],
+                    "column_name": material["name"],
+                    "adoption": ContentReference.model_validate(material["adoption"]),
+                    "scope": material["scope"],
+                    "included_codes": included_codes,
+                    **selection_counts(rows),
+                    "scope_object_keys": sorted({row.object_key for row in rows}),
+                }
+            )
+        )
+        observations.extend(row.model_copy(update={"column_id": material["id"]}) for row in rows)
+
+    return ObservationPopulation(
+        read_assets_id=populations[0].read_assets_id,
+        query=material_query(request, [material for material, _ in inputs]),
+        scope_basis="Each column uses its exact adopted material scope and interpretation. "
+        "Joint descriptions align original objects, not reading variants as additional samples.",
+        variables=variables,
+        observations=observations,
+        topology=_topology(populations),
+        conditions=list(dict.fromkeys(c for p in populations for c in p.conditions)),
+    )
+
+
+def material_query(request, materials):
+    """Keep selected column keys and original measurement identities side by side."""
+    ids = {material["id"]: material["measurement"]["id"] for material in materials}
+    return ExplorationQuery(
+        variables=list(dict.fromkeys(ids[key] for key in request.variables)),
+        sample_variables=list(dict.fromkeys(ids[key] for key in request.sample_variables))
+        if request.sample_variables
+        else None,
+        column_ids=request.variables,
+        sample_column_ids=request.sample_variables or request.variables,
+        society_collection_id=request.society_collection_id,
+        matching_language_source=request.matching_language_source,
+        offset=request.offset,
+        limit=request.limit,
+    )
+
+
+def describe_materials(assets, catalog, request, inputs, products, *, full_population=False):
+    population = read_material_population(assets, catalog, request, inputs, products)
+    summary = describe(population.variables, population.observations, population.query, assets)
+    rows = [row for row in population.observations if row.column_id in request.variables]
+    offset = 0 if full_population else request.offset
+    limit = max(1, len(rows)) if full_population else request.limit
+    return ExplorationResult(
+        **population.model_dump(exclude={"variables", "observations"}),
+        variables=population.variables,
+        observations=rows[offset : offset + limit],
+        total=len(rows),
+        offset=offset,
+        limit=limit,
+        has_more=offset + limit < len(rows),
+        descriptive=summary,
+    )

@@ -1,0 +1,282 @@
+"""Discovery results preserve exact, directly callable source read locations."""
+
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from grammosaic.assistant.tools.handlers.variables import VariableSourceRead, VariablesTools
+from grammosaic.assistant.variables.discovery import definition
+
+
+def test_lightweight_search_hit_binds_reference_and_section_read():
+    tool = VariablesTools()
+    identity = "wals:144A"
+    reference = {"id": identity, "sha256": "a" * 64}
+    tool.evidence = SimpleNamespace(cards={identity: reference})
+    hit = tool.search_hit(
+        {
+            "card": {"id": identity, "name": "Order", "read": {}},
+            "matches": [
+                {
+                    "channel": "definition",
+                    "content_role": "definition",
+                    "scope": "chapter",
+                    "relation": "shared_context",
+                    "excerpt": "Original source words",
+                    "read": {
+                        "tool": "data_describe",
+                        "arguments": {
+                            "kind": "section",
+                            "identifier": "wals:section:144:2",
+                            "database": "wals",
+                        },
+                    },
+                }
+            ],
+            "method": "lexical",
+            "score": 0.1,
+        }
+    )
+    assert hit["measurement"] == reference
+    assert hit["card"]["read"] == {"tool": "variables.read", "arguments": {"ids": [identity]}}
+    assert hit["matches"][0]["read"] == {
+        "tool": "variables.source",
+        "arguments": {"ids": [identity], "section_id": "wals:section:144:2"},
+    }
+    assert hit["matches"][0]["relation"] == "shared_context"
+    assert hit["matches"][0]["content_role"] == "definition"
+    assert hit["matches"][0]["scope"] == "chapter"
+    assert hit["matches"][0]["excerpt"] == "Original source words"
+
+
+def test_source_read_forwards_exact_selector():
+    tool = VariablesTools()
+    tool.evidence = SimpleNamespace(cards={"wals:144A": {"id": "wals:144A", "sha256": "a" * 64}})
+    calls = []
+
+    def details(identity, **selectors):
+        calls.append((identity, selectors))
+        return {"section": {"text": "Full original section"}}
+
+    tool.service = SimpleNamespace(source_measurement_details=details)
+    result = tool.read_variable_sources(
+        None, VariableSourceRead(ids=["wals:144A"], section_id="section-1")
+    )
+    assert calls == [("wals:144A", {"document_id": None, "section_id": "section-1"})]
+    assert result["items"][0]["source_details"]["section"]["text"] == "Full original section"
+
+
+def test_source_selector_requires_one_measurement_and_one_body():
+    for arguments in (
+        {"ids": ["wals:1A", "wals:2A"], "section_id": "section-1"},
+        {"ids": ["wals:1A"], "section_id": "section-1", "document_id": "document-1"},
+    ):
+        with pytest.raises(ValidationError):
+            VariableSourceRead(**arguments)
+
+
+def test_shared_chapter_is_not_a_measurement_definition():
+    assert (
+        definition({"context": {"chapter_text": "Background", "wiki": {"text": "Background"}}})
+        == ""
+    )
+    assert (
+        definition({"description": "Direct definition", "context": {"chapter_text": "Background"}})
+        == "Direct definition"
+    )
+
+
+def test_search_presentation_keeps_actionable_match_read():
+    from grammosaic.assistant.workflows.tool_feedback import compact
+
+    selector = {
+        "tool": "variables.source",
+        "arguments": {"ids": ["wals:144A"], "section_id": "section-1"},
+    }
+    result = {
+        "tool": "variables.keyword",
+        "status": "ok",
+        "result_ref": "result:1",
+        "data": {
+            "items": [
+                {
+                    "measurement": {"id": "wals:144A", "sha256": "a" * 64},
+                    "card": {"id": "wals:144A", "variable_id": "144A", "name": "Order"},
+                    "matches": [{"relation": "shared_context", "read": selector}],
+                }
+            ],
+        },
+    }
+    assert compact(result)["data"]["items"][0]["matches"][0]["read"] == selector
+
+
+def test_recall_final_ranking_retains_match_read():
+    from grammosaic.assistant.variables.batch import retrieval_ranking
+
+    match = {
+        "relation": "shared_context",
+        "read": {
+            "tool": "variables.source",
+            "arguments": {"ids": ["wals:144A"], "section_id": "section-1"},
+        },
+    }
+    response = SimpleNamespace(
+        status="ok", data={"items": [{"measurement": {"id": "wals:144A"}, "matches": [match]}]}
+    )
+    assert retrieval_ranking(response, 10) == [
+        {"id": "wals:144A", "ranks": {"retrieval": 1}, "matches": [match]}
+    ]
+
+
+def test_recall_keeps_search_unread_until_explicit_definition_read(monkeypatch):
+    from grammosaic.assistant.variables import batch
+
+    identity = "wals:144A"
+    item = {
+        "measurement": {"id": identity, "sha256": "a" * 64},
+        "card": {"id": identity, "name": "Order", "object_kind": "language"},
+        "matches": [],
+    }
+    calls = []
+
+    class Response:
+        status = "ok"
+        error = None
+        data = {"items": [item]}
+
+        def __init__(self, tool):
+            self.tool = tool
+            self.result_ref = tool
+
+        def model_dump(self):
+            return {
+                "status": self.status,
+                "tool": self.tool,
+                "result_ref": self.result_ref,
+                "data": self.data,
+            }
+
+    def read(tools, ctx, name, arguments, **kwargs):
+        calls.append(name)
+        assert name != "variables.read"
+        return Response(name)
+
+    monkeypatch.setattr(batch, "checked_read", read)
+    tool = SimpleNamespace(check=lambda ctx: None)
+    result = batch.recall_candidates(
+        tool,
+        SimpleNamespace(),
+        "order",
+        [{"concept": "order", "keywords": "order", "natural_language": "order"}],
+        lambda *args: True,
+    )
+    assert calls == ["variables.semantic"]
+    candidate = result["candidates"][0]
+    assert "definition" not in candidate
+    assert candidate["definition_read"] == {
+        "tool": "variables.read",
+        "arguments": {"ids": [identity]},
+    }
+
+
+def test_search_rejects_changed_catalog_reference():
+    from grammosaic.errors import StaleVersionError
+
+    tool = VariablesTools()
+    tool.evidence = SimpleNamespace(cards={"wals:144A": {"id": "wals:144A", "sha256": "a" * 64}})
+    with pytest.raises(StaleVersionError):
+        tool.variable_hit({"id": "wals:144A", "sha256": "b" * 64})
+
+
+def test_full_source_keyword_search_is_explicit_and_model_discoverable():
+    from grammosaic.assistant.tools.contracts import Query
+    from tests.fixtures.assistant.advice import driver
+
+    agent = driver()
+    assert "variables.source.search" in agent.requirements.discoverable_tools
+    from grammosaic.assistant.tasks.autoresearch import permitted
+
+    assert "variables.source.search" in permitted(agent.tools.tools, None)
+    assert "variables.keyword" not in permitted(agent.tools.tools, None)
+    agent.open_tools(["variables.source.search"])
+    assert "variables__source__search" in agent.native_surface()[2]
+
+    calls = []
+    tool = VariablesTools()
+    tool.retrieval_service = lambda: SimpleNamespace(
+        lexical=lambda *args, **kwargs: calls.append((args, kwargs)) or []
+    )
+    assert tool.keyword(None, Query(query="order")) == {"items": []}
+    assert tool.source_keyword(None, Query(query="source phrase")) == {"items": []}
+    assert calls == [(("order", 10), {}), (("source phrase", 10), {"scope": "sources"})]
+
+
+@pytest.mark.parametrize("searched", [False, True])
+def test_public_measurement_reads_do_not_require_search(searched):
+    from grammosaic.assistant.tools.native_bindings import NativeBindings
+
+    binding = NativeBindings()
+    binding.measurement_references = lambda: {}
+    binding.known_measurements = set()
+    binding.tools = SimpleNamespace(
+        tools={
+            name: SimpleNamespace(effect="read") for name in ("variables.source", "variables.read")
+        }
+    )
+    binding.ctx = SimpleNamespace(
+        results={
+            "source-search": {
+                "status": "ok",
+                "tool": "variables.source.search",
+                "data": {"items": [{"card": {"id": "wals:144A"}}]},
+            }
+        }
+        if searched
+        else {}
+    )
+    arguments = {"ids": ["wals:144A"], "section_id": "section-1"}
+    assert binding.trusted_arguments("variables.source", arguments) == arguments
+    assert binding.trusted_arguments("variables.read", {"ids": ["wals:144A"]}) == {
+        "ids": ["wals:144A"]
+    }
+
+
+def test_direct_definition_read_validates_current_catalogue(tmp_path):
+    from grammosaic.assistant.workflows.contracts import VariableRead
+    from grammosaic.data.variables.catalog import VariableCatalog
+
+    tool = VariablesTools()
+    tool.evidence = VariableCatalog(tmp_path)
+    reference = {"id": "wals:144A", "sha256": "a" * 64}
+    tool.evidence.cards[reference["id"]] = reference
+    calls = []
+
+    def reading(identity):
+        calls.append(identity)
+        return SimpleNamespace(model_dump=lambda **kwargs: {"measurement": {"name": "Order"}})
+
+    tool.service = SimpleNamespace(source_measurement_reading=reading)
+    result = tool.read_variables(None, VariableRead(ids=[reference["id"]]))
+    assert calls == [reference["id"]]
+    assert result["items"] == [{"measurement": reference, "definition": {"name": "Order"}}]
+
+
+@pytest.mark.parametrize("name", ["variables.read", "variables.source"])
+def test_public_read_rejects_unknown_ids_in_catalogue_handler(name, tmp_path):
+    from grammosaic.assistant.tools.native_bindings import NativeBindings
+    from grammosaic.assistant.tools.types import ToolFailure
+    from grammosaic.data.variables.catalog import VariableCatalog
+
+    binding = NativeBindings()
+    binding.ctx = SimpleNamespace(results={})
+    binding.tools = SimpleNamespace(tools={name: SimpleNamespace(effect="read")})
+    arguments = binding.trusted_arguments(name, {"ids": ["wals:missing"]})
+    tool = VariablesTools()
+    tool.evidence = VariableCatalog(tmp_path)
+    reader = tool.read_variables if name == "variables.read" else tool.read_variable_sources
+    with pytest.raises(ToolFailure) as error:
+        reader(None, VariableSourceRead(**arguments))
+    assert error.value.code == "invalid_reference"
+    assert "public catalogue" in error.value.message
+    assert "database:feature" in error.value.message

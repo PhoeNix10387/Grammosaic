@@ -1,0 +1,5 @@
+{
+  "source": "PARATERA DeepSeek-V4.1-Flash native strict on 2026-10-12; batch2-owned-live-2/01-proposal/call-002.json",
+  "raw": "{\n  \"step\":  {\n    \"kind\":  \"tool\",\n    \"name\":  \"analysis.support\",\n    \"arguments\":  {\n    \"source_preparation_id\":  \"\",\n    \"preparation_id\":  \"\",\n    \"expected_generation\":  1\n    ,\"revision\":  1,\n    \"plan_id\":  \"b5e15a76-b1f2-4892-9d1d-c60c46d73bef\"\n    }\n  }\n}",
+  "boundary": "Source identifiers violate nonempty constraints; retained as a negative response. No scientific acceptance."
+}

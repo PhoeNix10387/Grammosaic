@@ -1,0 +1,109 @@
+.literature-list-pane {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.literature-items {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.literature-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 82px;
+  border-bottom: 1px solid var(--color-border);
+  cursor: grab;
+}
+.literature-label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  white-space: normal;
+  cursor: grab;
+}
+.literature-label > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.literature-label small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+.literature-actions {
+  display: flex;
+  flex-direction: column;
+}
+.literature-actions button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  min-height: 30px;
+  padding: 3px;
+  border: 0;
+  background: transparent;
+}
+.literature-saved {
+  font-size: 11px;
+  color: var(--color-primary);
+}
+.modal.literature-catalogue {
+  width: 760px;
+  height: min(800px, calc(100dvh - 48px));
+}
+.literature-catalogue .modal-body {
+  overflow: auto;
+  padding: 0 16px;
+}
+.literature-catalogue-search {
+  padding: 12px 0;
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
+  z-index: 1;
+}
+.literature-catalogue-search input {
+  width: 100%;
+}
+.literature-catalogue .literature-label > span {
+  font-size: var(--text-reading);
+}
+.literature-catalogue .literature-actions {
+  flex-direction: row;
+}
+.literature-details {
+  padding: 16px;
+}
+
+.literature-catalogue .bag-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.literature-catalogue .bag-pagination button {
+  flex: 0 0 auto;
+  min-width: 64px;
+  white-space: nowrap;
+}
+.literature-catalogue .bag-pagination span {
+  white-space: nowrap;
+}

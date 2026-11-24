@@ -1,0 +1,135 @@
+import json
+import math
+
+import numpy as np
+import pytest
+
+from research_methods import (
+    fit_reduction_values,
+    formula,
+    inverse_empirical_quantile,
+    numerical_value,
+    project_reduction_values,
+    weighted_distribution,
+)
+
+
+def test_population_pca_projection_and_sign():
+    columns = {"a": [1, 2, 3], "b": [2, 4, 6]}
+    fit = fit_reduction_values(columns, [True, True], algorithm="pca")
+    assert fit["eigenvalues"] == pytest.approx([2])
+    assert fit["features"][0]["scale"] == pytest.approx(math.sqrt(2 / 3))
+    axis = np.array(fit["components"][0])
+    assert axis[np.argmax(abs(axis))] > 0
+    scores = [
+        project_reduction_values(dict(zip(columns, row, strict=True)), fit)[0]
+        for row in zip(*columns.values(), strict=True)
+    ]
+    assert scores == pytest.approx([-math.sqrt(3), 0, math.sqrt(3)])
+    json.dumps(fit, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "algorithm,kinds,columns,total",
+    [
+        ("mca", [False, False], {"a": ["x", "y", "x", "y"], "b": ["u", "u", "v", "v"]}, 1),
+        ("famd", [True, False], {"a": [1, 2, 3, 4], "b": ["u", "u", "v", "v"]}, 2),
+    ],
+)
+def test_mixed_and_categorical_inertia(algorithm, kinds, columns, total):
+    fit = fit_reduction_values(columns, kinds, algorithm=algorithm)
+    assert fit["total_inertia"] == pytest.approx(total)
+    with pytest.raises(ValueError, match="unseen_category"):
+        project_reduction_values({"a": 2 if kinds[0] else "x", "b": "new"}, fit)
+
+
+@pytest.mark.parametrize("values", [[1, 1], [1, float("inf")], [None, 2]])
+def test_pca_invalid_inputs(values):
+    with pytest.raises(ValueError):
+        fit_reduction_values({"a": values, "b": [1, 2]}, [True, True], algorithm="pca")
+
+
+def test_fixed_transforms_and_formula():
+    assert numerical_value("affine", 3, multiplier=2, offset=-1) == 5
+    assert [numerical_value("bin", v, cutpoints=[0, 10]) for v in [-1, 0, 1, 10, 11]] == [
+        "1",
+        "1",
+        "2",
+        "2",
+        "3",
+    ]
+    assert numerical_value("numeric", 100, function="log10") == 2
+    with pytest.raises(ValueError):
+        numerical_value("numeric", 0)
+    assert formula("(x2-x1)**2/2", 2)([2, 6]) == 8
+    for expression in ['__import__("os")', "x3", "x1[0]", "9" * 400]:
+        with pytest.raises(ValueError):
+            formula(expression, 2)
+
+
+def test_weighted_population_and_empirical_quantile():
+    result = weighted_distribution("continuous", [(0, 0.5), (4, 1.5)])
+    assert result["numeric"] == {
+        "minimum": 0,
+        "maximum": 4,
+        "q25": 0,
+        "median": 4,
+        "q75": 4,
+        "mean": 3,
+        "standard_deviation": math.sqrt(3),
+    }
+    assert sum(b["weight"] for b in result["histogram"]) == 2
+    assert inverse_empirical_quantile([], 0.5) is None
+    empty = weighted_distribution("continuous", [])
+    assert empty["histogram"] == []
+    assert all(v is None for v in empty["numeric"].values())
+
+
+def test_category_order_is_explicit_scientific_input():
+    rows = [("a", 1), ("b", 3), ("z", 0)]
+    result = weighted_distribution("ordinal", rows, display_order=["b", "a"])
+    assert [c["code"] for c in result["categories"]] == ["b", "a", "z"]
+    assert all(c["cumulative_proportion"] is None for c in result["categories"])
+    result = weighted_distribution(
+        "ordinal", rows, category_labels={"b": "B"}, category_order=["a", "b"]
+    )
+    assert result["categories"][0]["cumulative_proportion"] == 0.25
+    assert result["categories"][1]["label"] == "B"
+    assert weighted_distribution("nominal", [])["categories"] == []
+
+
+def test_composite_stable_sum_and_binary_validation():
+    from research_methods import composite_value
+
+    assert composite_value("sum", [1e16, 1, -1e16]) == 1
+    assert composite_value("weighted_mean", [2, 6], weights=[3, 1]) == 3
+    assert composite_value("count", [1, 0, 1]) == 2
+    assert composite_value("any", [0, 1]) == "1"
+    assert composite_value("all", [0, 1]) == "0"
+    with pytest.raises(ValueError, match="binary_inputs_required"):
+        composite_value("count", [0, 2])
+
+
+def test_contingency_denominators_and_empty_cells():
+    from research_methods import weighted_contingency
+
+    cells = weighted_contingency(
+        [("a", "x", 1), ("a", "y", 3), ("b", "x", 2)], ["b", "a"], ["y", "x"]
+    )
+    assert cells[0]["weight"] == 0
+    assert cells[1]["joint_proportion"] == pytest.approx(1 / 3)
+    assert cells[1]["row_proportion"] == 1
+    assert cells[1]["column_proportion"] == pytest.approx(2 / 3)
+    assert weighted_contingency([], ["a"], ["x"])[0]["joint_proportion"] is None
+
+
+@pytest.mark.parametrize("rows", [[(1, -1)], [(1, float("nan"))], [(float("inf"), 1)]])
+def test_distribution_rejects_invalid_scientific_inputs(rows):
+    with pytest.raises(ValueError):
+        weighted_distribution("continuous", rows)
+
+
+def test_zero_weights_and_explicit_empty_labels():
+    result = weighted_distribution("nominal", [("a", 0)], category_labels={"a": ""})
+    assert result["categories"][0]["label"] == ""
+    assert result["categories"][0]["proportion"] is None

@@ -1,0 +1,978 @@
+"""Question-led report content; prose cites observations, figures use saved numbers."""
+
+import re
+from functools import partial
+from html import escape
+from typing import Literal
+
+from markdown_it import MarkdownIt
+from pydantic import Field, JsonValue, model_validator
+
+from grammosaic.platform.contracts import Model
+from grammosaic.research.claims import Claim
+from grammosaic.research.objects import VisualizationView
+
+PROSE = MarkdownIt("commonmark", {"html": False}).enable("table")
+BIBLIOGRAPHY_FIELDS = (
+    "authors",
+    "editors",
+    "year",
+    "title",
+    "journal",
+    "publisher",
+    "doi",
+    "bibliographic_url",
+    "url",
+    "page",
+    "pages",
+    "page_start",
+    "page_end",
+    "page_label",
+    "citation",
+)
+
+
+class ReportContentError(ValueError):
+    """An editable report selection does not match the saved research products."""
+
+
+class ReportCategoryLabel(Model):
+    code_id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+
+
+class ReportFigure(Model):
+    caption: str = ""
+    title: str | None = Field(default=None, min_length=1)
+    event_label: str | None = Field(default=None, min_length=1)
+    result_handle: str = Field(min_length=1)
+    variable_id: str | None = Field(default=None, min_length=1)
+    check_id: str = "overall"
+    kind: Literal["probability", "probability_difference", "relationship", "predictive"]
+    predictive_kind: Literal["prior", "posterior"] = "posterior"
+    estimand: Literal["overall", "within_family", "between_family", "between_minus_within"] = (
+        "overall"
+    )
+    category_labels: list[ReportCategoryLabel] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_variable(self):
+        if self.kind != "predictive" and self.variable_id is None:
+            raise ValueError("A model estimand figure requires variable_id")
+        if self.kind == "predictive" and (self.title is not None or self.event_label is not None):
+            raise ValueError("Authored title and event_label require a model estimand figure")
+        return self
+
+
+class ReportCodeArtifact(Model):
+    run_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    caption: str = ""
+
+
+class ReportVisualizationFigure(Model):
+    visualization_id: str = Field(min_length=1)
+    reading: "VisualizationView | None" = None
+    object_keys: list[str] = Field(default_factory=list)
+    caption: str = ""
+
+
+class ReportFinding(Model):
+    title: str = Field(min_length=1)
+    claim: Claim
+    figures: list[ReportFigure] = Field(default_factory=list)
+    artifacts: list[ReportCodeArtifact] = Field(default_factory=list)
+    visualizations: list[ReportVisualizationFigure] = Field(default_factory=list)
+
+
+class ReportDraft(Model):
+    title: str = Field(min_length=1)
+    answer: Claim = Field(description="Concluding answer to the framed research question.")
+    introduction: list[Claim] = Field(
+        default_factory=list,
+        description="Open the standalone report with the phenomenon, question and its motivation. "
+        "Cite original definitions and relevant prior work at the point of use.",
+    )
+    process: list[Claim] = Field(default_factory=list)
+    findings: list[ReportFinding] = Field(default_factory=list)
+    limitations: list[Claim] = Field(default_factory=list)
+
+    def claims(self):
+        return [
+            self.answer,
+            *self.introduction,
+            *self.process,
+            *(finding.claim for finding in self.findings),
+            *self.limitations,
+        ]
+
+
+class ReportEvidence(Model):
+    reference: str
+    tool: str
+    value: JsonValue = None
+    binding: dict[str, JsonValue] = Field(default_factory=dict)
+    research_id: str | None = None
+    evidence: str | None = None
+
+
+def report_evidence(reference, artifact, resolved):
+    """Preserve source identity and only values consumed by report prose rendering."""
+    from grammosaic.app.research.discussions import artifact_binding
+
+    tool = artifact["tool"]
+    value = resolved if not isinstance(resolved, (dict, list)) else None
+    if tool == "research.files":
+        # Passage pointers retain the enclosing saved file identity and location.
+        # Catalog entries alone are not a reading of the uploaded source.
+        returned = (artifact.get("data") or {}).get("value") or {}
+        uploaded = returned.get("file")
+        value = None
+        has_reading = "view" not in returned or (
+            returned["view"] == "passage" and isinstance(returned.get("passage"), dict)
+        )
+        if isinstance(uploaded, dict) and has_reading:
+            source = returned.get("source") or {}
+            metadata = (returned.get("metadata") or {}).get("fields") or {}
+            value = {
+                "source": {
+                    **{key: metadata[key] for key in ("authors", "year", "doi") if key in metadata},
+                    **{
+                        key: source[key]
+                        for key in ("title", "upload_id", "sha256", "purpose", "url")
+                        if key in source
+                    },
+                    "upload_id": uploaded["id"],
+                    "filename": uploaded["filename"],
+                    "title": source.get("title") or uploaded["filename"],
+                    "sha256": uploaded["sha256"],
+                    "purpose": uploaded["purpose"],
+                    "citation": "用户提供的文献"
+                    if uploaded["purpose"] == "literature"
+                    else "用户提供的数据文件",
+                },
+                "location": {
+                    key: source[key]
+                    for key in ("page_start", "page_end", "line_start", "line_end", "passage_id")
+                    if key in source
+                },
+            }
+    elif tool == "code.artifact":
+        original = (artifact.get("data") or {}).get("value")
+        if isinstance(original, dict):
+            value = {key: original[key] for key in ("run_id", "name") if key in original}
+    elif tool == "variables.source":
+        items = (artifact.get("data") or {}).get("items", [])
+        pointer = reference.partition("#")[2]
+        match = re.match(r"^/data/items/(0|[1-9][0-9]*)(?:/|$)", pointer)
+        selected = {}
+        if match:
+            selected = items[int(match[1])]
+        elif len(items) == 1 and pointer in {"", "/data", "/data/items"}:
+            selected = items[0]
+        details = selected.get("source_details", {})
+        body = details.get("section") or details.get("document") or {}
+        dataset = details.get("dataset") or {}
+        if body.get("text"):
+            source = details.get("bibliography")
+            if not source:
+                # Older saved chapter receipts contain the immutable document locator.
+                chapter = re.fullmatch(
+                    r"wals:document:chapter_texts:(\d+):text", body.get("document_id", "")
+                )
+                if chapter:
+                    source = {
+                        "title": body.get("title") or f"WALS · Chapter {chapter[1]}",
+                        "url": f"https://wals.info/chapter/{chapter[1]}",
+                    }
+            if source:
+                value = {"source": source}
+        elif dataset.get("citation") and details.get("variable"):
+            value = {
+                "source": {key: dataset[key] for key in ("citation", "doi") if dataset.get(key)}
+            }
+    elif tool in {"web.search", "web.fetch"}:
+        from grammosaic.app.evidence.references import standalone_web_reading
+
+        reading = standalone_web_reading(artifact, reference.partition("#")[2])
+        value = {"source": reading["source"]} if reading else None
+    elif tool.startswith("literature."):
+
+        def bibliography(part):
+            if isinstance(part, dict):
+                projected = {}
+                for key, child in part.items():
+                    if key in BIBLIOGRAPHY_FIELDS or key == "work_id":
+                        if isinstance(child, (str, int, float)):
+                            projected[key] = child
+                        elif isinstance(child, list):
+                            scalars = [item for item in child if isinstance(item, (str, int))]
+                            if scalars:
+                                projected[key] = scalars
+                    elif key == "chapter" and isinstance(child, dict):
+                        projected[key] = {
+                            field: entry
+                            for field, entry in child.items()
+                            if field in {*BIBLIOGRAPHY_FIELDS, "id", "anchor", "page_idx"}
+                        }
+                    elif isinstance(child, (dict, list)):
+                        nested = bibliography(child)
+                        if nested:
+                            projected[key] = nested
+                return projected
+            if isinstance(part, list):
+                return [
+                    nested
+                    for child in part
+                    if isinstance(child, (dict, list))
+                    if (nested := bibliography(child))
+                ]
+            return None
+
+        # A whole receipt contains request URLs as well as actual source metadata.
+        # Only the returned data describes bibliography; request inputs are not sources.
+        returned = (
+            resolved["data"]
+            if isinstance(resolved, dict) and "tool" in resolved and "data" in resolved
+            else resolved
+        )
+        value = bibliography(returned)
+        # A passage pointer still cites its enclosing source, never neighboring hits.
+        pointer = reference.partition("#")[2]
+        ancestors = [artifact]
+        current = artifact
+        for token in pointer[1:].split("/") if pointer else []:
+            token = token.replace("~1", "/").replace("~0", "~")
+            current = current[int(token)] if isinstance(current, list) else current[token]
+            ancestors.append(current)
+        source = next(
+            (
+                part
+                for part in reversed(ancestors)
+                if isinstance(part, dict) and isinstance(part.get("source"), dict)
+            ),
+            None,
+        )
+        if source is not None and pointer:
+            selected = bibliography(resolved)
+            location = {}
+            source_index = next(index for index, part in enumerate(ancestors) if part is source)
+            selected_chapter = None
+            for part in ancestors[source_index:]:
+                if isinstance(part, dict):
+                    for position in (part.get("hit"), part.get("location"), part):
+                        if isinstance(position, dict):
+                            location.update(
+                                {
+                                    key: position[key]
+                                    for key in BIBLIOGRAPHY_FIELDS
+                                    if key.startswith("page") and key in position
+                                }
+                            )
+                    if isinstance(part.get("chapter"), dict):
+                        selected_chapter = bibliography({"chapter": part["chapter"]})["chapter"]
+            value = {"source": bibliography(source["source"])}
+            if selected_chapter:
+                value["source"]["chapter"] = selected_chapter
+            if location:
+                value["location"] = location
+            if selected:
+                value["selected"] = selected
+    elif tool == "analysis.model_comparison" and isinstance(resolved, dict):
+        content = resolved.get("data", resolved)
+        if isinstance(content, dict):
+            content = content.get("value", content)
+        if isinstance(content, dict) and "elpd_new_minus_old" in content:
+            value = {
+                key: content[key]
+                for key in ("elpd_new_minus_old", "paired_se", "reasons", "limitations")
+            }
+            for side in ("old", "new"):
+                original = content[side]["input"]["specification"]
+                value[side] = {
+                    "input": {
+                        "specification": {
+                            key: original[key]
+                            for key in (
+                                "parameters",
+                                "family_heterogeneity",
+                                "family_decomposition",
+                            )
+                            if key in original
+                        }
+                    }
+                }
+    return ReportEvidence(
+        reference=reference,
+        tool=tool,
+        value=value,
+        binding=artifact_binding(artifact),
+        research_id=artifact.get("research_id"),
+        evidence=artifact.get("evidence"),
+    )
+
+
+def method_summary(spec):
+    """Describe only components that were actually present in this result."""
+    backgrounds = []
+    if spec["parameters"]["phylogeny"] is not None:
+        backgrounds.append("语言的谱系相似性")
+    if spec["parameters"]["spatial"] is not None:
+        backgrounds.append("社会所在地的空间相似性")
+    family = spec.get("family_heterogeneity")
+    if family:
+        if family["intercept_prior"] is not None:
+            backgrounds.append("不同语系的事件基线")
+        if family["coefficient"] is not None:
+            backgrounds.append("关注关系在语系之间的变化")
+    description = (
+        "分析同时考虑" + "、".join(backgrounds) + "。"
+        if backgrounds
+        else "此方案未加入谱系、空间或语系背景项。"
+    )
+    if spec.get("family_decomposition"):
+        description += "关注变量的关系分为语系之间和语系内部两部分。"
+    return description
+
+
+def claim_html(claim, citations):
+    refs = list(dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs]))
+    destinations = dict.fromkeys(
+        destination
+        for ref in refs
+        if ref in citations
+        for destination in (
+            citations[ref] if isinstance(citations[ref], list) else [citations[ref]]
+        )
+    )
+    links = " ".join(
+        f'<a href="#{escape(anchor, quote=True)}" aria-label="{escape(label, quote=True)}">'
+        + escape(label)
+        + "</a>"
+        for anchor, label in destinations
+    )
+    body = PROSE.render(claim.text)
+    if links:
+        if body.endswith("</p>\n"):
+            body = body[: -len("</p>\n")] + f' <span class="evidence-links">{links}</span></p>\n'
+        else:
+            body += f'<p class="evidence-links">{links}</p>'
+    return (
+        '<div class="report-claim">'
+        + body
+        + (
+            '<p class="qualification">' + escape(claim.qualification) + "</p>"
+            if claim.qualification
+            else ""
+        )
+        + "</div>"
+    )
+
+
+def figure_source(materials, result):
+    """Identify the saved analysis and actual fitted sample without interpretation."""
+    analysis = next(
+        (
+            analysis
+            for analysis in materials.analyses
+            if any(job.result_handle == result["id"] for job in analysis.jobs)
+        ),
+        None,
+    )
+    title = analysis.plan.workspace_plan.title if analysis else "分析名称未保存"
+    sample = result.get("value", {}).get("input", {}).get("sample", {})
+    counts = (
+        f"；实际样本：{sample['languages']}种语言、{sample['contributions']}条社会贡献记录"
+        if "languages" in sample and "contributions" in sample
+        else ""
+    )
+    return f"来源：{title}{counts}。"
+
+
+def observed_limits(results, warnings=(), materials=None):
+    """Preserve saved warnings in a clearly signposted computational disclosure."""
+    limitations = list(warnings)
+    incomplete_checks = []
+    for analysis in getattr(materials, "analyses", []):
+        for job in analysis.jobs:
+            progress = getattr(job, "predictive", None)
+            if progress is None:
+                continue
+            for kind, label in (("prior", "先验"), ("posterior", "后验")):
+                state = getattr(progress, kind)
+                if state == "available":
+                    continue
+                state_label = {
+                    "failed": "失败",
+                    "stopped": "已停止",
+                    "running": "执行中",
+                    "not_computed": "尚未计算",
+                }[state]
+                incomplete_checks.append(
+                    f"{label}预测检查：{state_label}。" + progress.errors.get(kind, "")
+                )
+    limitations.extend(incomplete_checks)
+    for result in results.values():
+        value = result["value"]
+        diagnostics = value["diagnostics"]
+        if not diagnostics["ok"]:
+            limitations.append("存在未通过数值检查的结果，不能仅凭保存成功确认估计可靠。")
+        limitations.extend(diagnostics["warnings"])
+        loo = value["loo"]
+        if loo["status"] == "complete" and not loo["result"]["reliable"]:
+            limitations.append(
+                f"有一份分析包含 {loo['result']['bad_pareto_k_count']} 个影响预测评分近似的语言；"
+                "相应预测比较需要保留这一限制，不能仅按评分选择结论。"
+            )
+    if not limitations:
+        return ""
+    return (
+        '<details class="observed-limits"><summary>'
+        + (
+            "计算详情：存在未通过数值检查的结果，请核对后解释"
+            if any(not result["value"]["diagnostics"]["ok"] for result in results.values())
+            else "计算详情：存在失败或未完成的预测检查，请核对后解释"
+            if incomplete_checks
+            else "计算详情：保存结果中的提醒与未覆盖检查"
+        )
+        + "</summary><ul>"
+        + "".join(f"<li>{escape(text)}</li>" for text in dict.fromkeys(limitations))
+        + "</ul></details>"
+    )
+
+
+def research_limits(materials, *, has_authored_limits=False):
+    """Render current scientific uncertainty, leaving judgment history in the records."""
+    records = getattr(materials, "records", [])
+    closure_id = getattr(materials, "closure_record_id", None)
+    closure = next((entry for entry in records if entry.id == closure_id), None)
+    parts = []
+    uncertainties = []
+    if closure is not None and closure.closure_review is not None:
+        if closure.status != "active" or closure.action == "retire":
+            parts.append("<p>原结束判断需要重新审视，尚不能据此确认研究已经完成。</p>")
+        else:
+            review = closure.closure_review
+            if review.outcome == "incomplete":
+                parts.append("<p>本次研究尚未完成；本报告为阶段性报告。</p>")
+            uncertainties = review.remaining_uncertainties
+    concerns = [
+        entry.concern
+        for entry in records
+        if entry.status != "superseded"
+        and entry.action != "retire"
+        and entry.concern is not None
+        and entry.concern.status in {"open", "unavailable"}
+        and not challenge_handled(entry, records)
+    ]
+    count = len(uncertainties) + len(concerns)
+    if count:
+        heading = f"尚待处理的限制与问题（{count}条记录）"
+        parts.append(
+            '<details class="research-questions"><summary>' + heading + "</summary>"
+            if has_authored_limits
+            else "<h3>" + heading + "</h3>"
+        )
+        parts.append("<ul>")
+        parts.extend("<li>" + escape(value) + "</li>" for value in uncertainties)
+        for concern in concerns:
+            state = {"open": "待处理", "unavailable": "暂无法解决"}[concern.status]
+            parts.append(
+                "<li><p>"
+                + state
+                + "："
+                + escape(concern.question)
+                + "</p>"
+                + "<p>"
+                + escape(concern.why_it_matters)
+                + "</p>"
+                + "<p>对结论的影响："
+                + escape(concern.conclusion_impact)
+                + "</p>"
+                + "<p>"
+                + escape(concern.next_step_or_reason)
+                + "</p></li>"
+            )
+        parts.append("</ul>")
+        if has_authored_limits:
+            parts.append("</details>")
+    return "".join(parts)
+
+
+def challenge_handled(challenge, records):
+    """Only suppress exact objections covered for every explicitly challenged judgment."""
+    if not challenge.challenges_record_ids:
+        return False
+    handled = set()
+    pending = set()
+    for entry in records:
+        if entry.status == "superseded":
+            continue
+        for check in entry.judgment_checks:
+            review = check.judgment_review
+            if challenge.id not in review.trigger_record_ids:
+                continue
+            identities = {entry.id, review.reviewed_record_id}
+            if review.outcome == "pending":
+                pending.update(identities)
+            else:
+                handled.update(identities)
+    return set(challenge.challenges_record_ids) <= handled - pending
+
+
+UPLOAD_PATH = r"(/api/researches/[^/?#]+/files/[^/?#]+)"
+UPLOAD_URL = re.compile(UPLOAD_PATH + r"/(?:download|original)")
+ORIGINAL_PAGE_URL = re.compile(UPLOAD_PATH + r"/original#page=([1-9][0-9]*)")
+
+
+def source_entry(entry):
+    from urllib.parse import urlsplit
+
+    original_page = ORIGINAL_PAGE_URL.fullmatch(entry)
+    if original_page:
+        return (
+            f'<a href="{escape(entry, quote=True)}" target="_blank" rel="noopener">'
+            f'打开原文件第 {original_page[2]} 页</a>'
+        )
+    url = (
+        entry
+        if urlsplit(entry).scheme in {"http", "https"}
+        or UPLOAD_URL.fullmatch(entry)
+        else "https://doi.org/" + entry
+        if entry.startswith("10.") and "/" in entry
+        else None
+    )
+    return f'<a href="{escape(url, quote=True)}">{escape(entry)}</a>' if url else escape(entry)
+
+
+def _literature_sources(evidence):
+    """Group bibliography by actual work/chapter, retaining each passage on its own link."""
+    sources = {}
+
+    def records(value):
+        if isinstance(value, list):
+            for child in value:
+                yield from records(child)
+        elif isinstance(value, dict):
+            if isinstance(value.get("source"), dict):
+                yield value["source"], value
+            elif value.get("title") or value.get("doi") or value.get("work_id") or value.get("url"):
+                yield value, value
+            else:
+                for child in value.values():
+                    yield from records(child)
+
+    def entries(value):
+        if isinstance(value, dict):
+            for key, part in value.items():
+                if key in {"line_start", "line_end"}:
+                    if key == "line_start" and part is not None:
+                        end = value.get("line_end")
+                        yield f"行号：{part}" + (
+                            f"–{end}" if end is not None and end != part else ""
+                        )
+                    elif key == "line_end" and value.get("line_start") is None and part is not None:
+                        yield f"行号：{part}"
+                elif key in {"page_start", "page_end"}:
+                    if key == "page_start" and part is not None:
+                        end = value.get("page_end")
+                        yield f"页码：{part}" + (
+                            f"–{end}" if end is not None and end != part else ""
+                        )
+                    elif key == "page_end" and value.get("page_start") is None and part is not None:
+                        yield f"页码：{part}"
+                elif key in BIBLIOGRAPHY_FIELDS:
+                    if isinstance(part, (str, int, float)):
+                        prefix = "页码：" if key in {"page", "pages", "page_label"} else ""
+                        yield prefix + str(part)
+                    elif isinstance(part, list):
+                        if key in {"page", "pages", "page_label"}:
+                            yield from (
+                                "页码：" + str(item)
+                                for item in part
+                                if isinstance(item, (str, int))
+                            )
+                        else:
+                            yield from (str(item) for item in part if isinstance(item, (str, int)))
+                elif key != "work_id":
+                    yield from entries(part)
+        elif isinstance(value, list):
+            for child in value:
+                yield from entries(child)
+
+    for item in evidence:
+        if item.tool == "research.files":
+            source = (item.value or {}).get("source") if isinstance(item.value, dict) else None
+            if not source or source.get("purpose") != "literature":
+                continue
+        elif (
+            item.tool not in {"variables.source", "web.search", "web.fetch"}
+            and not item.tool.startswith("literature.")
+        ):
+            continue
+        for source, context in records(item.value):
+            chapter = source.get("chapter") or {}
+            identifier = (
+                "upload:" + str(source["upload_id"]) + ":" + str(source.get("sha256", ""))
+                if source.get("upload_id")
+                else source.get("doi") or source.get("work_id")
+            )
+            # URLs are case-sensitive; distinct web pages must retain distinct identities.
+            durable_identity = (
+                str(identifier).strip().lower() if identifier else str(source.get("url") or "")
+            )
+            identity = (
+                durable_identity,
+                # Title metadata is the fallback when no durable work identifier was saved.
+                "" if durable_identity else str(source.get("title", "")),
+                "" if durable_identity else str(source.get("authors", "")),
+                "" if durable_identity else str(source.get("year", "")),
+                str(chapter.get("id") or chapter.get("title") or ""),
+            )
+            text = list(dict.fromkeys(entries(context)))
+            if not text:
+                continue
+            refs, bibliography = sources.setdefault(identity, ({}, []))
+            location = context.get("location") or context.get("hit")
+            if not location and context is not source:
+                content = context.get("content")
+                if isinstance(content, dict):
+                    location = content.get("location") or content.get("hit") or content
+            locations = refs.setdefault(item.reference, [])
+            for field in dict.fromkeys(entries(location)):
+                if field.startswith(("页码：", "行号：")) and field not in locations:
+                    locations.append(field)
+            if source.get("upload_id") and isinstance(location, dict):
+                url = source.get("url")
+                original = UPLOAD_URL.fullmatch(url) if isinstance(url, str) else None
+                page = location.get("page_start")
+                if original and type(page) is int and page > 0:
+                    text.append(f"{original[1]}/original#page={page}")
+            bibliography.extend(entry for entry in text if entry not in bibliography)
+    return list(sources.values())
+
+
+def literature_sources(evidence):
+    return [(list(refs), bibliography) for refs, bibliography in _literature_sources(evidence)]
+
+
+def render_narrative(
+    materials, results, created, technical, *, warnings=(), predictive_figures=None
+):
+    from grammosaic.app.code_reports import FIGURE_MEDIA_TYPES, render_saved_artifact
+    from grammosaic.app.report_figures import render_figure, render_predictive_figure
+
+    draft = ReportDraft.model_validate(materials.narrative)
+    citations = {}
+    for item in materials.evidence:
+        for index, result in enumerate(results.values(), start=1):
+            if item.binding.get("analysis_result") == result["id"]:
+                citations[item.reference] = (f"report-result-{index}", f"分析 {index}")
+    comparisons = []
+    for item in materials.evidence:
+        if item.tool != "analysis.model_comparison":
+            continue
+        value = item.value
+        if not isinstance(value, dict) or "elpd_new_minus_old" not in value:
+            continue
+        index = len(comparisons) + 1
+        citations[item.reference] = (f"report-comparison-{index}", f"模型比较 {index}")
+        comparisons.append(value)
+    cited_refs = {reference for claim in draft.claims() for reference in claim.evidence_refs}
+    bibliography = _literature_sources(
+        [item for item in materials.evidence if item.reference in cited_refs]
+    )
+    for index, (references, _) in enumerate(bibliography, start=1):
+        for reference, locations in references.items():
+            label = f"文献 {index}"
+            if locations:
+                positions = {}
+                for location in locations:
+                    unit, _, value = location.partition("：")
+                    positions.setdefault(unit, []).append(value)
+                position = "；".join(
+                    unit + "：" + "、".join(values) for unit, values in positions.items()
+                )
+                label += f"（{position}）"
+            citations.setdefault(reference, []).append((f"report-source-{index}", label))
+    pieces = [
+        '<header><p class="report-eyebrow">Grammosaic · 研究报告</p>',
+        "<h1>" + escape(draft.title) + "</h1>",
+        '<p class="report-meta">' + escape(created) + "</p></header>",
+        '<nav aria-label="报告目录">'
+        + ('<a href="#research-introduction">问题与背景</a>' if draft.introduction else "")
+        + '<a href="#research-process">材料与方法</a><a href="#research-findings">发现</a>'
+        '<a href="#research-answer">结论</a><a href="#research-limitations">限制</a>'
+        + ('<a href="#research-sources">文献</a>' if bibliography else "")
+        + ('<a href="#research-methods">分析概览与细节</a>' if technical else "")
+        + "</nav>",
+    ]
+    if getattr(materials, "delegations", []) and not results and not materials.code_artifacts:
+        pieces.append(
+            '<p class="qualification">本次尚无已完成的模型结果。'
+            "这是部分进度报告，记录已完成工作与尚未解决的问题。</p>"
+        )
+    if draft.introduction:
+        pieces.append('<section id="research-introduction"><h2>研究问题与背景</h2>')
+        pieces.extend(claim_html(claim, citations) for claim in draft.introduction)
+        pieces.append("</section>")
+    pieces.append('<section id="research-process"><h2>研究材料与方法</h2>')
+    pieces.extend(claim_html(claim, citations) for claim in draft.process)
+    pieces.append('</section><section id="research-findings"><h2>主要发现</h2>')
+    figures = {}
+    chart_tables = {
+        item["chart_data_key"]: item["chart_data"]
+        for item in getattr(materials, "code_artifacts", [])
+        if "chart_data" in item
+    }
+    rendered_chart_tables = set()
+
+    def add_figure(key, render, *, source="", caption=""):
+        if key in figures:
+            number = figures[key]
+            pieces.append(f'<p>参见<a href="#report-figure-{number}">图 {number}</a>。</p>')
+            return
+        try:
+            figure = render()
+        except ValueError as error:
+            raise ReportContentError(str(error)) from error
+        number = len(figures) + 1
+        figures[key] = number
+        pieces.append(
+            f'<div id="report-figure-{number}" class="report-figure">'
+            f'<p class="figure-number">图 {number}</p>'
+            + (f'<p class="figure-source">{escape(source)}</p>' if source else "")
+            + (f'<p class="figure-caption">{escape(caption)}</p>' if caption else "")
+            + figure
+            + "</div>"
+        )
+
+    for finding in draft.findings:
+        pieces += [
+            '<article class="finding"><h3>' + escape(finding.title) + "</h3>",
+            claim_html(finding.claim, citations),
+        ]
+        for selection in finding.figures:
+            if selection.result_handle not in results:
+                raise ReportContentError("图表必须引用本次报告中已完成的原结果。")
+            source = figure_source(materials, results[selection.result_handle])
+            if selection.kind == "predictive":
+                saved_check = (
+                    (predictive_figures or {})
+                    .get(selection.result_handle, {})
+                    .get(selection.predictive_kind)
+                )
+                if saved_check is None:
+                    raise ReportContentError("图表必须引用本次报告已保存的预测检查。")
+                add_figure(
+                    (
+                        "predictive",
+                        selection.result_handle,
+                        selection.predictive_kind,
+                        selection.check_id,
+                        selection.variable_id,
+                    ),
+                    partial(
+                        render_predictive_figure,
+                        saved_check,
+                        check_id=selection.check_id,
+                        variable_id=selection.variable_id,
+                    ),
+                    source=source,
+                    caption=selection.caption,
+                )
+                continue
+            add_figure(
+                ("result", selection.model_dump_json(exclude={"caption"})),
+                partial(
+                    render_figure,
+                    results[selection.result_handle],
+                    selection.model_dump(mode="json"),
+                ),
+                source=source,
+                caption=selection.caption,
+            )
+        for selected in finding.artifacts:
+            saved = next(
+                (
+                    item
+                    for item in materials.code_artifacts
+                    if item.get("run_id") == selected.run_id and item["name"] == selected.name
+                ),
+                None,
+            )
+            if saved is None:
+                raise ReportContentError("代码图表必须引用本研究已保存的真实产物。")
+            render_artifact = partial(
+                render_saved_artifact,
+                saved,
+                selected.caption,
+                chart_tables=chart_tables,
+                rendered_chart_tables=rendered_chart_tables,
+            )
+
+            if saved["media_type"] in FIGURE_MEDIA_TYPES:
+                add_figure(("code", selected.model_dump_json()), render_artifact)
+            else:
+                pieces.append(render_artifact())
+        for selected in finding.visualizations:
+            key = selected.model_dump_json(exclude={"caption"})
+            saved = next(
+                (item for item in materials.code_artifacts if item.get("visualization_key") == key),
+                None,
+            )
+            if saved is None:
+                raise ReportContentError("领域图必须引用本研究已保存的原视图。")
+            add_figure(
+                ("visualization", selected.model_dump_json()),
+                partial(render_saved_artifact, saved, selected.caption),
+            )
+        pieces.append("</article>")
+    if not draft.findings:
+        pieces.append("<p>本次未提出额外的分析发现。</p>")
+    pieces.append("</section>")
+    pieces.extend(
+        [
+            '<section id="research-answer"><h2>结论</h2>',
+            claim_html(draft.answer, citations),
+            "</section>",
+        ]
+    )
+    pieces.append('<section id="research-limitations"><h2>解释范围与限制</h2>')
+    for claim in draft.limitations:
+        pieces.append(claim_html(claim, citations))
+    pieces.append(research_limits(materials, has_authored_limits=True))
+    pieces.append(observed_limits(results, warnings, materials))
+    if results and not draft.limitations:
+        pieces.append("<p>这些结果描述本次资料与所设条件下的关联，不能直接解释为因果关系。</p>")
+    pieces.append("</section>")
+    if comparisons:
+        pieces.append("<section><h2>同样本模型比较</h2>")
+        for index, value in enumerate(comparisons, start=1):
+            pieces.append(f'<article id="report-comparison-{index}"><h3>模型比较 {index}</h3>')
+            for side, label in (("old", "原方案"), ("new", "对照方案")):
+                original = value[side]["input"]
+                pieces.append(
+                    "<p>"
+                    + label
+                    + "："
+                    + escape(method_summary(original["specification"]))
+                    + "</p>"
+                )
+            pieces.append(
+                "<p>ELPD 差（对照减原方案）："
+                + escape(str(value["elpd_new_minus_old"]))
+                + "；配对标准误："
+                + escape(str(value["paired_se"]))
+                + "。</p>"
+            )
+            pieces.append(
+                "<ul>"
+                + "".join(
+                    "<li>" + escape(reason) + "</li>"
+                    for reason in [*value["reasons"], *value["limitations"]]
+                )
+                + "</ul></article>"
+            )
+        pieces.append("</section>")
+    if bibliography:
+        pieces.append('<section id="research-sources"><h2>文献与来源</h2><ol>')
+        for index, (_, entries) in enumerate(bibliography, start=1):
+            pieces.append(
+                f'<li id="report-source-{index}"><span class="source-number">文献 {index} · </span>'
+                + "；".join(source_entry(entry) for entry in entries)
+                + "</li>"
+            )
+        pieces.append("</ol></section>")
+    if technical:
+        pieces.extend(
+            [
+                '<section id="research-methods"><h2>分析概览与细节</h2>',
+                "<details><summary>展开原分析、完整设定与诊断读数</summary>",
+                technical,
+                "</details></section>",
+            ]
+        )
+    return report_navigation("".join(pieces))
+
+
+def report_navigation(html):
+    """Give each citation an exact, CSS-selected return route at its destination."""
+    targets = set(re.findall(r'<[^>]+\sid="([^"<>]+)"', html))
+    origins = {}
+
+    def link(match):
+        anchor, attributes, label = match.groups()
+        if anchor not in targets:
+            return f'<span class="citation-unavailable">{label}（定位未收录）</span>'
+        if not anchor.startswith("report-"):
+            return match.group(0)
+        number = sum(map(len, origins.values())) + 1
+        origin = f"report-citation-{number}"
+        while origin in targets or f"report-location-{number}" in targets:
+            number += 1
+            origin = f"report-citation-{number}"
+        location = f"report-location-{number}"
+        targets.update((origin, location))
+        origins.setdefault(anchor, []).append((origin, location))
+        return (
+            f'<a id="{origin}" href="#{location}" data-report-target="{anchor}"'
+            f"{attributes}>{label}</a>"
+        )
+
+    html = re.sub(r'<a href="#([^"<>]+)"([^>]*)>(.*?)</a>', link, html, flags=re.S)
+    for anchor, links in origins.items():
+        returns = "".join(
+            f'<span id="{location}" class="citation-location" tabindex="-1"></span>'
+            f'<a class="citation-return" href="#{origin}">返回正文</a>'
+            for origin, location in links
+        )
+        html = re.sub(
+            rf'(<[^>]+\sid="{re.escape(anchor)}"[^>]*>)',
+            lambda match, returns=returns: match.group(0) + returns,
+            html,
+            count=1,
+        )
+    return html
+
+
+NARRATIVE_STYLE = """
+body{max-width:1020px;margin:0 auto;padding:44px 52px;background:#fff;
+font:17px/1.8 system-ui,-apple-system,sans-serif;color:#333333;overflow-wrap:anywhere}
+h1{font-size:2rem;line-height:1.35;max-width:28em;margin:.5rem 0 1rem}
+h2{font-size:1.4rem;margin:0 0 1.1rem}h3{font-size:1.12rem;line-height:1.5}
+nav{position:sticky;top:0;background:#fff;z-index:1;display:flex;gap:24px;flex-wrap:wrap;
+border-block:1px solid #dddddd;
+padding:14px 0;margin:24px 0}
+nav a,a{color:#365d7b;text-underline-offset:3px}
+section[id]{padding:24px 0;border-bottom:1px solid #e6e6e6;scroll-margin-top:16px}
+.report-eyebrow,.report-meta{font-size:.8rem;color:#666666}
+.report-eyebrow{letter-spacing:.1em}.research-question{font-size:1.1rem;font-weight:600}
+[id]{scroll-margin-top:100px}
+:target:not(.citation-location),[id]:has(>.citation-location:target){
+outline:2px solid #a56b16;outline-offset:5px;
+background:#fff8e8}
+.citation-location{display:block;height:0;outline:none;background:none}
+.citation-return{display:none;font-size:.75rem;font-weight:400;float:right;margin-left:1rem}
+.citation-location:target+.citation-return{display:inline}
+.citation-unavailable{font-size:.8rem;color:#765422}
+@media print{nav,.citation-return{display:none}details{display:block}}
+.report-claim p{margin:.6rem 0}.evidence-links{font-size:.8rem}
+.qualification{border-left:3px solid #dddddd;padding-left:14px;color:#555555}
+.finding{margin:24px 0 36px}.sample-card{border:1px solid #dddddd;
+border-radius:10px;padding:16px 22px;margin:20px 0}
+.sample-card h3{margin:0}.sample-counts{display:flex;flex-wrap:wrap;gap:40px;margin:16px 0}
+.sample-counts dd{font-size:1.6rem;margin:0;font-variant-numeric:tabular-nums}
+.sample-counts dt{font-size:.8rem;color:#666666}.sample-card p{font-size:.9rem;margin:.5rem 0}
+figure{margin:24px 0;padding:16px;border:1px solid #dddddd;border-radius:10px}
+svg{display:block;width:100%;height:auto}figcaption{font-size:.85rem;color:#555555}
+table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.88rem}
+th,td{border-bottom:1px solid #dddddd;padding:.65rem;text-align:left}
+thead{background:#f5f5f5}details{margin:1rem 0}summary{cursor:pointer;color:#444444}
+dd{margin-bottom:.6rem}
+.observed-limits{background:#f5f5f5;padding:12px 20px;border-radius:8px}
+@media(max-width:700px){body{padding:24px 18px;font-size:16px}h1{font-size:1.6rem}
+nav{gap:14px}.sample-counts{gap:24px}figure{padding:8px}}
+@media print{body{padding:0;max-width:none}nav{display:none}
+figure,.sample-card{break-inside:avoid}a{color:inherit;text-decoration:none}}
+"""

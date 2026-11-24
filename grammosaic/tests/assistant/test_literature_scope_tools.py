@@ -1,0 +1,245 @@
+"""Literature search scopes and quality policy reach the reader and survive tool reuse."""
+
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from grammosaic.assistant.schema import strict_schema
+from grammosaic.assistant.tasks.store import StartTask, TaskStore
+from grammosaic.assistant.tools.contracts import CatalogueQuery, LiteratureQuery, Query
+from grammosaic.assistant.workflows.tool_feedback import compact
+from tests.fixtures.assistant.tools import begin, call, tools  # noqa: F401
+
+
+@pytest.fixture
+def library_tools(tools, monkeypatch):  # noqa: F811
+    calls = []
+
+    def read(name, **arguments):
+        calls.append((name, arguments))
+        if name == "catalogue":
+            return [{"work_id": "work", "classification": {"priority": "P1"}}]
+        return [
+            {
+                "hit": {"ordinal": 1, "document_id": "doc"},
+                "source": {
+                    "work_id": "work",
+                    "document_id": "doc",
+                    "classification": {
+                        "categories": ["linguistic-concepts"],
+                        "priority": "P1",
+                        "reason": "Core definition",
+                    },
+                },
+                "context": {"hit": {"id": "chunk", "text": "Source definition"}},
+            }
+        ]
+
+    library = SimpleNamespace(
+        release={},
+        **{
+            name: (lambda _name=name, **arguments: read(_name, **arguments))
+            for name in ("catalogue", "lexical", "hybrid")
+        }
+    )
+    monkeypatch.setattr(tools, "library", lambda: library)
+    monkeypatch.setattr(tools, "check_source", lambda name, arguments=None: None)
+    monkeypatch.setattr(tools, "check_saved_source", lambda *args: None)
+    monkeypatch.setattr(
+        tools,
+        "retrieval_service",
+        lambda: SimpleNamespace(
+            literature_vector=lambda query: [1.0, 0.0]
+        ),
+    )
+    return tools, calls
+
+
+def test_installed_hit_retained_as_exact_activity_source(library_tools, monkeypatch):
+    worker, _ = library_tools
+    ctx = begin(worker)
+    store = TaskStore(worker.service, worker.config)
+    task = store.command(
+        ctx.owner,
+        ctx.research_id,
+        "start",
+        StartTask(
+            operation_id=uuid4().hex,
+            expected_version=ctx.research["version"],
+            question="Retain and read the selected installed source.",
+        ),
+    )
+    ctx.task_id, ctx.task_generation = task["id"], task["generation"]
+    assert store.write(ctx.task_id, ctx.task_generation, "started", {}, status="running")
+    versions = worker.resource_versions()
+    monkeypatch.setattr(worker, "resource_versions", lambda: {**versions, "literature": "test-v1"})
+    from research_literature.search import knowledge_base
+
+    def metadata(root, work, release):
+        assert (work, release) == ("work", "test-v1")
+        return {
+            "work_id": work,
+            "release": release,
+            "title": "Installed",
+            "authors": [],
+            "readable": True,
+        }
+
+    monkeypatch.setattr(knowledge_base, "material_metadata", metadata)
+    search = call(worker, ctx, "literature.keyword", query="possession")
+    assert store.write(
+        ctx.task_id,
+        ctx.task_generation,
+        "tool_completed",
+        {"tool": search.tool, "status": search.status, "result_ref": search.result_ref},
+        artifact=search.model_dump(mode="json"),
+    )
+    retain = compact(search.model_dump())["data"]["items"][0]["retain"]
+    retained = call(worker, ctx, retain["tool"], **retain["arguments"])
+    receipt = retained.data["value"]["retained_source"]
+    assert receipt["activity_source"] == {"kind": "literature", "id": "work"}
+    reader = receipt["read"]
+    original = call(worker, ctx, reader["tool"], **reader["arguments"])
+    assert original.data["value"]["source"]["release"] == "test-v1"
+
+
+@pytest.mark.parametrize("name", ["literature.keyword", "literature.hybrid"])
+def test_search_scope_priority_feedback_and_distinct_reuse(library_tools, name):
+    worker, calls = library_tools
+    ctx = begin(worker)
+    result = worker.call(ctx, name, {"query": "possession", "categories": ["linguistic-concepts"]})
+    assert result.status == "ok", result.error
+    assert calls[-1][1]["categories"] == ["linguistic-concepts"]
+    assert calls[-1][1]["work_ids"] is None
+    assert [call[1].get("priority") for call in calls] == ["P1", None]
+    assert all("prefer_p1" not in call[1] for call in calls)
+    assert (
+        result.input
+        == LiteratureQuery(query="possession", categories=["linguistic-concepts"]).model_dump()
+    )
+    assert (
+        compact(result.model_dump())["data"]["items"][0]["source"]["classification"]["priority"]
+        == "P1"
+    )
+    assert worker.saved_read(ctx, name, result.input) == result
+    assert worker.saved_read(ctx, name, result.input | {"prefer_p1": False}) is None
+    assert worker.saved_read(ctx, name, result.input | {"categories": None}) is None
+    assert worker.saved_read(ctx, name, result.input | {"work_ids": ["other"]}) is None
+
+    supplementary = worker.call(ctx, name, {"query": "possession", "prefer_p1": False})
+    assert supplementary.status == "ok", supplementary.error
+    assert "priority" not in calls[-1][1]
+    assert "prefer_p1" not in calls[-1][1]
+    assert calls[-1][1]["categories"] is None
+    assert calls[-1][1]["work_ids"] is None
+
+    ctx.results.clear()
+    old = result.model_dump()
+    old["input"] = {"query": "possession", "categories": ["linguistic-concepts"]}
+    ctx.results[old["result_ref"]] = old
+    assert worker.saved_read(ctx, name, result.input) is None
+
+
+def test_catalogue_scope_and_bad_category_rejected_before_read(library_tools):
+    worker, calls = library_tools
+    ctx = begin(worker)
+    result = worker.call(
+        ctx,
+        "literature.catalogue",
+        {"priority": "P1", "categories": ["data-resources"], "work_ids": ["work"]},
+    )
+    assert result.status == "ok", result.error
+    assert calls == [("catalogue", result.input)]
+    assert worker.saved_read(ctx, "literature.catalogue", result.input) == result
+    for name in ("literature.catalogue", "literature.keyword", "literature.hybrid"):
+        error = worker.call(ctx, name, {"query": "kinship", "categories": ["not-a-category"]})
+        assert error.error.code == "invalid_input"
+        assert "category" in error.error.message
+    assert len(calls) == 1
+
+
+def test_scopes_available_in_native_contract_without_changing_variable_search():
+    from jsonschema import Draft202012Validator
+
+    for model in (CatalogueQuery, LiteratureQuery):
+        values = {"query": "kinship", "categories": [], "work_ids": None}
+        complete = model(**values).model_dump()
+        Draft202012Validator(strict_schema(model.model_json_schema())).validate(complete)
+        assert complete["categories"] == []
+    assert set(Query.model_fields) == {"query", "limit"}
+
+
+def test_uninstalled_search_has_actionable_feedback_and_catalogue_still_works(library_tools):
+    from research_literature.errors import LiteratureUnavailableError
+
+    worker, _ = library_tools
+    library = worker.library()
+
+    def unavailable(**kwargs):
+        raise LiteratureUnavailableError("Search is not installed; catalogue remains available")
+
+    library.lexical = unavailable
+    ctx = begin(worker)
+    result = worker.call(ctx, "literature.keyword", {"query": "kinship"})
+    assert result.error.code == "service_unavailable"
+    assert "catalogue remains available" in result.error.message
+    assert worker.call(ctx, "literature.catalogue", {}).status == "ok"
+
+
+def test_reader_uses_external_package_and_selected_library(tools, monkeypatch, tmp_path):  # noqa: F811
+    from unittest.mock import Mock
+
+    from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+
+    from grammosaic.assistant.tools import dispatcher
+
+    assert dispatcher.LiteratureKnowledgeBase is LiteratureKnowledgeBase
+    selected = tmp_path / "independent-library"
+    tools.config = tools.config.model_copy(update={"literature_root": selected})
+    reader = Mock()
+    constructor = Mock(return_value=reader)
+    monkeypatch.setattr(dispatcher, "LiteratureKnowledgeBase", constructor)
+    assert tools.library() is reader
+    assert tools.library() is reader
+    constructor.assert_called_once_with(selected)
+    assert reader.check.call_count == 2
+
+
+@pytest.mark.parametrize("prefer_p1,expected", [(True, [2, 1, 3]), (False, [1, 2, 3])])
+def test_application_priority_policy_deduplicates_without_mutating_scope(prefer_p1, expected):
+    from grammosaic.assistant.literature import search_literature
+
+    calls = []
+
+    def search(**kwargs):
+        calls.append(kwargs)
+        identities = [2] if kwargs.get("priority") == "P1" else [1, 2, 3]
+        return [{"hit": {"ordinal": identity}} for identity in identities]
+
+    arguments = {
+        "query": "possession",
+        "limit": 3,
+        "prefer_p1": prefer_p1,
+        "categories": ["linguistic-concepts"],
+        "work_ids": ["a", "b"],
+    }
+    hits = search_literature(search, arguments)
+    assert [hit["hit"]["ordinal"] for hit in hits] == expected
+    assert arguments["prefer_p1"] is prefer_p1
+    assert all(call["categories"] == arguments["categories"] for call in calls)
+    assert all(call["work_ids"] == arguments["work_ids"] for call in calls)
+    assert len(calls) == (2 if prefer_p1 else 1)
+
+
+def test_full_p1_page_does_not_search_other_priorities():
+    from grammosaic.assistant.literature import search_literature
+
+    calls = []
+
+    def search(**kwargs):
+        calls.append(kwargs)
+        return [{"hit": {"ordinal": 2}}]
+
+    assert search_literature(search, {"query": "kinship", "limit": 1})
+    assert [call.get("priority") for call in calls] == ["P1"]

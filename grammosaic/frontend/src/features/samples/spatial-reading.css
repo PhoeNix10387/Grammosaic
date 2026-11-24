@@ -1,0 +1,116 @@
+.spatial-numeric-ramp {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--color-plot-ink) 15%, transparent);
+}
+
+.spatial-numeric-ramp {
+  display: inline-block;
+  width: 50px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.spatial-color-key {
+  display: flex;
+  align-items: center;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+  flex: 0 1 auto;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: var(--color-plot-surface);
+  color: var(--color-plot-ink);
+  font-size: 11px;
+}
+.spatial-color-key ul {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  max-height: 46px;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.spatial-color-key li,
+.spatial-key-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.spatial-color-key li span {
+  max-width: 22ch;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.spatial-color-key li i {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 2px;
+  color: #fff;
+  font-size: 10px;
+  font-style: normal;
+  line-height: 1;
+}
+.spatial-key-range {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+
+.spatial-canvas-overlay {
+  position: absolute;
+  z-index: 2;
+  inset: auto 8px 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 4px 8px;
+  pointer-events: none;
+}
+.spatial-canvas-overlay > * {
+  pointer-events: auto;
+  min-width: 0;
+}
+.spatial-canvas-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  padding: 3px;
+  border-radius: 6px;
+  background: var(--color-plot-surface);
+}
+.spatial-canvas-controls select {
+  max-width: min(185px, 100%);
+}
+.spatial-canvas-controls :is(button, select) {
+  min-height: 26px;
+  font-size: var(--text-small);
+}
+.spatial-canvas-overlay > :is(.exploration-selection-bar, .domain-selection) {
+  margin: 0;
+  padding: 3px 6px;
+  flex-basis: 100%;
+  background: var(--color-plot-surface);
+}
+
+.spatial-usable-only, .comparison-figure-tools label {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  font-size: var(--text-small); padding-inline: 4px;
+}

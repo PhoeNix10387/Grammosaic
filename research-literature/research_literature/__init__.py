@@ -1,0 +1,1 @@
+"""Literature work domain."""

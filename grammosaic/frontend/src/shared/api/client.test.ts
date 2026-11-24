@@ -1,0 +1,73 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { operationId, request } from "./client";
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("explains native request timeouts without exposing the browser message", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockRejectedValue(new DOMException("signal timed out", "TimeoutError")),
+  );
+  await expect(
+    request("/researches/r", { method: "DELETE" }),
+  ).rejects.toMatchObject({
+    status: 0,
+    code: "request_timeout",
+    message: "请求超时，尚未确认操作结果，请检查后重试。",
+  });
+});
+
+it("preserves explicit cancellation as AbortError", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const error = new DOMException("cancelled", "AbortError");
+  const fetch = vi.fn().mockRejectedValue(error);
+  vi.stubGlobal("fetch", fetch);
+  await expect(
+    request("/researches", { signal: controller.signal }),
+  ).rejects.toBe(error);
+  expect(fetch.mock.calls[0][1].signal).toBe(controller.signal);
+});
+
+it("preserves the host's public refusal code without interpreting scientific issues", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          detail: "Frozen binding changed",
+          code: "data_asset_changed",
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      ),
+    ),
+  );
+  await expect(
+    request("/researches/r/preparations/p/binding"),
+  ).rejects.toMatchObject({
+    status: 409,
+    message: "Frozen binding changed",
+    code: "data_asset_changed",
+  });
+});
+
+it("uses native UUIDs when available", () => {
+  const randomUUID = vi.fn(() => "native-operation-id");
+  vi.stubGlobal("crypto", { randomUUID });
+  expect(operationId()).toBe("native-operation-id");
+});
+
+it("generates independent RFC 4122 v4 IDs on HTTP origins without randomUUID", () => {
+  const getRandomValues = globalThis.crypto.getRandomValues.bind(
+    globalThis.crypto,
+  );
+  vi.stubGlobal("crypto", { getRandomValues });
+  const ids = Array.from({ length: 100 }, operationId);
+  for (const id of ids)
+    expect(id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  expect(new Set(ids).size).toBe(ids.length);
+});

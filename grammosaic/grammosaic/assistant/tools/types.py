@@ -1,0 +1,84 @@
+"""Host-injected ownership, frozen inputs, validated dispatch and reusable result identities."""
+
+import hashlib
+import json
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from pydantic import BaseModel
+
+
+def digest(value):
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+def public(value):
+    """Keep source identities; local filesystem paths are host details."""
+    if isinstance(value, dict):
+        return {k: public(v) for k, v in value.items() if k not in {"pdf_path", "source_path"}}
+    if isinstance(value, list):
+        return [public(v) for v in value]
+    return value
+
+
+class ToolFailure(Exception):
+    def __init__(self, code, message):
+        self.code, self.message = code, message
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    input: type[BaseModel]
+    output: type[BaseModel]
+    handler: Callable
+    effect: str = "read"
+
+    # Discovery identifies capabilities; description retains the full native call contract.
+    discovery_summary: str = ""
+
+    def descriptor(self):
+        return {
+            "name": self.name,
+            "description": self.description,
+            "effect": self.effect,
+            "input": self.input.model_json_schema(),
+            "output": self.output.model_json_schema(),
+        }
+
+
+@dataclass
+class Invocation:
+    """Constructed by trusted host, never deserialized from model arguments."""
+
+    owner: str
+    research_id: str
+    research: dict
+    cancelled: threading.Event = field(default_factory=threading.Event)
+    results: dict = field(default_factory=dict)
+    trace: list = field(default_factory=list)
+    last_actions: dict = field(default_factory=dict)
+    progress: int = 0
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    task_id: str | None = None
+    task_generation: int | None = None
+    references: list[dict] = field(default_factory=list)
+    # Set only after semantic classification of the owned current-generation user message.
+    start_context: BaseModel | None = None
+    user_run_request: str | None = None
+    # Trusted child-task contract; never supplied by model tool arguments.
+    worker_scope: dict | None = None
+    pending_fit: dict | None = None
+    explained_fit: dict | None = None
+    unknown_operations: set[str] = field(default_factory=set)
+    unknown_requests: dict[str, tuple] = field(default_factory=dict)
+    # Lazy evidence can support a claim without becoming a tool action of this task.
+    loaded_evidence_refs: set[str] = field(default_factory=set)
+
+    def cancel(self):
+        with self.lock:
+            self.cancelled.set()

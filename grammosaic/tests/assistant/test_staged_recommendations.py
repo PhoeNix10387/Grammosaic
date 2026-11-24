@@ -1,0 +1,279 @@
+"""Staged recommendations use the ordinary task, history and user-message boundaries."""
+
+import asyncio
+from uuid import uuid4
+
+import pytest
+
+from grammosaic.app.research.contracts import CreateResearch
+from grammosaic.app.research.user_messages import read_user_message
+from grammosaic.app.storage import ResearchRecord, TaskRow
+from grammosaic.assistant.tasks.context import worker_context
+from grammosaic.assistant.tasks.runtime import AssistantRuntime
+from grammosaic.assistant.tasks.session import (
+    HistoryRead,
+    SessionPrompt,
+    read_history,
+    recent_history,
+)
+from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskOut, TaskResult, TaskStore
+from grammosaic.assistant.tools.types import ToolFailure
+from grammosaic.assistant.workflows.delivery import NextStepDraft, Report
+from grammosaic.assistant.workflows.runner import ResearchAgent
+from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.objects import WorkspacePlan
+from tests.fixtures.assistant.native import current_frame, native_parameters, response
+from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
+
+
+def operation(**fields):
+    return {"operation_id": str(uuid4()), **fields}
+
+
+def start(store, research, question, **fields):
+    return store.command(
+        "alice",
+        research["id"],
+        "start",
+        StartTask(**operation(expected_version=research["version"], question=question, **fields)),
+    )
+
+
+def finish(*, disposition="answer", text="Here is what the material can establish.", **fields):
+    return response(
+        {
+            "step": {
+                "kind": "finish",
+                "disposition": disposition,
+                "text": text,
+                "report": None,
+                **fields,
+            }
+        }
+    )
+
+
+def recommendation(references=()):
+    return {
+        "title": "Check coding",
+        "reason": "The two coding rules may refer to different constructions.",
+        "message": "Find candidate measurements and compare their coding rules.",
+        "references": list(references),
+    }
+
+
+def test_initial_interest_delivers_editable_advice_without_discovery_or_a_followup_task(
+    tools, monkeypatch
+):
+    research = tools.service.command(
+        "alice", "create", CreateResearch(**operation(question="Kinship and possession"))
+    )
+    runtime = AssistantRuntime(tools.service, tools.config)
+    request = "我想研究亲属组织与领属表达。"
+    task = start(runtime.store, research, request, origin="initial_question")
+    advice = recommendation()
+    calls = []
+    submitted = []
+
+    class Client:
+        async def respond(self, **kwargs):
+            calls.append(kwargs)
+            assert len(calls) == 1
+            return (
+                finish(
+                    text="先区分结构类型和社会范畴。目前变量可用性有待核查。",
+                    next_steps=[advice],
+                ),
+                {},
+            )
+
+        async def close(self):
+            pass
+
+    runtime.client_factory = Client
+    monkeypatch.setattr(runtime, "submit", lambda *args: submitted.append(args))
+    try:
+        runtime._execute("alice", research["id"], task)
+        saved = TaskOut.model_validate(runtime.store.get("alice", research["id"], task["id"]))
+        assert saved.status == "succeeded", saved.error
+        assert saved.result.disposition == "answer"
+        assert saved.result.next_steps[0].model_dump(mode="json") == advice
+        assert saved.result.candidate_groups == []
+        assert len(calls) == 1
+        assert not submitted
+        assert len(runtime.store.list("alice", research["id"])) == 1
+        assert tools.service.get("alice", research["id"])["delegations"] == []
+        receipts = runtime.store.artifacts("alice", research["id"], task["id"])
+        assert not any(receipt["tool"].startswith("variables.") for receipt in receipts.values())
+        messages = runtime.store.events("alice", research["id"], task["id"])
+        initial = next(event for event in messages if event["kind"] == "message")
+        assert initial["data"]["source"] == "initial_question"
+        assert initial["data"]["text"] == request
+    finally:
+        runtime.close()
+
+
+def test_native_finish_restores_original_references_and_send_preserves_user_edits(tools):
+    research = tools.service.command("alice", "create", CreateResearch(**operation()))
+    research_id = research["id"]
+    refs = [{"kind": "plan", "plan_id": identity} for identity in ("original", "comparison")]
+    with tools.service.database.session() as session:
+        row = session.get(ResearchRecord, research_id)
+        row.payload = {
+            **row.payload,
+            "plans": [
+                WorkspacePlan(id=ref["plan_id"], version=1, scope=None).model_dump() for ref in refs
+            ],
+        }
+        session.commit()
+
+    store = TaskStore(tools.service, tools.config)
+    original = start(store, research, "Read this design", references=[refs[0]])
+    receipt = {
+        "status": "ok",
+        "tool": "workspace.reference",
+        "input": {},
+        "result_ref": "result:original-reference",
+        "data": {"value": {"request": refs[1]}},
+    }
+    assert store.write(original["id"], 1, "reference_read", {}, artifact=receipt)
+    ctx = tools.begin("alice", research_id)
+    ctx.task_id, ctx.task_generation = original["id"], 1
+    ctx.references = original["references"]
+    agent = ResearchAgent(tools, ctx)
+    parameters = native_parameters(agent, "finish")
+    reference_parameter = parameters["$defs"]["NextStepDraft"]["properties"]["references"]
+    assert reference_parameter["items"]["type"] == "string"
+    assert "ExplorationReference" not in parameters["$defs"]
+
+    located = recommendation(["attachment:1", receipt["result_ref"] + "#/data/value/request"])
+    alternative = {
+        **located,
+        "title": "Compare samples",
+        "reason": "The designs may cover different observations.",
+        "message": "Compare only the sample definitions of these two designs.",
+    }
+    result = asyncio.run(agent.run(None, {}, saved=[finish(next_steps=[located, alternative])]))
+    assert receipt["result_ref"] in ctx.loaded_evidence_refs
+    result = TaskResult.model_validate(result).model_dump(mode="json")
+    assert result["next_steps"] == [{**step, "references": refs} for step in (located, alternative)]
+    assert store.write(original["id"], 1, "result", result, status="succeeded")
+
+    question = "  继续\n"
+    body = StartTask(
+        **operation(
+            expected_version=research["version"],
+            question=question,
+            parent_id=original["id"],
+            recommendation_index=1,
+            references=result["next_steps"][1]["references"],
+        )
+    )
+    followup = store.command("alice", research_id, "start", body)
+    assert store.command("alice", research_id, "start", body)["id"] == followup["id"]
+    assert len(store.list("alice", research_id)) == 2
+    with store.database.session() as session:
+        row = session.get(TaskRow, followup["id"])
+        message = read_user_message(session, row)
+        opening = worker_context(ctx, row.payload, "ignored", message, {}, [])
+    assert message.text == question
+    assert [ref.request.model_dump(mode="json") for ref in message.references] == refs
+    assert followup["parent_id"] == original["id"]
+    selected = {
+        "task_id": original["id"],
+        "generation": original["generation"],
+        "index": 1,
+        "suggestion": result["next_steps"][1],
+        "source": "assistant",
+        "historical_context_only": True,
+    }
+    messages = SessionPrompt(opening, [], agent.skills).messages("Synthetic guidance", [], [])
+    assert current_frame(messages)["selected_recommendation"] == selected
+    assert messages[-1] == {"role": "user", "content": question}
+
+    history = recent_history(tools.service, "alice", research_id, followup["id"])
+    previous = next(item for item in history if item["kind"] == "result")
+    assert previous["task_id"] == original["id"]
+    assert previous["historical_context_only"]
+    assert previous["next_steps"] == result["next_steps"]
+    detailed = read_history(
+        tools.service, "alice", research_id, HistoryRead(task_id=original["id"])
+    )
+    assert detailed["items"][-1]["reply"]["next_steps"] == result["next_steps"]
+
+    assert store.write(followup["id"], 1, "started", {}, status="running")
+    ctx = tools.begin("alice", research_id)
+    ctx.task_id, ctx.task_generation = followup["id"], 1
+    denied = tools.call(
+        ctx,
+        "workspace.delegation.start",
+        operation(authorization_excerpt=result["next_steps"][1]["message"]),
+    )
+    assert denied.error.code == "invalid_authorization"
+
+    assert store.write(followup["id"], 1, "error", {"message": "Synthetic error"}, status="failed")
+    failed = store.get("alice", research_id, followup["id"])
+    with store.database.session() as session:
+        parent = session.get(TaskRow, original["id"])
+        parent.payload = {**parent.payload, "result": {**result, "next_steps": []}}
+        session.commit()
+    retry = store.command(
+        "alice",
+        research_id,
+        "continue",
+        TaskCommand(**operation(expected_version=failed["version"])),
+        followup["id"],
+    )
+    with store.database.session() as session:
+        row = session.get(TaskRow, retry["id"])
+        assert row.payload["session_context"]["selected_recommendation"] == selected
+
+
+def test_selected_recommendation_requires_a_valid_completed_parent_in_the_same_study(tools):
+    store = TaskStore(tools.service, tools.config)
+    research, other = (
+        tools.service.command("alice", "create", CreateResearch(**operation())) for _ in range(2)
+    )
+    parent = start(store, research, "Original discussion")
+    unrelated = start(store, other, "Unrelated discussion")
+    result = {"text": "The discussion is complete.", "next_steps": [recommendation()]}
+    assert store.write(unrelated["id"], 1, "result", result, status="succeeded")
+
+    with pytest.raises(ConflictError, match="已完成交付"):
+        start(store, research, "继续", recommendation_index=0)
+    with pytest.raises(ConflictError, match="已完成交付"):
+        start(store, research, "继续", parent_id=parent["id"], recommendation_index=0)
+    with pytest.raises(NotFoundError):
+        start(store, research, "继续", parent_id=unrelated["id"], recommendation_index=0)
+    assert store.write(parent["id"], 1, "result", result, status="succeeded")
+    with pytest.raises(ConflictError, match="没有这条"):
+        start(store, research, "继续", parent_id=parent["id"], recommendation_index=1)
+    assert len(store.list("alice", research["id"])) == 1
+
+
+def test_recommendations_do_not_change_delivery_requirements_or_running_state(tools):
+    research = tools.service.command("alice", "create", CreateResearch(**operation()))
+    ctx = tools.begin("alice", research["id"])
+    agent = ResearchAgent(tools, ctx)
+    draft = NextStepDraft.model_validate(recommendation())
+    assert agent.finish_turn(Report(), "answer", [draft])["delivery"]["status"] == "partial"
+    emitted = []
+    agent.emit = lambda kind, data: emitted.append((kind, data))
+    next_step = finish(disposition="continue", next_steps=[recommendation()])
+    simple = response({"step": {"kind": "answer", "text": "One short answer."}})
+    result = asyncio.run(agent.run(None, {}, saved=[next_step, simple]))
+    assert result["text"] == "One short answer."
+    assert "next_steps" not in result
+    assert emitted and all("next_steps" not in data for _, data in emitted)
+
+    foreign = NextStepDraft.model_validate(recommendation(["result:unknown#/data/value/reference"]))
+    with pytest.raises(ToolFailure, match="issued reference in this research"):
+        agent.finish_turn(Report(text="A local answer"), "answer", [foreign])
+
+    ctx.task_id = "mandate-task"
+    ctx.research["delegations"] = [
+        {"task_id": ctx.task_id, "deliverable": "research", "status": "active"}
+    ]
+    local = agent.finish_turn(Report(text="A local answer within the mandate"), "answer", [draft])
+    assert local["disposition"] == "answer"
+    assert "next_steps" not in local

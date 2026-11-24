@@ -1,0 +1,398 @@
+"""Model receipts retain decisions/errors; original computation data stays addressable."""
+
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+from grammosaic.app.evidence.references import resolve
+from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.assistant.workflows.runner import ResearchAgent
+from tests.fixtures.assistant.tools import begin
+from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
+
+
+def test_failed_write_index_keeps_status_and_arguments_for_error_recovery():
+    failure = {
+        "tool": "code.execute",
+        "status": "error",
+        "result_ref": "result:failed-code",
+        "input": {"code": "original script", "inputs": {"data": [1, 2]}},
+        "error": {"code": "conflict", "message": "Missing source material"},
+    }
+    read = {
+        "tool": "variables.read",
+        "status": "error",
+        "result_ref": "result:failed-read",
+        "input": {"variable_id": "missing"},
+        "error": {"code": "not_found", "message": "Variable not found"},
+    }
+    results = {item["result_ref"]: item for item in [failure, read]}
+    before = deepcopy(results)
+    agent = SimpleNamespace(
+        ctx=SimpleNamespace(results=results),
+        tools=SimpleNamespace(
+            tools={
+                "code.execute": SimpleNamespace(effect="write"),
+                "variables.read": SimpleNamespace(effect="read"),
+            }
+        ),
+    )
+    index = ResearchAgent.evidence_index(agent)
+    assert index[0]["status"] == "error" and index[0]["input"] == failure["input"]
+    assert index[1]["input"] == read["input"]
+    assert results == before
+
+
+def test_evidence_directory_offers_fresh_exploration_only_for_owned_permitted_materials(tools):
+    from grammosaic.assistant.workflows.runner import TaskRequirements
+
+    ctx = begin(tools)
+    ctx.research["materials"] = [{"id": "original-y"}, {"id": "original-x"}]
+    ctx.results["result:old"] = {
+        "tool": "exploration.read",
+        "status": "ok",
+        "result_ref": "result:old",
+        "input": {
+            "query": {
+                "variables": ["original-y", "original-x"],
+                "society_collection_id": "dplace-dataset-ea",
+                "matching_language_source": "grambank",
+            }
+        },
+        "data": {
+            "value": {
+                "descriptive": {
+                    "basis": "language_equal_paired",
+                    "language_count": 2,
+                    "contribution_count": 3,
+                    "matching": {
+                        "language_source": "grambank",
+                        "society_collection_id": "dplace-dataset-ea",
+                    },
+                }
+            }
+        },
+    }
+    task = TaskRequirements(
+        allowed_tools=["evidence.result"], discoverable_tools=["exploration.read"]
+    )
+    agent = ResearchAgent(tools, ctx, task)
+    entry = agent.evidence_index()[0]
+    assert entry["current_overview"]["tool"] == "exploration.read"
+    query = entry["current_overview"]["arguments"]["query"]
+    assert query["variables"] == ["original-y", "original-x"]
+    assert query["society_collection_id"] == "dplace-dataset-ea"
+    assert query["matching_language_source"] == "grambank"
+
+    task.discoverable_tools.clear()
+    assert "current_overview" not in agent.evidence_index()[0]
+
+    task.discoverable_tools.append("exploration.read")
+    ctx.research["materials"].pop()
+    entry = agent.evidence_index()[0]
+    assert "current_overview" not in entry
+    assert entry["result_ref"] == "result:old"
+
+
+def test_memory_directory_keeps_retirement_and_correction_links():
+    value = {
+        "tool": "research.memory",
+        "status": "ok",
+        "result_ref": "result:memory",
+        "data": {
+            "value": {
+                "version": 2,
+                "entries": [
+                    {
+                        "id": "withdrawal",
+                        "kind": "researcher_note",
+                        "status": "active",
+                        "title": "Reconsider the explanation",
+                        "summary": "The original measure is a norm",
+                        "action": "retire",
+                        "supersedes": "original",
+                        "superseded_by": "correction",
+                        "content": "Full explanation remains an on-demand read",
+                    }
+                ],
+            }
+        },
+    }
+    entry = compact(value)["data"]["value"]["entries"][0]
+    assert entry["action"] == "retire"
+    assert entry["supersedes"] == "original" and entry["superseded_by"] == "correction"
+    assert "content" not in entry
+    assert entry["entry_read"] == "result:memory#/data/value/entries/0"
+
+
+def test_execution_receipt_leaves_full_data_readable_without_replaying_it():
+    original = {
+        "tool": "code.read",
+        "status": "ok",
+        "result_ref": "result:run",
+        "data": {
+            "value": {
+                "id": "run",
+                "status": "failed",
+                "code": "print(data)",
+                "inputs": {"data": [1, 2, 3]},
+                "stdout": '{"values":[1,2,3]}\n',
+                "stderr": "Missing installed package",
+                "exit_code": 1,
+                "artifacts": [],
+                "environment": {"python": "maintained"},
+                "resolved_files": [
+                    {
+                        "name": "source",
+                        "rows": 3,
+                        "path": "/work/files/source",
+                        "provenance": {"definition": "Original measurement"},
+                    }
+                ],
+            }
+        },
+    }
+    before = deepcopy(original)
+    shown = compact(original)
+    value = shown["data"]["value"]
+    assert "stdout" not in value and "inputs" not in value
+    for field in ("status", "code", "stderr", "exit_code", "environment", "artifacts"):
+        assert value[field] == original["data"]["value"][field]
+    assert value["input_names"] == ["data"]
+    refs = [x["arguments"]["result_ref"] for x in shown["detail_reads"].values()]
+    refs += [value["resolved_files"][0]["provenance_read"]]
+    for ref in refs:
+        read = resolve({original["result_ref"]: original}, ref)
+        assert (
+            compact({"tool": "evidence.result", "data": {"value": read}})["data"]["value"] == read
+        )
+    assert original == before
+
+
+@pytest.mark.parametrize("name", ["code.read", "code.execute"])
+def test_saved_input_manifest_is_readable_without_repeating_its_object_keys(name):
+    ref = "result:pairing"
+    manifest = [{"name": "values", "layout": {"fields": {"source-object": "number"}}}]
+    artifact = {"name": "coverage.pairing.csv", "pairing_counts": {"pending": 7}}
+    run = {"id": "original", "status": "succeeded", "artifacts": [artifact],
+           "science_choices": {"sample_selection": "adopted scope"}, "input_manifest": manifest}
+    original = {"tool": name, "status": "ok", "result_ref": ref, "data": {"value": run}}
+    shown = compact(original)
+    view = shown["data"]["value"]
+    assert ("figure_from_table" in shown) == (name == "code.execute")
+    assert view["input_names"] == ["values"] and "input_manifest" not in view
+    assert (view["id"], view["artifacts"], view["science_choices"]) == (
+        run["id"], run["artifacts"], run["science_choices"]
+    )
+    for pointer in ["/data/value", "/data/value/input_manifest"]:
+        loc = ref + "#" + pointer
+        raw = resolve({ref: original}, loc)
+        envelope = {"tool": "evidence.result", "input": {"result_ref": loc}, "data": {"value": raw}}
+        reread = compact(envelope, result_lookup=lambda _: original)
+        if pointer.endswith("input_manifest"):
+            assert loc == shown["detail_reads"]["input_manifest"]["arguments"]["result_ref"]
+            assert reread["data"]["value"] == manifest
+        else:
+            assert reread["data"]["value"] == view
+
+
+def test_exploration_retains_counts_and_scientific_summaries_not_drawing_arrays():
+    summary = {
+        "basis": "language_equal_paired",
+        "common_units": 2,
+        "contribution_count": 3,
+        "variables": [{"variable_id": "X", "categories": [{"code": "a", "weight": 2}]}],
+        "missing_patterns": [{"reasons": {"X": "missing"}, "units": 1}],
+        "conditions": ["No pooling across societies"],
+        "sample_sites": [{"language_key": "L1"}],
+        "common_member_keys": ["L1", "L2"],
+        "pair": {
+            "cells": [{"row": "a", "column": "1", "weight": 2}],
+            "points": [{"values": {"X": 1, "Y": 1}, "weight": 1}],
+        },
+    }
+    definition = {
+        "id": "X",
+        "name": "Published question",
+        "definition": "Original operating rule",
+        "value_domain": {"categories": [{"code": "NA", "label": "Missing"}]},
+    }
+    counts = [
+        {"code": "NA", "count": 1, "semantic": "source_missing", "reason": "source declaration"}
+    ]
+    original = {
+        "tool": "exploration.read",
+        "status": "ok",
+        "result_ref": "result:sample",
+        "data": {
+            "value": {
+                "descriptive": summary,
+                "observations": [],
+                "conditions": ["Saved scope"],
+                "variables": [
+                    {
+                        "variable_id": "X",
+                        "unit": "language",
+                        "measurement": definition,
+                        "source_code_counts": counts,
+                    },
+                ],
+            }
+        },
+    }
+    before = deepcopy(original)
+    shown = compact(original)
+    statistics = shown["data"]["value"]["descriptive"]
+    for field in (
+        "basis",
+        "common_units",
+        "contribution_count",
+        "variables",
+        "missing_patterns",
+        "conditions",
+    ):
+        assert statistics[field] == summary[field]
+    assert statistics["pair"]["cells"] == summary["pair"]["cells"]
+    variable = shown["data"]["value"]["variables"][0]
+    assert "definition" not in variable
+    assert variable["measurement"] == {
+        key: value for key, value in definition.items() if key != "definition"
+    }
+    assert variable["source_code_counts"] == counts
+    results = {original["result_ref"]: original}
+    for field in ("measurement", "source_code_counts"):
+        read = variable[field + "_read"]
+        pointer = read["arguments"]["result_ref"].partition("#")[2]
+        assert _parent_read(results, original, pointer)["data"]["value"] == (
+            definition if field == "measurement" else variable[field]
+        )
+    for detail in shown["detail_reads"].values():
+        assert (
+            len(resolve({original["result_ref"]: original}, detail["arguments"]["result_ref"]))
+            == detail["records"]
+        )
+    assert original == before
+
+
+def _parent_read(results, original, pointer):
+    reference = original["result_ref"] + "#" + pointer
+    raw = {
+        "tool": "evidence.result",
+        "status": "ok",
+        "result_ref": "result:read-" + original["result_ref"] + pointer,
+        "input": {"result_ref": reference},
+        "data": {"value": resolve(results, reference)},
+    }
+    results[raw["result_ref"]] = raw
+    return compact(raw, candidate_read=True, result_lookup=results.__getitem__)
+
+
+def test_report_parent_reads_keep_overview_and_exact_html():
+    original = {
+        "tool": "workspace.report.read",
+        "status": "ok",
+        "result_ref": "result:report",
+        "data": {"value": {"id": "report-id", "html": "<p>Original report</p>"}},
+    }
+    shown = compact(original)
+    results = {original["result_ref"]: original}
+    for pointer, expected in (
+        ("/data", shown["data"]),
+        ("/data/value", shown["data"]["value"]),
+        ("/data/value/html", original["data"]["value"]["html"]),
+    ):
+        assert _parent_read(results, original, pointer)["data"]["value"] == expected
+
+
+@pytest.mark.parametrize("status,exit_code", [("completed", 0), ("failed", 1)])
+def test_execute_and_root_reread_do_not_echo_script_or_inline_inputs(status, exit_code):
+    original = {
+        "tool": "code.execute",
+        "status": "ok",
+        "result_ref": "result:execute",
+        "input": {"code": "print(data)", "inputs": {"data": [1, 2, 3]}},
+        "data": {
+            "value": {
+                "id": "run",
+                "status": status,
+                "code": "print(data)",
+                "inputs": {"data": [1, 2, 3]},
+                "stdout": "[1, 2, 3]",
+                "stderr": "Missing package" if exit_code else "",
+                "exit_code": exit_code,
+                "artifacts": [{"name": "counts.csv", "rows": 3}],
+                "warnings": ["Only complete observations were used"],
+            }
+        },
+    }
+    before = deepcopy(original)
+    shown = compact(original)
+    assert "input" not in shown
+    assert not {"code", "inputs", "stdout"} & shown["data"]["value"].keys()
+    for field in ("id", "status", "stderr", "exit_code", "artifacts", "warnings"):
+        assert shown["data"]["value"][field] == original["data"]["value"][field]
+    evidence = {original["result_ref"]: original}
+    assert resolve(evidence, shown["input_read"]) == original["input"]
+    for field, detail in shown["detail_reads"].items():
+        raw = resolve(evidence, detail["arguments"]["result_ref"])
+        assert raw == original["data"]["value"][field]
+        assert compact({"tool": "evidence.result", "data": {"value": raw}})["data"]["value"] == raw
+    reread = {"tool": "evidence.result", "data": {"value": original}}
+    assert compact(reread)["data"]["value"] == shown
+    assert original == before
+
+
+@pytest.mark.parametrize(
+    "tool,fields",
+    [
+        ("data.wide_summary", ("family_languages", "area_societies")),
+        ("data.availability", ("pairs", "languages")),
+        ("inclusion.result", ("by_family", "by_area")),
+    ],
+)
+def test_population_overview_survives_root_reread_with_all_detail_rows(tool, fields):
+    original = {
+        "tool": tool,
+        "status": "ok",
+        "result_ref": "result:population",
+        "data": {
+            "value": {
+                "input_id": "frozen-input",
+                "value": {
+                    "unit": "language",
+                    "common_units": 3,
+                    "limitations": ["Candidate availability is not model support"],
+                    **{field: [{"key": str(i)} for i in range(3)] for field in fields},
+                },
+            }
+        },
+    }
+    shown = compact(original)
+    reread = compact({"tool": "evidence.result", "data": {"value": original}})
+    assert reread["data"]["value"] == shown
+    assert shown["data"]["input_id"] == "frozen-input"
+    assert shown["data"]["value"]["common_units"] == 3
+    assert (
+        shown["data"]["value"]["limitations"] == original["data"]["value"]["value"]["limitations"]
+    )
+    results = {original["result_ref"]: original}
+    for pointer, expected in (
+        ("/data", {"value": shown["data"]}),
+        ("/data/value", shown["data"]),
+        ("/data/value/value", shown["data"]["value"]),
+    ):
+        parent = _parent_read(results, original, pointer)
+        assert parent["data"]["value"] == expected
+        assert parent["additional_reads"] == shown["additional_reads"]
+    assert parent["owned_context"] == {"input_id": "frozen-input"}
+    for read in shown["additional_reads"]:
+        if read["tool"] == "evidence.result":
+            assert (
+                len(resolve({original["result_ref"]: original}, read["arguments"]["result_ref"]))
+                == 3
+            )
+            pointer = read["arguments"]["result_ref"].partition("#")[2]
+            assert _parent_read(results, original, pointer)["data"]["value"] == resolve(
+                results, read["arguments"]["result_ref"]
+            )

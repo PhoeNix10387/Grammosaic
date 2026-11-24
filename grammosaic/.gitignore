@@ -1,0 +1,26 @@
+.env
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+node_modules/
+var/
+
+# Local resources and operational state
+/data/**
+!/data/README.md
+!/data/models/
+/data/models/**
+!/data/models/README.md
+/runtime/**
+!/runtime/README.md
+
+# Reproducible frontend exports and build outputs
+/frontend/dist/
+/frontend/public/snapshot/
+/frontend/tsconfig.tsbuildinfo
+scripts/dev/env.local.sh

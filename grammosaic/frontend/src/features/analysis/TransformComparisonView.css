@@ -1,0 +1,515 @@
+.saved-transform-comparison {
+  --comparison-columns: minmax(0, 36fr) minmax(0, 28fr) minmax(0, 36fr);
+  --comparison-inset: clamp(12px, 2vw, 24px);
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.comparison-variable-headings,
+.comparison-flow {
+  display: grid;
+  grid-template-columns: var(--comparison-columns);
+}
+
+.comparison-variable-headings {
+  padding: 16px var(--comparison-inset);
+  border-block: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
+}
+
+.comparison-material {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.comparison-material small,
+.comparison-operation small,
+.comparison-material > span,
+.comparison-input-note,
+.comparison-distributions > div > small {
+  color: var(--text-muted);
+  font-size: var(--text-small);
+}
+
+.comparison-material strong {
+  font-size: var(--text-title);
+  line-height: 1.35;
+}
+
+.comparison-material label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  margin-block-start: 5px;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+}
+
+.comparison-material select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.comparison-operation {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 8px;
+  color: var(--color-primary-hover);
+  font-size: var(--text-small);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.comparison-operation svg {
+  width: 22px;
+  height: 22px;
+}
+
+.comparison-input-note {
+  grid-column: 1 / -1;
+  margin: 12px 0 0;
+}
+
+.comparison-figure {
+  min-width: 0;
+  margin: 0;
+}
+
+.comparison-plot {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px var(--comparison-inset) 16px;
+  background: var(--color-plot-surface);
+  color: var(--color-plot-ink);
+}
+
+.comparison-figure figcaption,
+.comparison-figure-tools,
+.comparison-selection,
+.comparison-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.comparison-figure figcaption,
+.comparison-selection {
+  justify-content: space-between;
+}
+
+.comparison-figure figcaption {
+  padding: 14px var(--comparison-inset);
+}
+
+.comparison-caption {
+  min-width: 0;
+}
+
+.comparison-caption .research-element {
+  flex-wrap: wrap;
+}
+
+.comparison-caption .research-element-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.comparison-caption .research-element small {
+  font-size: var(--text-small);
+  font-weight: 400;
+}
+
+.comparison-figure-tools:empty {
+  display: none;
+}
+
+.comparison-figure-tools,
+.comparison-figure-tools input,
+.comparison-toolbar input {
+  max-width: 100%;
+}
+
+.comparison-pagination {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+}
+
+.comparison-pagination .icon-button {
+  border-color: transparent;
+  background: transparent;
+}
+
+.comparison-pagination .icon-button:hover:not(:disabled) {
+  background: var(--color-selected-surface);
+}
+
+.comparison-toolbar .comparison-pagination {
+  margin-inline-start: auto;
+}
+
+.comparison-figure h4,
+.comparison-object-detail h4 {
+  margin: 0;
+  font-size: var(--text-title);
+}
+
+.comparison-figure figcaption p,
+.comparison-paired-note {
+  margin: 2px 0 0;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+}
+
+.comparison-plot .comparison-paired-note {
+  color: var(--color-plot-muted);
+}
+
+.comparison-flow-heading {
+  margin-block-end: 3px;
+  color: var(--color-plot-muted);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.comparison-flow-heading:nth-child(2) {
+  grid-column: 3;
+}
+
+.comparison-flow-labels {
+  display: grid;
+  align-content: start;
+  align-items: center;
+  min-width: 0;
+}
+
+.comparison-flow-labels button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  height: 38px;
+  padding: 2px 8px;
+  border-color: var(--color-plot-grid);
+  border-radius: 6px;
+  background: var(--color-plot-subtle);
+  color: var(--color-plot-ink);
+  text-align: start;
+}
+
+.comparison-flow-labels button > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.15;
+}
+
+.comparison-flow-labels button > strong {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.comparison-flow-labels
+  button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  border-color: var(--color-plot-ink);
+  background: var(--color-plot-surface);
+  color: var(--color-plot-ink);
+}
+
+.comparison-flow-labels button:focus-visible,
+.comparison-main-chart [role="button"]:focus-visible {
+  outline: 2px solid var(--color-plot-ink);
+}
+
+.comparison-main-chart {
+  display: block;
+  width: 100%;
+  max-height: 440px;
+}
+
+.comparison-main-chart.comparison-flow-chart {
+  max-height: none;
+}
+
+.comparison-main-chart path {
+  stroke: #85b2a4;
+  fill: none;
+  opacity: 0.5;
+  cursor: pointer;
+}
+
+.comparison-main-chart path:is(:hover, :focus-visible) {
+  opacity: 0.95;
+  stroke: #397d6c;
+}
+
+.comparison-main-chart text {
+  font-size: 15px;
+  fill: var(--color-plot-ink);
+  pointer-events: none;
+}
+
+.comparison-main-chart circle {
+  fill: #4f9581;
+  fill-opacity: 0.55;
+  cursor: pointer;
+}
+
+.comparison-main-chart line {
+  stroke: var(--color-plot-reference);
+}
+
+.comparison-main-chart :is(path, circle).is-selected {
+  stroke: var(--color-plot-ink);
+  opacity: 1;
+}
+
+.comparison-main-chart circle.is-selected {
+  stroke-width: 2;
+}
+
+.comparison-paired-overview {
+  display: grid;
+  min-width: 0;
+}
+
+.comparison-axis-name {
+  color: var(--color-plot-ink);
+  font-size: var(--text-small);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.comparison-axis-x {
+  text-align: center;
+  margin-block-end: 8px;
+}
+
+.comparison-distributions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  padding: 14px var(--comparison-inset);
+  border-block-start: 1px solid var(--color-border);
+}
+
+.comparison-distributions > div {
+  min-width: 0;
+}
+
+.comparison-distributions > div + div {
+  padding-inline-start: 18px;
+  border-inline-start: 1px solid var(--color-border);
+}
+
+.comparison-distributions .transform-distribution {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+
+.comparison-distributions .transform-distribution h3 {
+  margin-block: 2px 6px;
+  color: var(--color-text);
+  font-size: var(--text-reading);
+}
+
+.comparison-object-reading,
+.comparison-unavailable,
+.comparison-conditions,
+.comparison-selection {
+  padding: 10px var(--comparison-inset);
+  border-block-start: 1px solid var(--color-border);
+}
+
+.comparison-object-reading summary,
+.comparison-unavailable summary,
+.comparison-conditions summary {
+  align-content: center;
+  font-weight: 600;
+}
+
+.comparison-object-reading summary:hover,
+.comparison-unavailable summary:hover,
+.comparison-conditions summary:hover {
+  color: var(--color-primary-hover);
+}
+
+.comparison-object-reading summary > span {
+  margin-inline-start: 8px;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+  font-weight: 400;
+}
+
+.comparison-reason-list,
+.comparison-object-table {
+  margin-block-start: 10px;
+}
+
+.comparison-reason-list {
+  display: grid;
+}
+
+.comparison-reason-list button {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 0;
+  border-block-start: 1px solid var(--color-border);
+  border-radius: 0;
+  background: transparent;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.comparison-reason-count,
+.comparison-selection {
+  color: var(--text-muted);
+  font-size: var(--text-small);
+}
+
+.comparison-selection .text-button:hover,
+.comparison-toolbar .text-button:hover {
+  background: transparent;
+  color: var(--color-primary-hover);
+  text-decoration: underline;
+}
+
+.comparison-reason-list button[aria-pressed="true"],
+.comparison-objects button[aria-pressed="true"] {
+  background: var(--color-selected-surface);
+  color: var(--color-text);
+}
+
+.comparison-object-table {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.comparison-objects {
+  display: grid;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+
+.comparison-object-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr) 1.2rem minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 9px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+div.comparison-object-columns {
+  border-start-start-radius: var(--radius-control);
+  border-start-end-radius: var(--radius-control);
+  background: var(--color-surface-soft);
+  color: var(--text-muted);
+  font-size: var(--text-small);
+}
+
+button.comparison-object-columns {
+  border: 0;
+  border-block-start: 1px solid var(--color-border);
+  border-radius: 0;
+  background: transparent;
+  white-space: normal;
+}
+
+.comparison-objects button.comparison-object-columns:hover,
+.comparison-reason-list button:hover {
+  background: var(--color-selected-surface);
+}
+
+button.comparison-object-columns:last-child {
+  border-end-start-radius: var(--radius-control);
+  border-end-end-radius: var(--radius-control);
+}
+
+.comparison-row-arrow {
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.comparison-object-detail {
+  padding: 12px var(--comparison-inset);
+  border-block-start: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
+  overflow-wrap: anywhere;
+}
+
+.comparison-object-detail h4 {
+  margin-block-end: 8px;
+}
+
+.comparison-detail-values {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 8px 14px;
+}
+
+.comparison-object-detail dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 8px;
+  margin: 0;
+}
+
+.comparison-object-detail .comparison-detail-values dl > div {
+  display: block;
+}
+
+.comparison-object-detail dt {
+  color: var(--text-muted);
+  font-size: var(--text-small);
+}
+
+.comparison-object-detail dd {
+  margin: 0;
+}
+
+.comparison-object-detail dd small {
+  display: inline;
+  margin-inline-start: 6px;
+}
+
+.comparison-object-detail ul {
+  margin: 4px 0 0;
+  padding-inline-start: 1.2em;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+}
+
+.comparison-detail-values > svg {
+  margin-block-start: 14px;
+  color: var(--color-primary-hover);
+}

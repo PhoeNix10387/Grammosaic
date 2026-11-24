@@ -1,0 +1,28 @@
+.model-preset-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.model-preset-bar > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.model-preset-impact {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.model-preset-impact > span {
+  color: var(--color-text-secondary);
+}
+.model-preset-bar > button {
+  margin-left: auto;
+  flex-shrink: 0;
+}

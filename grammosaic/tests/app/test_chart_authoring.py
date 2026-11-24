@@ -1,0 +1,595 @@
+"""Independent native views reuse saved synthetic data without any execution."""
+
+# ruff: noqa: F811
+
+import hashlib
+
+import pytest
+
+from grammosaic.app.storage import CodeRunRow
+from grammosaic.errors import ConflictError, InvalidInputError
+from grammosaic.research.code import CodeArtifact, CodeRun, _root, read_run
+from grammosaic.research.code_figures import render_view_svg
+from grammosaic.research.code_views import SaveChart, read_view, save_chart
+from grammosaic.research.visual_style import PLOT, category_color
+from grammosaic.research.workspace import now
+from tests.fixtures.workspace import clients, create  # noqa: F401
+
+
+@pytest.fixture
+def saved_csv(clients):
+    client, _, _ = clients
+    research = create(client)
+    service = client.app.state.relationships.research
+    owner = client.get("/api/auth/me").json()["id"]
+    raw = b"category,value,group\nB,2,g1\nA,3,g2\n"
+    run = CodeRun(
+        id="saved-synthetic",
+        research_id=research["id"],
+        operation_id="fixture",
+        title="Saved synthetic data",
+        language="python",
+        code="# saved fixture",
+        status="succeeded",
+        created_at=now(),
+        artifacts=[
+            CodeArtifact(
+                name="data.csv",
+                media_type="text/csv",
+                size=len(raw),
+                sha256=hashlib.sha256(raw).hexdigest(),
+                url="/fixture",
+            )
+        ],
+    )
+    path = _root(service, run.id) / "work" / "outputs"
+    path.mkdir(parents=True)
+    (path / "data.csv").write_bytes(raw)
+    with service.database.session() as session:
+        session.add(
+            CodeRunRow(
+                id=run.id,
+                operation_id=run.operation_id,
+                research_id=research["id"],
+                payload=run.model_dump(mode="json"),
+            )
+        )
+        session.commit()
+    return client, service, owner, research["id"], run, raw
+
+
+def command(**patch):
+    return SaveChart(
+        operation_id=patch.pop("operation_id", "author-one"),
+        title="New chart",
+        chart=dict(
+            kind="bar",
+            source=dict(artifact_name="data.csv"),
+            x="category",
+            y="value",
+            category_order=["A", "B"],
+            category_labels={"A": "甲"},
+            group="group",
+            group_order=["g2", "g1"],
+            group_labels={"g2": "第二组"},
+            show_legend=False,
+        ),
+        selections=[
+            dict(
+                id="row-0",
+                label="B",
+                unit="CSV record",
+                sources=[dict(artifact_name="data.csv", row_indices=[0])],
+            )
+        ],
+        **patch,
+    )
+
+
+def test_independent_chart_immutable_revision_identity_and_http(saved_csv):
+    client, service, owner, research, run, raw = saved_csv
+    authored = save_chart(service, owner, research, run.id, command())
+    assert authored.origin == "authored_view"
+    assert save_chart(service, owner, research, run.id, command()) == authored
+    view = read_view(service, owner, research, run.id, authored.name)
+    assert view.rows == [["B", "2", "g1"], ["A", "3", "g2"]]
+    assert view.row_indices == [0, 1]
+    assert view.selections[0].sources[0].run_id == run.id
+    assert "甲" in render_view_svg(view)
+    assert 'data-role="legend"' not in render_view_svg(view)
+    assert "甲 · 第二组: 3" in render_view_svg(view)  # Source labels remain in mark tooltips.
+    second = command(operation_id="edit", replaces=dict(run_id=run.id, artifact_name=authored.name))
+    response = client.post(
+        f"/api/researches/{research}/code-runs/{run.id}/views", json=second.model_dump(mode="json")
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["name"] != authored.name
+    assert read_view(service, owner, research, run.id, authored.name) == view
+    current = read_run(service, owner, research, run.id)
+    assert current.code == run.code and current.created_at == run.created_at
+    assert current.artifacts[0] == run.artifacts[0]
+    assert (_root(service, run.id) / "work" / "outputs" / "data.csv").read_bytes() == raw
+    from grammosaic.app.research.discussions import freeze_reference
+    from grammosaic.research.objects import CodeReference
+
+    frozen = freeze_reference(
+        service,
+        owner,
+        research,
+        CodeReference(run_id=run.id, artifact_name=authored.name, selection_ids=["row-0"]),
+    )
+    assert frozen["visual_selection"]["items"][0]["sources"][0]["selection"]["rows"] == [
+        ["B", "2", "g1"]
+    ]
+
+
+def test_invalid_chart_values_and_conflicting_operation(saved_csv):
+    _, service, owner, research, run, _ = saved_csv
+    save_chart(service, owner, research, run.id, command())
+    changed = command().model_copy(update={"title": "Different"})
+    with pytest.raises(ConflictError):
+        save_chart(service, owner, research, run.id, changed)
+    invalid = command(operation_id="invalid")
+    invalid.chart.category_order = ["unavailable"]
+    with pytest.raises(InvalidInputError, match="chart.category_order.*unavailable"):
+        save_chart(service, owner, research, run.id, invalid)
+    invalid.chart.category_order = []
+    invalid.chart.group_keys = {"unavailable": "raw-code"}
+    with pytest.raises(InvalidInputError, match="chart.group_keys.*unavailable"):
+        save_chart(service, owner, research, run.id, invalid)
+    invalid.chart.group_keys = {}
+    invalid.chart.kind = "scatter"
+    with pytest.raises(InvalidInputError, match=r"row_indices \[0\].*chart.x='category'.*'B'"):
+        save_chart(service, owner, research, run.id, invalid)
+    invalid.chart.x = "value"
+    invalid.chart.category_order = ["2", "3"]
+    invalid.chart.category_labels = {}
+    corrected = save_chart(service, owner, research, run.id, invalid)
+    assert read_view(service, owner, research, run.id, corrected.name).chart.x == "value"
+
+
+def test_assistant_chart_save_preserves_original_category_identity(saved_csv):
+    from types import SimpleNamespace
+
+    from grammosaic.assistant.tools.handlers.charts import ChartSave, ChartTools
+
+    _, service, owner, research, run, _ = saved_csv
+    args = ChartSave(
+        operation_id="category-colors",
+        run_id=run.id,
+        title="Named categories",
+        chart=dict(
+            kind="bar",
+            source=dict(artifact_name="data.csv"),
+            x="category",
+            y="value",
+            group="group",
+            color_namespace="catalog:variable",
+            group_keys=[{"value": "g2", "key": "原编码"}],
+        ),
+    )
+    ctx = SimpleNamespace(task_id=None, owner=owner, research_id=research)
+    result = ChartTools.chart_save(SimpleNamespace(service=service), ctx, args)
+    artifact = result["value"]["artifact"]
+    view = read_view(service, owner, research, run.id, artifact["name"])
+    assert view.chart.color_namespace == "catalog:variable"
+    assert view.chart.group_keys == {"g2": "原编码"}
+
+
+def test_rejected_task_cannot_publish_chart(saved_csv, monkeypatch):
+    _, service, owner, research, run, _ = saved_csv
+
+    def stopped(*args, **kwargs):
+        raise ConflictError("Stopped task")
+
+    monkeypatch.setattr(service, "check_task", stopped)
+    with pytest.raises(ConflictError):
+        save_chart(
+            service,
+            owner,
+            research,
+            run.id,
+            command(),
+            task_context={"task_id": "stopped", "generation": 1},
+        )
+    assert len(read_run(service, owner, research, run.id).artifacts) == 1
+    assert not (_root(service, run.id) / "views").exists()
+
+
+def test_chart_cannot_attach_to_queued_execution(saved_csv):
+    _, service, owner, research, run, _ = saved_csv
+    with service.database.session() as session:
+        row = session.get(CodeRunRow, run.id)
+        row.payload = {**row.payload, "status": "queued"}
+        session.commit()
+    with pytest.raises(ConflictError):
+        save_chart(service, owner, research, run.id, command())
+    assert not (code_root := _root(service, run.id) / "views").exists(), code_root
+
+
+def test_report_embeds_original_plotted_data_and_units_once_for_shared_csv(saved_csv, monkeypatch):
+    import base64
+    import csv
+    import io
+    import re
+    from types import SimpleNamespace
+
+    from grammosaic.app.code_reports import collect_artifacts
+    from grammosaic.app.report_narrative import ReportDraft, render_narrative
+    from grammosaic.research import code_views
+
+    _, service, owner, research, run, raw = saved_csv
+    first_command = command()
+    first_command.chart.y_label = "人数（人）"
+    first_command.chart.group = None
+    first_command.chart.group_order = []
+    first_command.chart.group_labels = {}
+    first = save_chart(service, owner, research, run.id, first_command)
+    second_command = command(operation_id="second-chart")
+    second_command.chart.kind = "scatter"
+    second_command.chart.x = "value"
+    second_command.chart.category_order = []
+    second_command.chart.category_labels = {}
+    second = save_chart(service, owner, research, run.id, second_command)
+    original_reader = code_views.read_view
+
+    def selected_view(*args):
+        view = original_reader(*args)
+        index = 0 if args[-1] == first.name else 1
+        return view.model_copy(update={"rows": [view.rows[index]], "row_indices": [index]})
+
+    monkeypatch.setattr(code_views, "read_view", selected_view)
+    claim = dict(text="Synthetic statement", basis="inference", evidence_refs=[], qualification="")
+    draft = ReportDraft.model_validate(
+        dict(
+            title="Independent reader",
+            answer=claim,
+            findings=[
+                dict(
+                    title="Saved data",
+                    claim=claim,
+                    artifacts=[
+                        dict(run_id=run.id, name=first.name),
+                        dict(run_id=run.id, name=second.name),
+                    ],
+                )
+            ],
+        )
+    )
+    saved = collect_artifacts(service, owner, research, draft)
+    assert len(saved) == 2 and sum("chart_data" in item for item in saved) == 1
+    data = saved[0]["chart_data"]
+    assert data["row_indices"] == [0, 1]
+    assert data["columns"] == ["category", "value", "group"]
+    assert data["rows"] == [["B", "2", "g1"], ["A", "3", "g2"]]
+    html = render_narrative(
+        SimpleNamespace(
+            narrative=draft,
+            evidence=[],
+            analyses=[],
+            code_artifacts=saved,
+        ),
+        {},
+        "today",
+        "",
+    )
+    assert "人数（人）" in html
+    assert "横轴：人数（人）" in html
+    assert "纵轴：人数（人）" not in html
+    assert "（原列 " not in html.split("<details", 1)[0]
+    assert "value" not in html.split("<details", 1)[0]
+    assert html.count("下载实际绘图数据 CSV</a>") == 1
+    assert "查看本图共用的原始绘图数据与下载" in html
+    assert "<td>B</td><td>2</td><td>g1</td>" in html
+    encoded = re.search(r'href="data:text/csv;charset=utf-8;base64,([^\"]+)"', html)[1]
+    downloaded = list(csv.reader(io.StringIO(base64.b64decode(encoded).decode())))
+    assert downloaded == [
+        ["source_row_index", "category", "value", "group"],
+        ["0", "B", "2", "g1"],
+        ["1", "A", "3", "g2"],
+    ]
+    assert (_root(service, run.id) / "work" / "outputs" / "data.csv").read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    "count,label", [(3, "A long scientific category description"), (11, "原社会类别与可用语言样本")]
+)
+def test_static_chart_wraps_categories_in_readable_horizontal_rows(count, label):
+    from xml.etree import ElementTree as ET
+
+    from grammosaic.research.code_views import ResolvedCodeView
+
+    rows = [[f"{label} {i}", "0.5", "group"] for i in range(count)]
+    view = ResolvedCodeView(
+        title="Saved chart",
+        columns=["category", "value", "group"],
+        rows=rows,
+        row_indices=list(range(count)),
+        chart=dict(
+            kind="bar",
+            source={"artifact_name": "source.csv"},
+            x="category",
+            y="value",
+            group="group",
+            x_label="A long axis label " * 8,
+        ),
+    )
+    root = ET.fromstring(render_view_svg(view))
+    ns = "{http://www.w3.org/2000/svg}"
+    categories = [e for e in root.iter(ns + "text") if e.get("data-role") == "category"]
+    assert len(categories) == count
+    for element, original in zip(categories, rows, strict=True):
+        assert "".join(t.text or "" for t in element).replace(" ", "") == original[0].replace(
+            " ", ""
+        )
+    # Labels have a fixed readable width instead of shrinking as categories grow.
+    assert len(categories[-1].findall(ns + "tspan")) <= 2
+    bottoms = [float(e.get("y")) + 18 * (len(e) - 1) for e in categories]
+    assert all(
+        bottom < float(next_e.get("y"))
+        for bottom, next_e in zip(bottoms[:-1], categories[1:], strict=True)
+    )
+    axis = next(e for e in root.iter(ns + "text") if e.get("data-role") == "category-axis")
+    assert float(axis.get("y")) + 18 * (len(axis) - 1) < float(categories[0].get("y"))
+    value_axis = next(e for e in root.iter(ns + "text") if e.get("data-role") == "value-axis")
+    axis_bottom = float(value_axis.get("y")) + 18 * (len(value_axis) - 1)
+    tick = next(e for e in root.iter(ns + "text") if e.get("data-role") == "tick")
+    assert axis_bottom < float(tick.get("y")) < float(categories[0].get("y"))
+    legend = next(e for e in root.iter(ns + "text") if e.get("data-role") == "legend")
+    assert float(legend.get("y")) < float(value_axis.get("y"))
+    assert float(root.get("viewBox").split()[-1]) > max(bottoms)
+
+
+@pytest.mark.parametrize(
+    "values,edges",
+    [
+        (["0.2", "0.6"], (0, 0.6)),
+        (["-0.4", "0.2"], (-0.4, 0.2)),
+        (["-0.4", "-0.2"], (-0.4, 0)),
+    ],
+)
+def test_static_bar_axis_covers_observed_values_from_zero(values, edges):
+    from xml.etree import ElementTree as ET
+
+    from grammosaic.research.code_views import ResolvedCodeView
+
+    view = ResolvedCodeView(
+        title="Original values",
+        columns=["x", "y"],
+        rows=[[str(i), value] for i, value in enumerate(values)],
+        row_indices=[0, 1],
+        chart=dict(kind="bar", source={"artifact_name": "source.csv"}, x="x", y="y"),
+    )
+    root = ET.fromstring(render_view_svg(view))
+    ticks = [
+        "".join(e.itertext())
+        for e in root.iter("{http://www.w3.org/2000/svg}text")
+        if e.get("data-role") == "tick"
+    ]
+    assert (float(ticks[0]), float(ticks[-1])) == edges
+    assert "0" in ticks
+    assert view.rows == [[str(i), value] for i, value in enumerate(values)]
+
+
+@pytest.mark.parametrize("kind", ["scatter", "line"])
+def test_static_numeric_axis_labels_show_close_values_and_units(kind):
+    from xml.etree import ElementTree as ET
+
+    from grammosaic.research.code_views import ResolvedCodeView
+
+    view = ResolvedCodeView(
+        title="Numeric coordinates",
+        columns=["x", "y"],
+        rows=[["1000.000001", "-20.0000004"], ["1000.000004", "-20.0000001"]],
+        row_indices=[4, 7],
+        chart=dict(
+            kind=kind,
+            source={"artifact_name": "source.csv"},
+            x="x",
+            y="y",
+            x_label="Elevation (m)",
+            y_label="Temperature (°C)",
+        ),
+    )
+    root = ET.fromstring(render_view_svg(view))
+    ns = "{http://www.w3.org/2000/svg}"
+    for axis, label, span, unit in (
+        ("x", "1000", "3.3e-6", "Elevation (m)"),
+        ("y", "-20", "3.3e-7", "Temperature (°C)"),
+    ):
+        ticks = [
+            "".join(e.itertext()) for e in root.findall(f'.//{ns}text[@data-role="{axis}-tick"]')
+        ]
+        assert ticks == [label]
+        axis_title = root.find(f'.//{ns}text[@data-role="{axis}-axis"]')
+        assert [e.text for e in axis_title] == [unit, f"坐标轴跨度 {span}"]
+    assert [e.get("data-source-row") for e in root.iter(ns + "g")] == ["4", "7"]
+    first, second = list(root.iter(ns + "circle"))
+    assert float(second.get("cx")) - float(first.get("cx")) > 400
+    assert float(first.get("cy")) - float(second.get("cy")) > 220
+
+
+def test_horizontal_intervals_preserve_saved_values_reference_and_source_rows():
+    from xml.etree import ElementTree as ET
+
+    from grammosaic.research.code_views import ResolvedCodeView
+
+    rows = [
+        ["Bilateral vs Patrilineal", "Family + Area", "-25", "-45", "-5"],
+        ["Matrilineal vs Patrilineal", "Unadjusted", "24", "11", "38"],
+        ["Bilateral vs Patrilineal", "Unadjusted", "-40", "-60", "40"],
+    ]
+    view = ResolvedCodeView(
+        title="Saved adjustment comparisons",
+        description="Approximate 95% family-clustered intervals; exploratory.",
+        columns=["contrast", "stage", "difference_pp", "lower_pp", "upper_pp"],
+        rows=rows,
+        row_indices=[7, 9, 12],
+        chart=dict(
+            kind="point_interval",
+            source={"run_id": "original-run", "artifact_name": "source.csv"},
+            x="contrast",
+            y="difference_pp",
+            lower="lower_pp",
+            upper="upper_pp",
+            group="stage",
+            category_order=["Matrilineal vs Patrilineal", "Bilateral vs Patrilineal"],
+            group_order=["Unadjusted", "Family + Area"],
+            y_label="Difference (percentage points)",
+        ),
+    )
+    original = view.model_dump()
+    root = ET.fromstring(render_view_svg(view))
+    ns = "{http://www.w3.org/2000/svg}"
+    marks = {
+        int(e.get("data-source-row")): e
+        for e in root.iter(ns + "g")
+        if e.get("data-source-row") is not None
+    }
+    assert set(marks) == {7, 9, 12}
+    # The saved bounds [-60, 40] leave a 5% margin for interval caps.
+    point = marks[7].find(ns + "circle")
+    assert float(point.get("cx")) == 521.82
+    interval = marks[7].find(ns + "path").get("d")
+    assert interval.startswith("M410.91 ") and "H632.73" in interval
+    assert "-25 [-45, -5]" in marks[7].find(ns + "title").text
+    assert "24 [11, 38]" in marks[9].find(ns + "title").text
+    assert float(marks[9].find(ns + "circle").get("cy")) < float(point.get("cy"))
+    zero = next(e for e in root.iter(ns + "path") if e.get("data-role") == "zero-reference")
+    assert zero.get("d").startswith("M660.45 ")
+    assert "Approximate 95% family-clustered" in root.find(ns + "desc").text
+    assert view.model_dump() == original
+
+
+def test_static_interval_axis_excludes_distant_zero_and_preserves_constant_series():
+    from xml.etree import ElementTree as ET
+
+    from grammosaic.research.code_views import ResolvedCodeView
+
+    view = ResolvedCodeView(
+        title="An observed interval",
+        columns=["category", "value", "lower", "upper"],
+        rows=[["A", "1000", "1000", "1000"]],
+        row_indices=[42],
+        chart=dict(
+            kind="point_interval",
+            source={"artifact_name": "source.csv"},
+            x="category",
+            y="value",
+            lower="lower",
+            upper="upper",
+        ),
+    )
+    root = ET.fromstring(render_view_svg(view))
+    ticks = [float("".join(e.itertext())) for e in root.findall('.//{*}text[@data-role="tick"]')]
+    assert ticks == [950, 975, 1000, 1025, 1050]
+    assert root.find('.//{*}path[@data-role="zero-reference"]') is None
+    assert root.find('.//{*}g[@data-source-row="42"]/{*}title').text == "A: 1000 [1000, 1000]"
+
+
+@pytest.mark.parametrize("kind", ["bar", "point_interval"])
+def test_many_category_groups_have_distinct_lanes_and_unclipped_full_legends(kind):
+    from xml.etree import ElementTree as ET
+
+    from grammosaic.research.code_views import ResolvedCodeView
+
+    groups = [f"Adjustment stage {i}: " + "family and society Area effects " * 4 for i in range(6)]
+    categories = [
+        f"Contrast {i}: Complex stratification vs Absence of distinctions" for i in range(11)
+    ]
+    rows = [[category, group, "-0.2", "-0.4", "0.1"] for category in categories for group in groups]
+    view = ResolvedCodeView(
+        title="Saved multi-category contrasts " * 4,
+        columns=["category", "group", "estimate", "lower", "upper"],
+        rows=rows,
+        row_indices=list(range(len(rows))),
+        chart=dict(
+            kind=kind,
+            source={"artifact_name": "source.csv"},
+            x="category",
+            y="estimate",
+            group="group",
+            lower="lower" if kind == "point_interval" else None,
+            upper="upper" if kind == "point_interval" else None,
+        ),
+    )
+    root = ET.fromstring(render_view_svg(view))
+    ns = "{http://www.w3.org/2000/svg}"
+    width, height = map(float, root.get("viewBox").split()[2:])
+    marks = [e for e in root.iter(ns + "g") if e.get("data-source-row") is not None]
+    assert len(marks) == len(rows)
+    mark_nodes = [e.find(ns + ("circle" if kind == "point_interval" else "rect")) for e in marks]
+    lanes = [float(e.get("cy" if kind == "point_interval" else "y")) for e in mark_nodes]
+    assert len(set(lanes)) == len(rows)
+    assert [e.get("fill") for e in mark_nodes[: len(groups)]] == list(map(category_color, groups))
+    legend_marks = [e for e in root.iter(ns + "g") if e.get("data-role") == "legend-mark"]
+    assert len(legend_marks) == len(groups)
+    for entry, mark in zip(legend_marks, mark_nodes, strict=False):
+        assert entry.find(mark.tag).get("fill") == mark.get("fill")
+        assert (entry.find(ns + "path") is not None) == (kind == "point_interval")
+    legends = [e for e in root.iter(ns + "text") if e.get("data-role") == "legend"]
+    assert ["".join(e.itertext()).replace(" ", "") for e in legends] == [
+        g.replace(" ", "") for g in groups
+    ]
+    assert all(len(e) > 1 and e.get("fill") == PLOT["text"] for e in legends)
+    for element in root.iter(ns + "text"):
+        x, y = float(element.get("x")), float(element.get("y"))
+        assert 0 <= x < width and 0 <= y < height
+        assert y + 18 * (len(element) - 1) < height
+        if element.get("data-role") in {"legend", "category"}:
+            # Full wrapped lines fit their allotted label columns, including the
+            # second legend column; no clipping/ellipsis can hide a stage name.
+            max_width = 400 if element.get("data-role") == "legend" else 250
+            for line in element:
+                extent = sum(
+                    4 if char.isspace() else 13 if ord(char) > 255 else 7
+                    for char in line.text or ""
+                )
+                assert extent <= max_width and x + extent < width
+    assert float(legends[-1].get("y")) + 18 * (len(legends[-1]) - 1) < min(lanes)
+
+
+@pytest.mark.parametrize("kind,mark", [("bar", "rect"), ("line", "circle")])
+def test_static_chart_colors_follow_raw_identity_across_order_and_filter(kind, mark):
+    from xml.etree import ElementTree as ET
+
+    from grammosaic.research.code_views import ResolvedCodeView
+
+    view = ResolvedCodeView(
+        title="Saved data",
+        columns=["x", "y", "group"],
+        rows=[["2", "1", "one"], ["2", "3", "two"]],
+        row_indices=[4, 7],
+        chart=dict(
+            kind=kind,
+            source={"artifact_name": "data.csv"},
+            x="x",
+            y="y",
+            group="group",
+            color_namespace="catalog:variable",
+            group_keys={"two": "原编码"},
+        ),
+    )
+    expected = category_color("原编码", "catalog:variable")
+    for rows, indices, order in (
+        (view.rows, view.row_indices, []),
+        (list(reversed(view.rows)), [7, 4], ["two", "one"]),
+        ([view.rows[1]], [7], ["two"]),
+    ):
+        view = view.model_copy(
+            update={
+                "rows": rows,
+                "row_indices": indices,
+                "chart": view.chart.model_copy(
+                    update={
+                        "group_order": order,
+                        "group_labels": {"two": "Renamed"} if order else {},
+                    }
+                ),
+            }
+        )
+        root = ET.fromstring(render_view_svg(view))
+        point = root.find(f'.//{{*}}g[@data-source-row="7"]/{{*}}{mark}')
+        assert point.get("fill") == expected
+        legend = root.findall(f'.//{{*}}g[@data-role="legend-mark"]/{{*}}{mark}')
+        assert legend[(order or ["one", "two"]).index("two")].get("fill") == expected

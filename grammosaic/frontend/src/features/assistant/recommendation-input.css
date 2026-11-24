@@ -1,0 +1,82 @@
+.assistant-recommendation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  min-width: 0;
+  gap: 4px;
+  max-height: min(34vh, 250px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin: 0 12px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-selected-surface);
+  overflow-wrap: anywhere;
+}
+.recommendation-label,
+.assistant-recommendation summary {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+.assistant-recommendation summary {
+  cursor: pointer;
+}
+.assistant-recommendation .recommendation-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  color: var(--color-primary);
+  background: var(--color-surface);
+  font-size: var(--text-body);
+  font-weight: 650;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.assistant-recommendation .recommendation-title:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  background: var(--color-surface-soft);
+}
+.assistant-recommendation .recommendation-title:focus-visible {
+  outline-offset: -2px;
+}
+.recommendation-text {
+  min-width: 0;
+}
+.recommendation-action {
+  color: var(--color-primary);
+}
+.assistant-recommendation p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+.assistant-recommendation ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.recommendation-confirmation {
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border);
+}
+.recommendation-confirmation > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}

@@ -1,0 +1,89 @@
+"""Saved uploaded literature remains a located user-provided report source."""
+
+from grammosaic.app.report_narrative import literature_sources, report_evidence, source_entry
+
+
+def receipt(page=3, purpose="literature"):
+    return {
+        "tool": "research.files", "status": "ok", "research_id": "study-a",
+        "data": {"value": {
+            "file": {"id": "upload-a", "filename": "paper.pdf", "sha256": "hash-a",
+                     "purpose": purpose},
+            "source": {"title": "paper.pdf", "upload_id": "upload-a", "sha256": "hash-a",
+                       "purpose": purpose,
+                       "url": "/api/researches/study-a/files/upload-a/download",
+                       "page_start": page, "page_end": page},
+            "format": "pdf", "page": page, "text": "Whole source body must not be duplicated",
+        }},
+    }
+
+
+def test_selected_text_preserves_file_identity_without_copying_body():
+    original = receipt()
+    item = report_evidence("saved#/data/value/text", original, original["data"]["value"]["text"])
+    assert item.value["source"]["sha256"] == "hash-a"
+    assert item.value["source"]["filename"] == "paper.pdf"
+    assert item.value["source"]["citation"] == "用户提供的文献"
+    assert item.value["location"] == {"page_start": 3, "page_end": 3}
+    assert "Whole source body" not in str(item.value)
+    assert "authors" not in item.value["source"]
+    assert "doi" not in item.value["source"]
+
+
+def test_two_pages_group_one_uploaded_source_with_both_locations():
+    items = [report_evidence(f"saved-{page}#/data/value/text", receipt(page), "passage")
+             for page in (3, 7)]
+    sources = literature_sources(items)
+    assert len(sources) == 1
+    references, entries = sources[0]
+    assert references == ["saved-3#/data/value/text", "saved-7#/data/value/text"]
+    assert "页码：3" in entries
+    assert "页码：7" in entries
+    assert "用户提供的文献" in entries
+    assert 'href="/api/researches/study-a/files/upload-a/original#page=3"' in source_entry(
+        "/api/researches/study-a/files/upload-a/original#page=3"
+    )
+    assert "/api/researches/study-a/files/upload-a/original#page=7" in entries
+    link = source_entry("/api/researches/study-a/files/upload-a/download")
+    assert link.startswith('<a href="/api/')
+
+
+def test_catalog_and_data_uploads_do_not_become_literature_readings():
+    catalog = {"tool": "research.files", "data": {"value": {"files": [
+        {"id": "upload-a", "filename": "paper.pdf", "purpose": "literature"},
+    ]}}}
+    item = report_evidence("catalog", catalog, catalog["data"]["value"])
+    assert item.value is None
+    data = report_evidence("data-read", receipt(purpose="data"), "selected data")
+    assert data.value["source"]["purpose"] == "data"
+    assert literature_sources([item, data]) == []
+
+
+def test_text_line_range_and_original_download_url_are_preserved():
+    original = receipt()
+    original["data"]["value"]["source"].update(line_start=31, line_end=60)
+    item = report_evidence("saved#/data/value/text", original, "passage")
+    assert item.value["location"]["line_start"] == 31
+    assert "行号：31–60" in literature_sources([item])[0][1]
+    assert "<a " not in source_entry("javascript:alert(1)")
+    assert "<a " not in source_entry("//evil.example/download")
+
+
+def test_prepared_passage_materializes_metadata_and_exact_anchor():
+    original = receipt(7)
+    value = original["data"]["value"]
+    value.update(
+        view="passage", passage={"passage_id": "p7-b1"},
+        metadata={"status": "matched", "fields": {"authors": ["A. Researcher"], "year": 2024}},
+    )
+    value["source"].update(
+        passage_id="p7-b1", url="/api/researches/study-a/files/upload-a/original#page=7",
+    )
+    item = report_evidence("saved#/data/value/text", original, value["text"])
+    assert item.value["source"]["authors"] == ["A. Researcher"]
+    assert item.value["location"]["passage_id"] == "p7-b1"
+    entries = literature_sources([item])[0][1]
+    assert entries.count(value["source"]["url"]) == 1
+    assert entries.count("页码：7") == 1
+    value["view"] = "search"
+    assert report_evidence("search", original, value).value is None

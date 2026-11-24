@@ -1,0 +1,248 @@
+"""Current writing context preserves qualifications without replaying replaced claims."""
+
+import json
+from copy import deepcopy
+from types import SimpleNamespace
+from uuid import uuid4
+
+from grammosaic.app.report_narrative import ReportDraft
+from grammosaic.assistant.schema import strict_schema
+from grammosaic.assistant.tasks.memory import MemoryRead, current_memory, directory, read_memory
+from grammosaic.assistant.tasks.session import SessionPrompt
+from grammosaic.research.choices import SaveRequirement
+from grammosaic.research.claims import Claim
+from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.research.records import SaveResearchRecord, read, save
+from tests.fixtures.assistant.native import current_frame
+from tests.fixtures.assistant.tools import begin
+from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
+
+
+def test_claim_qualification_retains_empty_and_substantive_string_contract():
+    claim = dict(text="A saved conditional finding", basis="inference", evidence_refs=[])
+    for qualification in ("", "Only under the recorded sampling design."):
+        report = ReportDraft(
+            title="Saved finding", answer={**claim, "qualification": qualification}
+        )
+        assert report.answer.qualification == qualification
+        assert Claim.model_validate(report.answer.model_dump()).qualification == qualification
+    schema = strict_schema(ReportDraft.model_json_schema())["$defs"]["Claim"]
+    assert "qualification" in schema["required"]
+    assert schema["properties"]["qualification"]["type"] == "string"
+    assert "minLength" not in schema["properties"]["qualification"]
+    assert "empty string" in schema["properties"]["qualification"]["description"]
+
+
+def test_superseded_directory_retains_original_object_and_detail_reader():
+    entry = MemoryEntry(
+        id="old",
+        kind="evidence",
+        title="Historical finding",
+        summary="Replaced scientific explanation",
+        text="Original full body",
+        qualification="Original local condition",
+        limitations=["Original uncertainty"],
+        status="superseded",
+        superseded_by="new",
+        bindings=[{"analysis_result": "original-result", "analysis_input_id": "original-input"}],
+        targets=[{"kind": "result", "id": "original-result"}],
+    )
+    original = deepcopy(entry)
+    projected = directory([entry], include_superseded_content=False)[0]
+    assert projected["id"] == entry.id and projected["status"] == "superseded"
+    assert projected["superseded_by"] == "new"
+    assert projected["bindings"] == [b.model_dump(mode="json") for b in entry.bindings]
+    assert projected["targets"] == [t.model_dump(mode="json") for t in entry.targets]
+    assert projected["read"] == {
+        "tool": "research.record.read",
+        "arguments": {"record_id": entry.id},
+    }
+    assert {"summary", "qualification", "limitations", "text", "content"}.isdisjoint(projected)
+    assert "summary" not in directory([entry])[0]
+    assert directory([entry], include_superseded_content=True)[0]["summary"] == entry.summary
+    assert entry == original
+
+
+def test_same_turn_objection_withdrawal_updates_once_and_keeps_original_identity():
+    finding = MemoryEntry(id="finding", kind="evidence", text="Conditional answer")
+    objection = MemoryEntry(
+        id="objection",
+        kind="open_question",
+        text="Check the source definition",
+        judgment_kind="hypothesis",
+        challenges_record_ids=[finding.id],
+        reconsider_when="The source definition becomes available.",
+    )
+    frame = {"research_memory": {"entries": directory([finding, objection])}}
+    prompt = SessionPrompt(frame, [], SimpleNamespace(catalogue=lambda: []))
+    original = prompt.messages("Research guidance", [], [])
+    withdrawn = objection.model_copy(update={"status": "superseded", "superseded_by": "withdrawal"})
+    withdrawal = MemoryEntry(
+        id="withdrawal",
+        kind="decision",
+        text="The objection is withdrawn after source reading",
+        action="retire",
+        supersedes=objection.id,
+    )
+    frame["research_memory"] = {
+        "entries": directory([finding, withdrawn, withdrawal], include_superseded_content=False)
+    }
+    updated = prompt.messages("Research guidance", [], [])
+    assert updated[: len(original)] == original
+    delta = json.loads(updated[-1]["content"])["memory_update"]
+    assert [entry["id"] for entry in delta["upsert"]] == ["withdrawal"]
+    fields = delta["entry_updates"][objection.id]
+    assert fields["replace"]["status"] == "superseded"
+    assert fields["replace"]["superseded_by"] == withdrawal.id
+    assert {"summary", "reconsider_when"} <= set(fields["remove"])
+    assert "challenges_record_ids" not in fields["replace"]
+    tombstone = next(
+        entry
+        for entry in current_frame(updated)["research_memory"]["entries"]
+        if entry["id"] == objection.id
+    )
+    assert tombstone["challenges_record_ids"] == [finding.id]
+    assert "summary" not in tombstone and "reconsider_when" not in tombstone
+    assert current_frame(updated)["research_memory"] == frame["research_memory"]
+    assert prompt.messages("Research guidance", [], []) == updated
+    assert frame["research_memory"]["entries"][0]["status"] == "active"
+
+
+def test_record_receipt_retains_scientific_conditions_and_actual_evidence_reader():
+    from grammosaic.assistant.workflows.tool_feedback import compact
+
+    entry = MemoryEntry(
+        id="objection",
+        kind="open_question",
+        text="Full source argument",
+        content="Full source argument",
+        summary="The proposed explanation has no direct evidence yet.",
+        qualification="Only a candidate explanation",
+        limitations=["Definition not yet read"],
+        judgment_kind="hypothesis",
+        challenges_record_ids=["finding"],
+        reconsider_when="Direct source evidence is available.",
+        evidence_refs=["source:actual"],
+    )
+    result = {
+        "tool": "research.record.save",
+        "status": "ok",
+        "result_ref": "receipt:actual",
+        "data": {"value": entry.model_dump(mode="json")},
+    }
+    receipt = compact(result)
+    value = receipt["data"]["value"]
+    for field in (
+        "qualification",
+        "limitations",
+        "challenges_record_ids",
+        "reconsider_when",
+        "evidence_refs",
+    ):
+        assert value[field] == entry.model_dump(mode="json")[field]
+    assert "content" not in value and "text" not in value
+    assert receipt["record_read"]["arguments"] == {"record_id": entry.id}
+    assert receipt["detail_reads"]["content"]["arguments"] == {
+        "result_ref": "receipt:actual#/data/value/content"
+    }
+    assert compact(result) == receipt
+    assert result["data"]["value"]["content"] == entry.content
+
+
+def test_correction_delta_replaces_old_prose_and_preserves_guidance_review_and_history(tools):
+    ctx = begin(tools)
+
+    def record(**changes):
+        return save(
+            tools.service,
+            ctx.owner,
+            ctx.research_id,
+            SaveResearchRecord(
+                operation_id=str(uuid4()),
+                record_type="reason",
+                title=changes.pop("title", "Interpretation"),
+                summary=changes.pop("summary", "Original finding"),
+                content=changes.pop("content", "Original scientific reasoning"),
+                basis="inference",
+                **changes,
+            ),
+        )
+
+    old = record(qualification="Only the original measurement")
+    dependent = record(
+        title="Dependent assessment",
+        summary="Assessment needing reassessment after a correction",
+        qualification="Preserve this local condition",
+        limitations=["Preserve this uncertainty"],
+        related_record_ids=[old.id],
+        concern={
+            "question": "Is the interpretation supported?",
+            "why_it_matters": "It determines the scope of the answer.",
+            "status": "addressed",
+            "conclusion_impact": "Limited to the original measurement.",
+            "next_step_or_reason": "The original definition was read.",
+        },
+    )
+    tools.service.save_requirement(
+        ctx.owner,
+        ctx.research_id,
+        SaveRequirement(operation_id=str(uuid4()), text="Keep the categories distinct"),
+    )
+    frame = {"research_memory": current_memory(tools.service, ctx.owner, ctx.research_id, None, [])}
+    prompt = SessionPrompt(frame, [], SimpleNamespace(catalogue=lambda: []))
+    opening = prompt.messages("Research guidance", [], [])
+    corrected = record(
+        title="Correction",
+        summary="Corrected finding",
+        content="Corrected scientific reasoning",
+        action="correct",
+        supersedes=old.id,
+    )
+    frame["research_memory"] = current_memory(tools.service, ctx.owner, ctx.research_id, None, [])
+    updated = prompt.messages("Research guidance", [], [])
+    entries = {e["id"]: e for e in current_frame(updated)["research_memory"]["entries"]}
+    assert "summary" not in entries[old.id] and "qualification" not in entries[old.id]
+    assert entries[old.id]["status"] == "superseded"
+    assert entries[old.id]["superseded_by"] == corrected.id
+    assert entries[corrected.id]["summary"] == "Corrected finding"
+    assert entries[corrected.id]["supersedes"] == old.id
+    assert any(
+        e.get("summary") == "Keep the categories distinct" and e["status"] == "active"
+        for e in entries.values()
+    )
+    review = entries[dependent.id]
+    assert review["status"] == "needs_review" and review["review_reasons"]
+    assert review["qualification"] == dependent.qualification
+    assert review["limitations"] == dependent.limitations
+    assert review["concern"] == dependent.concern.model_dump(mode="json")
+    delta = json.loads(updated[-1]["content"])["memory_update"]
+    assert [entry["id"] for entry in delta["upsert"]] == [corrected.id]
+    old_update = delta["entry_updates"][old.id]
+    assert old_update["replace"]["status"] == "superseded"
+    assert old_update["replace"]["superseded_by"] == corrected.id
+    assert {"summary", "qualification"} <= set(old_update["remove"])
+    dependent_update = delta["entry_updates"][dependent.id]
+    assert dependent_update["replace"]["status"] == "needs_review"
+    assert dependent_update["replace"]["review_reasons"] == review["review_reasons"]
+    assert not {"qualification", "limitations", "concern"} & set(dependent_update["replace"])
+    assert updated[: len(opening)] == opening
+
+    # Explicitly discussing the old object keeps its identity and status, with
+    # the complete historical explanation available through the existing readers.
+    explicit = current_memory(
+        tools.service,
+        ctx.owner,
+        ctx.research_id,
+        None,
+        [{"kind": "research_path", "value": {"node": {"record_id": old.id}}}],
+    )
+    assert next(e for e in explicit["entries"] if e["id"] == old.id) == entries[old.id]
+    historical = read(tools.service, ctx.owner, ctx.research_id, old.id)
+    assert historical.status == "superseded"
+    assert historical.content == old.content and historical.qualification == old.qualification
+    with tools.service.database.session() as session:
+        research = tools.service.owned(session, ctx.owner, ctx.research_id)
+        current = read_memory(session, research, MemoryRead())
+        history = read_memory(session, research, MemoryRead(include_superseded=True))
+    assert old.id not in {e.id for e in current.entries}
+    assert next(e for e in history.entries if e.id == old.id) == historical

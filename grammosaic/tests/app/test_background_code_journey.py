@@ -1,0 +1,273 @@
+"""Real runtime, native tool loop and async sandbox over synthetic CSV only."""
+# ruff: noqa: F401,F811
+
+import hashlib
+import json
+import threading
+from uuid import uuid4
+
+from sqlalchemy import select
+
+from grammosaic.app.storage import ArtifactRow, CodeRunRow, EventRow, TaskRow
+from grammosaic.assistant.tasks.store import StartTask
+from grammosaic.research.code import read_artifact, read_run
+from tests.fixtures.workspace import clients, create
+
+
+def native_call(name, arguments, call_id):
+    return {
+        "output": [
+            {
+                "type": "function_call",
+                "name": name.replace(".", "__"),
+                "arguments": json.dumps(arguments),
+                "call_id": call_id,
+            }
+        ]
+    }
+
+
+def answer(text):
+    return {
+        "output": [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": text}],
+            }
+        ]
+    }
+
+
+def feedback(request, call_id):
+    item = next(
+        item
+        for item in request["input"]
+        if item.get("type") == "function_call_output" and item["call_id"] == call_id
+    )
+    value = json.loads(item["output"])
+    assert value["status"] == "ok", value
+    return value["data"]["value"]
+
+
+def test_real_background_code_native_tools_resume_original_request_once(clients):
+    client, _, _ = clients
+    research = create(client)
+    runtime = client.app.state.assistant
+    service = runtime.store.service
+    owner = client.get("/api/auth/me").json()["id"]
+    original = (
+        "只运行一次短合成 Python：保存 CSV category,value 的 a,2；"
+        "后台完成后读取原文件、保存工作台柱状图并解释，不拟合模型。"
+    )
+    table = "category,value\na,2\n"
+    delivery_text = "已读取原合成 CSV 并保存图形：类别 a 的数值是 2；没有进行模型拟合。"
+    shared = {}
+    clients_created = []
+    child_closed = threading.Event()
+    release_numerical = threading.Event()
+    # Use the actual shared numerical executor. Occupying its sole slot makes
+    # the visible queued receipt deterministic without stubbing execution.
+    blocker = service.numerical_executor.submit(release_numerical.wait, 10)
+
+    class ScriptedNativeClient:
+        client = None
+
+        def __init__(self):
+            self.turn = len(clients_created)
+            assert self.turn < 2, "Unexpected extra assistant continuation"
+            self.calls = 0
+            clients_created.append(self)
+
+        async def respond(self, **request):
+            step = self.calls
+            self.calls += 1
+            if self.turn == 0:
+                if step == 0:
+                    result = native_call("tools", {"names": ["code.execute"]}, "discover-code")
+                elif step == 1:
+                    result = native_call(
+                        "code.execute",
+                        {
+                            "title": "Synthetic background CSV",
+                            "language": "python",
+                            "code": (
+                                "from pathlib import Path\n"
+                                "Path('outputs/synthetic.csv').write_text('category,value\\na,2\\n')\n"
+                            ),
+                            "background": True,
+                            "timeout_seconds": 300,
+                        },
+                        "execute-once",
+                    )
+                elif step == 2:
+                    receipt = feedback(request, "execute-once")
+                    assert receipt["status"] in {"queued", "running"}, receipt
+                    shared["receipt"] = receipt
+                    result = native_call(
+                        "finish",
+                        {
+                            "disposition": "wait_background",
+                            "text": "短合成计算已提交后台。",
+                            "report": None,
+                        },
+                        "wait-for-csv",
+                    )
+                else:
+                    raise AssertionError("Unexpected extra source model call")
+            else:
+                run_id = shared["receipt"]["id"]
+                if step == 0:
+                    result = native_call(
+                        "tools",
+                        {"names": ["code.read", "code.artifact", "chart.save"]},
+                        "discover-reads",
+                    )
+                elif step == 1:
+                    result = native_call("code.read", {"run_id": run_id}, "read-saved-run")
+                elif step == 2:
+                    saved = feedback(request, "read-saved-run")
+                    assert saved["id"] == run_id and saved["status"] == "succeeded"
+                    assert [item["name"] for item in saved["artifacts"]] == ["synthetic.csv"]
+                    result = native_call(
+                        "code.artifact",
+                        {"run_id": run_id, "name": "synthetic.csv"},
+                        "read-original-csv",
+                    )
+                elif step == 3:
+                    saved = feedback(request, "read-original-csv")
+                    assert saved["run_id"] == run_id and saved["content"] == table
+                    result = native_call(
+                        "chart.save",
+                        {
+                            "run_id": run_id,
+                            "title": "合成类别数值",
+                            "primary": True,
+                            "chart": {
+                                "kind": "bar",
+                                "source": {"artifact_name": "synthetic.csv"},
+                                "x": "category",
+                                "y": "value",
+                            },
+                        },
+                        "save-native-chart",
+                    )
+                elif step == 4:
+                    saved = feedback(request, "save-native-chart")
+                    shared["chart"] = saved["artifact"]["name"]
+                    assert saved["reference"]["run_id"] == run_id
+                    result = native_call(
+                        "finish",
+                        {
+                            "disposition": "deliver",
+                            "text": delivery_text,
+                            "report": None,
+                        },
+                        "deliver-chart",
+                    )
+                else:
+                    raise AssertionError("Unexpected extra delivery model call")
+            return result, {"source": "synthetic_native_response"}
+
+        async def close(self):
+            if self.turn == 1:
+                child_closed.set()
+
+    runtime.client_factory = ScriptedNativeClient
+    source = runtime.store.command(
+        owner,
+        research["id"],
+        "start",
+        StartTask(
+            operation_id=uuid4().hex, expected_version=research["version"], question=original
+        ),
+    )
+    try:
+        # Run the actual foreground worker synchronously. Its background code
+        # receipt returns before the numerical executor is released.
+        runtime._execute(owner, research["id"], source)
+        first = runtime.store.get(owner, research["id"], source["id"])
+        assert first["status"] == "succeeded", runtime.store.events(
+            owner, research["id"], source["id"]
+        )
+        run_id = shared["receipt"]["id"]
+        visible = client.get(f"/api/researches/{research['id']}/code-runs/{run_id}")
+        assert visible.status_code == 200 and visible.json()["status"] == "queued"
+        release_numerical.set()
+        assert blocker.result(timeout=5)
+        assert child_closed.wait(15), "Background completion did not reach its real child turn"
+        with runtime.lock:
+            futures = list(runtime.active.values())
+        for future in futures:
+            future.result(timeout=10)
+        with service.database.session() as session:
+            tasks = list(
+                session.scalars(select(TaskRow).where(TaskRow.research_id == research["id"]))
+            )
+            runs = list(
+                session.scalars(select(CodeRunRow).where(CodeRunRow.research_id == research["id"]))
+            )
+            assert len(tasks) == 2 and len(runs) == 1
+            child = next(row for row in tasks if row.id != source["id"])
+            assert child.status == "succeeded"
+            assert child.payload["parent_id"] == source["id"]
+            assert child.payload["delegated_request"]["text"] == original
+            assert child.payload["delegated_request"]["task_id"] == source["id"]
+            assert child.payload["background_delivery"] is False
+            assert child.payload["origin"] == "host_continuation"
+            assert child.payload["result"]["disposition"] == "deliver"
+            assert (
+                child.payload["result"]["text"]
+                == delivery_text
+            )
+            assert runs[0].payload["task_context"] == {
+                "task_id": source["id"],
+                "generation": source["generation"],
+            }
+            assert runs[0].payload["continuation_task_id"] == child.id
+            events = list(
+                session.scalars(
+                    select(EventRow).join(TaskRow).where(TaskRow.research_id == research["id"])
+                )
+            )
+            real_requests = [
+                event
+                for event in events
+                if event.payload.get("data", {}).get("source") == "user_request"
+            ]
+            assert len(real_requests) == 1 and real_requests[0].payload["data"]["text"] == original
+            child_messages = [
+                event
+                for event in events
+                if event.task_id == child.id and event.payload.get("kind") == "message"
+            ]
+            assert all(
+                event.payload["data"]["source"] == "host_continuation" for event in child_messages
+            )
+            artifacts = list(
+                session.scalars(
+                    select(ArtifactRow).join(TaskRow).where(TaskRow.research_id == research["id"])
+                )
+            )
+            assert (
+                len([item for item in artifacts if item.payload.get("tool") == "code.execute"]) == 1
+            )
+            child_reads = {
+                item.payload.get("tool") for item in artifacts if item.task_id == child.id
+            }
+            assert {"code.read", "code.artifact", "chart.save"} <= child_reads
+        saved = read_run(service, owner, research["id"], run_id)
+        assert saved.status == "succeeded" and saved.background
+        path, _ = read_artifact(service, owner, research["id"], run_id, "synthetic.csv")
+        assert path.read_text() == table
+        assert saved.artifacts[0].sha256 == hashlib.sha256(table.encode()).hexdigest()
+        assert [item.calls for item in clients_created] == [3, 5]
+        chart = client.get(
+            f"/api/researches/{research['id']}/code-runs/{run_id}/views/{shared['chart']}"
+        )
+        assert chart.status_code == 200, chart.text
+        assert chart.json()["rows"] == [["a", "2"]]
+    finally:
+        release_numerical.set()
+        runtime.close()
+        service.numerical_executor.shutdown(wait=True, cancel_futures=True)

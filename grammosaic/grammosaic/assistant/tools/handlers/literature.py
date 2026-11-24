@@ -1,0 +1,57 @@
+"""Research search policy and owned reading references over the independent library."""
+
+from grammosaic.assistant.literature import catalogue_literature, search_literature
+
+
+class LiteratureTools:
+    def catalogue(self, ctx, a):
+        return {"items": catalogue_literature(self.library(), **a.model_dump())}
+
+    def lexical(self, ctx, a):
+        return {"items": search_literature(self.library().lexical, a.model_dump())}
+
+    def hybrid(self, ctx, a):
+        library = self.library()
+        if library.release.get("empty"):
+            return {"items": []}
+        return {
+            "items": search_literature(
+                library.hybrid,
+                {
+                    **a.model_dump(),
+                    "vector": self.retrieval_service().literature_vector(a.query),
+                },
+            )
+        }
+
+    def contents(self, ctx, a):
+        return {"value": self.library().contents(**a.model_dump())}
+
+    def read(self, ctx, a):
+        if a.source_ref:
+            from grammosaic.app.evidence.references import saved_literature_context
+            from grammosaic.assistant.tools.types import ToolFailure
+
+            self._resolve_reference(ctx, a.source_ref)
+            try:
+                original, value = saved_literature_context(
+                    self.service, ctx.owner, ctx.research_id, a.source_ref
+                )
+            except ValueError as error:
+                raise ToolFailure("invalid_reference", str(error)) from error
+            if value["source"].get("kind") != "web":
+                release = (
+                    value["source"].get("release") or original["resource_versions"]["literature"]
+                )
+                value = {**value, "source": {**value["source"], "release": release}}
+            return {"value": value}
+        value = self.library().read(**a.model_dump(exclude={"source_ref"}))
+        return {
+            "value": {
+                **value,
+                "source": {**value["source"], "release": self.resource_versions()["literature"]},
+            }
+        }
+
+    def quote(self, ctx, a):
+        return {"value": self.library().quote(**a.model_dump())}

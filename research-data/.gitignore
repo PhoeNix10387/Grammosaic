@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+databases/*/original/*
+!databases/*/original/.gitkeep
+databases/*/prepared/*
+!databases/*/prepared/.gitkeep
+associations/*/prepared/*
+!associations/*/prepared/.gitkeep
+runtime/

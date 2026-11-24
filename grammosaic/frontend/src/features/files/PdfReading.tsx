@@ -1,0 +1,168 @@
+import { useEffect, useState } from "react";
+import { filesApi, type PreparedPdf } from "../../shared/api/files";
+
+const PAGE_SIZE = 12;
+
+function excerpt(text: string, query: string) {
+  const normalize = (value: string) => value.trim().replace(/\s+/gu, " ").normalize("NFC");
+  const body = normalize(text);
+  const needle = normalize(query);
+  const match = body.toLowerCase().indexOf(needle.toLowerCase());
+  if (body.length <= 300 || match < 0) return body;
+  const start = Math.max(0, match - 90);
+  const end = Math.min(body.length, match + needle.length + 140);
+  return `${start ? "…" : ""}${body.slice(start, end)}${end < body.length ? "…" : ""}`;
+}
+
+export function PdfReading({ research, file }: { research: string; file: string }) {
+  const [contents, setContents] = useState<PreparedPdf | null>(null);
+  const [error, setError] = useState("");
+  const [term, setTerm] = useState("");
+  const [search, setSearch] = useState({ query: "", offset: 0 });
+  const [results, setResults] = useState<PreparedPdf | null>(null);
+  const [searchError, setSearchError] = useState("");
+  const [selected, setSelected] = useState<{ id: string } | null>(null);
+  const [passage, setPassage] = useState<PreparedPdf["passage"]>();
+  const [passageError, setPassageError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      try {
+        const value = await filesApi.prepared(research, file, { view: "contents" });
+        if (!active) return;
+        setContents(value);
+        if (value.status === "queued" || value.metadata?.status === "pending") {
+          timer = setTimeout(() => void load(), 2000);
+        }
+      } catch (cause) {
+        if (active) setError((cause as Error).message);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [research, file]);
+
+  useEffect(() => {
+    if (!search.query) return;
+    let active = true;
+    filesApi.prepared(research, file, {
+      view: "search", query: search.query, offset: String(search.offset), limit: String(PAGE_SIZE),
+    }).then(
+      (value) => { if (active) setResults(value); },
+      (cause: Error) => { if (active) setSearchError(cause.message); },
+    );
+    return () => { active = false; };
+  }, [research, file, search]);
+
+  useEffect(() => {
+    if (!selected) return;
+    let active = true;
+    filesApi.prepared(research, file, { view: "passage", passage_id: selected.id }).then(
+      (value) => { if (active) setPassage(value.passage); },
+      (cause: Error) => { if (active) setPassageError(cause.message); },
+    );
+    return () => { active = false; };
+  }, [research, file, selected]);
+
+  function runSearch(query: string, offset = 0) {
+    setResults(null);
+    setSearchError("");
+    setSelected(null);
+    setPassage(undefined);
+    setPassageError("");
+    setSearch({ query, offset });
+  }
+
+  const metadata = contents?.metadata;
+  const fields = metadata?.fields;
+  const total = results?.total ?? 0;
+  const link = (page?: number) => filesApi.original(research, file, page);
+  return (
+    <>
+      <p><a href={link()} target="_blank" rel="noopener">打开 PDF 原文件</a></p>
+      {error ? <p role="alert">{error}</p> : !contents || contents.status === "queued" ? (
+        <p role="status">正在准备 PDF 文本…</p>
+      ) : contents.status === "failed" ? (
+        <p>PDF 文本处理失败，仍可下载原文件。</p>
+      ) : contents.status === "no_text" ? (
+        <p>此 PDF 未包含可检索的内嵌文本。</p>
+      ) : null}
+      {fields?.title && <p><strong>{fields.title}</strong></p>}
+      {Boolean(fields?.authors?.length || fields?.year || fields?.doi) && (
+        <p>{[fields?.authors?.join("、"), fields?.year, fields?.doi].filter(Boolean).join(" · ")}</p>
+      )}
+      {metadata?.status === "matched" && <small>书目信息已匹配</small>}
+      {metadata?.status === "pending" && <small role="status">正在查找书目信息…</small>}
+      {metadata?.status === "not_found" && <small>未找到匹配的书目记录</small>}
+      {(metadata?.status === "unavailable" || metadata?.status === "failed") && (
+        <small>暂无法匹配书目记录</small>
+      )}
+      {Boolean(contents?.missing_pages?.length) && contents?.status === "ready" && (
+        <p>{contents.missing_pages?.length} / {contents.page_count} 页无可检索文本。</p>
+      )}
+      {Boolean(contents?.bookmarks?.length) && (
+        <details>
+          <summary>PDF 书签</summary>
+          <ul>
+            {contents?.bookmarks?.map((bookmark, index) => (
+              <li key={index} style={{ marginInlineStart: `${Math.min(bookmark.level - 1, 5)}em` }}>
+                {bookmark.page ? (
+                  <a href={link(bookmark.page)} target="_blank" rel="noopener">{bookmark.title}</a>
+                ) : bookmark.title}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {contents?.status === "ready" && (
+        <form onSubmit={(event) => { event.preventDefault(); runSearch(term.trim()); }}>
+          <label>
+            搜索 PDF 文本{" "}
+            <input type="search" value={term} maxLength={500} onChange={(event) => setTerm(event.target.value)} />
+          </label>{" "}
+          <button type="submit" disabled={!term.trim()}>搜索</button>
+        </form>
+      )}
+      {searchError && <p role="alert">{searchError}</p>}
+      {search.query && !results && !searchError && <p role="status">正在搜索…</p>}
+      {results?.total === 0 && <p role="status">未找到匹配段落。</p>}
+      {Boolean(results?.items?.length) && (
+        <ul>
+          {results?.items?.map((item) => (
+            <li key={item.passage_id}>
+              <button type="button" onClick={() => {
+                if (selected?.id === item.passage_id && !passageError) return;
+                setPassage(undefined);
+                setPassageError("");
+                setSelected({ id: item.passage_id });
+              }}>
+                读取第 {item.page_label || item.page} 页段落
+              </button>
+              <p className="file-text">{excerpt(item.text, search.query)}</p>
+              {selected?.id === item.passage_id && (
+                passage ? (
+                  <div>
+                    <a href={link(passage.page)} target="_blank" rel="noopener">打开原文件第 {passage.page} 页</a>
+                    <pre className="file-text">{passage.text}</pre>
+                  </div>
+                ) : passageError ? <p role="alert">{passageError}</p> : <p role="status">正在读取…</p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {total > PAGE_SIZE && (
+        <nav aria-label="PDF 搜索结果分页">
+          <button disabled={!search.offset} onClick={() => runSearch(search.query, search.offset - PAGE_SIZE)}>上一页</button>{" "}
+          <span>{search.offset + 1}–{Math.min(search.offset + PAGE_SIZE, total)} / {total}</span>{" "}
+          <button disabled={search.offset + PAGE_SIZE >= total} onClick={() => runSearch(search.query, search.offset + PAGE_SIZE)}>下一页</button>
+        </nav>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,87 @@
+"""Authenticated access to research code runs and sandboxed result files."""
+
+from typing import Annotated
+
+from fastapi import Depends
+from fastapi.responses import FileResponse
+
+from grammosaic.app.research.contracts import ResearchOut
+from grammosaic.research import code, code_measurements
+from grammosaic.research.code_views import (
+    ResolvedCodeView,
+    SaveChart,
+    read_findings,
+    read_view,
+    save_chart,
+)
+from grammosaic.research.record_views import ResearchFinding
+
+
+def install_routes(app, research, user):
+    CurrentUser = Annotated[object, Depends(user)]
+    base = "/api/researches/{research_id}/code-runs"
+
+    @app.post(base + "/{run_id}/views", response_model=code.CodeArtifact)
+    def author_chart(research_id: str, run_id: str, body: SaveChart, current: CurrentUser):
+        return save_chart(research, current.id, research_id, run_id, body)
+
+    @app.post(base, response_model=code.CodeRun)
+    def execute(research_id: str, body: code.CodeCommand, current: CurrentUser):
+        return code.execute(research, current.id, research_id, body)
+
+    @app.get(base, response_model=list[code.CodeRunSummary])
+    def runs(research_id: str, current: CurrentUser):
+        return code.list_runs(research, current.id, research_id)
+
+    @app.get(base + "/{run_id}", response_model=code.CodeRun)
+    def run(research_id: str, run_id: str, current: CurrentUser):
+        return code.read_run(research, current.id, research_id, run_id)
+
+    @app.post(base + "/{run_id}/stop", response_model=code.CodeRun)
+    def stop(research_id: str, run_id: str, current: CurrentUser):
+        return code.stop(research, current.id, research_id, run_id)
+
+    @app.get(base + "/{run_id}/findings", response_model=list[ResearchFinding])
+    def findings(
+        research_id: str, run_id: str, current: CurrentUser, artifact_name: str | None = None,
+        analysis_scope: bool = False,
+    ):
+        return read_findings(
+            research, current.id, research_id, run_id, artifact_name,
+            analysis_scope=analysis_scope,
+        )
+
+    @app.get(base + "/{run_id}/views/{name:path}", response_model=ResolvedCodeView)
+    def native_view(research_id: str, run_id: str, name: str, current: CurrentUser):
+        return read_view(research, current.id, research_id, run_id, name)
+
+    @app.get(
+        base + "/{run_id}/measurements",
+        response_model=list[code_measurements.CodeMeasurementPreview],
+    )
+    def measurements(research_id: str, run_id: str, current: CurrentUser):
+        return code_measurements.list_measurements(research, current.id, research_id, run_id)
+
+    @app.post(base + "/{run_id}/measurements", response_model=ResearchOut)
+    def save_measurement(
+        research_id: str,
+        run_id: str,
+        body: code_measurements.SaveCodeMeasurement,
+        current: CurrentUser,
+    ):
+        return code_measurements.save(research, current.id, research_id, run_id, body.name)
+
+    @app.get(base + "/{run_id}/files/{name:path}")
+    def artifact(research_id: str, run_id: str, name: str, current: CurrentUser):
+        path, media_type = code.read_artifact(research, current.id, research_id, run_id, name)
+        return FileResponse(
+            path,
+            media_type=media_type,
+            headers={
+                "Content-Security-Policy": (
+                    "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+                ),
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-store",
+            },
+        )

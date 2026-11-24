@@ -1,0 +1,342 @@
+# Agent 数据工具与命令行
+
+2026-11-13 · 六源、变量发现资料、谱系参照、地理 Area 与语言—社会配对
+
+## 使用边界
+
+三个工具与命令行复用来源读取器与关联读取器，来源入口为 `access.py`，对象谱系参照入口为 `linking/language_references.py`，地理补充入口为 `linking/geographic_areas.py`，语言—社会配对入口为 `linking/language_society.py`。定义、覆盖、长表、宽表、补充树和 Area 赋值不在工具层重复计算。工具定义和反馈使用英文，本说明使用中文。
+
+本项目提供普通 Python 函数和 JSON Schema。宿主负责将这些定义接入模型的工具调用，并把返回对象交回模型。这里没有模型客户端、Agent loop 或 MCP 服务。Grammosaic 已接入这些工具和只读资料。
+
+## 三个工具
+
+| 工具 | 参数与用途 | 返回 |
+|---|---|---|
+| `data_catalog` | 发现来源适用的数据集、变量、对象、章节、Area 或树目录，具体种类见下文；query 为本地文本查询 | 简短目录、total、next_offset、详情定位方式 |
+| `data_describe` | 读取来源适用的变量、章节、对象、节点、树元数据、表结构或来源；identifier 为对象 ID 或表名 | 完整定义、编码、覆盖或来源／字段 metadata，不截断文本 |
+| `data_read` | 来源形式为 long/wide/table/coverage/ancestry/subtree/tree；关联形式及选择参数见下文 | 行数、列定义、摘要、精确查询、来源，以及按所选方式返回的数据 |
+
+`data_catalog` 与 preview 默认每页 20 条，offset/limit 明确指定页。目录末页和读取末页的 next_offset、read_again 为 null。full/export 不受分页 limit 限制。
+
+`data_read` 的 mode：
+
+- `overview`：默认。返回选中资料的完整行数、列说明、空值计数及适用的来源缺失／数值错误统计，附下一次可用的预览查询。
+- `preview`：读取明确的一页，同时返回总行数和下一页位置。
+- `full`：返回全部选中记录，不设置隐式上限。
+- `export`：把完整选中记录写入消费者指定位置，返回文件与 metadata 路径。
+
+D-PLACE 长表默认给出观察身份、原值、编码、数值、来源缺失和数值问题，以及编码标签、变量 dataset、社会集。Grambank 长表默认给出观察 ID、language_id、变量、原值、Code_ID、source_missing、原代码文字 code_value 和原代码解释 code_label。备注、出处等补充字段可通过 columns 明确取出，或使用 table 形式读取全部字段。显式选列按调用者要求执行，查询条件仍保留在回执中。
+
+表级 filters 支持字段等值或列表匹配；在原字段上按来源文字匹配，None 匹配来源声明的 null。派生数值列使用其实际类型，布尔字段按来源声明匹配。通用表筛选与 long/wide 的变量、社会选择分别使用，不静默忽略不适用的参数。
+
+宽表保留所选对象全集及实际表示。D-PLACE 的对象是 society，Grambank 的对象是来源 languages 记录，可能属于 language、dialect 或 family 层级；长表以 observation 行计数。null_cells 表示输出列中的空值。原始表 raw 模式及 Grambank 的 raw 宽表保留原缺失标记，不能单凭 JSON null 数量判断来源缺失。
+
+## 适用于变量发现的结构化资料
+
+D-PLACE、Grambank、WALS 已提供独立的发现资料补充库，复用现有定义、编码与正文。生成方式与保存规则见[资料设计](measurement-discovery.md)。工具读取不会自动生成补充库。
+
+- `data_catalog(kind="measurements")`：简短测量目录，query 匹配现有字段，D-PLACE 可指定 dataset_id。目录保留来源与详情入口，不附全部定义或代码本。
+- `data_catalog(kind="documents"或"sections", variable_id=...)`：相关正文或分节目录；sections 还可按 document_id 选择。返回名称／标题路径与可直接调用的详情入口。
+- `data_describe(kind="measurement", identifier=来源变量ID)`：完整来源字段及代码本，D-PLACE 包含所属 dataset。
+- `data_describe(kind="document"或"section", identifier=目录返回的ID)`：完整原文或单节原文。
+- `data_read(form="discovery", discovery_kind="measurements"/"codes"/"documents"/"sections"/"links")`：复用 overview、preview、full、export。所有种类可指定 variable_id；sections／links 可指定 document_id；measurements 可指定 query 及 D-PLACE dataset_id。
+
+文档／分节 overview 不读取正文，full／export 包含完整选定正文。来源定义、全部代码和正文始终可读；分节没有 token 上限。WALS 共享章节以 `shared_context` 关联；`content_role` 与 `scope` 分别描述内容角色和适用范围，不能将共享章节一概视为背景或每项变量的专有定义。没有新建 Agent 工具或检索服务。
+
+```bash
+research-data --database grambank catalog --kind sections --variable-id GB059
+research-data --database dplace describe --kind measurement EA066
+research-data --database dplace read --form discovery --discovery-kind codes --variable-id EcoRegion --mode full
+```
+
+导出使用相同的 `--mode export --output-path <消费者文件> --output-format jsonl`，不写回源 prepared。源定义的位置、原顺序和嵌套字段保留。此目录是资料读取入口，尚无语义向量排名。
+
+## 数据库与对象选择
+
+`database` 接受六个来源 dplace、grambank、wals、autotyp、glottolog、edge，以及关联资源 language-references、geographic-areas、language-society，省略时沿用 D-PLACE。目录、定义、明细及导出回执都标明实际数据库；翻页和冲突恢复参数保留原数据库与对象范围。
+
+| 需求 | D-PLACE | Grambank |
+|---|---|---|
+| 发现对象 | societies | languages |
+| 对象定义 | society | language |
+| 观察与宽表范围 | collection_ids、society_ids | language_ids |
+| 覆盖范围 | 来源社会集 | 全部来源对象或指定 language_ids |
+| 默认宽表表示 | auto 按来源类型取数值或代码 | auto 使用 code_id |
+| 文字类别解释 | 原代码标签 | codes.Description，如 absent、present、Num-N |
+
+Grambank 支持 code、label、raw 宽表以及逐变量表示；数字外观的类别不自动转换为连续数值。D-PLACE 专用的社会／社会集条件与 Grambank 语言对象条件不能互用，错误反馈会指出应使用的参数。
+
+`table` 形式统一使用 filters。具体语言／方言层级、原分类、坐标和其他属性可以从 languages 表读取；不将 language_level_id 当作观察身份，也不折叠同语言层的不同对象。
+
+附件目录提供原资料的可读位置，完整定义可按需读取；原附件保持只读。资料中的来源路径由宿主读取，不要求模型自行猜文件位置。
+
+## 多来源资料组装
+
+实际取用示例及真实核对见[完整消费链](consumption.md)。来源长表使用局部对象 ID，关联资源使用带来源前缀的 ID；D-PLACE 还需保留社会集身份。dataset 表示测量来源，不替代 society_collection_id。普通长表 value_raw 遵循来源 null 声明；核对 `?` 等原文字时使用 table＋raw，表定义给出规范字段与原列名映射。两端地理与谱系参照分别读取。
+
+## Python 宿主接入
+
+```python
+from research_data.tools import TOOL_DEFINITIONS, call_tool
+
+# TOOL_DEFINITIONS: name、description、parameters。
+# 宿主按模型客户端要求注册定义，并将模型返回的工具名和 JSON 参数传入。
+result = call_tool(
+    "data_catalog",
+    {"database": "dplace", "kind": "variables", "query": "richness",
+     "society_collection_id": "dplace-dataset-ea"},
+    root="/path/to/research-data",
+)
+```
+
+`root` 或 `path` 是宿主配置，不属于模型可填写的工具参数。`root` 指向数据项目根目录，`path` 可直接指定准备库。工具入参通过同一份 JSON Schema 在边界检查，使用 jsonschema 库；内部读取继续依靠已有接口。
+
+三个工具函数也可直接调用，返回同样的成功结果。模型与 CLI 应调用 `call_tool`，以获得统一的预期错误回执。
+
+## 完整数据交给代码
+
+```python
+result = call_tool(
+    "data_read",
+    {"database": "dplace", "form": "wide",
+     "variable_ids": ["EA066", "BirdRichness"],
+     "collection_ids": ["dplace-dataset-ea"],
+     "mode": "export", "output_format": "jsonl",
+     "output_path": "/path/to/consumer-work/ea-birds.jsonl"},
+    root="/path/to/research-data",
+)
+```
+
+导出结果包含：
+
+- `artifact.path`：JSONL 或 CSV 文件。
+- `artifact.metadata_path`：同名文件加 `.metadata.json`，含完整列定义、来源、查询、摘要和序列化说明。
+- `row_count`：全部匹配记录数量。
+- `query`：精确选择条件，之后可改变 mode 或 columns 重新读取。
+
+开放代码可直接消费导出文件：
+
+```python
+import json
+from pathlib import Path
+
+rows = [json.loads(line) for line in Path(result["artifact"]["path"]).read_text().splitlines()]
+metadata = json.loads(Path(result["artifact"]["metadata_path"]).read_text())
+```
+
+导出仅写入消费者的目录，不回写源资料、准备库或本项目；已存在文件不被覆盖。输出失败时清理本次临时文件及尚未完成的导出。
+
+## 序列化
+
+JSON 保留 null、布尔、列表和对象。Python Decimal 转为精确十进制文字，类型可由列 schema 得知。`value_number` 已是数值表示，原始文字精度仍在 `value_raw`。
+
+CSV 规则写入 metadata：
+
+- None 写为 `\N`。
+- 原空字符串保留为空字符串。
+- 原字符串以反斜杠开头时，在前面再加一个反斜杠；读取时对这样的字符串去掉一个前导反斜杠。
+- 列表和对象写为 JSON，布尔写为 true/false。
+- 普通数字列按列定义解析，Decimal 的原文字保留。
+
+这样原文字 `\N`、空字符串和真正的 None 可以区分。JSONL 是默认导出格式。
+
+## 错误与接续
+
+成功返回 `ok=true`。已知输入和文件问题返回 `ok=false` 及 error.code/message：
+
+| code | 接续方式 |
+|---|---|
+| invalid_request | 按说明修正对象、参数或表示方式 |
+| duplicate_observations | conflicts 给出重复单元格；顶层 read_again 指向同范围长表，消费者明确选择或汇总 |
+| output_exists | 选择新的消费者输出路径 |
+| io_error | 修正输出目录权限或文件系统问题 |
+| unavailable | 由宿主检查准备库路径 |
+
+程序中的意外异常继续抛出，便于宿主定位。不会把失败替换为空表或默认结果。完整读取和导出完成后不再提供回到第一页的自动续读回执。
+
+## CLI
+
+当前开发环境已安装新包。先 source Grammosaic 的 `scripts/dev/env.sh`，切换到新 `research-data` 目录后运行：
+
+```bash
+python -m research_data.cli schemas
+python -m research_data.cli catalog --kind variables --query richness --society-collection-id dplace-dataset-ea
+python -m research_data.cli describe EA066
+python -m research_data.cli read --form coverage --variables EA066 BirdRichness --collections dplace-dataset-ea --mode full
+python -m research_data.cli read --form wide --variables EA066 BirdRichness --collections dplace-dataset-ea --mode export --output-path /path/to/consumer-work/ea-birds.jsonl
+```
+
+Grambank 示例：
+
+```bash
+python -m research_data.cli --database grambank catalog --kind variables --query possession
+python -m research_data.cli --database grambank catalog --kind languages
+python -m research_data.cli --database grambank describe GB059
+python -m research_data.cli --database grambank describe abad1241 --kind language
+python -m research_data.cli --database grambank read --form coverage --variables GB059 GB052 --mode full
+python -m research_data.cli --database grambank read --form long --variables GB059 --languages abad1241 --mode full
+python -m research_data.cli --database grambank read --form wide --variables GB059 GB052 GB024 --mode export --output-path /path/to/consumer-work/grambank.jsonl
+```
+
+在独立环境安装本项目后，也可使用 `research-data` 命令。`--root`、`--path`、`--database` 可放在子命令前或后；root 与 path 二选一。每次调用 stdout 输出一个 JSON 对象，成功退出码 0，工具错误为 1，命令行语法错误为 2。
+
+## 已完成验证
+
+已验证 Python／工具／CLI 同查询一致，分页完整，原字段及 Decimal 精度保留，完整导出可被代码读取，错误可接续及读取不改库。真实 EA066 × BirdRichness 的导出有 1,291 条 EA 社会，1,049 条共同非空，与原 CSV 逐对象核对一致。
+
+另在临时目录普通安装新包，从项目外实际调用 console entry，完成发现、导出和工具定义读取。该项历史安装检查未调用模型、拟合或发布；Grammosaic 环境已在应用接合第五批换装新包。
+
+
+Grambank 的工具与 CLI 已用真实资料验证：GB059／GB052／GB024 宽表有 2,467 条来源对象、1,751 条三项共同非缺失对象；GB059 原值导出区分 356 个未知标记和 80 个未记录单元格。从临时普通安装的 console entry 完成目录、定义、覆盖和 JSONL／CSV 导出，并由开放代码重读核对。该次历史验证未调用研究模型或切换 Grammosaic；当前应用已接入。
+
+
+## WALS 章节与来源对象
+
+WALS 使用来源语言 ID（例如 `eng`），不以 Glottocode 替换观察身份。`languages` 目录、覆盖和宽表只以来源语言对象为总体，分类节点保留在 `table("languages")`。没有观察的语言仍进入宽表，缺失与未记录的区别从长表或覆盖读取；研究类别不由工具重新编码。
+
+`data_catalog(database="wals", kind="chapters")` 发现章节，`kind="topics"` 发现来源学科主题。变量定义返回代码本、覆盖及章节读取入口；同章多个变量不重复装配全文。`data_describe(database="wals", kind="chapter", identifier="39")` 一次返回完整 Markdown 正文、同章变量和原文位置，不按分页截断。原文标题、列表、例句表、IPA、链接及图片位置保留，类别表标注由本快照 codes.csv 与 values.csv 展开并给出实际观察计数。原 HTML/Markdown 仍可从附件位置读取。
+
+WALS 长表默认字段包括观察／语言／变量身份、原值、code_id、source_missing、code_label（来源 Name）、code_description 和 code_number（来源编号）。宽表 `auto` 使用 code；`label` 使用来源 Name，`raw` 保留原 Value。分类节点不可作为 language_ids 传入。WALS 不接受 D-PLACE 的 collection_ids、society_ids、dataset_id 或 society_collection_id。
+
+```bash
+research-data --database wals catalog --kind chapters --query gender
+research-data --database wals describe 31 --kind chapter
+research-data --database wals read --form coverage --variables 31A --mode full
+research-data --database wals read --form wide --variables 39A 39B --representation label --mode export --output-path /tmp/wals-pronouns.jsonl
+```
+
+## AUTOTYP、Glottolog 与 EDGE
+
+六源共用原有三个工具，没有增加模型服务。`database` 还接受 `autotyp`、`glottolog`、`edge`。这三源提供的是地理参考资料、分类节点或来源树，不是变量测量库，因此不支持 `long`、`wide` 或 `coverage`；此类请求明确返回能力错误，改用 `table` 或来源树形式。
+
+| 来源 | 目录 kind | 定义 kind | 完整资料读取 |
+|---|---|---|---|
+| AUTOTYP | languages、areas | language（LID）、area（来源 Area 名称） | table：register 原字段、areas 原定义、languages 方便视图 |
+| Glottolog | nodes、roots | node（Glottocode） | table；ancestry；subtree |
+| EDGE | trees、taxa（也可 languages） | tree（来源树名）、language（Translate token） | table；tree |
+
+三者也都支持 datasets、tables、attachments 目录，以及 source、table 定义。`source` 返回原来源 metadata_path 和已解析附件位置；回执给出实际数据库、来源快照 commit 或原来源 version。不存在 commit 时不构造替代值。
+
+Glottolog 节点目录省略原 md.ini 的 source_text 和 sections，节点定义按需返回完整原文。`form="ancestry"` 配合 `node_id` 返回从来源根到父节点的祖先记录；`form="subtree"` 默认把所选节点的祖先上下文一起保留，`include_ancestors=false` 只返回所选子树。摘要区分返回图的 root_id、所选 selected_root_id 与原来源 source_root_id。节点行中的 parent_id 连接原分类，不推导时间或枝长。
+
+EDGE 的 tree 定义只返回树名、原根和规模，不返回整棵拓扑。`form="tree"` 必须明确 tree_id；可传 `language_ids` 选择原 Translate token，而非 Glottocode。输出为完整所选节点行，含 parent_id、来源标签、注释、原枝长文字及精确十进制枝长。所选叶到原全局根的全部路径和一度祖先都保留，不重新定根、折叠或缩放。全部原 NEXUS 仍从附件读取，Python 也提供 `rawtree()`。
+
+树形式同样支持 overview、preview、full、export。默认 overview 只返回规模、字段和根等简短信息，不把全部节点或原文装入反馈；full/export 才返回完整选择。Glottolog 树形式默认省略 source_text、sections，可通过 columns 明确读取。完整表的 raw、筛选、CSV/JSONL 导出沿用既有规则，消费者输出不得落入来源、准备库或本项目目录。
+
+```bash
+research-data --database autotyp catalog --kind areas
+research-data --database autotyp read --form table --table register --mode preview
+research-data --database glottolog describe stan1293 --kind node
+research-data --database glottolog read --form subtree --node-id berb1260 --mode export --output-path /tmp/glottolog-subtree.jsonl
+research-data --database edge catalog --kind trees
+research-data --database edge read --form tree --tree-id STATE_1 --languages 1 87 --mode full
+```
+
+## 对象分类与谱系参照接合
+
+第三步已接通。沿用三个工具，`database="language-references"` 选择关联资源；它表示基于六源生成的对应资料，不是新增原始数据库。普通六源读取保持原行为。
+
+| 需求 | 调用 |
+|---|---|
+| 全局对应概览及可读内容 | `data_catalog(kind="datasets")` |
+| 来源对象目录 | `data_catalog(kind="objects", source="grambank")` |
+| 单个对象的分类与采用参照 | `data_describe(kind="object", identifier="grambank:aghu1254")` |
+| 单个数值参照 | `data_describe(kind="reference", identifier="graft:aghu1254")` |
+| 统一方法说明 | `data_describe(kind="method")` |
+| 对象、参照及原叶对应明细 | `data_read(form="objects" / "references" / "edge_matches")` |
+| 分类路径与补枝候选 | `data_read(form="lineage" / "related_tips", node_id="aghu1254")` |
+| 可供建模的补充树 | `data_read(form="phylogeny", reference_ids=["graft:aghu1254"])` |
+
+此表所有调用均指定 `database="language-references"`。对象按来源 `source`、带来源前缀的 `object_ids` 及社会集 `collection_ids` 选择，目录的社会集参数沿用 `society_collection_id`。Glottocode 使用 `node_id`，数值参照使用 `reference_ids`。身份类型不互换。默认只读符合统一资格的分析对象，排除项以 `include_excluded=true` 显式查询；D-PLACE 多值语言列表不展开社会。
+
+谱系采用概览说明直接叶、方言继承、平均补枝及无树组效应。`data_describe(kind="method")` 提供完整英文方法含义：缺叶方言共享所属语言的谱系效应，缺叶语言在候选 EDGE 共同祖先处新增平均路径长度的末端枝，单候选使用等长姐妹枝。原枝和新枝均为未归一化长度，单位方差归一化由模型执行。组效应没有真实枝长。
+
+所有关联读取支持同一 `overview`／`preview`／`full`／`export` 流程。概览给行数、结构和明细读取入口，不附完整候选、树节点或所有参照。完整数据无隐式截断。图形与建模应读取完整选择或导出，不能把分页预览误作完整树。
+
+`phylogeny` 的行以 `record_type` 区分 `node` 与 `reference`，具体字段在 `record` 内。节点保存 `node_id`、`parent_id`、原单位枝长，原树全局根路径不压缩；参照保存与叶的对应或无树组效应。父子关系足以恢复边，不再导出一份重复边表。`synthetic` 标记新增补枝。JSONL 保留嵌套对象；CSV 的 `record` 列为 JSON，Decimal 长度序列化为十进制文字。
+
+```bash
+python -m research_data.cli --database language-references catalog --kind datasets
+python -m research_data.cli --database language-references catalog --kind objects --source grambank --query Aghu
+python -m research_data.cli --database language-references describe --kind method
+python -m research_data.cli --database language-references describe grambank:aghu1254 --kind object
+python -m research_data.cli --database language-references read --form related_tips --node-id aghu1254 --mode full
+python -m research_data.cli --database language-references read --form phylogeny --reference-ids graft:aghu1254 --mode export --output-path /path/to/consumer-work/aghu-tree.jsonl
+```
+
+导出目录仍由消费者提供；来源、准备库和本项目目录保持只读。方法依据和完整规则见[对象对应与谱系补充](language-references.md)。Grammosaic 已接入关联工具，研究内的对象选择和数值准备由应用负责。
+
+关联接合已用真实已保存资产核对：Python、工具及 CLI 的对象／参照与原读取一致，55 条 D-PLACE 多码社会不展开。平均路径候选、方言继承、组效应和全局根路径保留。JSONL／CSV 导出可在消费者临时目录读回，混合参照的可选字段以明确空值表达，缺少枝长的组效应不解释成观测缺失。目录翻页保留选择条件，未知代码与有效代码无直接叶分别反馈。该次独立工具验证未重建六源、调用模型或接入应用；Grammosaic 的后续接合已完成。
+
+第三步工具回归 60 项通过、2 项跳过；跳过项是需要指定原始快照目录的 D-PLACE／Grambank 全量核验。本批新增关联消费者检查 14 项均包含在通过数内，覆盖工具、CLI、概览、候选精度、混合参照 CSV、JSONL、组效应、路径完整与只读保护。实际消费者试读完成 Aghu／Nama 对象选择和两参照补充树导出，读回 31 个节点及 2 个参照，原根路径完整。没有重新生成六源或关联资产。
+
+## 地理坐标与 Area 关联
+
+使用 `database="geographic-areas"` 读取已准备的地理补充资料。它是关联资源，原 AUTOTYP Area 定义和参照点仍来自来源数据库。现有三个工具与 CLI 共用相同数据，不重新匹配。
+
+| 入口 | 参数 | 内容 |
+|---|---|---|
+| 目录 | `data_catalog(kind="datasets")` | 资源规模、状态与可读取形式 |
+| 对象目录 | `data_catalog(kind="objects")` | 可分页查询原对象，支持 `source`、`society_collection_id` 和文本 `query` |
+| Area 目录 | `data_catalog(kind="areas")` | 原 Area 标签，完整 `Definition` 通过详情读取 |
+| 方法与来源 | `data_describe(kind="method" / "source")` | 赋值规则或简短来源信息，无需 identifier |
+| 单对象明细 | `data_describe(kind="object", identifier=...)` | 原坐标、原／补充 Area、选中参照点、距离与等距候选 |
+| Area／参照点 | `data_describe(kind="area" / "reference", identifier=...)` | 按原 Area 标签或 `autotyp:<LID>` 读取 |
+| 对象数据 | `data_read(form="objects")` | 按 `source`、`object_ids`、`collection_ids` 选择 |
+| 参照点数据 | `data_read(form="reference_points")` | 全部或按 `reference_ids` 选择的原参照点 |
+| Area 定义 | `data_read(form="areas")` | 全部原标签和定义 |
+
+`data_read` 沿用 `overview`、`preview`、`full`、`export`。概览提供选中资料的数量、状态及列结构，不携带完整对象和参照点；明细和完整数据按需读取，`columns` 可指定所需字段。JSONL／CSV 导出及其 metadata 复用统一出口，写入消费者工作目录。
+
+Area 资源保留全部原对象，包括缺坐标和没有 Glottocode 的记录。`include_excluded` 是谱系资源的参数，在此不适用。来源 Area、最近点赋值和未赋值状态分别表达；缺少 `reference_id` 也可能是直接采用原 Area，不等于没有 Area。坐标和地区覆盖不代替变量观察覆盖或研究共同样本。
+
+```bash
+python -m research_data.cli --database geographic-areas catalog --kind datasets
+python -m research_data.cli --database geographic-areas catalog --kind objects --source dplace --society-collection-id dplace-dataset-sccs
+python -m research_data.cli --database geographic-areas describe --kind method
+python -m research_data.cli --database geographic-areas describe dplace:dplace-dataset-sccs:SCCS1 --kind object
+python -m research_data.cli --database geographic-areas describe 'S Africa' --kind area
+python -m research_data.cli --database geographic-areas read --form objects --source wals --mode overview
+python -m research_data.cli --database geographic-areas read --form objects --source wals --mode export --output-path /path/to/consumer-work/wals-areas.jsonl
+```
+
+此接合面向独立数据消费者，Grammosaic 已接合。科学规则及真实覆盖见[地理补充说明](geographic-areas.md)。
+
+## 语言—社会配对
+
+使用 `database="language-society"`。该资源按原社会记录提供固定对应，变量 dataset 复用记录身份。已有 14 个 profile（Grambank／WALS × 七社会集），profile ID 例如 `grambank:dplace-dataset-ea`。不接受变量条件，变量观察另从来源读取。
+
+| 工具 | 读取方式 |
+|---|---|
+| data_catalog | kind=datasets 获取资源说明；kind=profiles 获取组合，可用 source 与 society_collection_id 筛选；kind=objects 需 profile_id，side 可选 language／society |
+| data_describe | kind=source／method；kind=profile 时 identifier 为 profile ID；kind=object／match 需 profile_id，identifier 分别为对象 ID／社会对象 ID |
+| data_read | form=profiles 支持 source／collection_ids；form=objects 需 profile_id，可用 side／object_ids；form=matches／candidates 需 profile_id，可按 language_object_ids／society_object_ids 读取 |
+
+matches 可用 state 筛选 matched、no_eligible_candidate、coordinate_unresolved、missing_glottocode 等状态。所有 form 支持 overview／preview／full／export、columns、分页与既有导出规则。空列表选择返回空记录，不回退全量。
+
+对象包含原 source_id、collection_id、主码、坐标、xd_id、资格和补充语言列表。候选包含关系、距离、是否可采用、是否获选及理由；默认配对保留每个社会的决定，包括未配对象。单社会 match 详情返回决定、两端对象与该社会候选。计数分别表示社会决定数和不同获选语言数，不将多个社会当作独立语言。
+
+```python
+profiles = call_tool(
+    "data_catalog", {"database": "language-society", "kind": "profiles"}, root=data_root
+)
+summary = call_tool(
+    "data_read", {"database": "language-society", "form": "matches",
+                  "profile_id": "grambank:dplace-dataset-ea"}, root=data_root
+)
+nama = call_tool(
+    "data_describe", {"database": "language-society", "kind": "match",
+                      "profile_id": "grambank:dplace-dataset-sccs",
+                      "identifier": "dplace:dplace-dataset-sccs:SCCS1"}, root=data_root
+)
+```
+
+在数据项目目录可运行：
+
+```bash
+python -m research_data.cli --database language-society catalog --kind profiles
+python -m research_data.cli --database language-society read --form matches --profile-id grambank:dplace-dataset-ea --mode overview
+python -m research_data.cli --database language-society describe dplace:dplace-dataset-sccs:SCCS1 --kind match --profile-id grambank:dplace-dataset-sccs
+```
+
+方法说明包含规则、种子、等距容差及抽签身份规则。导出保护覆盖准备源目录和源发布资料。概览不携带完整对象或候选列表，完整记录可按需要直接交给代码。

@@ -1,0 +1,95 @@
+"""Author concise synthetic scenarios as native Responses output items."""
+
+import json
+from uuid import uuid4
+
+
+def _apply_field_updates(frame, update):
+    frame.update(update["replace"])
+    for key in update["remove"]:
+        frame.pop(key, None)
+    for field, delta in update.get("directory_updates", {}).items():
+        keys = delta["key_fields"]
+        removed = {tuple(key) for key in delta["remove"]}
+        entries = {}
+        for entry in frame[field]:
+            identity = tuple(entry.get(key) for key in keys)
+            if identity not in removed:
+                entries[identity] = entry
+        entries.update({tuple(entry.get(key) for key in keys): entry for entry in delta["upsert"]})
+        frame[field] = [entries[tuple(key)] for key in delta.get("order", entries)]
+
+
+def current_frame(messages):
+    """Read the turn opening and apply the model-visible current-state updates."""
+    frame = json.loads(messages[1]["content"])
+    for message in messages[2:]:
+        if message.get("role") != "developer":
+            continue
+        update = json.loads(message["content"])
+        if update.get("source") == "research_context_update":
+            _apply_field_updates(frame, update)
+            for field, delta in update.get("object_updates", {}).items():
+                _apply_field_updates(frame[field], delta)
+            if "expert_inputs_append" in update:
+                frame["pending_expert_inputs"]["messages"].extend(update["expert_inputs_append"])
+            if "memory_update" in update:
+                delta = update["memory_update"]
+                entries = {
+                    entry["id"]: entry
+                    for entry in frame["research_memory"]["entries"]
+                    if entry["id"] not in delta["remove"]
+                }
+                entries.update({entry["id"]: entry for entry in delta["upsert"]})
+                for key, fields in delta.get("entry_updates", {}).items():
+                    _apply_field_updates(entries[key], fields)
+                memory = frame["research_memory"]
+                if "metadata" in delta:
+                    metadata = delta["metadata"]
+                    if "replace" in metadata and "remove" in metadata:
+                        _apply_field_updates(memory, metadata)
+                    else:
+                        # Saved requests from before field deltas contain full metadata.
+                        memory = dict(metadata)
+                memory["entries"] = [entries[key] for key in delta.get("order", entries)]
+                frame["research_memory"] = memory
+    return frame
+
+
+def response(value):
+    if hasattr(value, "model_dump"):
+        value = value.model_dump(mode="json")
+    step = value["step"]
+    kind = step["kind"]
+    if kind in {"tool", "tools", "skill", "search", "start", "finish"}:
+        if kind == "tool":
+            name, arguments = step["name"].replace(".", "__"), step["arguments"]
+        else:
+            name = "skill__" + step["name"].replace("-", "_") if kind == "skill" else kind
+            if kind == "search":
+                name = "search_variables"
+            arguments = {key: item for key, item in step.items() if key != "kind"}
+            if kind == "finish":
+                arguments.setdefault("disposition", "deliver")
+        output = [
+            {
+                "type": "function_call",
+                "name": name,
+                "arguments": json.dumps(arguments),
+                "call_id": "call_" + uuid4().hex,
+            }
+        ]
+    else:
+        output = [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": step["text"]}],
+            }
+        ]
+    return {"id": "resp_" + uuid4().hex, "status": "completed", "output": output}
+
+
+def native_parameters(agent, name):
+    functions, _, _ = agent.native_surface()
+    return next(item["parameters"] for item in functions if item["name"] == name.replace(".", "__"))

@@ -1,0 +1,74 @@
+.joint-coverage {
+  margin: 0 auto;
+  width: min(100%, 70rem);
+  padding: clamp(1rem, 3vw, 2.5rem);
+  box-sizing: border-box;
+}
+.joint-coverage figcaption {
+  margin-bottom: 1.25rem;
+}
+.joint-coverage h2 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+.joint-coverage figcaption p {
+  margin: 0.55rem 0 0;
+  max-width: 68ch;
+  line-height: 1.65;
+}
+.joint-coverage h3 {
+  margin: 0.85rem 0 0.2rem;
+  color: var(--ink-muted, #606568);
+  font-size: 0.84rem;
+}
+.joint-coverage .coverage-line {
+  display: grid;
+  grid-template-columns: minmax(7rem, 1.45fr) minmax(5rem, 1fr) 3em 4em;
+  gap: 0.8rem;
+  width: 100%;
+  align-items: center;
+  text-align: right;
+  border: 0;
+  border-bottom: 1px solid #ddd;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0.55rem 0;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.joint-coverage .coverage-line > :first-child,
+.joint-coverage .coverage-head > :nth-child(2) {
+  text-align: left;
+}
+.joint-coverage button.coverage-line:hover,
+.joint-coverage button.coverage-line:focus-visible {
+  background: #f2f4f4;
+}
+.coverage-scale {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding-right: 3ch;
+}
+.coverage-scale i {
+  height: 0.6rem;
+  background: #49778c;
+  flex: none;
+}
+.coverage-scale b {
+  font-weight: 550;
+}
+.coverage-measures {
+  overflow-wrap: anywhere;
+}
+.coverage-measures small {
+  display: inline-block;
+  margin-left: 0.6rem;
+  font-weight: 600;
+}
+.joint-coverage .coverage-head {
+  white-space: nowrap;
+  font-size: 0.82rem;
+  color: #62676a;
+}

@@ -1,0 +1,145 @@
+"""Foundation keyword search is independent of old semantic releases and GPU startup."""
+
+import pytest
+
+from grammosaic.assistant.tasks.retrieval import Retrieval
+from grammosaic.assistant.variables.search import foundation_lexical_path
+from grammosaic.config import ResourceConfig
+
+
+class Catalog:
+    fingerprint = "source-definitions-v1"
+    cards = {"grambank:V": {"id": "grambank:V"}}
+
+    def check(self):
+        pass
+
+    def discovery_records(self, kind):
+        if kind == "measurements":
+            return iter(
+                [
+                    {
+                        **self.card("grambank:V"),
+                        "source": "grambank",
+                        "measurement_id": "grambank:variable:V",
+                    }
+                ]
+            )
+        if kind == "sections":
+            return iter(
+                [
+                    {
+                        "section_id": "summary",
+                        "text": "Possession contrast",
+                        "heading_path": ["Summary"],
+                        "content_role": "definition",
+                    }
+                ]
+            )
+        if kind == "links":
+            return iter(
+                [
+                    {
+                        "section_id": "summary",
+                        "measurement_id": "grambank:variable:V",
+                        "relation": "direct_description",
+                        "scope": "measurement",
+                    }
+                ]
+            )
+        return iter([])
+
+    def card(self, identity):
+        return {
+            "id": identity,
+            "database": "grambank",
+            "variable_id": "V",
+            "name": "Alienability",
+            "description": "Possession contrast",
+            "object_kind": "language",
+            "source_version": "snapshot",
+        }
+
+
+def test_keyword_builds_only_app_index_and_reuses_it(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    config = ResourceConfig(
+        _env_file=None, research_data_root=source, runtime_root=tmp_path / "runtime"
+    )
+    catalog = Catalog()
+    service = Retrieval(config, catalog=catalog)
+    monkeypatch.setattr(service, "encoder", lambda *a: pytest.fail("No encoder for keywords"))
+    monkeypatch.setattr(service, "load", lambda: pytest.fail("No semantic manifest for keywords"))
+    hits = service.lexical("Possession", 10)
+    assert hits[0]["card"]["name"] == "Alienability"
+    index = foundation_lexical_path(service.root, catalog)
+    stamp = index.stat().st_mtime_ns
+    assert service.lexical("Alienability", 10)[0]["card"] == hits[0]["card"]
+    assert index.stat().st_mtime_ns == stamp
+    assert list(source.iterdir()) == []
+    catalog.fingerprint = "changed-definitions"
+    assert service.lexical("Possession", 10) == hits
+    assert foundation_lexical_path(service.root, catalog) != index
+    assert index.stat().st_mtime_ns == stamp
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_search_root_uses_runtime_default_or_explicit_override(tmp_path, override):
+    config = ResourceConfig(
+        _env_file=None,
+        runtime_root=tmp_path / "runtime",
+        variable_search_root=tmp_path / "selected-search" if override else None,
+    )
+    service = Retrieval(config)
+    expected = (
+        tmp_path / "selected-search" if override else config.runtime_root / "data/foundation-search"
+    )
+    assert service.root == expected
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_foundation_warmup_keeps_keyword_ready_without_compatible_vectors(
+    tmp_path, monkeypatch, legacy
+):
+    import json
+    import sqlite3
+
+    from grammosaic.assistant.variables.index import sha256
+
+    config = ResourceConfig(
+        _env_file=None,
+        runtime_root=tmp_path / "runtime",
+        variable_search_root=tmp_path / "old-search",
+    )
+    service = Retrieval(config, catalog=Catalog())
+    service.root.mkdir()
+    # Existing deployed keyword indexes must never block the new catalog cache.
+    old_keyword = service.root / "lexical.sqlite"
+    old_keyword.write_text("old keyword cache")
+    if legacy:
+        release = service.root / "old-release"
+        release.mkdir()
+        with sqlite3.connect(release / "lexical.sqlite") as db:
+            db.execute("CREATE TABLE old_cards(id)")
+        manifest = release / "manifest.json"
+        manifest.write_text(json.dumps({"lexical_sha256": sha256(release / "lexical.sqlite")}))
+        (service.root / "current.json").write_text(
+            json.dumps({"release": "old-release", "manifest_sha256": sha256(manifest)})
+        )
+    monkeypatch.setattr(service, "encoder", lambda *args: pytest.fail("No model initialization"))
+    monkeypatch.setattr(
+        "grammosaic.assistant.tasks.retrieval.VariableIndex",
+        lambda *args: pytest.fail("Old vectors must not open"),
+    )
+    service.warmup()
+    status = service.status()
+    assert status["state"] == "ready"
+    assert status["keyword_state"] == "ready"
+    assert status["semantic_state"] == "unavailable"
+    assert "关键词" in status["stage"]
+    assert service.lexical("Possession", 10)[0]["card"]["name"] == "Alienability"
+    assert old_keyword.read_text() == "old keyword cache"
+    # An explicit semantic request fails; it never substitutes keyword results.
+    with pytest.raises((OSError, ValueError, sqlite3.Error)):
+        service.semantic("Possession", 10, False)

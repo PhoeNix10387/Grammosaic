@@ -1,0 +1,2303 @@
+import { useAssistantExpansion } from "../features/assistant/useAssistantExpansion";
+import fieldNotes from "../assets/field-notes.webp";
+import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
+import { useResearchPath } from "../features/research-history/useResearchPath";
+import { bagMaterials, measurementExcluded } from "../shared/materials";
+import { Icon } from "../shared/Icon";
+import { useAnalysisSessions } from "./useAnalysisSessions";
+import { AnalysisWorkspace } from "./AnalysisWorkspace";
+import { ResearchDelivery } from "../features/report/ResearchDelivery";
+import { ResearchHistoryWindow } from "../features/research-history/ResearchHistoryWindow";
+import { useHistoryWindow } from "../features/research-history/useHistoryWindow";
+import type { FindingOriginal } from "../features/research-history/ResearchHistoryView";
+import { StandaloneReading } from "./StandaloneReading";
+import { VariableBag } from "../features/measurements/VariableBag";
+import { ExplorationWorkspace } from "./ExplorationWorkspace";
+import {
+  explorationIdentity,
+  explorationNumber,
+  materialExploration,
+  numberedExplorations,
+  type ExplorationReference,
+} from "./explorationPages";
+import { ResearchChoices } from "../features/analysis/ResearchChoices";
+import { ResearchWorkStatus, selectCurrentTask } from "../features/assistant/ResearchWorkStatus";
+import { pendingInterpretations } from "../features/assistant/taskState";
+import { useAssistantEvents } from "../features/assistant/AssistantActivity";
+import {
+  selectResearchFollowingTargets,
+  turnOwnsPresentation,
+  useTurnDelivery,
+  type ResearchFollowingTarget,
+} from "./researchFollowing";
+import {
+  visualizationsApi,
+  type VisualizationSummary,
+} from "../shared/api/visualizations";
+import { TransformProvenance } from "../features/analysis/TransformEditor";
+import {
+  MaterialProcessingWorkspace,
+  type MaterialProcessingDraft,
+} from "../features/analysis/MaterialProcessingWorkspace";
+import { processingReference, resumeMaterialIds } from "./processingPages";
+import { useCodeRuns } from "../features/code/useCodeRuns";
+import type { ProgressReport } from "../shared/api/report";
+import {
+  ResearchElement,
+  RESEARCH_ATTACHMENT_EVENT,
+  allowResearchAttachmentDrop,
+  dropResearchAttachment,
+  hasResearchElementDrag,
+  type ResearchAttachment,
+} from "../shared/ResearchElement";
+import {
+  workspaceApi,
+  type ResearchObjectReference,
+  type ResearchAnalysis,
+  type PathNode,
+  type PathTarget,
+  type ReportDelivery,
+} from "../shared/api/workspace";
+import { Card } from "../features/measurements/VariableDefinition";
+import { Modal } from "../shared/Modal";
+import { WorkspacePanel } from "../shared/WorkspacePanel";
+import {
+  AssistantHome,
+  ModalAssistantProvider,
+} from "../shared/ModalAssistant";
+import { DataReading } from "../shared/DataReading";
+import { Candidates } from "../features/measurements/Candidates";
+import { useRelationships } from "../features/analysis/useRelationships";
+import {
+  applyReadingPosition,
+  analysisForReading,
+  type ReadingPosition,
+} from "../features/sources/evidenceNavigation";
+import {
+  Assistant,
+  currentConversationTask,
+  type RecommendationDraft,
+} from "../features/assistant/Assistant";
+import { useAssistant } from "../features/assistant/useAssistant";
+import { currentReportWork, reportRequest } from "../features/report/reportWork";
+import {
+  relationshipApi,
+  type RelationshipJob,
+} from "../shared/api/relationships";
+import { operationId, request } from "../shared/api/client";
+import type { Research, ViewState } from "../shared/api/client";
+import React, { useEffect, useRef, useState } from "react";
+import type { CardRef } from "../shared/contracts";
+import type { components } from "../shared/api/generated";
+
+import type { WorkspaceData } from "../shared/data";
+import type { Study } from "../shared/study";
+
+const ReportPanel = React.lazy(() =>
+  import("../features/report/ReportPanel").then((m) => ({
+    default: m.ReportPanel,
+  })),
+);
+
+const SourceReader = React.lazy(() =>
+  import("../features/sources/SourceReader").then((m) => ({
+    default: m.SourceReader,
+  })),
+);
+
+import { JointCoverageFigure } from "../features/samples/JointCoverageFigure";
+
+export function Workspace({
+  data,
+  study,
+  choose,
+  logout,
+  username,
+}: {
+  data: WorkspaceData;
+  study: Study;
+  choose: () => void;
+  logout: () => void;
+  username: string;
+}) {
+  const [coverageId, setCoverageId] = useState<string>();
+  const [openCoverageIds, setOpenCoverageIds] = useState<string[]>([]);
+  const draftPausedFollow = useRef(false);
+  const [analysisPicker, setAnalysisPicker] = useState(false);
+  const [standalone, setStandalone] = useState<ReadingPosition>();
+  const [savedStandalone, setSavedStandalone] = useState<ReadingPosition>();
+  useEffect(() => {
+    if (standalone) setSavedStandalone(standalone);
+  }, [standalone]);
+  const [candidatePageOpen, setCandidatePageOpen] = useState(
+    study.context.center === "candidates",
+  );
+  const [candidateVisited, setCandidateVisited] = useState(
+    study.context.center === "candidates",
+  );
+  const [requestedCandidateGroup, setRequestedCandidateGroup] = useState<{
+    id: string;
+  }>();
+  const followPreference = `grammosaic:following:${study.server.id}`;
+  const [following, setFollowing] = useState(
+    () => localStorage.getItem(followPreference) !== "paused",
+  );
+  const followed = useRef("");
+  const firstSeenCandidates = useRef<Record<string, string>>({});
+  const candidateInventoryLoaded = useRef(false);
+  const modelInventoryLoaded = useRef(false);
+  const seenPlans = useRef(new Set(study.server.plans.map((plan) => plan.id)));
+  const newPlanTimes = useRef<Record<string, string>>({});
+  const firstSeenModels = useRef<Record<string, string>>({});
+  const pauseFollowing = () => {
+    draftPausedFollow.current = false;
+    setFollowing(false);
+    localStorage.setItem(followPreference, "paused");
+  };
+  const pauseForReading = (event: { target: EventTarget | null }) => {
+    if (
+      event.target instanceof Element &&
+      event.target.closest(
+        ".workspace-follow, .research-work-status, .research-page-tabs, [data-preserve-following]",
+      )
+    )
+      return;
+    pauseFollowing();
+  };
+  const [visualizations, setVisualizations] = useState<VisualizationSummary[]>(
+    [],
+  );
+  const [visualizationError, setVisualizationError] = useState("");
+  const [choicesOpen, setChoicesOpen] = useState(false);
+  const [assistantExpanded, setAssistantExpanded] = useAssistantExpansion();
+  const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportVisited, setReportVisited] = useState(false);
+  useEffect(() => {
+    if (reportOpen) setReportVisited(true);
+  }, [reportOpen]);
+  const [requestedReportId, setRequestedReportId] = useState<string>();
+  const [displayedReport, setDisplayedReport] = useState<ProgressReport | null>(
+    null,
+  );
+  const [sourceFromShelf, setSourceFromShelf] = useState(false);
+  const display = useRef<HTMLElement>(null);
+  const centralStage = useRef<HTMLElement>(null);
+  const [requestedTask, setRequestedTask] = useState<{
+    id: string;
+    questionId?: string;
+  }>();
+  const [researchActionVersion, setResearchActionVersion] = useState(0);
+  const [preparations, setPreparations] = useState<
+    components["schemas"]["PreparationOut"][]
+  >([]);
+  const [shelfFocus, setShelfFocus] = useState<string[]>();
+  const priorShelf = useRef({ research: study.server.id, ids: study.server.bag });
+  useEffect(() => {
+    const prior = priorShelf.current;
+    priorShelf.current = { research: study.server.id, ids: study.server.bag };
+    if (prior.research !== study.server.id) { setShelfFocus(undefined); return; }
+    const added = study.server.bag.filter(id => !prior.ids.includes(id));
+    if (following && added.length) {
+      setShelfFocus(added);
+      setMaterialsOpen(true);
+    }
+  }, [study.server.id, study.server.bag, following]);
+  const [remote, setRemote] = useState<Research>();
+  const [commandError, setCommandError] = useState("");
+  const context = study.context;
+  const latestContext = useRef(context);
+  latestContext.current = context;
+  const explorationPages = context.explorations ?? [];
+  const activeExploration = explorationPages.find(
+    (page) => page.id === context.active_exploration_id,
+  );
+  const processingPages = context.processing_pages ?? [];
+  const activeProcessing = processingPages.find(
+    (page) => page.open && page.id === context.active_processing_id,
+  );
+  const viewedCenter =
+    context.center === "source" ? context.reader_return : context.center;
+  useEffect(() => {
+    if (viewedCenter === "candidates") {
+      setCandidatePageOpen(true);
+      setCandidateVisited(true);
+    }
+  }, [viewedCenter]);
+  const analyses = study.server.analyses ?? [];
+  const currentAnalysis = analyses.find(
+    (a) => a.id === context.active_analysis_id,
+  );
+  const activeTab =
+    viewedCenter === "overview"
+      ? (coverageId ? "coverage:" + coverageId : "overview")
+      : viewedCenter === "candidates"
+        ? "candidates"
+        : standalone
+          ? "reading"
+          : viewedCenter === "analysis" || viewedCenter === "preparation"
+            ? (currentAnalysis?.id ?? "overview")
+            : viewedCenter === "processing"
+              ? (activeProcessing?.id ?? "overview")
+              : viewedCenter === "exploration" && activeExploration
+                ? activeExploration.id
+                : "overview";
+  const { openAnalyses, visibleAnalyses, readingForOpen, studyForAnalysis } =
+    useAnalysisSessions(study, currentAnalysis, activeTab);
+  // Keep visited readers mounted so opening another page preserves its reading position.
+  const run = (fn: () => Promise<unknown>) => {
+    setCommandError("");
+    void fn().catch((e) => setCommandError(e.message));
+  };
+  const navigateDisplay = (patch: Partial<ViewState>) => {
+    setCoverageId(undefined);
+    setStandalone(undefined);
+    if (centralStage.current) centralStage.current.scrollTop = 0;
+    study.updateContext({ card: null, card_material_id: null, ...patch });
+  };
+  const openAnalysis = (
+    analysis: ResearchAnalysis,
+    patch: Partial<ViewState> = {},
+  ) => {
+    const saved = readingForOpen(analysis);
+    navigateDisplay({
+      ...saved,
+      center: "analysis",
+      active_analysis_id: analysis.id,
+      open_analysis_ids: [
+        ...new Set([...(study.context.open_analysis_ids ?? []), analysis.id]),
+      ],
+      ...patch,
+    });
+    setAnalysisPicker(false);
+    setStandalone(undefined);
+    setRequestedPosition(undefined);
+    setRequestedJob(undefined);
+  };
+  const openExploration = (
+    reference: ExplorationReference,
+    restoreSelection = true,
+  ) => {
+    if (!reference.query.variables.length) return;
+    pauseFollowing();
+    const pages = numberedExplorations(latestContext.current.explorations ?? []);
+    const existing = pages.find(
+      (page) =>
+        explorationIdentity(page.reference) === explorationIdentity(reference),
+    );
+    const page = existing
+      ? {
+          ...existing,
+          reference: restoreSelection ? reference : existing.reference,
+        }
+      : {
+          id: `exploration:${operationId()}`,
+          title: `变量探索 ${Math.max(0, ...pages.map((item) => explorationNumber(item.title))) + 1}`,
+          reference,
+        };
+    navigateDisplay({
+      center: "exploration",
+      active_exploration_id: page.id,
+      explorations: existing
+        ? pages.map((p) => (p.id === page.id ? page : p))
+        : [...pages, page],
+    });
+    setMaterialsOpen(false);
+  };
+  const openMaterialsExploration = (ids: string[]) =>
+    openExploration(materialExploration(ids), false);
+  const updateExploration = (id: string, reference: ExplorationReference) => {
+    const pages = numberedExplorations(latestContext.current.explorations ?? []);
+    const current = pages.find((page) => page.id === id);
+    if (
+      !current ||
+      JSON.stringify(current.reference) === JSON.stringify(reference)
+    )
+      return;
+    study.updateContext({
+      explorations: pages.map((page) =>
+        page.id === id ? { ...page, reference } : page,
+      ),
+    });
+  };
+  const closeExploration = (id: string) => {
+    const pages = numberedExplorations(latestContext.current.explorations ?? []);
+    // Removing a reader does not delete its scientific materials or a processing draft.
+    const patch = {
+      explorations: pages.filter((page) => page.id !== id),
+      ...(latestContext.current.active_exploration_id === id
+        ? { active_exploration_id: null }
+        : {}),
+    };
+    if (activeTab === id) navigateDisplay({ ...patch, center: "overview" });
+    else study.updateContext(patch);
+  };
+  const returnFromProcessing = (source?: string | null) =>
+    navigateDisplay(
+      source &&
+        latestContext.current.explorations?.some((page) => page.id === source)
+        ? { center: "exploration", active_exploration_id: source }
+        : { center: "overview" },
+    );
+  const openProcessing = (
+    ids: string[],
+    mode: "transform" | "scope" | "reduction" = "transform",
+    seed?: MaterialProcessingDraft,
+    sourceTrial?: string,
+    sourceExploration?: string,
+  ) => {
+    if (seed?.input_materials) {
+      const inputs = seed.input_materials;
+      seed = {
+        ...seed,
+        input_materials: ids.flatMap((id) => {
+          const material = inputs.find((item) => item.id === id);
+          return material ? [material] : [];
+        }),
+      };
+    }
+    pauseFollowing();
+    const pages = latestContext.current.processing_pages ?? [];
+    const savedMaterials = study.snapshot().materials;
+    const inputs =
+      seed?.input_materials ??
+      ids.flatMap((id) => {
+        const material = savedMaterials.find((item) => item.id === id);
+        return material ? [material] : [];
+      });
+    const existing = pages.find(
+      (page) =>
+        JSON.stringify(page.material_ids) === JSON.stringify(ids) &&
+        (page.draft?.input_materials == null ||
+          JSON.stringify(page.draft?.input_materials) ===
+            JSON.stringify(inputs)) &&
+        (page.source_trial_id ?? null) === (sourceTrial ?? null),
+    );
+    const names = ids.map((id) => inputs.find((item) => item.id === id)?.name ?? id);
+    const page = existing
+      ? {
+          ...existing,
+          mode,
+          open: true,
+          source_exploration_id: sourceExploration ?? existing.source_exploration_id,
+        }
+      : {
+          id: `processing:${operationId()}`,
+          title: `加工 · ${names.join("、")}`,
+          material_ids: ids,
+          mode,
+          draft: { ...seed, input_materials: inputs },
+          open: true,
+          source_trial_id: sourceTrial ?? null,
+          source_exploration_id: sourceExploration ?? null,
+        };
+    navigateDisplay({
+      center: "processing",
+      active_processing_id: page.id,
+      processing_pages: existing
+        ? pages.map((item) => (item.id === page.id ? page : item))
+        : [...pages, page],
+    });
+    setAnalysisPicker(false);
+  };
+  const updateProcessing = (id: string, draft: MaterialProcessingDraft) => {
+    const pages = latestContext.current.processing_pages ?? [];
+    const current = pages.find((page) => page.id === id);
+    if (!current || JSON.stringify(current.draft) === JSON.stringify(draft))
+      return;
+    study.updateContext({
+      processing_pages: pages.map((page) =>
+        page.id === id ? { ...page, draft } : page,
+      ),
+    });
+  };
+  const changeProcessingMode = (id: string, mode: "transform" | "scope") =>
+    study.updateContext({
+      processing_pages: (latestContext.current.processing_pages ?? []).map(
+        (page) => page.id === id ? { ...page, mode } : page,
+      ),
+    });
+  const closeProcessing = (id: string, fallback: string) => {
+    const page = processingPages.find((item) => item.id === id);
+    study.updateContext({
+      processing_pages: (latestContext.current.processing_pages ?? []).map(
+        (page) => (page.id === id ? { ...page, open: false } : page),
+      ),
+    });
+    if (activeTab !== id) return;
+    if (fallback === "overview") returnFromProcessing(page?.source_exploration_id);
+    else selectWorkPage(fallback);
+  };
+  const resumeExistingDraft = () =>
+    run(async () => {
+      const trial = study.snapshot().trial;
+      if (!trial?.variables.length) return;
+      const ids =
+        trial.transform_draft?.input_variable_ids ??
+        (trial.focus.variable_ids.length
+          ? trial.focus.variable_ids
+          : trial.variables.map((m) => m.id));
+      const saved = await workspaceApi.saveTrialMaterials(study.server.id, {
+        operation_id: operationId(),
+        expected_trial_version: trial.version,
+        save_as_new: false,
+        item_ids: ids,
+      });
+      const recovered = resumeMaterialIds(
+        saved.trial?.variables ?? trial.variables,
+        ids,
+        saved.materials,
+      );
+      const materialIds = trial.transform_draft
+        ? recovered
+        : [...new Set(recovered)];
+      await study.refresh();
+      const transform = trial.transform_draft;
+      openProcessing(
+        materialIds,
+        transform?.method.kind === "reduction" ? "reduction" : "transform",
+        transform
+          ? {
+              transform: {
+                method: transform.method,
+                name: transform.name,
+                estimation_basis: transform.estimation_basis,
+              },
+            }
+          : {},
+        trial.id,
+      );
+    });
+  const saveRemainingDraftMaterials = () =>
+    run(async () => {
+      const trial = study.snapshot().trial;
+      if (!trial?.variables.length) return;
+      await workspaceApi.saveTrialMaterials(study.server.id, {
+        operation_id: operationId(),
+        expected_trial_version: trial.version,
+        save_as_new: false,
+        item_ids: trial.variables.map((item) => item.id),
+      });
+      await study.refresh();
+      setAnalysisPicker(false);
+      setMaterialsOpen(true);
+    });
+  const ownerOf = (
+    kind:
+      | "workspace_plan_ids"
+      | "relationship_plan_ids"
+      | "code_run_ids"
+      | "visualization_ids",
+    id: string,
+  ) => (study.snapshot().analyses ?? []).find((a) => a[kind]?.includes(id));
+  const variableCards: CardRef[] = [
+    ...data.manifest.cards,
+    ...(study.server.products ?? []).map((product) => ({
+      ...product.measurement,
+      name: product.name,
+      database: "加工产物",
+      description: `来源 ${product.input_variable_ids.join("、")}；加工 ${product.method.kind}`,
+      path: "",
+    })),
+  ];
+  const findVariable = (id: string) =>
+    variableCards.find((value) => value.id === id);
+  const variableNames = Object.fromEntries(
+    variableCards.flatMap((value) => [[value.id, value.name], [`${value.id}@${value.sha256}`, value.name]]),
+  );
+  const card = variableCards.find(
+    (c) => c.id === context.card?.id && c.sha256 === context.card.sha256,
+  );
+  const cardReference: ResearchObjectReference | undefined = card
+    ? context.card_material_id
+      ? {
+          kind: "material",
+          material_id: context.card_material_id,
+          concept: study.draft.question,
+        }
+      : {
+          kind: "variable",
+          measurement: { id: card.id, sha256: card.sha256 },
+          concept: study.draft.question,
+        }
+    : undefined;
+  const product = study.server.products?.find(
+    (value) =>
+      value.measurement.id === card?.id &&
+      value.measurement.sha256 === card.sha256,
+  );
+  const setCard = (value?: CardRef, materialId?: string) => {
+    pauseFollowing();
+    if (centralStage.current) centralStage.current.scrollTop = 0;
+    study.updateContext({
+      card: value ? { id: value.id, sha256: value.sha256 } : null,
+      card_material_id: value ? (materialId ?? null) : null,
+      ...(!value && context.center === "source" && context.card
+        ? {
+            center: context.reader_return ?? "overview",
+            reader: null,
+          }
+        : {}),
+    });
+  };
+  const assistance = useAssistant(study);
+  const { arrival, latestTurn } = useTurnDelivery(
+    study.server.id, assistance.tasks,
+  );
+  const history = useHistoryWindow(study.server.id, arrival);
+
+  const discussionTask = currentConversationTask(
+    assistance.tasks,
+    study.server.delegations ?? [],
+  );
+  const activeWork = selectCurrentTask(assistance.tasks, study.server.delegations ?? []);
+  const currentTask = activeWork && ["running", "stopping", "queued"].includes(activeWork.status)
+    ? activeWork : discussionTask;
+  const activity = useAssistantEvents(study.server.id, currentTask);
+  const savedFigureEvent = [...activity.events].reverse().find((e) =>
+    e.generation === currentTask?.generation && e.kind === "tool_completed" &&
+    e.data.tool === "chart.save" && e.data.status === "ok");
+  const codeRuns = useCodeRuns(
+    study.server.id,
+    JSON.stringify([assistance.tasks, assistance.workerTasks, savedFigureEvent?.id]),
+    activeTab !== "processing" ||
+      [...assistance.tasks, ...(assistance.workerTasks ?? [])].some((task) =>
+        ["queued", "running", "stopping"].includes(task.status),
+      ),
+  );
+  const interpretationTargets = pendingInterpretations(currentTask ?? undefined, activity.events);
+  useEffect(() => {
+    if (currentTask) assistance.observeMessages?.(currentTask, activity.events);
+  }, [currentTask, activity.events, assistance.observeMessages]);
+  const reportSaved = activity.events.filter((event) =>
+    event.kind === "tool_completed" &&
+    ["workspace.report.generate", "workspace.report.progress"].includes(String(event.data.tool)) &&
+    event.data.status === "ok",
+  ).at(-1);
+  const reportTaskId = activity.events.some((event) =>
+    event.kind === "tool_started" && event.data.tool === "workspace.report.generate",
+  ) ? currentTask?.id : undefined;
+  const workVersion = JSON.stringify([
+    study.server.version,
+    assistance.tasks.map((t) => [t.id, t.generation, t.status, t.updated_at, t.primary_activity_id]),
+  ]);
+  const latestMandate = [...(study.server.delegations ?? [])]
+    .filter((item) => item.deliverable === "research")
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  const [savedDelivery, setSavedDelivery] = useState<ReportDelivery | null>(
+    null,
+  );
+  const [deliveryError, setDeliveryError] = useState("");
+  const [deliveryRetry, setDeliveryRetry] = useState(0);
+  const delivery =
+    latestMandate?.status === "completed" &&
+    savedDelivery?.research_id === study.server.id &&
+    savedDelivery.delegation_id === latestMandate.id
+      ? savedDelivery
+      : null;
+  useEffect(() => {
+    setDeliveryError("");
+    if (latestMandate?.status !== "completed") {
+      setSavedDelivery(null);
+      return;
+    }
+    const controller = new AbortController();
+    workspaceApi.delivery(study.server.id, controller.signal).then(
+      (value) => {
+        if (!controller.signal.aborted) setSavedDelivery(value);
+      },
+      (error: Error) => {
+        if (!controller.signal.aborted) setDeliveryError(error.message);
+      },
+    );
+    return () => controller.abort();
+  }, [
+    study.server.id,
+    study.server.version,
+    latestMandate?.id,
+    latestMandate?.status,
+    deliveryRetry,
+  ]);
+  const relationships = useRelationships(study.server.id, true, workVersion);
+  const findingVersion = JSON.stringify([researchActionVersion, study.server.updated_at, workVersion]);
+  const pathVersion = JSON.stringify([
+    workVersion,
+    study.server.updated_at,
+    relationships.jobs.map((job) => [job.id, job.status, job.updated_at]),
+    codeRuns.runs.map((run) => [run.id, run.status, run.finished_at]),
+  ]);
+  const {
+    value: researchPath,
+    busy: pathBusy,
+    error: pathError,
+    retry: retryPath,
+  } = useResearchPath(study.server.id, pathVersion, history.isOpen);
+  useEffect(() => {
+    const controller = new AbortController();
+    visualizationsApi
+      .list(study.server.id, controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) {
+          setVisualizations(items);
+          setVisualizationError("");
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setVisualizationError(error.message);
+      });
+    return () => controller.abort();
+  }, [study.server.id, workVersion]);
+  const openCode = (run_id: string, artifact_name: string | null = null) => {
+    resumePosition({ kind: "code", run_id, artifact_name, scroll: 0 });
+  };
+  const openPathNode = (node: PathNode) => {
+    if (node.target) history.close();
+    if (node.target?.kind === "task" && node.id.startsWith("question:")) {
+      pauseFollowing();
+      setNewDiscussion(false);
+      setRequestedTask({
+        id: node.target.id,
+        questionId: node.id.slice("question:".length),
+      });
+      study.updateContext({ inspector_collapsed: false });
+    } else if (node.target) openPathTarget(node.target);
+  };
+  const openPathTarget = (target: PathTarget) => {
+    history.close();
+    pauseFollowing();
+    if (target.kind === "job") {
+      run(async () => {
+        const job =
+          relationships.jobs.find((item) => item.id === target.id) ??
+          (await relationshipApi.job(study.server.id, target.id));
+        openJob(job);
+      });
+    } else if (target.kind === "code") {
+      openCode(target.id, target.artifact_name ?? null);
+    } else if (target.kind === "visualization") {
+      const reading = target.visualization_reading;
+      resumePosition({
+        ...(reading?.visualization_id === target.id ? reading : {}),
+        kind: "visualization",
+        visualization_id: target.id,
+        scroll: 0,
+      });
+    } else if (target.kind === "plan") {
+      const owner = ownerOf("workspace_plan_ids", target.id);
+      if (owner)
+        openAnalysis(owner, {
+          active_plan_id: target.id,
+          analysis_section: "method",
+        });
+      else setCommandError("这项方法的分析归属暂未读取，请刷新研究。");
+    } else if (target.kind === "report") {
+      setRequestedReportId(target.id);
+      setReportOpen(true);
+    } else if (target.kind === "task") {
+      setRequestedTask({ id: target.id });
+      study.updateContext({ inspector_collapsed: false });
+    } else if (target.kind === "material") {
+      openMaterialsExploration([target.id]);
+    } else if (target.kind === "preparation") {
+      const plan = study.server.plans.find((item) => item.preparation_job_id === target.id);
+      if (plan) openPathTarget({ kind: "plan", id: plan.id });
+      else setCommandError("这份准备资料没有当前关联的方案。");
+    }
+  };
+  const openFindingOriginal = (target: FindingOriginal) => {
+    if (target.kind === "code") {
+      openPathTarget(target);
+      return;
+    }
+    run(async () => {
+      const { input_job_id, input_id, content_result_id } = await workspaceApi.historySource(
+        study.server.id,
+        "result",
+        target.id,
+      );
+      if (
+        typeof input_job_id !== "string" ||
+        typeof input_id !== "string" ||
+        typeof content_result_id !== "string"
+      )
+        throw new Error("原分析结果缺少保存的输入或结果身份。");
+      const result = await relationshipApi.result(
+        study.server.id,
+        target.id,
+        input_id,
+        content_result_id,
+      );
+      if (
+        result.id !== target.id ||
+        result.input_job_id !== input_job_id ||
+        result.value.input.input_id !== input_id ||
+        result.value.result_id !== content_result_id
+      )
+        throw new Error("读取的结果与原判断所引用的结果身份不一致。");
+      history.close();
+      resumePosition({
+        kind: "relationship",
+        focus: {
+          analysis_contract: result.value.input.contract,
+          analysis_plan: result.plan.id,
+          analysis_revision: result.plan.revision,
+          analysis_input_job: input_job_id,
+          analysis_input_id: input_id,
+          analysis_result: target.id,
+          analysis_content_result_id: content_result_id,
+        },
+        mode: "result",
+        offset: 0,
+        limit: 20,
+        scroll: 0,
+      });
+    });
+  };
+  const [requestedPosition, setRequestedPosition] = useState<ReadingPosition>();
+  const resumePosition = (position: ReadingPosition) =>
+    run(async () => {
+      pauseFollowing();
+      setRequestedJob(undefined);
+      let owner = analysisForReading(study.snapshot().analyses ?? [], position);
+      const product =
+        position.kind === "code" ||
+        position.kind === "relationship" ||
+        position.kind === "visualization" ||
+        (position.kind === "diagnostic" && position.focus);
+      if (!owner && product) {
+        await study.refresh();
+        owner = analysisForReading(study.snapshot().analyses ?? [], position);
+      }
+      if (owner)
+        openAnalysis(owner, {
+          analysis_section: "results",
+        });
+      else if (
+        position.kind === "code" ||
+        position.kind === "relationship" ||
+        position.kind === "visualization" ||
+        (position.kind === "diagnostic" && position.focus)
+      ) {
+        navigateDisplay({ center: "analysis", active_analysis_id: null });
+        setStandalone(position);
+        return;
+      }
+      if (
+        position.kind === "visualization" ||
+        position.kind === "code" ||
+        position.kind === "relationship" ||
+        position.kind === "source" ||
+        (position.kind === "diagnostic" && position.focus)
+      )
+        navigateDisplay({});
+      applyReadingPosition(study, position);
+      setRequestedPosition({ ...position });
+    });
+  const openJob = (job: RelationshipJob) =>
+    run(async () => {
+      pauseFollowing();
+      if (job.research_id !== study.server.id)
+        throw new Error("运行不属于当前研究。");
+      let owner = ownerOf("relationship_plan_ids", job.plan_id);
+      if (!owner) {
+        await study.refresh();
+        owner = ownerOf("relationship_plan_ids", job.plan_id);
+      }
+      if (owner) {
+        openAnalysis(owner, {
+          analysis_section: "results",
+          results_view: "model",
+        });
+        setRequestedJob({ ...job });
+      } else {
+        navigateDisplay({ center: "analysis", active_analysis_id: null });
+        setStandalone({
+          kind: "relationship",
+          focus: {
+            analysis_contract: "wide-additive-binary-relationship-v3",
+            analysis_plan: job.plan_id,
+            analysis_revision: job.revision,
+          },
+          mode: "plan",
+          offset: 0,
+          limit: 20,
+          scroll: 0,
+        });
+        setRequestedJob({ ...job });
+      }
+    });
+  const latestCandidates = [...assistance.tasks]
+    .reverse()
+    .find(
+      (task) =>
+        (task.result?.candidate_groups?.length ?? 0) > 0 ||
+        (task.partial_candidate_groups?.length ?? 0) > 0,
+    );
+  const openCandidates = (
+    task = assistance.tasks.find(
+      (item) => item.id === context.candidates?.task_id,
+    ) ?? latestCandidates,
+  ) => {
+    setCoverageId(undefined);
+    setRequestedCandidateGroup(undefined);
+    setCandidatePageOpen(true);
+    setCandidateVisited(true);
+    setStandalone(undefined);
+    const savedDraft = context.candidates;
+    const taskId = task?.id ?? "";
+    const sameTask = savedDraft?.task_id === taskId;
+    study.updateContext({
+      center: "candidates",
+      card: null,
+      card_material_id: null,
+      candidates: sameTask
+        ? { ...savedDraft }
+        : {
+            task_id: taskId,
+            selected: [],
+            query: "",
+            scroll: 0,
+            group_id: "",
+            page: 0,
+            active: null,
+            reading_scroll: 0,
+            detail: false,
+          },
+    });
+  };
+  const cardPositions = useRef<Record<string, number>>({});
+  for (const plan of study.server.plans) {
+    if (seenPlans.current.has(plan.id)) continue;
+    seenPlans.current.add(plan.id);
+    if (currentTask) newPlanTimes.current[plan.id] = new Date().toISOString();
+  }
+  const targets = selectResearchFollowingTargets({
+    researchId: study.server.id,
+    analyses,
+    tasks: assistance.tasks,
+    codeRuns: codeRuns.runs,
+    visualizations,
+    relationshipJobs: relationships.jobs,
+    workspacePlans: study.server.plans,
+    newPlanTimes: newPlanTimes.current,
+    candidateFirstSeenAt: firstSeenCandidates.current,
+  });
+  for (const target of targets) {
+    if (
+      target.kind === "candidates" &&
+      !firstSeenCandidates.current[target.key]
+    ) {
+      firstSeenCandidates.current[target.key] = candidateInventoryLoaded.current
+        ? new Date().toISOString()
+        : target.presentedAt;
+      target.presentedAt = firstSeenCandidates.current[target.key];
+    }
+  }
+  for (const target of targets) {
+    if (target.kind !== "model") continue;
+    if (!firstSeenModels.current[target.key])
+      firstSeenModels.current[target.key] = modelInventoryLoaded.current
+        ? new Date().toISOString()
+        : target.presentedAt;
+    target.presentedAt = firstSeenModels.current[target.key];
+  }
+  if (relationships.loaded) modelInventoryLoaded.current = true;
+  if (assistance.tasks.length) candidateInventoryLoaded.current = true;
+  // New candidates use their first appearance, not a task's changing tool log.
+  targets.sort((a, b) => Date.parse(b.presentedAt) - Date.parse(a.presentedAt));
+  const latestTarget = targets[0];
+  const targetSignature = latestTarget
+    ? JSON.stringify([
+        latestTarget.key,
+        latestTarget.kind === "candidates"
+          ? latestTarget.groupId
+          : latestTarget.kind === "coverage" ? latestTarget.taskId
+          : latestTarget.kind === "plan"
+            ? latestTarget.planId
+            : latestTarget.position,
+      ])
+    : "";
+  const openCoverage = (id: string) => {
+    navigateDisplay({center: "overview"});
+    setOpenCoverageIds(ids => ids.includes(id) ? ids : [...ids, id]);
+    setCoverageId(id);
+  };
+  const coverageTask = assistance.tasks.find(task => task.id === coverageId);
+  const showTarget = (target: ResearchFollowingTarget) => {
+    if (target.kind === "coverage") { openCoverage(target.taskId); return; }
+    if (target.kind === "candidates") {
+      openCandidates(
+        assistance.tasks.find((task) => task.id === target.taskId),
+      );
+      setRequestedCandidateGroup({ id: target.groupId });
+      return;
+    }
+    const owner = analyses.find(
+      (analysis) => analysis.id === target.analysisId,
+    );
+    if (target.kind === "plan") {
+      if (owner)
+        openAnalysis(owner, { analysis_section: "method", active_plan_id: target.planId });
+      return;
+    }
+    if (owner) {
+      openAnalysis(owner, { analysis_section: "results" });
+      applyReadingPosition(study, target.position);
+      setRequestedPosition({ ...target.position });
+    } else {
+      navigateDisplay({ center: "analysis", active_analysis_id: null });
+      setStandalone(target.position);
+    }
+  };
+  const followDelivery =
+    delivery &&
+    (!latestTarget ||
+      Date.parse(delivery.created_at) >= Date.parse(latestTarget.presentedAt));
+  const historyArrival = history.arrival;
+  const progressTurn = historyArrival ? assistance.tasks.find(task =>
+    task.id === historyArrival.taskId && task.generation === historyArrival.generation) : latestTurn;
+  const progressTarget = progressTurn && targets.find(target =>
+    turnOwnsPresentation(progressTurn, target, relationships.jobs));
+  const progressProduct = progressTurn?.products?.find(item => item.target.kind === "report")
+    ?? (progressTarget ? undefined : progressTurn?.products?.[0]);
+  const openProgressTarget = (target: ResearchFollowingTarget) => {
+    history.close();
+    pauseFollowing();
+    showTarget(target);
+  };
+  const newestPage = progressProduct ? () => openPathTarget(progressProduct.target) :
+    progressTarget ? () => openProgressTarget(progressTarget) :
+    progressTurn ? () => openPathTarget({ kind: "task", id: progressTurn.id }) :
+    delivery ? () => openPathTarget({ kind: "report", id: delivery.report_id }) :
+    latestTarget ? () => openProgressTarget(latestTarget) : undefined;
+  const arrivalKey = arrival?.key;
+  const presentedBeforeArrival = useRef("");
+  const deliverySignature = followDelivery
+    ? `delivery:${delivery.report_id}`
+    : "";
+  useEffect(() => {
+    if (arrival && latestTurn && latestTarget && turnOwnsPresentation(latestTurn, latestTarget, relationships.jobs)) {
+      presentedBeforeArrival.current = targetSignature;
+      return;
+    }
+    if (following && followDelivery) {
+      if (followed.current !== deliverySignature) {
+        followed.current = deliverySignature;
+      }
+      return;
+    }
+    if (!following || !latestTarget || followed.current === targetSignature ||
+        presentedBeforeArrival.current === targetSignature)
+      return;
+    followed.current = targetSignature;
+    showTarget(latestTarget);
+  }, [following, targetSignature, deliverySignature, arrivalKey]);
+  const resumeFollowing = () => {
+    followed.current = "";
+    localStorage.removeItem(followPreference);
+    setFollowing(true);
+    if (followDelivery) {
+      followed.current = deliverySignature;
+      if (delivery) { setRequestedReportId(delivery.report_id); setReportOpen(true); }
+    } else if (latestTarget) {
+      followed.current = targetSignature;
+      showTarget(latestTarget);
+    }
+  };
+  const [prompt, setPrompt] = useState("");
+  const [recommendationDraft, setRecommendationDraft] =
+    useState<RecommendationDraft | null>(null);
+  const [references, setReferences] = useState<ResearchObjectReference[]>([]);
+  const [attachmentRequest, setAttachmentRequest] = useState<ResearchAttachment>();
+  useEffect(() => {
+    const attach = (event: Event) => {
+      const request = (event as CustomEvent<ResearchAttachment>).detail;
+      setAttachmentRequest(request);
+      study.updateContext({ inspector_collapsed: false });
+    };
+    window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
+    return () => window.removeEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
+  }, [study.updateContext]);
+  const addReference = (value: ResearchObjectReference) => {
+    setReferences((old) =>
+      old.some((item) => JSON.stringify(item) === JSON.stringify(value))
+        ? old
+        : [...old, structuredClone(value)],
+    );
+    study.updateContext({ inspector_collapsed: false });
+  };
+  const [visibleReferences, setVisibleReferences] = useState<
+    Record<string, ResearchObjectReference | null>
+  >({});
+  const [candidateReference, setCandidateReference] =
+    useState<ResearchObjectReference | null>(null);
+  const [newDiscussion, setNewDiscussion] = useState(false);
+  const [requestedJob, setRequestedJob] = useState<RelationshipJob>();
+  useEffect(() => {
+    setReferences([]);
+    setAttachmentRequest(undefined);
+    setPrompt("");
+    setRecommendationDraft(null);
+    setVisibleReferences({});
+    setNewDiscussion(false);
+    setRequestedJob(undefined);
+  }, [study.server.id]);
+  const openSource = async (source: {
+    release: string;
+    document_id: string;
+    identity?: string | null;
+    page?: number;
+  }) => {
+    pauseFollowing();
+    study.updateContext({
+      center: "source",
+      inspector_collapsed: false,
+      inspector: "assistant",
+      reader_return:
+        activeTab === "candidates"
+          ? "candidates"
+          : context.center === "source"
+            ? context.reader_return
+            : context.center,
+      reader: {
+        document_id: source.document_id,
+        release: source.release,
+        identity: source.identity ?? null,
+        page: source.page ?? 1,
+        mode: "text",
+        zoom: 1,
+        scroll: 0,
+        offset: 0,
+      },
+    });
+  };
+  const closeSourceReading = () => {
+    if (!context.reader || context.center !== "source") return;
+    study.updateContext({
+      center: context.reader_return ?? "overview",
+      reader: null,
+    });
+    if (sourceFromShelf) setMaterialsOpen(true);
+    setSourceFromShelf(false);
+  };
+  const assistant = (
+    <Assistant
+      study={study}
+      onExplore={openExploration}
+      expanded={assistantExpanded}
+      embeddedHeader
+      activityNames={Object.fromEntries((researchPath?.activities ?? []).map(item => [item.id, item.title]))}
+      variableNames={variableNames}
+      requestedTask={requestedTask}
+      attachmentRequest={attachmentRequest}
+      codeRuns={codeRuns.runs}
+      onResearchAction={() => setResearchActionVersion((value) => value + 1)}
+      beforeReply={async () => {
+        await study.flush();
+      }}
+      onNavigate={(value) => {
+        if (value.target) resumePosition(value.target);
+      }}
+      onResumePosition={resumePosition}
+      onOpenDelivery={openPathTarget}
+      assistance={assistance}
+      sharedActivity={
+        currentTask
+          ? {
+              researchId: study.server.id,
+              taskId: currentTask.id,
+              generation: currentTask.generation,
+              ...activity,
+            }
+          : undefined
+      }
+      openCard={(id) => setCard(findVariable(id))}
+      openSource={(source) => run(() => openSource(source))}
+      prompt={prompt}
+      recommendationDraft={recommendationDraft}
+      setRecommendationDraft={setRecommendationDraft}
+      workStatusManaged
+      setPrompt={setPrompt}
+      onComposeEdit={() => {
+        if (following) { setFollowing(false); draftPausedFollow.current = true; }
+      }}
+      onMessageAccepted={() => {
+        if (!draftPausedFollow.current) return;
+        draftPausedFollow.current = false;
+        localStorage.removeItem(followPreference);
+        setFollowing(true);
+      }}
+      onOpenCoverage={id => { pauseFollowing(); openCoverage(id); }}
+      references={references}
+      addReference={addReference}
+      removeReference={(index) =>
+        setReferences((old) => old.filter((_, at) => at !== index))
+      }
+      newDiscussion={newDiscussion}
+      onNewDiscussionChange={setNewDiscussion}
+      clearReferences={() => {
+        setReferences([]);
+        setNewDiscussion(false);
+      }}
+      onOpenJob={openJob}
+      openCandidates={(task) => {
+        pauseFollowing();
+        openCandidates(task);
+      }}
+    />
+  );
+  const reader =
+    context.center === "source" && context.reader ? (
+      <React.Suspense fallback={<div className="source-reader">读取来源…</div>}>
+        <SourceReader
+          study={study}
+          onResume={resumePosition}
+          embedded={!!card}
+          returnLabel={sourceFromShelf ? "文献材料架" : undefined}
+          onReturn={sourceFromShelf ? closeSourceReading : undefined}
+        />
+      </React.Suspense>
+    ) : undefined;
+  const sourceLiterature =
+    context.reader &&
+    study.server.literature?.find(
+      (item) =>
+        item.document_id === context.reader?.document_id &&
+        item.release === context.reader?.release,
+    );
+  const preparationBindings = study.server.plans.map((plan) => plan.preparation_job_id).join("|");
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      try {
+        const rows = await request<components["schemas"]["PreparationOut"][]>(
+          `/researches/${study.server.id}/preparations`,
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        setPreparations(rows);
+        if (rows.some((row) => row.status === "queued" || row.status === "running"))
+          timer = setTimeout(read, 1500);
+      } catch {
+        if (!controller.signal.aborted) timer = setTimeout(read, 5000);
+      }
+    };
+    void read();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [study.server.id, preparationBindings]);
+  useEffect(() => {
+    if (context.center === "preparation") {
+      const plan = study.server.plans.find((item) => item.preparation_job_id === context.preparation?.id);
+      const owner = plan && ownerOf("workspace_plan_ids", plan.id);
+      if (owner) openAnalysis(owner, { active_plan_id: plan.id, analysis_section: "method" });
+      else navigateDisplay({ center: currentAnalysis ? "analysis" : "overview" });
+    }
+  }, [context.center, context.preparation?.id]);
+  const navigationItems: WorkPage[] = [
+    ...openCoverageIds.map(id => ({ id: "coverage:" + id, title: "共同样本", tooltip: assistance.tasks.find(t => t.id === id)?.question, group: "materials" as const })),
+    ...numberedExplorations(explorationPages).map((page) => ({
+      id: page.id,
+      title: page.title,
+      tooltip: page.reference.query.variables.map((id) =>
+        page.reference.query.input_materials?.find((item) => item.id === id)?.name ??
+        study.server.materials.find((item) => item.id === id)?.name ?? id
+      ).join("、"),
+      group: "materials" as const,
+      type: "变量探索",
+    })),
+    ...processingPages
+      .filter((page) => page.open)
+      .map((page) => ({
+        id: page.id,
+        title: page.title,
+        group: "processing" as const,
+        type: "材料加工",
+      })),
+    ...(candidatePageOpen
+      ? [
+          {
+            id: "candidates",
+            title: "查找变量",
+            group: "materials" as const,
+            type: "变量查找",
+          },
+        ]
+      : []),
+    ...openAnalyses.map((page) => ({
+      ...page,
+      group: "analyses" as const,
+      type: "分析",
+    })),
+    ...(savedStandalone
+      ? [
+          {
+            id: "reading",
+            title: "研究产物",
+            group: "analyses" as const,
+            type: "独立研究产物",
+          },
+        ]
+      : []),
+  ];
+  const selectWorkPage = (id: string) => {
+    pauseFollowing();
+    if (id === "overview") navigateDisplay({ center: "overview" });
+    else if (id.startsWith("coverage:")) openCoverage(id.slice(9));
+    else if (processingPages.some((page) => page.id === id))
+      navigateDisplay({ center: "processing", active_processing_id: id });
+    else if (explorationPages.some((page) => page.id === id))
+      navigateDisplay({ center: "exploration", active_exploration_id: id });
+    else if (id === "candidates") openCandidates();
+    else if (id === "reading") {
+      navigateDisplay({ center: "analysis" });
+      setStandalone(savedStandalone);
+    } else openAnalysis(openAnalyses.find((page) => page.id === id)!);
+  };
+  const tabNavigation = (
+    <div className="research-page-navigation">
+      {[
+        ...processingPages,
+        ...visibleAnalyses,
+        { id: "candidates", title: "查找变量" },
+      ]
+        .filter((page) => !navigationItems.some((item) => item.id === page.id))
+        .map((page) => (
+          <span hidden key={page.id} id={`workspace-tab-${page.id}`}>
+            {page.title}
+          </span>
+        ))}
+      <WorkPageTabs
+        pages={navigationItems}
+        active={activeTab}
+        onSelect={selectWorkPage}
+        onClose={(id, fallback) => {
+          if (activeTab === id) pauseFollowing();
+          if (processingPages.some((page) => page.id === id)) {
+            closeProcessing(id, fallback);
+            return;
+          }
+          else if (id.startsWith("coverage:")) {
+            setOpenCoverageIds(ids => ids.filter(key => "coverage:" + key !== id));
+          }
+          else if (explorationPages.some((page) => page.id === id))
+            closeExploration(id);
+          else if (id === "candidates") closeCandidates();
+          else if (id === "reading") {
+            setSavedStandalone(undefined);
+            setStandalone(undefined);
+          } else {
+            const remaining = openAnalyses.filter((page) => page.id !== id);
+            const openIds = remaining.map((page) => page.id);
+            const next = remaining.find((page) => page.id === fallback);
+            if (activeTab === id && next) {
+              openAnalysis(next, { open_analysis_ids: openIds });
+              return;
+            }
+            study.updateContext({
+              open_analysis_ids: openIds,
+              ...(currentAnalysis?.id === id ? { active_analysis_id: null } : {}),
+            });
+          }
+          if (activeTab === id) selectWorkPage(fallback);
+        }}
+      />
+      <button
+        className={`workspace-follow ${following ? "is-following" : ""}`}
+        aria-pressed={following}
+        title={
+          following
+            ? "正在跟随已保存的研究成果；点击暂停"
+            : "返回最新成果并继续跟随"
+        }
+        onClick={() => (following ? pauseFollowing() : resumeFollowing())}
+      >
+        <Icon name={following ? "pause" : "play"} size={14} />
+        跟随助手
+      </button>
+    </div>
+  );
+  const closeCandidates = () => {
+    setCandidatePageOpen(false);
+    if (activeTab === "candidates")
+      navigateDisplay({ center: "overview", reader: null });
+  };
+  const candidateTask =
+    assistance.tasks.find((task) => task.id === context.candidates?.task_id) ??
+    latestCandidates;
+  return (
+    <ModalAssistantProvider
+      assistant={assistant}
+      discussionRequest={requestedTask}
+      attachmentRequest={attachmentRequest}
+      workStatus={
+        <ResearchWorkStatus
+          study={study}
+          task={currentTask}
+          tasks={assistance.tasks}
+          workerTasks={assistance.workerTasks}
+          jobs={relationships.jobs}
+          preparations={preparations}
+          codeRuns={codeRuns.runs}
+          activity={activity}
+          usagePaused={assistance.usagePaused}
+          connectionError={assistance.connectionError || undefined}
+          onStopTask={(task) => assistance.command(task, "stop")}
+          onContinueTask={(task) => assistance.command(task, "continue")}
+          onResumeDelegation={async (id) => {
+            const researchId = study.server.id;
+            const saved = await request<Research>(
+              `/researches/${encodeURIComponent(researchId)}/delegations/${encodeURIComponent(id)}/resume`,
+              {
+                method: "POST",
+                body: JSON.stringify({ operation_id: operationId() }),
+              },
+            );
+            const next = saved.delegations?.find((entry) => entry.id === id)?.task_id;
+            if (saved.id !== researchId || !next)
+              throw new Error("未收到原研究委托的接续任务。");
+            const followed = await assistance.followContinuation(next);
+            if (followed) {
+              setNewDiscussion(false);
+              setRequestedTask({ id: followed });
+              study.updateContext({ inspector_collapsed: false });
+            }
+            await study.refresh();
+          }}
+          stopDisabled={assistance.busy}
+          submitting={assistance.submitting}
+          onOpenTask={(id, questionId) => {
+            setNewDiscussion(false);
+            setRequestedTask({ id, questionId });
+            study.updateContext({ inspector_collapsed: false });
+          }}
+        />
+      }
+    >
+      <div
+        className="app-shell"
+        data-view-saving={study.viewPending || undefined}
+        onPointerDownCapture={(event) => {
+          if (
+            (event.target as HTMLElement).closest(
+              "#workspace-materials .bag-item",
+            )
+          )
+            pauseFollowing();
+        }}
+        onChangeCapture={(event) => {
+          const target = event.target as HTMLElement;
+          if (
+            !target.closest(".assistant-dock-content") &&
+            target.closest("#workspace-materials, dialog")
+          )
+            pauseFollowing();
+        }}
+      >
+        {analysisPicker && (
+          <Modal title="已有工作" close={() => setAnalysisPicker(false)}>
+            <div className="analysis-directory">
+              <h3>分析</h3>
+              {!analyses.length && (
+                <p>尚无分析。</p>
+              )}
+              {analyses.map((analysis) => (
+                <button
+                  key={analysis.id}
+                  onClick={() => {
+                    pauseFollowing();
+                    openAnalysis(analysis);
+                  }}
+                >
+                  <Icon name="chart" />
+                  <span>
+                    <strong>{analysis.title}</strong>
+                    {analysis.question && <small>{analysis.question}</small>}
+                  </span>
+                  <Icon name="arrow-right" />
+                </button>
+              ))}
+              {processingPages.length > 0 && (
+                <section aria-label="材料加工草稿">
+                  <h3>材料加工</h3>
+                  {processingPages.map((page) => (
+                    <button
+                      key={page.id}
+                      onClick={() => {
+                        pauseFollowing();
+                        navigateDisplay({
+                          center: "processing",
+                          active_processing_id: page.id,
+                          processing_pages: processingPages.map((p) =>
+                            p.id === page.id ? { ...p, open: true } : p,
+                          ),
+                        });
+                        setAnalysisPicker(false);
+                      }}
+                    >
+                      <Icon name="flask" />
+                      {page.title}
+                    </button>
+                  ))}
+                </section>
+              )}
+              {study.server.trial?.variables.length &&
+              !processingPages.some(
+                (page) => page.source_trial_id === study.server.trial?.id,
+              ) ? (
+                <button onClick={resumeExistingDraft}>
+                  保存原输入并继续已有加工
+                </button>
+              ) : null}
+              {!!study.server.trial?.variables.length && (
+                <button onClick={saveRemainingDraftMaterials}>
+                  将原草稿中的全部材料保存到材料架
+                </button>
+              )}
+              {commandError && <p role="alert">{commandError}</p>}
+            </div>
+          </Modal>
+        )}
+        <ResearchChoices
+          study={study}
+          open={choicesOpen}
+          onClose={() => setChoicesOpen(false)}
+          cards={data.manifest.cards}
+          onInspectVariable={(id) => setCard(findVariable(id))}
+          onInspectPlan={(id) => openPathTarget({ kind: "plan", id })}
+          onAdopted={proposal => {
+            if (proposal.kind !== "measurements") return;
+            const selected = bagMaterials(study.snapshot()).filter(material =>
+              proposal.measurements?.some(ref => ref.id === material.measurement.id && ref.sha256 === material.measurement.sha256)
+              && (material.scope.kind === "language"
+                ? material.scope.family_roots == null && !material.scope.excluded_family_roots?.length
+                : material.scope.society_areas == null && !material.scope.excluded_society_areas?.length)
+            );
+            setChoicesOpen(false);
+            setShelfFocus(selected.map(m => m.id));
+            setMaterialsOpen(true);
+          }}
+          beforeAdopt={study.flush}
+        />
+        {requestedPosition?.kind === "data" && (
+          <Modal
+            title="原研究资料"
+            discussionReference={requestedPosition.request}
+            close={() => setRequestedPosition(undefined)}
+          >
+            <DataReading
+              key={JSON.stringify(requestedPosition)}
+              research={study.server.id}
+              position={requestedPosition}
+            />
+          </Modal>
+        )}
+        {history.isOpen && (
+          <ResearchHistoryWindow
+            close={history.close}
+            openDirectory={() => { history.close(); setAnalysisPicker(true); }}
+            busy={pathBusy}
+            pathError={pathError}
+            retryPath={retryPath}
+            deliveryError={deliveryError}
+            retryDelivery={() => setDeliveryRetry(value => value + 1)}
+            research={study.server.id}
+            question={study.server.question}
+            version={pathVersion}
+            path={researchPath?.research_id === study.server.id ? researchPath : undefined}
+            selection={history.selection}
+            arrival={historyArrival && { ...historyArrival, activity: progressTurn?.primary_activity_id ?? historyArrival.activity, related: progressTurn?.activity_ids ?? historyArrival.related }}
+            onOpenLatest={newestPage}
+            onSelect={(selection) => {
+              pauseFollowing();
+              history.select(selection);
+            }}
+            onOpen={openPathNode}
+            onOpenFinding={openFindingOriginal}
+            onOpenSource={(source) => {
+              history.close();
+              setSourceFromShelf(false);
+              run(() => openSource(source));
+            }}
+            onDiscuss={(reference) => {
+              addReference(reference);
+              setNewDiscussion(false);
+              study.updateContext({ inspector_collapsed: false });
+            }}
+          />
+        )}
+        <aside className="workspace-sidebar" aria-label="工作台导航">
+          <button
+            className="sidebar-button"
+            aria-label="我的研究／新研究"
+            title="我的研究／新研究"
+            aria-haspopup="dialog"
+            onClick={() =>
+              run(async () => {
+                await study.flush();
+                choose();
+              })
+            }
+          >
+            <Icon name="folder" size={22} />
+          </button>
+          <span className="sidebar-divider" />
+          <button
+            id="workspace-history-toggle"
+            className="sidebar-button"
+            aria-label="研究历程"
+            title="研究历程"
+            aria-controls="workspace-panel-overview"
+            aria-haspopup="dialog"
+            aria-expanded={history.isOpen}
+            onClick={history.open}
+          >
+            <Icon name="tree" size={22} />
+          </button>
+          <button
+            id="workspace-materials-toggle"
+            className="sidebar-button"
+            aria-label={materialsOpen ? "收起材料架" : "打开材料架"}
+            title="材料架"
+            aria-expanded={materialsOpen}
+            aria-controls="workspace-materials"
+            onDragEnter={(event) => {
+              if (hasResearchElementDrag(event.dataTransfer))
+                setMaterialsOpen(true);
+            }}
+            onClick={() => setMaterialsOpen(!materialsOpen)}
+          >
+            <Icon name="library" size={22} />
+          </button>
+          <button
+            id="workspace-assistant-toggle"
+            className="sidebar-button"
+            aria-label={context.inspector_collapsed ? "打开助手" : "收起助手"}
+            title="研究助手"
+            aria-expanded={!context.inspector_collapsed}
+            aria-controls="workspace-assistant"
+            onDragEnter={(event) => {
+              if (hasResearchElementDrag(event.dataTransfer))
+                study.updateContext({ inspector_collapsed: false });
+            }}
+            onDragOver={allowResearchAttachmentDrop}
+            onDrop={dropResearchAttachment}
+            onClick={() =>
+              study.updateContext({
+                inspector_collapsed: !context.inspector_collapsed,
+              })
+            }
+          >
+            <Icon name="chat" size={22} />
+          </button>
+          <button
+            className="sidebar-button"
+            aria-label="打开研究报告"
+            title="研究报告"
+            aria-haspopup="dialog"
+            aria-expanded={reportOpen}
+            onClick={() => {
+              pauseFollowing();
+              setRequestedReportId(undefined);
+              setReportOpen(true);
+            }}
+          >
+            <Icon name="book" size={22} />
+          </button>
+          <div className="sidebar-bottom">
+            <details
+              className="account-menu"
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.currentTarget.open = false;
+                  event.currentTarget.querySelector("summary")?.focus();
+                  event.stopPropagation();
+                }
+              }}
+            >
+              <summary
+                className="sidebar-button"
+                aria-label={"账户 " + username}
+                title={"账户 " + username}
+              >
+                <Icon name="user" size={22} />
+              </summary>
+              <div>
+                <button
+                  onClick={() =>
+                    run(async () => {
+                            await study.flush();
+                      logout();
+                    })
+                  }
+                >
+                  退出账户
+                </button>
+              </div>
+            </details>
+          </div>
+        </aside>
+        <div
+          className={`workbench${context.inspector_collapsed ? " inspector-hidden" : ""}${assistantExpanded ? " assistant-expanded" : ""}`}
+        >
+          <WorkspacePanel
+            id="workspace-materials"
+            title="材料架"
+            icon="panel-left"
+            side="left"
+            open={materialsOpen}
+            launcherId="workspace-materials-toggle"
+            onOpenChange={setMaterialsOpen}
+          >
+            <VariableBag
+              onExplore={openMaterialsExploration}
+              embedded
+              study={study}
+              focusMaterials={shelfFocus}
+              cards={variableCards}
+              openCard={setCard}
+              discover={() => {
+                pauseFollowing();
+                setMaterialsOpen(false);
+                openCandidates();
+              }}
+              openSource={(source) => {
+                setSourceFromShelf(true);
+                setMaterialsOpen(false);
+                run(() => openSource(source));
+              }}
+            />
+          </WorkspacePanel>
+          <main
+            ref={centralStage}
+            className="central-stage"
+            onPointerDownCapture={pauseForReading}
+            onWheelCapture={pauseForReading}
+            onChangeCapture={pauseForReading}
+            onKeyDownCapture={(event) => {
+              if (
+                !["Tab", "Escape", "Shift", "Control", "Meta", "Alt"].includes(
+                  event.key,
+                )
+              )
+                pauseForReading(event);
+            }}
+          >
+            {tabNavigation}
+            {assistance.connectionError && (
+              <p role="alert">助手进展暂未更新：{assistance.connectionError}</p>
+            )}
+            {visualizationError && (
+              <p role="alert">图形读取失败：{visualizationError}</p>
+            )}
+            {codeRuns.error && (
+              <p role="alert">
+                图表与代码产物暂未更新：{codeRuns.error}
+                <button disabled={codeRuns.busy} onClick={codeRuns.refresh}>
+                  重试读取
+                </button>
+              </p>
+            )}
+            <section
+              ref={display}
+              className="research-display"
+              aria-label="研究工作页"
+            >
+              {activeTab === "overview" && (
+                delivery ? <ResearchDelivery value={delivery} onOpen={openPathTarget} /> :
+                latestTarget ? <div className="workspace-resume"><button className="text-button" onClick={() => showTarget(latestTarget)}>打开最近成果 <Icon name="arrow-right" /></button></div> :
+                <section className="workspace-start" data-preserve-following>
+                  <div className="workbench-frontispiece">
+                    <div className="frontispiece-copy">
+                      {study.server.question?.trim() && <span className="frontispiece-label">研究问题</span>}
+                      {study.server.question?.trim() ? <h1>{study.server.question}</h1> :
+                        <button className="frontispiece-prompt" onClick={() => {
+                          setNewDiscussion(false);
+                          study.updateContext({ inspector_collapsed: false });
+                          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#workspace-assistant textarea")?.focus());
+                        }}>你想研究什么语言现象？</button>}
+                      {context.inspector_collapsed && latestTurn?.status === "succeeded" &&
+                        <button className="text-button" onClick={() => openPathTarget({kind: "task", id: latestTurn.id})}>阅读助手回复 <Icon name="arrow-right" /></button>}
+                    </div>
+                    <div className="frontispiece-plate" aria-hidden="true"><img src={fieldNotes} alt="" className="frontispiece-notebook" /></div>
+                  </div>
+                </section>
+              )}
+              {activeTab.startsWith("coverage:") && coverageTask?.result?.sample_coverage && (
+                <section className="workspace-page" role="tabpanel" id={"workspace-panel-" + activeTab} aria-labelledby={"workspace-tab-" + activeTab}>
+                  <JointCoverageFigure figure={coverageTask.result.sample_coverage} onOpen={openExploration} />
+                </section>
+              )}
+              {explorationPages.map((page) => (
+                <section
+                  key={page.id}
+                  className="workspace-page object-exploration-page"
+                  role="tabpanel"
+                  id={`workspace-panel-${page.id}`}
+                  aria-labelledby={`workspace-tab-${page.id}`}
+                  hidden={activeTab !== page.id}
+                >
+                  <ExplorationWorkspace
+                    study={study}
+                    cards={data.manifest.cards}
+                    reference={page.reference}
+                    active={
+                      activeTab === page.id &&
+                      !reader &&
+                      !card
+                    }
+                    onChange={(reference) =>
+                      updateExploration(page.id, reference)
+                    }
+                    onProcessing={() =>
+                      openProcessing(
+                        page.reference.query.variables,
+                        "transform",
+                        page.reference.query.input_materials
+                          ? {
+                              input_materials:
+                                page.reference.query.input_materials,
+                            }
+                          : undefined,
+                        undefined,
+                        page.id,
+                      )
+                    }
+                    onScope={() =>
+                      openProcessing(
+                        page.reference.query.variables,
+                        "scope",
+                        page.reference.query.input_materials
+                          ? {
+                              input_materials:
+                                page.reference.query.input_materials,
+                            }
+                          : undefined,
+                        undefined,
+                        page.id,
+                      )
+                    }
+                    openMaterials={() => setMaterialsOpen(true)}
+                  />
+                </section>
+              ))}
+              {processingPages.map((page) => (
+                <section
+                  key={page.id}
+                  className="workspace-page material-processing-page"
+                  role="tabpanel"
+                  id={`workspace-panel-${page.id}`}
+                  aria-labelledby={`workspace-tab-${page.id}`}
+                  hidden={activeTab !== page.id}
+                >
+                  <header className="processing-page-toolbar">
+                    <button
+                      className="text-button"
+                      onClick={() => returnFromProcessing(page.source_exploration_id)}
+                    >
+                      <Icon name="arrow-left" />
+                      {explorationPages.some((item) => item.id === page.source_exploration_id)
+                        ? "返回观察"
+                        : "返回工作区"}
+                    </button>
+                    <div className="view-segment" role="group" aria-label="加工与范围">
+                      <button
+                        aria-pressed={page.mode !== "scope"}
+                        onClick={() => changeProcessingMode(page.id, "transform")}
+                      >
+                        加工
+                      </button>
+                      <button
+                        aria-pressed={page.mode === "scope"}
+                        onClick={() => changeProcessingMode(page.id, "scope")}
+                      >
+                        范围
+                      </button>
+                    </div>
+                  </header>
+                  {page.material_ids.every((id) =>
+                    study.server.materials.some((m) => m.id === id),
+                  ) ? (
+                    <MaterialProcessingWorkspace
+                      study={study}
+                      materials={page.material_ids.map(
+                        (id) =>
+                          study.server.materials.find((m) => m.id === id)!,
+                      )}
+                      mode={page.mode}
+                      draft={page.draft}
+                      active={activeTab === page.id}
+                      onDraftChange={(draft) =>
+                        updateProcessing(page.id, draft)
+                      }
+                      onDiscussionReference={(value) =>
+                        setVisibleReferences((old) =>
+                          JSON.stringify(old[page.id] ?? null) ===
+                          JSON.stringify(value)
+                            ? old
+                            : { ...old, [page.id]: value },
+                        )
+                      }
+                      onOpenMaterials={(ids) => {
+                        if (
+                          latestContext.current.center === "processing" &&
+                          latestContext.current.active_processing_id ===
+                            page.id &&
+                          latestContext.current.processing_pages?.find(
+                            (p) => p.id === page.id,
+                          )?.open
+                        )
+                          openMaterialsExploration(ids);
+                      }}
+                    />
+                  ) : (
+                    <p role="alert">
+                      这次加工的原输入材料已不可取用，请从材料架重新选择。
+                    </p>
+                  )}
+                </section>
+              ))}
+              {candidateVisited && (
+                <section
+                  className="workspace-page candidate-page"
+                  role="tabpanel"
+                  id="workspace-panel-candidates"
+                  aria-labelledby="workspace-tab-candidates"
+                  hidden={activeTab !== "candidates"}
+                >
+                  <Candidates
+                    requestedGroup={requestedCandidateGroup}
+                    onDiscussionReference={setCandidateReference}
+                    study={study}
+                    task={candidateTask}
+                    tasks={assistance.tasks}
+                    cards={data.manifest.cards}
+                    openSource={(source) => run(() => openSource(source))}
+                    closeSource={closeSourceReading}
+                    assess={(measurement, concept) => {
+                      return assistance.send(
+                        `Assess ${measurement.id} as a measurement of ${concept} for the research question: ${study.draft.question}. Read the source definition and relevant literature. Explain correspondence, limitations and unresolved issues with located sources. Do not inspect samples or change research choices.`,
+                        {
+                          references: [
+                            { kind: "variable", measurement, concept },
+                          ],
+                        },
+                      );
+                    }}
+                    save={async (measurements) => {
+                      const added = measurements.filter(
+                        (value) =>
+                          !bagMaterials(study.server).some(
+                            (item) =>
+                              item.measurement.id === value.id &&
+                              item.measurement.sha256 === value.sha256,
+                          ) && !measurementExcluded(study.server, value.id),
+                      );
+                      if (added.length) {
+                        await study.flush();
+                        const saved = await workspaceApi.add(study.server.id, added);
+                        await study.refresh();
+                        setShelfFocus(bagMaterials(saved).filter(m => measurements.some(ref =>
+                          ref.id === m.measurement.id && ref.sha256 === m.measurement.sha256
+                        )).map(m => m.id));
+                        setMaterialsOpen(true);
+                      }
+                    }}
+                    retry={async (description, supplement) => {
+                      const task = await assistance.send(
+                        supplement
+                          ? `请在已有候选发现的基础上补充寻找。补充方向：${description}`
+                          : `请找适合当前研究的候选变量。寻找方向：${description}`,
+                        supplement ? { parentTaskId: candidateTask?.id } : undefined,
+                      );
+                      if (task)
+                        study.updateContext({
+                          candidates: {
+                            group_id: "",
+                            page: 0,
+                            reading_scroll: 0,
+                            detail: false,
+                            ...context.candidates,
+                            task_id: task.id,
+                            selected: context.candidates?.selected ?? [],
+                            query: "",
+                            scroll: 0,
+                          },
+                        });
+                    }}
+                  />
+                </section>
+              )}
+              {savedStandalone && (
+                <section
+                  className="workspace-page independent-page"
+                  role="tabpanel"
+                  id="workspace-panel-reading"
+                  hidden={activeTab !== "reading"}
+                  aria-labelledby="workspace-tab-reading"
+                >
+                  <StandaloneReading
+                    key={JSON.stringify(savedStandalone)}
+                    study={study}
+                    position={savedStandalone}
+                    interpretationTargets={interpretationTargets}
+                    findingVersion={findingVersion}
+                    active={activeTab === "reading"}
+                    onReference={(reference) =>
+                      setVisibleReferences((old) =>
+                        JSON.stringify(old.reading) ===
+                        JSON.stringify(reference)
+                          ? old
+                          : { ...old, reading: reference },
+                      )
+                    }
+                    controller={relationships}
+                    code={codeRuns}
+                    visualizations={visualizations}
+                    visualizationError={visualizationError}
+                    requestedJob={
+                      activeTab === "reading" ? requestedJob : undefined
+                    }
+                    onDiscussion={(id, questionId) => {
+                      setRequestedTask({ id, questionId });
+                      study.updateContext({ inspector_collapsed: false });
+                    }}
+                  />
+                </section>
+              )}
+              {visibleAnalyses.map((analysis) => {
+                const active = activeTab === analysis.id;
+                const scopedStudy = studyForAnalysis(analysis, active);
+                const reading = scopedStudy.context;
+                return (
+                  <AnalysisWorkspace
+                    key={analysis.id}
+                    analysis={analysis}
+                    study={scopedStudy}
+                    active={active}
+                    onReference={(reference) =>
+                      setVisibleReferences((old) =>
+                        JSON.stringify(old[analysis.id]) ===
+                        JSON.stringify(reference)
+                          ? old
+                          : { ...old, [analysis.id]: reference },
+                      )
+                    }
+                    controller={relationships}
+                    variableNames={variableNames}
+                    requestedJob={active ? requestedJob : undefined}
+                    requestedPosition={active ? requestedPosition : undefined}
+                    onOpenJob={openJob}
+                    onOpenCode={openCode}
+                    onOpenChoices={() => setChoicesOpen(true)}
+                    preparations={preparations}
+                    results={{
+                      ...codeRuns,
+                      interpretationTargets,
+                      visualizations,
+                      visualizationError,
+                      research: study.server.id,
+                      version: findingVersion,
+                      domainPosition:
+                        active && requestedPosition?.kind === "visualization"
+                          ? requestedPosition
+                          : reading.continuity?.reading?.kind ===
+                              "visualization"
+                            ? reading.continuity.reading
+                            : undefined,
+                      view: reading.results_view,
+                      onView: (results_view) =>
+                        scopedStudy.updateContext({ results_view }),
+                      onSaved: () => study.refresh(),
+                      measurementVersion: study.server.updated_at,
+                      reading: reading.code_reading,
+                      onOpen: (run_id, artifact_name = null) =>
+                        scopedStudy.updateContext({
+                          results_view: "code",
+                          code_reading: { run_id, artifact_name },
+                        }),
+                      onDiscussion: (id, questionId) => {
+                        setNewDiscussion(false);
+                        setRequestedTask({ id, questionId });
+                        study.updateContext({ inspector_collapsed: false });
+                      },
+                    }}
+                  />
+                );
+              })}
+            </section>
+          </main>
+          <WorkspacePanel
+            id="workspace-assistant"
+            title="研究助手"
+            icon="chat"
+            side="right"
+            open={!context.inspector_collapsed}
+            launcherId="workspace-assistant-toggle"
+            expanded={assistantExpanded}
+            floatingHeaderActions={
+              <button
+                type="button"
+                aria-label={assistantExpanded ? "缩小阅读" : "放大阅读"}
+                title={assistantExpanded ? "缩小阅读" : "放大阅读"}
+                onClick={() => setAssistantExpanded((value) => !value)}
+              >
+                <Icon name={assistantExpanded ? "contract" : "expand"} size={16} />
+              </button>
+            }
+            onDock={() => setAssistantExpanded(false)}
+            onOpenChange={(open) => {
+              study.updateContext({ inspector_collapsed: !open });
+            }}
+          >
+            <AssistantHome
+              reference={
+                activeTab === "candidates"
+                    ? candidateReference
+                    : activeTab === "reading"
+                      ? (visibleReferences.reading ?? null)
+                      : activeProcessing && activeTab === activeProcessing.id
+                        ? (visibleReferences[activeTab] ??
+                          processingReference(
+                            activeProcessing,
+                            study.server.materials,
+                          ))
+                        : activeExploration &&
+                            activeTab === activeExploration.id
+                          ? activeExploration.reference
+                          : context.analysis_section !== "execution"
+                            ? (visibleReferences[activeTab] ?? null)
+                            : null
+              }
+            />
+          </WorkspacePanel>
+        </div>
+        <Modal
+          title="研究报告"
+          open={reportOpen}
+          close={() => setReportOpen(false)}
+          layout="reading"
+          className="report-reading"
+          discussionReference={
+            displayedReport
+              ? { kind: "report", report_id: displayedReport.id }
+              : null
+          }
+        >
+          {(reportOpen || reportVisited) && (
+            <React.Suspense fallback={<div role="status">读取报告…</div>}>
+              <ReportPanel
+                study={study}
+                active={reportOpen}
+                savedEvent={JSON.stringify([workVersion, currentTask?.id, reportSaved?.id])}
+                reportId={requestedReportId}
+                planId={context.active_plan_id ?? undefined}
+                work={currentReportWork(study.server.id, assistance.tasks, reportTaskId)}
+                onGenerate={(planId) => assistance.send(
+                  reportRequest(planId),
+                  { references: planId ? [{ kind: "plan", plan_id: planId }] : [] },
+                )}
+                onReportChange={setDisplayedReport}
+              />
+            </React.Suspense>
+          )}
+        </Modal>
+        {card && (
+          <Modal
+            title={card.name}
+            discussionReference={cardReference}
+            layout="reading"
+            close={() => setCard(undefined)}
+          >
+            <div className="object-reading">
+              {product && (
+                <header className="object-reading-header">
+                  <ResearchElement
+                    researchId={study.server.id}
+                    reference={cardReference!}
+                    label={card.name}
+                    detail={card.id}
+                  />
+                </header>
+              )}
+              {!bagMaterials(study.server).some(
+                (item) =>
+                  item.measurement.id === card.id &&
+                  item.measurement.sha256 === card.sha256,
+              ) && (
+                <button
+                  onClick={() =>
+                    run(async () => {
+                      await study.flush();
+                      await workspaceApi.add(study.server.id, [
+                        { id: card.id, sha256: card.sha256 },
+                      ]);
+                      await study.refresh();
+                    })
+                  }
+                >
+                  添加到变量背包
+                </button>
+              )}
+              {product && !context.card_material_id ? (
+                <TransformProvenance
+                  product={product}
+                  inputNames={product.input_variable_ids.map(
+                    (id) => findVariable(id)?.name ?? id,
+                  )}
+                  research={study.server.id}
+                />
+              ) : (
+                <Card
+                  key={card.id}
+                  reference={card}
+                  materialReading={
+                    context.card_material_id
+                      ? {
+                          research: study.server.id,
+                          id: context.card_material_id,
+                          revision: JSON.stringify([
+                            study.server.materials.find(
+                              (item) => item.id === context.card_material_id,
+                            ),
+                            study.server.measurement_readings?.[
+                              context.card_material_id
+                            ],
+                          ]),
+                        }
+                      : undefined
+                  }
+                  relatedContent={
+                    product ? (
+                      <TransformProvenance
+                        product={product}
+                        research={study.server.id}
+                      />
+                    ) : undefined
+                  }
+                  heading={
+                    <ResearchElement
+                      researchId={study.server.id}
+                      reference={cardReference!}
+                      label={card.id.split(":").pop() ?? card.id}
+                      detail={card.database}
+                    />
+                  }
+                  position={cardPositions.current[card.id] ?? 0}
+                  savePosition={(position) => {
+                    cardPositions.current[card.id] = position;
+                  }}
+                  openSource={(source) => run(() => openSource(source))}
+                  sourcePreview={reader}
+                  closeSource={closeSourceReading}
+                />
+              )}
+            </div>
+          </Modal>
+        )}
+        {reader && !card && (
+          <Modal
+            title="来源阅读"
+            layout="reading"
+            close={closeSourceReading}
+            discussionReference={
+              sourceLiterature
+                ? {
+                    kind: "literature",
+                    work_id: sourceLiterature.work_id,
+                    release: sourceLiterature.release,
+                  }
+                : null
+            }
+          >
+            {reader}
+          </Modal>
+        )}
+        {context.card &&
+          !variableCards.some(
+            (value) =>
+              value.id === context.card?.id &&
+              value.sha256 === context.card.sha256,
+          ) && (
+            <div className="save-warning">
+              保存的来源卡片版本不可用
+              <button onClick={() => setCard(undefined)}>关闭来源焦点</button>
+            </div>
+          )}
+        {commandError && (
+          <div className="save-warning" role="alert">
+            {commandError}
+            <button onClick={() => setCommandError("")}>关闭</button>
+          </div>
+        )}
+        {study.error && study.errorKind === "view" && (
+          <div className="save-warning view-save-warning" role="status">
+            浏览位置暂未保存；当前图形与选择已保留。
+            <button onClick={() => run(() => study.flush())}>重试</button>
+            {study.error.status === 409 && (
+              <button onClick={() => run(() => study.resolveView())}>
+                使用当前浏览位置
+              </button>
+            )}
+          </div>
+        )}
+        {study.error && study.errorKind !== "view" && (
+          <div className="save-warning" role="alert">
+            {study.error.status === 409
+              ? "服务器已有更新；当前编辑已保留"
+              : study.error.message}
+            <button onClick={() => run(() => study.flush())}>重试保存</button>
+            {study.error.status === 409 && (
+              <>
+                <button
+                  onClick={() =>
+                    run(async () => {
+                      const value = await request<Research>(
+                        `/researches/${study.server.id}`,
+                      );
+                      setRemote(value);
+                    })
+                  }
+                >
+                  查看服务器版本
+                </button>
+                <button onClick={() => run(() => study.resolve(true))}>
+                  使用当前编辑重新提交
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {remote && (
+          <Modal
+            title="服务器版本"
+            close={() => setRemote(undefined)}
+            layout="reading"
+            footer={
+              <button
+                onClick={() =>
+                  run(async () => {
+                    await study.resolve(false);
+                    setRemote(undefined);
+                  })
+                }
+              >
+                放弃本地编辑，载入服务器版本
+              </button>
+            }
+          >
+            <div className="research-editor">
+              <h3>
+                {remote.title} · v{remote.version}
+              </h3>
+              <p>{remote.question}</p>
+            </div>
+          </Modal>
+        )}
+      </div>
+    </ModalAssistantProvider>
+  );
+}

@@ -1,0 +1,1892 @@
+{
+  "evidence_kind": "synthetic_contract_shapes_not_prepared_not_fitted_not_owned",
+  "input_view": {
+    "backend_design_verified": true,
+    "bindings": {
+      "catalog_context_id": "synthetic-context",
+      "matching_id": "synthetic-matching",
+      "population_id": "synthetic-population",
+      "source_preparation_id": "synthetic",
+      "tree_sha256": "synthetic-tree"
+    },
+    "contract": "wide-additive-binary-relationship-v3",
+    "design": {
+      "additional_nullity": 0,
+      "columns": [
+        "alpha",
+        "u:X1[1]",
+        "u:X1[2]",
+        "beta:X2",
+        "beta:X3"
+      ],
+      "fixed_part_prior_predictive": [
+        {
+          "fitted": false,
+          "log_odds_mean": 0.0,
+          "log_odds_variance": 4.260389185352961,
+          "probability_median": 0.5,
+          "probability_outside_001_099": 0.025998032893271128,
+          "probability_q025": 0.017199854480569793,
+          "probability_q975": 0.9828001455194301,
+          "scope": "conditional_one_point_gaussian_prior"
+        },
+        {
+          "fitted": false,
+          "log_odds_mean": 0.0,
+          "log_odds_variance": 4.004602391292518,
+          "probability_median": 0.5,
+          "probability_outside_001_099": 0.021662203713073334,
+          "probability_q025": 0.019413494491425293,
+          "probability_q975": 0.9805865055085747,
+          "scope": "conditional_one_point_gaussian_prior"
+        },
+        {
+          "fitted": false,
+          "log_odds_mean": 0.0,
+          "log_odds_variance": 3.2696441876528817,
+          "probability_median": 0.5,
+          "probability_outside_001_099": 0.01104583784540896,
+          "probability_q025": 0.02808486312934803,
+          "probability_q975": 0.971915136870652,
+          "scope": "conditional_one_point_gaussian_prior"
+        },
+        {
+          "fitted": false,
+          "log_odds_mean": 0.0,
+          "log_odds_variance": 2.5551222692394293,
+          "probability_median": 0.5,
+          "probability_outside_001_099": 0.004044245160421658,
+          "probability_q025": 0.04176824126651802,
+          "probability_q975": 0.958231758733482,
+          "scope": "conditional_one_point_gaussian_prior"
+        },
+        {
+          "fitted": false,
+          "log_odds_mean": 0.0,
+          "log_odds_variance": 3.438903459209813,
+          "probability_median": 0.5,
+          "probability_outside_001_099": 0.013215168034825944,
+          "probability_q025": 0.025715430033645837,
+          "probability_q975": 0.9742845699663543,
+          "scope": "conditional_one_point_gaussian_prior"
+        },
+        {
+          "fitted": false,
+          "log_odds_mean": 0.0,
+          "log_odds_variance": 9.471338507252394,
+          "probability_median": 0.5,
+          "probability_outside_001_099": 0.13540897147411696,
+          "probability_q025": 0.0023951892655338803,
+          "probability_q975": 0.9976048107344662,
+          "scope": "conditional_one_point_gaussian_prior"
+        }
+      ],
+      "fixed_prior_proper_on_constraint_subspace": true,
+      "free_global_intercept": true,
+      "latent_dependence_checked": false,
+      "parameters": 4,
+      "prior_predictive_scope": "fixed_terms_only_dependence_prior_not_integrated",
+      "rank": 4,
+      "raw_parameters": 5,
+      "raw_rank": 4,
+      "structural_modes_removed_by_constraints": 1,
+      "whole_model_posterior_propriety_checked": false
+    },
+    "execution_authorized": false,
+    "execution_code_matches": false,
+    "geography": "society_adopted_point_spherical_spde",
+    "input_id": "synthetic-input",
+    "limitations": [],
+    "measurements": [
+      {
+        "database": "grambank",
+        "name": "Y",
+        "native_unit": null,
+        "source": {
+          "artifact": "codebooks",
+          "input_id": "synthetic-input",
+          "pointer": "/0",
+          "result_id": null
+        },
+        "source_declared_type": "binary",
+        "source_version": null,
+        "variable_id": "Y"
+      },
+      {
+        "database": "dplace",
+        "name": "X1",
+        "native_unit": null,
+        "source": {
+          "artifact": "codebooks",
+          "input_id": "synthetic-input",
+          "pointer": "/1",
+          "result_id": null
+        },
+        "source_declared_type": "nominal",
+        "source_version": null,
+        "variable_id": "X1"
+      },
+      {
+        "database": "dplace",
+        "name": "X2",
+        "native_unit": null,
+        "source": {
+          "artifact": "codebooks",
+          "input_id": "synthetic-input",
+          "pointer": "/2",
+          "result_id": null
+        },
+        "source_declared_type": "continuous",
+        "source_version": null,
+        "variable_id": "X2"
+      },
+      {
+        "database": "dplace",
+        "name": "X3",
+        "native_unit": null,
+        "source": {
+          "artifact": "codebooks",
+          "input_id": "synthetic-input",
+          "pointer": "/3",
+          "result_id": null
+        },
+        "source_declared_type": "continuous",
+        "source_version": null,
+        "variable_id": "X3"
+      }
+    ],
+    "outcome": {
+      "complement": {
+        "code_id": "absent",
+        "definition": null,
+        "label": "absent",
+        "semantic": "substantive",
+        "source": {
+          "artifact": "codebooks",
+          "input_id": "synthetic-input",
+          "pointer": "/0/values",
+          "result_id": null
+        }
+      },
+      "complement_numeric_value": 0,
+      "database": "grambank",
+      "event": {
+        "code_id": "present",
+        "definition": null,
+        "label": "present",
+        "semantic": "substantive",
+        "source": {
+          "artifact": "codebooks",
+          "input_id": "synthetic-input",
+          "pointer": "/0/values",
+          "result_id": null
+        }
+      },
+      "event_numeric_value": 1,
+      "name": "Y",
+      "source_version": null,
+      "unit": "language",
+      "variable_id": "Y"
+    },
+    "phylogeny": "normalized_global_root_bm",
+    "planned_contrasts": [
+      {
+        "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+        "denominator_code_id": "b",
+        "identified_by_fixed_design": true,
+        "kind": "category_comparison",
+        "numerator_code_id": "a",
+        "parameter_weights": {
+          "u:X1[1]": 1.0,
+          "u:X1[2]": -1.0
+        },
+        "posterior_available": false,
+        "prior_log_odds_sd": 0.9999999999999999,
+        "unit": "original_category_pair",
+        "variable_id": "X1"
+      },
+      {
+        "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+        "denominator_code_id": "a",
+        "identified_by_fixed_design": true,
+        "kind": "category_comparison",
+        "numerator_code_id": "b",
+        "parameter_weights": {
+          "u:X1[1]": -1.0,
+          "u:X1[2]": 1.0
+        },
+        "posterior_available": false,
+        "prior_log_odds_sd": 0.9999999999999999,
+        "unit": "original_category_pair",
+        "variable_id": "X1"
+      },
+      {
+        "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+        "identified_by_fixed_design": true,
+        "kind": "continuous_increment",
+        "original_delta": 8.89600409672168,
+        "parameter_weights": {
+          "beta:X2": 1.0
+        },
+        "posterior_available": false,
+        "prior_log_odds_sd": 1.0,
+        "unit": "original units",
+        "variable_id": "X2"
+      },
+      {
+        "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+        "identified_by_fixed_design": true,
+        "kind": "continuous_increment",
+        "original_delta": 44.86553985707368,
+        "parameter_weights": {
+          "beta:X3": 1.0
+        },
+        "posterior_available": false,
+        "prior_log_odds_sd": 1.0,
+        "unit": "original units",
+        "variable_id": "X3"
+      }
+    ],
+    "sample": {
+      "all_missing_reasons": {},
+      "candidate_rows": 6,
+      "contributions": 6,
+      "denominator": "unique_frozen_language_society_pairs_within_scope",
+      "languages": 2,
+      "maximum_societies_per_language": 3,
+      "missing_reason_counts_can_overlap": true,
+      "multi_society_languages": 2,
+      "original_pairs": 6,
+      "societies": 6,
+      "source_usable_pairs_before_analysis_validation": {
+        "X1": 6,
+        "X2": 6,
+        "X3": 6,
+        "Y": 6
+      },
+      "weight_policy": "one_per_language_equal_within_final_societies",
+      "weight_sum": 1.9999999999999998,
+      "wide_exclusions": {},
+      "wide_rows": 6
+    },
+    "specification": {
+      "intercept_prior": {
+        "center": 0.0,
+        "sd": 1.5,
+        "version": "independent-gaussian-v1"
+      },
+      "parameters": {
+        "phylogeny": {
+          "sigma": 1.0,
+          "probability": 0.05
+        },
+        "spatial": {
+          "range_km": 1000.0,
+          "range_probability": 0.5,
+          "sigma": 1.0,
+          "sigma_probability": 0.05,
+          "mesh_globe": 32
+        }
+      },
+      "scope": {
+        "family_roots": null,
+        "society_areas": null
+      },
+      "society_collection_id": "synthetic-collection",
+      "source_preparation_id": "synthetic",
+      "terms": [
+        {
+          "kind": "nominal",
+          "label": "X1",
+          "levels": [
+            {
+              "code_id": "b",
+              "label": "b",
+              "source": {
+                "artifact": "preparation",
+                "catalog_context_id": null,
+                "pointer": "/variables/1/codes/0",
+                "source_preparation_id": "synthetic"
+              }
+            },
+            {
+              "code_id": "a",
+              "label": "a",
+              "source": {
+                "artifact": "preparation",
+                "catalog_context_id": null,
+                "pointer": "/variables/1/codes/1",
+                "source_preparation_id": "synthetic"
+              }
+            }
+          ],
+          "order_source": null,
+          "ordered_code_ids": null,
+          "prior": {
+            "pairwise_log_odds_sd": 1.0,
+            "version": "symmetric-centered-index-gaussian-v1"
+          },
+          "representation_reason": "Explicit synthetic research choice",
+          "source": {
+            "artifact": "preparation",
+            "catalog_context_id": null,
+            "pointer": "/variables/1/description",
+            "source_preparation_id": "synthetic"
+          },
+          "source_declared_type": "nominal",
+          "source_role": "society",
+          "variable_id": "X1"
+        },
+        {
+          "kind": "continuous",
+          "label": "X2",
+          "prior": {
+            "center": 0.0,
+            "sd": 1.0,
+            "version": "independent-gaussian-v1"
+          },
+          "representation_reason": "Explicit synthetic research choice",
+          "scale": {
+            "kind": "language_weighted_sd"
+          },
+          "source": {
+            "artifact": "preparation",
+            "catalog_context_id": null,
+            "pointer": "/variables/2/description",
+            "source_preparation_id": "synthetic"
+          },
+          "source_declared_type": "continuous",
+          "source_role": "society",
+          "transform": "identity",
+          "unit": "original units",
+          "variable_id": "X2"
+        },
+        {
+          "kind": "continuous",
+          "label": "X3",
+          "prior": {
+            "center": 0.0,
+            "sd": 1.0,
+            "version": "independent-gaussian-v1"
+          },
+          "representation_reason": "Explicit synthetic research choice",
+          "scale": {
+            "kind": "language_weighted_sd"
+          },
+          "source": {
+            "artifact": "preparation",
+            "catalog_context_id": null,
+            "pointer": "/variables/3/description",
+            "source_preparation_id": "synthetic"
+          },
+          "source_declared_type": "continuous",
+          "source_role": "society",
+          "transform": "identity",
+          "unit": "original units",
+          "variable_id": "X3"
+        }
+      ],
+      "version": "wide-additive-binary-relationship-v3",
+      "y_codes": {
+        "absent": 0,
+        "present": 1
+      },
+      "y_id": "Y",
+      "observation_model": "language-mean-linear-predictor-v1"
+    },
+    "terms": [
+      {
+        "category_support": [
+          {
+            "code_id": "b",
+            "contribution_indices": [
+              0,
+              2,
+              4
+            ],
+            "included_in_candidate": true,
+            "label": "b",
+            "languages": 2,
+            "posterior_available": false,
+            "weight_sum": 1.0
+          },
+          {
+            "code_id": "a",
+            "contribution_indices": [
+              1,
+              3,
+              5
+            ],
+            "included_in_candidate": true,
+            "label": "a",
+            "languages": 2,
+            "posterior_available": false,
+            "weight_sum": 1.0
+          }
+        ],
+        "centered_prior": {
+          "between_blocks_prior_independent": true,
+          "center_policy": "equal_weight_over_included_categories",
+          "constraint": "sum_category_effects_equals_zero",
+          "covariance": [
+            [
+              0.24999999999999994,
+              -0.24999999999999994
+            ],
+            [
+              -0.24999999999999994,
+              0.24999999999999994
+            ]
+          ],
+          "marginal_sd": 0.49999999999999994,
+          "pairwise_log_odds_sd": 1.0,
+          "within_block_independent": false
+        },
+        "index_variable_mapping": [
+          {
+            "code_id": "a",
+            "index": 1,
+            "label": "a",
+            "parameter": "u:X1[1]"
+          },
+          {
+            "code_id": "b",
+            "index": 2,
+            "label": "b",
+            "parameter": "u:X1[2]"
+          }
+        ],
+        "kind": "nominal",
+        "label": "X1",
+        "levels": [
+          {
+            "code_id": "b",
+            "label": "b",
+            "source": {
+              "artifact": "preparation",
+              "catalog_context_id": null,
+              "pointer": "/variables/1/codes/0",
+              "source_preparation_id": "synthetic"
+            }
+          },
+          {
+            "code_id": "a",
+            "label": "a",
+            "source": {
+              "artifact": "preparation",
+              "catalog_context_id": null,
+              "pointer": "/variables/1/codes/1",
+              "source_preparation_id": "synthetic"
+            }
+          }
+        ],
+        "order_source": null,
+        "order_used_for_prior": false,
+        "ordered_code_ids": null,
+        "prior": {
+          "pairwise_log_odds_sd": 1.0,
+          "version": "symmetric-centered-index-gaussian-v1"
+        },
+        "representation": "index_variables",
+        "representation_reason": "Explicit synthetic research choice",
+        "source": {
+          "artifact": "preparation",
+          "catalog_context_id": null,
+          "pointer": "/variables/1/description",
+          "source_preparation_id": "synthetic"
+        },
+        "source_declared_type": "nominal",
+        "source_role": "society",
+        "variable_id": "X1"
+      },
+      {
+        "distribution": {
+          "mean": 9.166666666666668,
+          "method": "language_weighted_empirical_distribution",
+          "points": [
+            {
+              "contribution_indices": [
+                0
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 0.16666666666666669,
+              "language_weight": 0.3333333333333333,
+              "value": 0.0
+            },
+            {
+              "contribution_indices": [
+                1
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 0.33333333333333337,
+              "language_weight": 0.3333333333333333,
+              "value": 1.0
+            },
+            {
+              "contribution_indices": [
+                2
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 0.5000000000000001,
+              "language_weight": 0.3333333333333333,
+              "value": 4.0
+            },
+            {
+              "contribution_indices": [
+                3
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 0.6666666666666667,
+              "language_weight": 0.3333333333333333,
+              "value": 9.0
+            },
+            {
+              "contribution_indices": [
+                4
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 0.8333333333333334,
+              "language_weight": 0.3333333333333333,
+              "value": 16.0
+            },
+            {
+              "contribution_indices": [
+                5
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 1.0,
+              "language_weight": 0.3333333333333333,
+              "value": 25.0
+            }
+          ],
+          "posterior_available": false,
+          "scope": "final_common_contributions",
+          "sd": 8.89600409672168,
+          "unit": "original units"
+        },
+        "kind": "continuous",
+        "label": "X2",
+        "parameter": "beta:X2",
+        "prior": {
+          "center": 0.0,
+          "sd": 1.0,
+          "version": "independent-gaussian-v1"
+        },
+        "representation_reason": "Explicit synthetic research choice",
+        "resolved_scale": {
+          "amount": 8.89600409672168,
+          "original_delta": 8.89600409672168,
+          "original_unit": "original units",
+          "reference": 9.166666666666668,
+          "scope": "final_common_contributions",
+          "transform": "identity",
+          "weight_policy": "one_per_original_language"
+        },
+        "scale": {
+          "kind": "language_weighted_sd"
+        },
+        "source": {
+          "artifact": "preparation",
+          "catalog_context_id": null,
+          "pointer": "/variables/2/description",
+          "source_preparation_id": "synthetic"
+        },
+        "source_declared_type": "continuous",
+        "source_role": "society",
+        "transform": "identity",
+        "unit": "original units",
+        "variable_id": "X2"
+      },
+      {
+        "distribution": {
+          "mean": 37.50000000000001,
+          "method": "language_weighted_empirical_distribution",
+          "points": [
+            {
+              "contribution_indices": [
+                0
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 0.16666666666666669,
+              "language_weight": 0.3333333333333333,
+              "value": 0.0
+            },
+            {
+              "contribution_indices": [
+                1
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 0.33333333333333337,
+              "language_weight": 0.3333333333333333,
+              "value": 1.0
+            },
+            {
+              "contribution_indices": [
+                2
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 0.5000000000000001,
+              "language_weight": 0.3333333333333333,
+              "value": 8.0
+            },
+            {
+              "contribution_indices": [
+                3
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 0.6666666666666667,
+              "language_weight": 0.3333333333333333,
+              "value": 27.0
+            },
+            {
+              "contribution_indices": [
+                4
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 0.8333333333333334,
+              "language_weight": 0.3333333333333333,
+              "value": 64.0
+            },
+            {
+              "contribution_indices": [
+                5
+              ],
+              "contributions": 1,
+              "cumulative_weight_fraction": 1.0,
+              "language_weight": 0.3333333333333333,
+              "value": 125.0
+            }
+          ],
+          "posterior_available": false,
+          "scope": "final_common_contributions",
+          "sd": 44.86553985707368,
+          "unit": "original units"
+        },
+        "kind": "continuous",
+        "label": "X3",
+        "parameter": "beta:X3",
+        "prior": {
+          "center": 0.0,
+          "sd": 1.0,
+          "version": "independent-gaussian-v1"
+        },
+        "representation_reason": "Explicit synthetic research choice",
+        "resolved_scale": {
+          "amount": 44.86553985707368,
+          "original_delta": 44.86553985707368,
+          "original_unit": "original units",
+          "reference": 37.50000000000001,
+          "scope": "final_common_contributions",
+          "transform": "identity",
+          "weight_policy": "one_per_original_language"
+        },
+        "scale": {
+          "kind": "language_weighted_sd"
+        },
+        "source": {
+          "artifact": "preparation",
+          "catalog_context_id": null,
+          "pointer": "/variables/3/description",
+          "source_preparation_id": "synthetic"
+        },
+        "source_declared_type": "continuous",
+        "source_role": "society",
+        "transform": "identity",
+        "unit": "original units",
+        "variable_id": "X3"
+      }
+    ],
+    "version": "relationship-input-view-v3"
+  },
+  "result_view": {
+    "authorization_record_matches_input": true,
+    "contrasts": [
+      {
+        "definition": {
+          "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+          "denominator_code_id": "b",
+          "identified_by_fixed_design": true,
+          "kind": "category_comparison",
+          "numerator_code_id": "a",
+          "parameter_weights": {
+            "u:X1[1]": 1.0,
+            "u:X1[2]": -1.0
+          },
+          "posterior_available": false,
+          "prior_log_odds_sd": 0.9999999999999999,
+          "unit": "original_category_pair",
+          "variable_id": "X1"
+        },
+        "interval": {
+          "calibration": "not_established",
+          "construction": "equal_tailed",
+          "kind": "bayesian_posterior",
+          "mass": 0.95
+        },
+        "log_odds": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "method": "joint_posterior_linear_combination",
+        "odds_ratio": {
+          "mean": 1.6487212707001282,
+          "median": 1.0,
+          "q025": 0.140858420921045,
+          "q975": 7.099327065156633,
+          "sd": 2.1611974158950877
+        },
+        "posterior_available": true,
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/contrasts/0",
+          "result_id": "synthetic-result"
+        }
+      },
+      {
+        "definition": {
+          "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+          "denominator_code_id": "a",
+          "identified_by_fixed_design": true,
+          "kind": "category_comparison",
+          "numerator_code_id": "b",
+          "parameter_weights": {
+            "u:X1[1]": -1.0,
+            "u:X1[2]": 1.0
+          },
+          "posterior_available": false,
+          "prior_log_odds_sd": 0.9999999999999999,
+          "unit": "original_category_pair",
+          "variable_id": "X1"
+        },
+        "interval": {
+          "calibration": "not_established",
+          "construction": "equal_tailed",
+          "kind": "bayesian_posterior",
+          "mass": 0.95
+        },
+        "log_odds": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "method": "joint_posterior_linear_combination",
+        "odds_ratio": {
+          "mean": 1.6487212707001282,
+          "median": 1.0,
+          "q025": 0.140858420921045,
+          "q975": 7.099327065156633,
+          "sd": 2.1611974158950877
+        },
+        "posterior_available": true,
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/contrasts/1",
+          "result_id": "synthetic-result"
+        }
+      },
+      {
+        "definition": {
+          "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+          "identified_by_fixed_design": true,
+          "kind": "continuous_increment",
+          "original_delta": 8.89600409672168,
+          "parameter_weights": {
+            "beta:X2": 1.0
+          },
+          "posterior_available": false,
+          "prior_log_odds_sd": 1.0,
+          "unit": "original units",
+          "variable_id": "X2"
+        },
+        "interval": {
+          "calibration": "not_established",
+          "construction": "equal_tailed",
+          "kind": "bayesian_posterior",
+          "mass": 0.95
+        },
+        "log_odds": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "method": "joint_posterior_linear_combination",
+        "odds_ratio": {
+          "mean": 1.6487212707001282,
+          "median": 1.0,
+          "q025": 0.140858420921045,
+          "q975": 7.099327065156633,
+          "sd": 2.1611974158950877
+        },
+        "posterior_available": true,
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/contrasts/2",
+          "result_id": "synthetic-result"
+        }
+      },
+      {
+        "definition": {
+          "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+          "identified_by_fixed_design": true,
+          "kind": "continuous_increment",
+          "original_delta": 44.86553985707368,
+          "parameter_weights": {
+            "beta:X3": 1.0
+          },
+          "posterior_available": false,
+          "prior_log_odds_sd": 1.0,
+          "unit": "original units",
+          "variable_id": "X3"
+        },
+        "interval": {
+          "calibration": "not_established",
+          "construction": "equal_tailed",
+          "kind": "bayesian_posterior",
+          "mass": 0.95
+        },
+        "log_odds": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "method": "joint_posterior_linear_combination",
+        "odds_ratio": {
+          "mean": 1.6487212707001282,
+          "median": 1.0,
+          "q025": 0.140858420921045,
+          "q975": 7.099327065156633,
+          "sd": 2.1611974158950877
+        },
+        "posterior_available": true,
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/contrasts/3",
+          "result_id": "synthetic-result"
+        }
+      }
+    ],
+    "dependence": {
+      "phylogeny_sd": {
+        "interval": {
+          "calibration": "not_established",
+          "construction": "equal_tailed",
+          "kind": "bayesian_posterior",
+          "mass": 0.95
+        },
+        "meaning": "Synthetic shape only",
+        "posterior": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/dependence",
+          "result_id": "synthetic-result"
+        },
+        "unit": "log_odds"
+      },
+      "spatial_nominal_range": {
+        "interval": {
+          "calibration": "not_established",
+          "construction": "equal_tailed",
+          "kind": "bayesian_posterior",
+          "mass": 0.95
+        },
+        "meaning": "Synthetic shape only",
+        "posterior": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/dependence",
+          "result_id": "synthetic-result"
+        },
+        "unit": "km"
+      },
+      "spatial_sd": {
+        "interval": {
+          "calibration": "not_established",
+          "construction": "equal_tailed",
+          "kind": "bayesian_posterior",
+          "mass": 0.95
+        },
+        "meaning": "Synthetic shape only",
+        "posterior": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/dependence",
+          "result_id": "synthetic-result"
+        },
+        "unit": "log_odds"
+      }
+    },
+    "diagnostics": {
+      "backend_weights_verified": true,
+      "fit_seconds": 0.0,
+      "mode_status": 0,
+      "ok": true,
+      "posterior_predictive": "not_performed",
+      "prior_sensitivity": "not_performed",
+      "warnings": []
+    },
+    "facts": [],
+    "input": {
+      "backend_design_verified": true,
+      "bindings": {
+        "catalog_context_id": "synthetic-context",
+        "matching_id": "synthetic-matching",
+        "population_id": "synthetic-population",
+        "source_preparation_id": "synthetic",
+        "tree_sha256": "synthetic-tree"
+      },
+      "contract": "wide-additive-binary-relationship-v3",
+      "design": {
+        "additional_nullity": 0,
+        "columns": [
+          "alpha",
+          "u:X1[1]",
+          "u:X1[2]",
+          "beta:X2",
+          "beta:X3"
+        ],
+        "fixed_part_prior_predictive": [
+          {
+            "fitted": false,
+            "log_odds_mean": 0.0,
+            "log_odds_variance": 4.260389185352961,
+            "probability_median": 0.5,
+            "probability_outside_001_099": 0.025998032893271128,
+            "probability_q025": 0.017199854480569793,
+            "probability_q975": 0.9828001455194301,
+            "scope": "conditional_one_point_gaussian_prior"
+          },
+          {
+            "fitted": false,
+            "log_odds_mean": 0.0,
+            "log_odds_variance": 4.004602391292518,
+            "probability_median": 0.5,
+            "probability_outside_001_099": 0.021662203713073334,
+            "probability_q025": 0.019413494491425293,
+            "probability_q975": 0.9805865055085747,
+            "scope": "conditional_one_point_gaussian_prior"
+          },
+          {
+            "fitted": false,
+            "log_odds_mean": 0.0,
+            "log_odds_variance": 3.2696441876528817,
+            "probability_median": 0.5,
+            "probability_outside_001_099": 0.01104583784540896,
+            "probability_q025": 0.02808486312934803,
+            "probability_q975": 0.971915136870652,
+            "scope": "conditional_one_point_gaussian_prior"
+          },
+          {
+            "fitted": false,
+            "log_odds_mean": 0.0,
+            "log_odds_variance": 2.5551222692394293,
+            "probability_median": 0.5,
+            "probability_outside_001_099": 0.004044245160421658,
+            "probability_q025": 0.04176824126651802,
+            "probability_q975": 0.958231758733482,
+            "scope": "conditional_one_point_gaussian_prior"
+          },
+          {
+            "fitted": false,
+            "log_odds_mean": 0.0,
+            "log_odds_variance": 3.438903459209813,
+            "probability_median": 0.5,
+            "probability_outside_001_099": 0.013215168034825944,
+            "probability_q025": 0.025715430033645837,
+            "probability_q975": 0.9742845699663543,
+            "scope": "conditional_one_point_gaussian_prior"
+          },
+          {
+            "fitted": false,
+            "log_odds_mean": 0.0,
+            "log_odds_variance": 9.471338507252394,
+            "probability_median": 0.5,
+            "probability_outside_001_099": 0.13540897147411696,
+            "probability_q025": 0.0023951892655338803,
+            "probability_q975": 0.9976048107344662,
+            "scope": "conditional_one_point_gaussian_prior"
+          }
+        ],
+        "fixed_prior_proper_on_constraint_subspace": true,
+        "free_global_intercept": true,
+        "latent_dependence_checked": false,
+        "parameters": 4,
+        "prior_predictive_scope": "fixed_terms_only_dependence_prior_not_integrated",
+        "rank": 4,
+        "raw_parameters": 5,
+        "raw_rank": 4,
+        "structural_modes_removed_by_constraints": 1,
+        "whole_model_posterior_propriety_checked": false
+      },
+      "execution_authorized": false,
+      "execution_code_matches": false,
+      "geography": "society_adopted_point_spherical_spde",
+      "input_id": "synthetic-input",
+      "limitations": [],
+      "measurements": [
+        {
+          "database": "grambank",
+          "name": "Y",
+          "native_unit": null,
+          "source": {
+            "artifact": "codebooks",
+            "input_id": "synthetic-input",
+            "pointer": "/0",
+            "result_id": null
+          },
+          "source_declared_type": "binary",
+          "source_version": null,
+          "variable_id": "Y"
+        },
+        {
+          "database": "dplace",
+          "name": "X1",
+          "native_unit": null,
+          "source": {
+            "artifact": "codebooks",
+            "input_id": "synthetic-input",
+            "pointer": "/1",
+            "result_id": null
+          },
+          "source_declared_type": "nominal",
+          "source_version": null,
+          "variable_id": "X1"
+        },
+        {
+          "database": "dplace",
+          "name": "X2",
+          "native_unit": null,
+          "source": {
+            "artifact": "codebooks",
+            "input_id": "synthetic-input",
+            "pointer": "/2",
+            "result_id": null
+          },
+          "source_declared_type": "continuous",
+          "source_version": null,
+          "variable_id": "X2"
+        },
+        {
+          "database": "dplace",
+          "name": "X3",
+          "native_unit": null,
+          "source": {
+            "artifact": "codebooks",
+            "input_id": "synthetic-input",
+            "pointer": "/3",
+            "result_id": null
+          },
+          "source_declared_type": "continuous",
+          "source_version": null,
+          "variable_id": "X3"
+        }
+      ],
+      "outcome": {
+        "complement": {
+          "code_id": "absent",
+          "definition": null,
+          "label": "absent",
+          "semantic": "substantive",
+          "source": {
+            "artifact": "codebooks",
+            "input_id": "synthetic-input",
+            "pointer": "/0/values",
+            "result_id": null
+          }
+        },
+        "complement_numeric_value": 0,
+        "database": "grambank",
+        "event": {
+          "code_id": "present",
+          "definition": null,
+          "label": "present",
+          "semantic": "substantive",
+          "source": {
+            "artifact": "codebooks",
+            "input_id": "synthetic-input",
+            "pointer": "/0/values",
+            "result_id": null
+          }
+        },
+        "event_numeric_value": 1,
+        "name": "Y",
+        "source_version": null,
+        "unit": "language",
+        "variable_id": "Y"
+      },
+      "phylogeny": "normalized_global_root_bm",
+      "planned_contrasts": [
+        {
+          "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+          "denominator_code_id": "b",
+          "identified_by_fixed_design": true,
+          "kind": "category_comparison",
+          "numerator_code_id": "a",
+          "parameter_weights": {
+            "u:X1[1]": 1.0,
+            "u:X1[2]": -1.0
+          },
+          "posterior_available": false,
+          "prior_log_odds_sd": 0.9999999999999999,
+          "unit": "original_category_pair",
+          "variable_id": "X1"
+        },
+        {
+          "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+          "denominator_code_id": "a",
+          "identified_by_fixed_design": true,
+          "kind": "category_comparison",
+          "numerator_code_id": "b",
+          "parameter_weights": {
+            "u:X1[1]": -1.0,
+            "u:X1[2]": 1.0
+          },
+          "posterior_available": false,
+          "prior_log_odds_sd": 0.9999999999999999,
+          "unit": "original_category_pair",
+          "variable_id": "X1"
+        },
+        {
+          "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+          "identified_by_fixed_design": true,
+          "kind": "continuous_increment",
+          "original_delta": 8.89600409672168,
+          "parameter_weights": {
+            "beta:X2": 1.0
+          },
+          "posterior_available": false,
+          "prior_log_odds_sd": 1.0,
+          "unit": "original units",
+          "variable_id": "X2"
+        },
+        {
+          "conditioning": "other_predictors_and_dependence_effects_held_fixed",
+          "identified_by_fixed_design": true,
+          "kind": "continuous_increment",
+          "original_delta": 44.86553985707368,
+          "parameter_weights": {
+            "beta:X3": 1.0
+          },
+          "posterior_available": false,
+          "prior_log_odds_sd": 1.0,
+          "unit": "original units",
+          "variable_id": "X3"
+        }
+      ],
+      "sample": {
+        "all_missing_reasons": {},
+        "candidate_rows": 6,
+        "contributions": 6,
+        "denominator": "unique_frozen_language_society_pairs_within_scope",
+        "languages": 2,
+        "maximum_societies_per_language": 3,
+        "missing_reason_counts_can_overlap": true,
+        "multi_society_languages": 2,
+        "original_pairs": 6,
+        "societies": 6,
+        "source_usable_pairs_before_analysis_validation": {
+          "X1": 6,
+          "X2": 6,
+          "X3": 6,
+          "Y": 6
+        },
+        "weight_policy": "one_per_language_equal_within_final_societies",
+        "weight_sum": 1.9999999999999998,
+        "wide_exclusions": {},
+        "wide_rows": 6
+      },
+      "specification": {
+        "intercept_prior": {
+          "center": 0.0,
+          "sd": 1.5,
+          "version": "independent-gaussian-v1"
+        },
+        "parameters": {
+          "phylogeny": {
+            "sigma": 1.0,
+            "probability": 0.05
+          },
+          "spatial": {
+            "range_km": 1000.0,
+            "range_probability": 0.5,
+            "sigma": 1.0,
+            "sigma_probability": 0.05,
+            "mesh_globe": 32
+          }
+        },
+        "scope": {
+          "family_roots": null,
+          "society_areas": null
+        },
+        "society_collection_id": "synthetic-collection",
+        "source_preparation_id": "synthetic",
+        "terms": [
+          {
+            "kind": "nominal",
+            "label": "X1",
+            "levels": [
+              {
+                "code_id": "b",
+                "label": "b",
+                "source": {
+                  "artifact": "preparation",
+                  "catalog_context_id": null,
+                  "pointer": "/variables/1/codes/0",
+                  "source_preparation_id": "synthetic"
+                }
+              },
+              {
+                "code_id": "a",
+                "label": "a",
+                "source": {
+                  "artifact": "preparation",
+                  "catalog_context_id": null,
+                  "pointer": "/variables/1/codes/1",
+                  "source_preparation_id": "synthetic"
+                }
+              }
+            ],
+            "order_source": null,
+            "ordered_code_ids": null,
+            "prior": {
+              "pairwise_log_odds_sd": 1.0,
+              "version": "symmetric-centered-index-gaussian-v1"
+            },
+            "representation_reason": "Explicit synthetic research choice",
+            "source": {
+              "artifact": "preparation",
+              "catalog_context_id": null,
+              "pointer": "/variables/1/description",
+              "source_preparation_id": "synthetic"
+            },
+            "source_declared_type": "nominal",
+            "source_role": "society",
+            "variable_id": "X1"
+          },
+          {
+            "kind": "continuous",
+            "label": "X2",
+            "prior": {
+              "center": 0.0,
+              "sd": 1.0,
+              "version": "independent-gaussian-v1"
+            },
+            "representation_reason": "Explicit synthetic research choice",
+            "scale": {
+              "kind": "language_weighted_sd"
+            },
+            "source": {
+              "artifact": "preparation",
+              "catalog_context_id": null,
+              "pointer": "/variables/2/description",
+              "source_preparation_id": "synthetic"
+            },
+            "source_declared_type": "continuous",
+            "source_role": "society",
+            "transform": "identity",
+            "unit": "original units",
+            "variable_id": "X2"
+          },
+          {
+            "kind": "continuous",
+            "label": "X3",
+            "prior": {
+              "center": 0.0,
+              "sd": 1.0,
+              "version": "independent-gaussian-v1"
+            },
+            "representation_reason": "Explicit synthetic research choice",
+            "scale": {
+              "kind": "language_weighted_sd"
+            },
+            "source": {
+              "artifact": "preparation",
+              "catalog_context_id": null,
+              "pointer": "/variables/3/description",
+              "source_preparation_id": "synthetic"
+            },
+            "source_declared_type": "continuous",
+            "source_role": "society",
+            "transform": "identity",
+            "unit": "original units",
+            "variable_id": "X3"
+          }
+        ],
+        "version": "wide-additive-binary-relationship-v3",
+        "y_codes": {
+          "absent": 0,
+          "present": 1
+        },
+        "y_id": "Y",
+        "observation_model": "language-mean-linear-predictor-v1"
+      },
+      "terms": [
+        {
+          "category_support": [
+            {
+              "code_id": "b",
+              "contribution_indices": [
+                0,
+                2,
+                4
+              ],
+              "included_in_candidate": true,
+              "label": "b",
+              "languages": 2,
+              "posterior_available": false,
+              "weight_sum": 1.0
+            },
+            {
+              "code_id": "a",
+              "contribution_indices": [
+                1,
+                3,
+                5
+              ],
+              "included_in_candidate": true,
+              "label": "a",
+              "languages": 2,
+              "posterior_available": false,
+              "weight_sum": 1.0
+            }
+          ],
+          "centered_prior": {
+            "between_blocks_prior_independent": true,
+            "center_policy": "equal_weight_over_included_categories",
+            "constraint": "sum_category_effects_equals_zero",
+            "covariance": [
+              [
+                0.24999999999999994,
+                -0.24999999999999994
+              ],
+              [
+                -0.24999999999999994,
+                0.24999999999999994
+              ]
+            ],
+            "marginal_sd": 0.49999999999999994,
+            "pairwise_log_odds_sd": 1.0,
+            "within_block_independent": false
+          },
+          "index_variable_mapping": [
+            {
+              "code_id": "a",
+              "index": 1,
+              "label": "a",
+              "parameter": "u:X1[1]"
+            },
+            {
+              "code_id": "b",
+              "index": 2,
+              "label": "b",
+              "parameter": "u:X1[2]"
+            }
+          ],
+          "kind": "nominal",
+          "label": "X1",
+          "levels": [
+            {
+              "code_id": "b",
+              "label": "b",
+              "source": {
+                "artifact": "preparation",
+                "catalog_context_id": null,
+                "pointer": "/variables/1/codes/0",
+                "source_preparation_id": "synthetic"
+              }
+            },
+            {
+              "code_id": "a",
+              "label": "a",
+              "source": {
+                "artifact": "preparation",
+                "catalog_context_id": null,
+                "pointer": "/variables/1/codes/1",
+                "source_preparation_id": "synthetic"
+              }
+            }
+          ],
+          "order_source": null,
+          "order_used_for_prior": false,
+          "ordered_code_ids": null,
+          "prior": {
+            "pairwise_log_odds_sd": 1.0,
+            "version": "symmetric-centered-index-gaussian-v1"
+          },
+          "representation": "index_variables",
+          "representation_reason": "Explicit synthetic research choice",
+          "source": {
+            "artifact": "preparation",
+            "catalog_context_id": null,
+            "pointer": "/variables/1/description",
+            "source_preparation_id": "synthetic"
+          },
+          "source_declared_type": "nominal",
+          "source_role": "society",
+          "variable_id": "X1"
+        },
+        {
+          "distribution": {
+            "mean": 9.166666666666668,
+            "method": "language_weighted_empirical_distribution",
+            "points": [
+              {
+                "contribution_indices": [
+                  0
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 0.16666666666666669,
+                "language_weight": 0.3333333333333333,
+                "value": 0.0
+              },
+              {
+                "contribution_indices": [
+                  1
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 0.33333333333333337,
+                "language_weight": 0.3333333333333333,
+                "value": 1.0
+              },
+              {
+                "contribution_indices": [
+                  2
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 0.5000000000000001,
+                "language_weight": 0.3333333333333333,
+                "value": 4.0
+              },
+              {
+                "contribution_indices": [
+                  3
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 0.6666666666666667,
+                "language_weight": 0.3333333333333333,
+                "value": 9.0
+              },
+              {
+                "contribution_indices": [
+                  4
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 0.8333333333333334,
+                "language_weight": 0.3333333333333333,
+                "value": 16.0
+              },
+              {
+                "contribution_indices": [
+                  5
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 1.0,
+                "language_weight": 0.3333333333333333,
+                "value": 25.0
+              }
+            ],
+            "posterior_available": false,
+            "scope": "final_common_contributions",
+            "sd": 8.89600409672168,
+            "unit": "original units"
+          },
+          "kind": "continuous",
+          "label": "X2",
+          "parameter": "beta:X2",
+          "prior": {
+            "center": 0.0,
+            "sd": 1.0,
+            "version": "independent-gaussian-v1"
+          },
+          "representation_reason": "Explicit synthetic research choice",
+          "resolved_scale": {
+            "amount": 8.89600409672168,
+            "original_delta": 8.89600409672168,
+            "original_unit": "original units",
+            "reference": 9.166666666666668,
+            "scope": "final_common_contributions",
+            "transform": "identity",
+            "weight_policy": "one_per_original_language"
+          },
+          "scale": {
+            "kind": "language_weighted_sd"
+          },
+          "source": {
+            "artifact": "preparation",
+            "catalog_context_id": null,
+            "pointer": "/variables/2/description",
+            "source_preparation_id": "synthetic"
+          },
+          "source_declared_type": "continuous",
+          "source_role": "society",
+          "transform": "identity",
+          "unit": "original units",
+          "variable_id": "X2"
+        },
+        {
+          "distribution": {
+            "mean": 37.50000000000001,
+            "method": "language_weighted_empirical_distribution",
+            "points": [
+              {
+                "contribution_indices": [
+                  0
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 0.16666666666666669,
+                "language_weight": 0.3333333333333333,
+                "value": 0.0
+              },
+              {
+                "contribution_indices": [
+                  1
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 0.33333333333333337,
+                "language_weight": 0.3333333333333333,
+                "value": 1.0
+              },
+              {
+                "contribution_indices": [
+                  2
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 0.5000000000000001,
+                "language_weight": 0.3333333333333333,
+                "value": 8.0
+              },
+              {
+                "contribution_indices": [
+                  3
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 0.6666666666666667,
+                "language_weight": 0.3333333333333333,
+                "value": 27.0
+              },
+              {
+                "contribution_indices": [
+                  4
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 0.8333333333333334,
+                "language_weight": 0.3333333333333333,
+                "value": 64.0
+              },
+              {
+                "contribution_indices": [
+                  5
+                ],
+                "contributions": 1,
+                "cumulative_weight_fraction": 1.0,
+                "language_weight": 0.3333333333333333,
+                "value": 125.0
+              }
+            ],
+            "posterior_available": false,
+            "scope": "final_common_contributions",
+            "sd": 44.86553985707368,
+            "unit": "original units"
+          },
+          "kind": "continuous",
+          "label": "X3",
+          "parameter": "beta:X3",
+          "prior": {
+            "center": 0.0,
+            "sd": 1.0,
+            "version": "independent-gaussian-v1"
+          },
+          "representation_reason": "Explicit synthetic research choice",
+          "resolved_scale": {
+            "amount": 44.86553985707368,
+            "original_delta": 44.86553985707368,
+            "original_unit": "original units",
+            "reference": 37.50000000000001,
+            "scope": "final_common_contributions",
+            "transform": "identity",
+            "weight_policy": "one_per_original_language"
+          },
+          "scale": {
+            "kind": "language_weighted_sd"
+          },
+          "source": {
+            "artifact": "preparation",
+            "catalog_context_id": null,
+            "pointer": "/variables/3/description",
+            "source_preparation_id": "synthetic"
+          },
+          "source_declared_type": "continuous",
+          "source_role": "society",
+          "transform": "identity",
+          "unit": "original units",
+          "variable_id": "X3"
+        }
+      ],
+      "version": "relationship-input-view-v3"
+    },
+    "new_calculation": false,
+    "parameters": [
+      {
+        "code_id": null,
+        "parameter": "alpha",
+        "posterior": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "role": "global_intercept",
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/parameters/alpha",
+          "result_id": "synthetic-result"
+        },
+        "unit": "log_odds",
+        "variable_id": null
+      },
+      {
+        "code_id": "a",
+        "parameter": "u:X1[1]",
+        "posterior": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "role": "centered_category",
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/parameters/u:X1[1]",
+          "result_id": "synthetic-result"
+        },
+        "unit": "log_odds",
+        "variable_id": "X1"
+      },
+      {
+        "code_id": "b",
+        "parameter": "u:X1[2]",
+        "posterior": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "role": "centered_category",
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/parameters/u:X1[2]",
+          "result_id": "synthetic-result"
+        },
+        "unit": "log_odds",
+        "variable_id": "X1"
+      },
+      {
+        "code_id": null,
+        "parameter": "beta:X2",
+        "posterior": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "role": "continuous_slope",
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/parameters/beta:X2",
+          "result_id": "synthetic-result"
+        },
+        "unit": "log_odds",
+        "variable_id": "X2"
+      },
+      {
+        "code_id": null,
+        "parameter": "beta:X3",
+        "posterior": {
+          "mean": 0.0,
+          "median": 0.0,
+          "q025": -1.96,
+          "q975": 1.96,
+          "sd": 1.0
+        },
+        "role": "continuous_slope",
+        "source": {
+          "artifact": "result",
+          "input_id": "synthetic-input",
+          "pointer": "/parameters/beta:X3",
+          "result_id": "synthetic-result"
+        },
+        "unit": "log_odds",
+        "variable_id": "X3"
+      }
+    ],
+    "read_only": true,
+    "result_id": "synthetic-result",
+    "version": "relationship-result-view-v3"
+  },
+  "specification": {
+    "intercept_prior": {
+      "center": 0.0,
+      "sd": 1.5,
+      "version": "independent-gaussian-v1"
+    },
+    "parameters": {
+      "phylogeny": {
+        "sigma": 1.0,
+        "probability": 0.05
+      },
+      "spatial": {
+        "range_km": 1000.0,
+        "range_probability": 0.5,
+        "sigma": 1.0,
+        "sigma_probability": 0.05,
+        "mesh_globe": 32
+      }
+    },
+    "scope": {
+      "family_roots": null,
+      "society_areas": null
+    },
+    "society_collection_id": "synthetic-collection",
+    "source_preparation_id": "synthetic",
+    "terms": [
+      {
+        "kind": "nominal",
+        "label": "X1",
+        "levels": [
+          {
+            "code_id": "b",
+            "label": "b",
+            "source": {
+              "artifact": "preparation",
+              "catalog_context_id": null,
+              "pointer": "/variables/1/codes/0",
+              "source_preparation_id": "synthetic"
+            }
+          },
+          {
+            "code_id": "a",
+            "label": "a",
+            "source": {
+              "artifact": "preparation",
+              "catalog_context_id": null,
+              "pointer": "/variables/1/codes/1",
+              "source_preparation_id": "synthetic"
+            }
+          }
+        ],
+        "order_source": null,
+        "ordered_code_ids": null,
+        "prior": {
+          "pairwise_log_odds_sd": 1.0,
+          "version": "symmetric-centered-index-gaussian-v1"
+        },
+        "representation_reason": "Explicit synthetic research choice",
+        "source": {
+          "artifact": "preparation",
+          "catalog_context_id": null,
+          "pointer": "/variables/1/description",
+          "source_preparation_id": "synthetic"
+        },
+        "source_declared_type": "nominal",
+        "source_role": "society",
+        "variable_id": "X1"
+      },
+      {
+        "kind": "continuous",
+        "label": "X2",
+        "prior": {
+          "center": 0.0,
+          "sd": 1.0,
+          "version": "independent-gaussian-v1"
+        },
+        "representation_reason": "Explicit synthetic research choice",
+        "scale": {
+          "kind": "language_weighted_sd"
+        },
+        "source": {
+          "artifact": "preparation",
+          "catalog_context_id": null,
+          "pointer": "/variables/2/description",
+          "source_preparation_id": "synthetic"
+        },
+        "source_declared_type": "continuous",
+        "source_role": "society",
+        "transform": "identity",
+        "unit": "original units",
+        "variable_id": "X2"
+      },
+      {
+        "kind": "continuous",
+        "label": "X3",
+        "prior": {
+          "center": 0.0,
+          "sd": 1.0,
+          "version": "independent-gaussian-v1"
+        },
+        "representation_reason": "Explicit synthetic research choice",
+        "scale": {
+          "kind": "language_weighted_sd"
+        },
+        "source": {
+          "artifact": "preparation",
+          "catalog_context_id": null,
+          "pointer": "/variables/3/description",
+          "source_preparation_id": "synthetic"
+        },
+        "source_declared_type": "continuous",
+        "source_role": "society",
+        "transform": "identity",
+        "unit": "original units",
+        "variable_id": "X3"
+      }
+    ],
+    "version": "wide-additive-binary-relationship-v3",
+    "y_codes": {
+      "absent": 0,
+      "present": 1
+    },
+    "y_id": "Y",
+    "observation_model": "language-mean-linear-predictor-v1"
+  }
+}

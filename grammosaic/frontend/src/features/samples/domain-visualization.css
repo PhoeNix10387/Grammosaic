@@ -1,0 +1,123 @@
+.domain-visualization {
+  min-width: 0;
+  position: relative;
+  container-type: inline-size;
+}
+.domain-visualization > header,
+.domain-selection,
+.domain-groups {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.domain-visualization > header {
+  justify-content: space-between;
+  margin-bottom: 1rem;
+  gap: 10px 20px;
+}
+.domain-visualization > header h3 .research-element {
+  align-items: baseline;
+  padding: 0;
+}
+.domain-visualization > header h3 .research-element-grip {
+  font-size: var(--text-small);
+}
+.domain-visualization > header h3 .research-element-label {
+  white-space: normal;
+}
+.domain-visualization nav {
+  display: flex;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+.domain-visualization > header nav button {
+  border-color: transparent;
+  font-size: var(--text-small);
+}
+.domain-visualization > header nav button[aria-pressed="true"] {
+  background: var(--color-selected-surface);
+  font-weight: 600;
+}
+.domain-selection {
+  padding: 0.4rem;
+  background: var(--color-surface-soft);
+  margin-bottom: 0.5rem;
+}
+.domain-spatial {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: min(600px, calc(100dvh - 160px));
+}
+.domain-linked,
+.domain-single {
+  position: relative;
+  display: grid;
+  flex: 1 1 0;
+  min-height: 320px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.65rem;
+}
+.domain-linked {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+}
+.domain-map {
+  min-width: 0;
+  min-height: 0;
+}
+.domain-map .member-map {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.domain-visualization .classification-forest {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.domain-visualization > section > details table {
+  width: 100%;
+  font-size: 0.8rem;
+  border-collapse: collapse;
+}
+.domain-visualization > section > details td,
+.domain-visualization > section > details th {
+  text-align: left;
+  padding: 0.3rem;
+  border-bottom: 1px solid var(--color-plot-grid);
+}
+.domain-visualization > section > details tr[aria-selected="true"] {
+  background: var(--color-plot-subtle);
+}
+.domain-groups {
+  max-height: 110px;
+  overflow: auto;
+  margin: 0.5rem 0;
+}
+@media (max-width: 900px) {
+  .domain-linked {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container (max-width: 650px) {
+  .domain-linked {
+    grid-template-columns: 1fr;
+  }
+}
+
+.domain-member-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.domain-member-table :is(th, td) {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--color-border);
+}

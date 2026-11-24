@@ -1,0 +1,178 @@
+"""Current code evidence follows saved replacement identities; old bytes remain readable."""
+
+import hashlib
+
+import pytest
+
+from grammosaic.app.report_narrative import (
+    ReportContentError,
+    ReportDraft,
+    report_evidence,
+)
+from grammosaic.app.reports import generate_report, publish_saved_report, read_report
+from grammosaic.app.storage import CodeRunRow, TaskRow
+from grammosaic.assistant.tools.dispatcher import ResearchTools
+from grammosaic.assistant.tools.handlers.code import CodeRead, CodeTableRead
+from grammosaic.errors import InvalidInputError
+from grammosaic.research.code import CodeArtifact, CodeRun
+from tests.fixtures.workspace import clients as clients  # noqa: F401
+from tests.fixtures.workspace import create
+
+
+def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_evidence(clients):
+    client, other, config = clients
+    research_id = create(client)["id"]
+    foreign_id = create(other)["id"]
+    state = client.app.state
+    service = state.assistant.store.service
+    tools = ResearchTools(service, config)
+    ctx = tools.begin("user_a", research_id)
+    ctx.task_id, ctx.task_generation = "author", 1
+    name = "diagnostics.json"
+    archived_body, adopted_body = '{"difference": -0.38}', '{"difference": -0.22}'
+    with service.database.session() as session:
+        for run_id, body, study in (
+            ("archive", archived_body, research_id),
+            ("adopted", adopted_body, research_id),
+            ("foreign", adopted_body, foreign_id),
+        ):
+            root = config.runtime_root / "code-runs" / run_id / "work/outputs"
+            root.mkdir(parents=True)
+            (root / name).write_text(body)
+            outputs = [
+                CodeArtifact(
+                    name=name,
+                    url=f"/api/researches/{study}/code-runs/{run_id}/files/{name}",
+                    media_type="application/json",
+                    size=len(body),
+                    sha256=hashlib.sha256(body.encode()).hexdigest(),
+                )
+            ]
+            run = CodeRun(
+                id=run_id,
+                research_id=study,
+                operation_id="code-" + run_id,
+                created_at="2026-11-19T00:00:00Z",
+                title="Saved diagnostics",
+                language="python",
+                code="print('stored artifact')",
+                status="succeeded",
+                artifacts=outputs,
+            )
+            session.add(
+                CodeRunRow(
+                    id=run.id,
+                    research_id=study,
+                    operation_id=run.operation_id,
+                    payload=run.model_dump(mode="json"),
+                )
+            )
+        session.add(
+            TaskRow(
+                id=ctx.task_id,
+                research_id=research_id,
+                kind="assistant",
+                status="running",
+                version=1,
+                generation=1,
+                payload={},
+            )
+        )
+        session.commit()
+
+    draft = ReportDraft(
+        title="Diagnostics",
+        answer={
+            "text": "Read the saved estimate.",
+            "basis": "program_fact",
+            "evidence_refs": [],
+            "qualification": "",
+        },
+        findings=[
+            {
+                "title": "Diagnostics",
+                "claim": {
+                    "text": "The archived estimate.",
+                    "basis": "program_fact",
+                    "evidence_refs": [],
+                    "qualification": "",
+                },
+                "artifacts": [{"run_id": "archive", "name": name}],
+            }
+        ],
+    )
+    task_context = {"task_id": ctx.task_id, "generation": ctx.task_generation}
+    historical = generate_report(
+        service,
+        state.relationships,
+        ctx.owner,
+        research_id,
+        narrative=draft,
+        task_context=task_context,
+    )
+
+    def replace(original, replacement, operation, *, session=ctx):
+        return tools.call(
+            session,
+            "code.artifact.replace",
+            {
+                "operation_id": "replace-" + operation,
+                "original": {"run_id": original, "name": name},
+                "replacement": {
+                    "run_id": replacement,
+                    "name": name,
+                    "reason": "Map predictors to observations",
+                },
+            },
+        )
+
+    worker = tools.begin(ctx.owner, research_id)
+    worker.worker_scope = {"allowed_tools": ["code.artifact.replace"], "allow_computation": False}
+    assert (
+        replace("archive", "adopted", "worker", session=worker).error.code
+        == "invalid_authorization"
+    )
+    assert replace("archive", "foreign", "foreign").error.code == "not_found"
+    assert replace("archive", "archive", "self").error.code == "conflict"
+    saved = replace("archive", "adopted", "diagnostics")
+    assert saved.status == "ok", saved.error
+    assert replace("archive", "adopted", "diagnostics").data == saved.data
+    assert replace("adopted", "archive", "cycle").error.code == "conflict"
+
+    directory = {item["id"]: item for item in tools.code_list(ctx, None)["items"]}
+    adopted = {"tool": "code.artifact", "arguments": {"run_id": "adopted", "name": name}}
+    assert directory["archive"]["artifacts"][0]["adopted_read"] == adopted
+    assert "superseded_by" not in directory["adopted"]["artifacts"][0]
+    archive = tools.code_read(ctx, CodeRead(run_id="archive"))["value"]
+    assert archive["artifacts"][0]["adopted_read"] == adopted
+    old = tools.code_artifact_read(ctx, CodeTableRead(run_id="archive", name=name))
+    new = tools.code_artifact_read(ctx, CodeTableRead(run_id="adopted", name=name))
+    assert old["value"]["content"] == archived_body and old["value"]["adopted_read"] == adopted
+    assert new["value"]["content"] == adopted_body
+    path = f"/api/researches/{research_id}/code-runs/archive/files/{name}"
+    assert client.get(path).text == archived_body
+    assert read_report(service, ctx.owner, research_id, historical.id).html == historical.html
+    with pytest.raises(InvalidInputError, match=f"run_id=adopted、name={name}"):
+        publish_saved_report(
+            service, ctx.owner, research_id, historical.id, task_context=task_context
+        )
+    with pytest.raises(ReportContentError, match=f"run_id=adopted、name={name}"):
+        generate_report(service, state.relationships, ctx.owner, research_id, narrative=draft)
+    draft.findings[0].artifacts[0].run_id = "adopted"
+    evidence = report_evidence("result:archive", {"tool": "code.artifact", "data": old}, None)
+    draft.answer.evidence_refs = [evidence.reference]
+    with pytest.raises(ReportContentError, match="run_id=adopted"):
+        generate_report(
+            service,
+            state.relationships,
+            ctx.owner,
+            research_id,
+            narrative=draft,
+            evidence=[evidence],
+        )
+    evidence = report_evidence("result:adopted", {"tool": "code.artifact", "data": new}, None)
+    draft.answer.evidence_refs = [evidence.reference]
+    report = generate_report(
+        service, state.relationships, ctx.owner, research_id, narrative=draft, evidence=[evidence]
+    )
+    assert [item["run_id"] for item in report.materials.code_artifacts] == ["adopted"]

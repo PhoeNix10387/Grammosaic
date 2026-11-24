@@ -1,0 +1,99 @@
+.variable-role-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+  margin: 18px 0;
+}
+.research-visual-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 18px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.research-visual-card h3 {
+  margin: 10px 0;
+  font-size: var(--text-title);
+}
+.research-visual-card h4 {
+  margin: 18px 0 8px;
+}
+.research-role {
+  display: inline-block;
+  background: var(--color-selected-surface);
+  color: var(--color-primary);
+  border-radius: 18px;
+  padding: 3px 10px;
+  font-size: var(--text-small);
+}
+.research-count-row {
+  display: grid;
+  grid-template-columns: minmax(76px, 1fr) minmax(70px, 2fr) auto;
+  gap: 10px;
+  align-items: center;
+  margin: 12px 0;
+  font-size: var(--text-small);
+}
+.research-count-value {
+  font-variant-numeric: tabular-nums;
+}
+.research-visual-card summary:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+.model-preview {
+  margin: 16px 0;
+  border-left: 4px solid var(--color-primary);
+  background: var(--color-page);
+  padding: 16px 20px;
+}
+.model-preview h3 {
+  margin-top: 0;
+}
+@media (max-width: 600px) {
+  .research-count-row {
+    grid-template-columns: minmax(65px, 1fr) minmax(50px, 1fr) auto;
+    gap: 6px;
+  }
+}
+.frozen-overview > button {
+  min-height: 44px;
+}
+.frozen-overview {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.frozen-overview > h2 {
+  font-size: 20px;
+  margin-bottom: 12px;
+}
+.variable-role-cards[aria-label="变量角色"] .research-visual-card {
+  border: 0;
+  border-left: 2px solid var(--color-border);
+  border-radius: 0;
+  padding: 4px 16px;
+}
+.variable-role-cards[aria-label="变量角色"] {
+  margin: 20px 0 28px;
+}
+.variable-role-cards[aria-label="变量角色"] h3 {
+  font-size: 17px;
+  color: var(--color-text);
+  margin: 10px 0;
+}
+.variable-role-cards[aria-label="变量角色"] .research-role {
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+}
+.frozen-overview > details {
+  margin: 18px 0;
+}
+
+.research-count-empty {
+  height: 14px;
+  background: var(--color-page);
+  border: 1px solid var(--color-border);
+  border-radius: 3px;
+}

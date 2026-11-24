@@ -1,0 +1,239 @@
+import { formatNumericText } from "../../shared/formatNumber";
+import { useEffect, useRef, useState } from "react";
+import {
+  ResearchElement,
+  requestResearchAttachment,
+} from "../../shared/ResearchElement";
+/** Parse CSV fields without treating quoted delimiters or line breaks as cells. */
+export function csvRows(text: string): string[][] {
+  text = text.replace(/^\uFEFF/, "");
+  const rows: string[][] = [];
+  let row: string[] = [],
+    field = "",
+    quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') {
+      if (quoted && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (quoted || field === "") quoted = !quoted;
+      else field += char;
+    } else if (!quoted && char === ",") {
+      row.push(field);
+      field = "";
+    } else if (!quoted && (char === "\n" || char === "\r")) {
+      if (char === "\r" && text[i + 1] === "\n") i++;
+      rows.push([...row, field]);
+      row = [];
+      field = "";
+    } else field += char;
+  }
+  if (quoted) throw new Error("CSV 引号未闭合，无法显示为数表。");
+  if (field || row.length || (text.length > 0 && !/[\r\n]$/.test(text)))
+    rows.push([...row, field]);
+  return rows;
+}
+
+export function CodeArtifactPreview({
+  name,
+  mediaType,
+  text,
+  url,
+  researchId,
+  runId,
+  rowIndices,
+  locateSelection = false,
+  pairingCounts,
+}: {
+  pairingCounts?: Record<string, number> | null;
+  name: string;
+  mediaType: string;
+  text?: string;
+  url: string;
+  researchId?: string;
+  runId?: string;
+  rowIndices?: number[] | null;
+  locateSelection?: boolean;
+}) {
+  const [selected, setSelected] = useState<number[]>(rowIndices ?? []);
+  const [filter, setFilter] = useState("");
+  const table = useRef<HTMLDivElement>(null);
+  useEffect(() => setFilter(""), [url, name, runId]);
+  const selectionKey = JSON.stringify(rowIndices ?? []);
+  useEffect(
+    () => setSelected(rowIndices ?? []),
+    [name, url, text, researchId, runId, selectionKey],
+  );
+  useEffect(() => {
+    if (!locateSelection || !rowIndices?.length) return;
+    const index = rowIndices.reduce((first, row) => Math.min(first, row));
+    table.current?.querySelector(`[data-row-index="${index}"]`)?.scrollIntoView?.({
+      block: "nearest",
+      inline: "nearest",
+    });
+  }, [locateSelection, selectionKey]);
+  if (mediaType === "text/html") return <p>HTML 文件可从原文件入口下载。</p>;
+  if (mediaType.startsWith("image/"))
+    return <img className="code-artifact-image" src={url} alt={name} />;
+  if (mediaType === "text/csv" && text != null) {
+    try {
+      const [columns = [], ...rows] = csvRows(text);
+      const selectable = !!researchId && !!runId;
+      const chosen = selected;
+      const chosenRows = new Set(chosen);
+      const wholeTable = { kind: "code", run_id: runId!, artifact_name: name } as const;
+      const selectedRows = { ...wholeTable, row_indices: chosen };
+      const invalidSelection = chosen.some(
+        (index) =>
+          !Number.isInteger(index) || index < 0 || index >= rows.length,
+      );
+      return (
+        <>
+          {pairingCounts && <div className="code-table-selection" aria-label="配对范围">
+            <button aria-pressed={!filter} onClick={() => setFilter("")}>全部 {rows.length}</button>
+            {Object.entries(pairingCounts).filter(([,n]) => n > 0).map(([key,n]) =>
+              <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>
+                {pairingLabels[key] ?? key} {n}
+              </button>)}
+          </div>}
+          {selectable && (
+            <div className="code-table-selection" aria-label="数表对象选择">
+              {!locateSelection && (
+                <ResearchElement
+                  researchId={researchId!}
+                  reference={wholeTable}
+                  label="整表加入讨论"
+                  onOpen={() => requestResearchAttachment(researchId!, wholeTable)}
+                />
+              )}
+              {invalidSelection && (
+                <p role="alert">
+                  原选择中的记录不在这份数表中，请清除选择后重新勾选。
+                </p>
+              )}
+              {chosen.length ? (
+                <>
+                  {!invalidSelection && (
+                    <ResearchElement
+                      researchId={researchId!}
+                      reference={selectedRows}
+                      label={`所选数表对象 · ${chosen.length} 条`}
+                      detail="加入讨论"
+                      onOpen={() => requestResearchAttachment(researchId!, selectedRows)}
+                    />
+                  )}
+                  <button type="button" onClick={() => setSelected([])}>
+                    清除选择
+                  </button>
+                </>
+              ) : (
+                <span>勾选具体对象后，可将选择拖入助手讨论。</span>
+              )}
+            </div>
+          )}
+          <div className="code-artifact-table" ref={table}>
+            <table aria-label={`数表：${name}`}>
+              <thead>
+                <tr>
+                  {selectable && (
+                    <th scope="col" className="code-table-select-column">
+                      选择
+                    </th>
+                  )}
+                  {columns.map((cell, index) => (
+                    <th scope="col" key={index}>
+                      <span className="code-table-cell-value" title={cell}>
+                        {(pairingCounts && pairingLabels[cell]) || cell}
+                      </span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row, index) => pairingCounts && filter && row[columns.indexOf("pairing_status")] !== filter ? null : (
+                  <tr
+                    key={index}
+                    data-row-index={index}
+                    className={
+                      chosenRows.has(index)
+                        ? "code-table-row-selected"
+                        : undefined
+                    }
+                    aria-selected={
+                      selectable ? chosenRows.has(index) : undefined
+                    }
+                  >
+                    {selectable && (
+                      <td className="code-table-select-column">
+                        <input
+                          type="checkbox"
+                          disabled={invalidSelection}
+                          aria-label={`选择第 ${index + 1} 条记录`}
+                          checked={chosenRows.has(index)}
+                          onChange={(event) =>
+                            setSelected(
+                              event.target.checked
+                                ? [...chosen, index].sort((a, b) => a - b)
+                                : chosen.filter((value) => value !== index),
+                            )
+                          }
+                        />
+                      </td>
+                    )}
+                    {row.map((cell, column) => (
+                      <td key={column}>
+                        <span
+                          className="code-table-cell-value"
+                          title={displayCell(cell, columns[column])}
+                        >
+                          {(pairingCounts && pairingCell(cell, columns[column])) ?? displayCell(cell, columns[column])}
+                        </span>
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      );
+    } catch (cause) {
+      return (
+        <>
+          <p role="alert">
+            {cause instanceof Error ? cause.message : "CSV 读取失败"}
+          </p>
+          <pre>{text}</pre>
+        </>
+      );
+    }
+  }
+  if (text != null) return <pre className="code-artifact-text">{text}</pre>;
+  return <p>此文件可下载后查看。</p>;
+}
+
+function pairingCell(value: string, column: string) {
+  if (column === "pairing_status") return pairingLabels[value];
+  if (column === "candidate_ids" || column === "candidate_values") {
+    try {
+      const parsed = JSON.parse(value);
+      return column === "candidate_ids" ? parsed.join("、") :
+        Object.entries(parsed).map(([id, v]) => id + " · " + (v == null ? "缺值" : formatNumericText(String(v)))).join("、");
+    } catch { return value; }
+  }
+}
+
+function displayCell(cell: string, column: string | undefined) {
+  return /(?:^|[_\s])(id|code|key|version|date|time|year|doi|url)(?:$|[_\s])|编号|编码|标识|版本|日期|年份/i.test(
+    column ?? "",
+  )
+    ? cell
+    : formatNumericText(cell);
+}
+
+const pairingLabels: Record<string,string> = {
+  source_id: "来源对象", candidate_ids: "候选对象", target_id: "采用对象", basis: "对应依据",
+  value: "采用值", pairing_status: "状态", usable: "已取值", pending: "待判对应", candidate_values: "候选值",
+  missing_value: "已对应但缺值", unmatched: "无候选",
+};

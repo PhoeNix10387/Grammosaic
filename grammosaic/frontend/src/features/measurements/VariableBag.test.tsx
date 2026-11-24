@@ -1,0 +1,672 @@
+// @vitest-environment jsdom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+  act,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Study } from "../../shared/study";
+import { workspaceApi, type Material } from "../../shared/api/workspace";
+import { VariableBag } from "./VariableBag";
+import type { CardRef } from "../../shared/contracts";
+import { readResearchElementsDrop } from "../../shared/ResearchElement";
+import {
+  AssistantHome,
+  ModalAssistantProvider,
+} from "../../shared/ModalAssistant";
+
+vi.mock("../../shared/api/workspace", () => ({
+  workspaceApi: {
+    remove: vi.fn(async () => ({})),
+    renameMaterial: vi.fn(async () => ({})),
+    exclude: vi.fn(async () => ({})),
+    restoreExclusion: vi.fn(async () => ({})),
+    collectMaterials: vi.fn(async () => ({})),
+  },
+}));
+let resize: ResizeObserverCallback;
+const originals = Object.fromEntries(
+  ["showModal", "close"].map((key) => [
+    key,
+    Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, key),
+  ]),
+);
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resize = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value() {
+      this.setAttribute("open", "");
+    },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true,
+    value() {
+      this.removeAttribute("open");
+    },
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+  vi.unstubAllGlobals();
+  for (const [key, descriptor] of Object.entries(originals)) {
+    if (descriptor)
+      Object.defineProperty(HTMLDialogElement.prototype, key, descriptor);
+    else Reflect.deleteProperty(HTMLDialogElement.prototype, key);
+  }
+});
+const card = (id: string, name = id, database = "Grambank"): CardRef => ({
+  id,
+  name,
+  database,
+  sha256: `sha-${id}`,
+  description: "",
+  path: "",
+});
+function setup(
+  cards = [card("grambank:GB001", "语言现象")],
+  assistant = false,
+) {
+  const study = {
+    server: {
+      id: "r",
+      bag: cards.map((item) => item.id),
+      materials: cards.map(({ id, sha256, name }) => ({
+        id,
+        measurement: { id, sha256 },
+        name,
+        scope: id.startsWith("dplace:")
+          ? { kind: "society", society_areas: null, excluded_society_areas: [] }
+          : { kind: "language", family_roots: null, excluded_family_roots: [] },
+      })),
+      products: [],
+      exclusions: [
+        {
+          kind: "measurement",
+          id: "dplace:EA001",
+          reason: "定义不符合问题",
+          origin: { actor: "user" },
+        },
+      ],
+    },
+    context: {
+      card: { id: cards[0]?.id, sha256: cards[0]?.sha256 },
+      active_plan_id: "plan",
+    },
+    draft: { question: "问题" },
+    flush: vi.fn(async () => {}),
+    refresh: vi.fn(async () => {}),
+  } as unknown as Study;
+  const openCard = vi.fn();
+  const discover = vi.fn();
+  const props = { study, cards, openCard, discover };
+  const element = <VariableBag {...props} />;
+  const view = render(
+    assistant ? (
+      <ModalAssistantProvider
+        assistant={<textarea aria-label="助手输入" defaultValue="同一草稿" />}
+      >
+        <AssistantHome />
+        {element}
+      </ModalAssistantProvider>
+    ) : (
+      element
+    ),
+  );
+  return { study, openCard, discover, view, props };
+}
+function transfer() {
+  const values: Record<string, string> = {};
+  return {
+    types: [] as string[],
+    setData(type: string, value: string) {
+      values[type] = value;
+      this.types.push(type);
+    },
+    getData(type: string) {
+      return values[type] ?? "";
+    },
+  };
+}
+
+it("moves keyboard focus between material tabs and exposes the selected panel", () => {
+  setup();
+  const variables = screen.getByRole("tab", { name: "变量 · 1" });
+  const literature = screen.getByRole("tab", { name: "文献 · 0" });
+  variables.focus();
+  expect(variables.tabIndex).toBe(0);
+  expect(literature.tabIndex).toBe(-1);
+  fireEvent.keyDown(variables, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(literature);
+  expect(literature.tabIndex).toBe(0);
+  expect(screen.getByRole("tabpanel", { name: "文献 · 0" }).id).toBe(
+    literature.getAttribute("aria-controls"),
+  );
+  fireEvent.keyDown(literature, { key: "Home" });
+  expect(document.activeElement).toBe(variables);
+  expect(screen.getByRole("tabpanel", { name: "变量 · 1" }).id).toBe(
+    variables.getAttribute("aria-controls"),
+  );
+});
+
+it("selects a shelf row without opening a redundant detail panel", () => {
+  setup();
+  const checkbox = screen.getByRole("checkbox", { name: "选择 语言现象" });
+  fireEvent.click(checkbox);
+  expect(checkbox).toHaveProperty("checked", true);
+  expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
+});
+
+it("keeps direct shelf removal independent of material editing and exclusion reasons", async () => {
+  const { study } = setup();
+  expect(screen.queryByText("定义不符合问题")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "移出材料架：语言现象" }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言现象" }));
+  expect(
+    screen.queryByRole("button", { name: "移出材料架：语言现象" }),
+  ).toBeNull();
+  const manage = screen.getByRole("button", { name: "编辑材料：语言现象" });
+  fireEvent.click(manage);
+  const name = screen.getByLabelText("材料名称");
+  expect(document.activeElement).toBe(name);
+  fireEvent.keyDown(name, { key: "Escape" });
+  expect(document.activeElement).toBe(manage);
+  expect(screen.queryByRole("group", { name: "材料操作" })).toBeNull();
+  fireEvent.click(manage);
+  fireEvent.click(screen.getByRole("button", { name: "移除所选（1）" }));
+  await waitFor(() => expect(study.refresh).toHaveBeenCalled());
+  expect(workspaceApi.remove).toHaveBeenCalledWith("r", "grambank:GB001");
+  fireEvent.click(screen.getByRole("button", { name: /架外材料/ }));
+  const dialog = within(screen.getByRole("dialog", { name: "架外材料" }));
+  fireEvent.click(dialog.getByRole("button", { name: "已排除 · 1" }));
+  expect(dialog.getByText("定义不符合问题")).toBeTruthy();
+});
+it("separates material and measurement exclusions from ordinary removal", async () => {
+  const { study, props, view } = setup();
+  study.server.materials = [{ ...study.server.materials[0], id: "scoped" }];
+  study.server.bag = ["scoped"];
+  view.rerender(<VariableBag {...props} />);
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言现象" }));
+  fireEvent.click(screen.getByRole("button", { name: "编辑材料：语言现象" }));
+  const input = screen.getByLabelText("排除理由（可选）");
+  fireEvent.change(input, { target: { value: "此范围不适合当前问题" } });
+  fireEvent.click(screen.getByRole("button", { name: "不考虑这份范围材料" }));
+  await waitFor(() =>
+    expect(workspaceApi.exclude).toHaveBeenCalledWith(
+      "r",
+      expect.objectContaining({
+        kind: "material",
+        id: "scoped",
+        reason: "此范围不适合当前问题",
+      }),
+    ),
+  );
+  expect(workspaceApi.remove).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect(screen.queryByRole("group", { name: "材料操作" })).toBeNull(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "编辑材料：语言现象" }));
+  fireEvent.click(screen.getByRole("button", { name: "不考虑整个测量" }));
+  await waitFor(() =>
+    expect(workspaceApi.exclude).toHaveBeenCalledWith(
+      "r",
+      expect.objectContaining({ kind: "measurement", id: "grambank:GB001" }),
+    ),
+  );
+});
+it("renames the catalogue object without replacing its identity", async () => {
+  const { study } = setup();
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言现象" }));
+  fireEvent.click(screen.getByRole("button", { name: "编辑材料：语言现象" }));
+  fireEvent.change(screen.getByLabelText("材料名称"), {
+    target: { value: "新的显示名" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "保存名称" }));
+  await waitFor(() =>
+    expect(workspaceApi.renameMaterial).toHaveBeenCalledWith(
+      "r",
+      "grambank:GB001",
+      expect.objectContaining({ name: "新的显示名" }),
+    ),
+  );
+  expect(study.server.bag).toEqual(["grambank:GB001"]);
+});
+it("retains out-of-shelf scoped materials and restores the same reference", async () => {
+  const { study, props, view } = setup();
+  study.server.bag = [];
+  view.rerender(<VariableBag {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: /架外材料/ }));
+  fireEvent.click(screen.getByRole("button", { name: "架外已保存 · 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "放回材料架" }));
+  await waitFor(() =>
+    expect(workspaceApi.collectMaterials).toHaveBeenCalledWith("r", [
+      "grambank:GB001",
+    ]),
+  );
+  expect(study.server.materials).toHaveLength(1);
+  study.server.exclusions = [
+    {
+      ...study.server.exclusions[0],
+      kind: "material",
+      id: "grambank:GB001",
+    },
+  ];
+  view.rerender(<VariableBag {...props} />);
+  const dialog = within(screen.getByRole("dialog", { name: "架外材料" }));
+  expect(dialog.getByText("已排除").tagName).toBe("SPAN");
+  expect(dialog.queryByRole("button", { name: "已排除" })).toBeNull();
+  expect(dialog.queryByRole("button", { name: "放回材料架" })).toBeNull();
+});
+it("filters sources and processed materials while keeping names separate from codes", () => {
+  const cards = [
+    card("grambank:GB001", "语言现象"),
+    card("dplace:EA002", "社会现象", "D-PLACE"),
+    card("dplace:derived_x", "生计合并", "加工产物"),
+  ];
+  const { study, props, view, openCard } = setup(cards);
+  study.server.products = [
+    {
+      measurement: { id: cards[2].id, sha256: cards[2].sha256 },
+      name: cards[2].name,
+      input_variable_ids: [cards[1].id],
+      input_materials: [study.server.materials[1]],
+      method: { kind: "category_merge", mapping: [] },
+      fixed_parameters: {},
+      counts: {},
+      estimation_scope: null,
+      estimation_status: "not_applicable",
+    },
+  ] as typeof study.server.products;
+  view.rerender(<VariableBag {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "社会" }));
+  expect(
+    screen.getByRole("button", { name: /社会现象 社会 D-PLACE EA002/ }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: "选择 生计合并" })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 社会现象" }));
+  expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "加工" }));
+  const variable = screen.getByRole("button", { name: /生计合并 加工产物/ });
+  expect(variable.textContent).not.toContain("derived_x");
+  expect(within(variable).queryByText("来自 社会现象")).toBeNull();
+  expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
+  fireEvent.click(variable);
+  fireEvent.click(
+    screen.getByRole("button", { name: "查看 生计合并 的加工依据" }),
+  );
+  const provenance = within(
+    screen.getByRole("dialog", { name: "生计合并 · 加工依据" }),
+  );
+  expect(provenance.getByText("社会现象")).toBeTruthy();
+  fireEvent.click(provenance.getByRole("button", { name: "关闭窗口" }));
+  expect(openCard).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "查看 生计合并 的定义" }));
+  expect(openCard).toHaveBeenCalledWith(cards[2], study.server.materials[2].id);
+  expect(study.context.active_plan_id).toBe("plan");
+});
+it("keeps selection across search and height-based pages and drags the selected original identities", () => {
+  const cards = Array.from({ length: 7 }, (_, i) =>
+    card(`grambank:GB00${i + 1}`, `完整语言名称${i + 1}`),
+  );
+  const { study, openCard } = setup(cards);
+  act(() =>
+    resize(
+      [{ contentRect: { height: 102 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    ),
+  );
+  expect(screen.getByText("1 / 4")).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "变量 · 7" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 完整语言名称1" }));
+  fireEvent.click(screen.getByRole("button", { name: "材料架下一页" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 完整语言名称3" }));
+  expect(screen.getByText("已选 2")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "自动研究" })).toBeNull();
+  const dataTransfer = transfer();
+  fireEvent.dragStart(
+    screen.getByRole("checkbox", { name: "选择 完整语言名称3" }).closest("li")!,
+    { dataTransfer },
+  );
+  expect(readResearchElementsDrop(dataTransfer)).toEqual({
+    researchId: "r",
+    references: [cards[0], cards[2]].map(({ id }) => ({
+      kind: "material",
+      material_id: id,
+      concept: "问题",
+    })),
+  });
+  fireEvent.change(screen.getByLabelText("查找材料架变量"), {
+    target: { value: "gb001" },
+  });
+  expect(
+    (
+      screen.getByRole("checkbox", {
+        name: "选择 完整语言名称1",
+      }) as HTMLInputElement
+    ).checked,
+  ).toBe(true);
+  expect(screen.getByText("已选 2")).toBeTruthy();
+  expect(openCard).not.toHaveBeenCalled();
+  expect(study.context.card?.id).toBe(cards[0].id);
+  expect(study.context.active_plan_id).toBe("plan");
+});
+it("supports range selection and drags an unselected row alone", () => {
+  const cards = [card("GB001"), card("GB002"), card("GB003")];
+  setup(cards);
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB001" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB003" }), {
+    shiftKey: true,
+  });
+  expect(screen.getByText("已选 3")).toBeTruthy();
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB002" }));
+  const dataTransfer = transfer();
+  fireEvent.dragStart(
+    screen.getByRole("checkbox", { name: "选择 GB002" }).closest("li")!,
+    { dataTransfer },
+  );
+  expect(readResearchElementsDrop(dataTransfer)?.references).toHaveLength(1);
+  expect(screen.getByText("已选 2")).toBeTruthy();
+});
+it("removes selected materials directly and preserves the assistant draft", async () => {
+  const { study } = setup([card("GB001"), card("GB002")], true);
+  const input = screen.getByLabelText("助手输入");
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB001" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB002" }));
+  fireEvent.click(screen.getByRole("button", { name: "移除所选（2）" }));
+  await waitFor(() => expect(study.refresh).toHaveBeenCalled());
+  expect(workspaceApi.remove).toHaveBeenCalledTimes(2);
+  expect(study.flush).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText("助手输入")).toBe(input);
+  expect((input as HTMLTextAreaElement).value).toBe("同一草稿");
+  expect(
+    screen.queryByRole("button", { name: /管理材料架|收起材料架/ }),
+  ).toBeNull();
+});
+it("refreshes after a partially failed batch and shows the failure", async () => {
+  const { study } = setup([card("GB001"), card("GB002")]);
+  vi.mocked(workspaceApi.remove)
+    .mockResolvedValueOnce({} as never)
+    .mockRejectedValueOnce(new Error("移除失败"));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB001" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB002" }));
+  fireEvent.click(screen.getByRole("button", { name: "移除所选（2）" }));
+  await waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toBe("移除失败"),
+  );
+  expect(study.refresh).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "移除所选（1）" })).toBeTruthy();
+});
+it("drops selection if a material identity changes without a shelf collapse entry", () => {
+  const { study, props, view } = setup();
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言现象" }));
+  study.server.materials = [
+    { ...study.server.materials[0], id: "new-material" },
+  ];
+  study.server.bag = ["new-material"];
+  view.rerender(<VariableBag {...props} />);
+  expect(screen.queryByText("已选 0")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /收起材料架|展开材料架/ }),
+  ).toBeNull();
+});
+
+it("shows the complete variable name on keyboard focus and labels icon actions", () => {
+  const name =
+    "Does the language have a special construction for alienable possession with a pronominal possessor?";
+  setup([card("grambank:GB001", name)]);
+  const variable = screen.getByRole("button", { name: /^Does the language/ });
+  fireEvent.focus(variable);
+  expect(screen.getByRole("tooltip").textContent).toBe(name);
+  fireEvent.blur(variable);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.click(variable);
+  expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: `查看 ${name} 的定义` }).title,
+  ).toBe("查看定义");
+  expect(screen.getByRole("button", { name: `编辑材料：${name}` }).title).toBe(
+    "编辑材料",
+  );
+});
+
+it("switches material tabs and preserves variable search and selection", () => {
+  setup();
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找材料架变量" }), {
+    target: { value: "语言" },
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言现象" }));
+  fireEvent.click(screen.getByRole("tab", { name: "文献 · 0" }));
+  expect(screen.getByText("暂无收藏文献")).toBeTruthy();
+  expect(
+    screen.queryByRole("searchbox", { name: "查找材料架变量" }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "变量 · 1" }));
+  expect(
+    (
+      screen.getByRole("searchbox", {
+        name: "查找材料架变量",
+      }) as HTMLInputElement
+    ).value,
+  ).toBe("语言");
+  expect(
+    (
+      screen.getByRole("checkbox", {
+        name: "选择 语言现象",
+      }) as HTMLInputElement
+    ).checked,
+  ).toBe(true);
+});
+
+it("selects and removes scoped materials independently even when their measurement is the same", async () => {
+  const { study, props, view } = setup();
+  const first = study.server.materials[0];
+  study.server.materials = [
+    first,
+    {
+      ...first,
+      id: "scoped-second",
+      name: "另一谱系材料",
+      scope: {
+        kind: "language",
+        family_roots: ["fami1234"],
+        excluded_family_roots: [],
+      },
+    },
+  ];
+  study.server.bag = study.server.materials.map((item) => item.id);
+  view.rerender(<VariableBag {...props} />);
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 另一谱系材料" }));
+  expect(screen.getByText("已选 1")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "移除所选（1）" }));
+  await waitFor(() =>
+    expect(workspaceApi.remove).toHaveBeenCalledWith("r", "scoped-second"),
+  );
+  expect(workspaceApi.remove).toHaveBeenCalledTimes(1);
+});
+
+it("explores scoped material IDs and leaves selection and definition opening independent", () => {
+  const { study, props, view, openCard } = setup();
+  const first = { ...study.server.materials[0], id: "scoped-first" };
+  const second: Material = {
+    ...first,
+    id: "scoped-second",
+    name: "另一谱系材料",
+    scope: {
+      kind: "language",
+      family_roots: ["fami1234"],
+      excluded_family_roots: [],
+    },
+  };
+  study.server.materials = [first, second];
+  study.server.bag = [first.id, second.id];
+  const onExplore = vi.fn();
+  view.rerender(<VariableBag {...props} onExplore={onExplore} />);
+
+  expect(screen.queryByRole("button", { name: "联合观察" })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言现象" }));
+  const explore = screen.getByRole("button", { name: "查看此材料：语言现象" });
+  expect(explore.textContent).toBe("单项观察");
+  fireEvent.click(explore);
+  expect(onExplore).toHaveBeenLastCalledWith([first.id]);
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 另一谱系材料" }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找材料架变量" }), {
+    target: { value: "另一谱系" },
+  });
+  expect(screen.getByText("已选 2")).toBeTruthy();
+  fireEvent.click(explore);
+  expect(onExplore).toHaveBeenLastCalledWith([first.id, second.id]);
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "查看 另一谱系材料 的定义" }),
+  );
+  expect(openCard).toHaveBeenCalledWith(props.cards[0], second.id);
+  expect(onExplore).toHaveBeenCalledTimes(2);
+  expect(study.flush).not.toHaveBeenCalled();
+});
+
+it("adds shelf items without notices or changing the current search and selection", () => {
+  const { study, props, view, discover } = setup();
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言现象" }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找材料架变量" }), {
+    target: { value: "语言" },
+  });
+  const original = study.server.materials[0];
+  const added: Material = {
+    ...original,
+    id: "new-agent-material",
+    name: "Agent 保存的谱系范围",
+    scope: { kind: "language", family_roots: ["fami1234"] },
+  };
+  study.server.materials = [...study.server.materials, added];
+  study.server.bag = [...study.server.bag, added.id];
+  view.rerender(<VariableBag {...props} />);
+  expect(screen.queryByText("新增到材料架")).toBeNull();
+  expect(screen.queryByRole("button", { name: "清除新增提示" })).toBeNull();
+  expect(
+    screen.queryByRole("checkbox", { name: `选择 ${added.name}` }),
+  ).toBeNull();
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找材料架变量" }), {
+    target: { value: "" },
+  });
+  expect(
+    screen.getByRole("checkbox", { name: `选择 ${added.name}` }),
+  ).toHaveProperty("checked", false);
+  expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
+  expect(screen.getByText("已选 1")).toBeTruthy();
+  expect(discover).not.toHaveBeenCalled();
+});
+
+it("restores an excluded measurement from the outside shelf without duplicating the shelf list", async () => {
+  setup();
+  fireEvent.click(screen.getByRole("button", { name: /架外材料/ }));
+  const dialog = within(screen.getByRole("dialog", { name: "架外材料" }));
+  expect(dialog.queryByRole("checkbox")).toBeNull();
+  expect(dialog.queryByRole("searchbox")).toBeNull();
+  expect(dialog.queryByRole("button", { name: /架内/ })).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "解除排除" }));
+  await waitFor(() =>
+    expect(workspaceApi.restoreExclusion).toHaveBeenCalledWith(
+      "r",
+      "measurement",
+      "dplace:EA001",
+      expect.any(String),
+    ),
+  );
+});
+
+it("sorts by database and natural variable code while preserving material identity and insertion order", () => {
+  const cards = [
+    card("dplace:EA202", "社会202", "D-PLACE"),
+    card("wals:30A", "语言30", "WALS"),
+    card("dplace:EA033", "社会33", "D-PLACE"),
+    card("dplace:EA2", "社会2", "D-PLACE"),
+  ];
+  const { study, props, view } = setup(cards);
+  // Two scoped materials share one measurement; sorting must keep their identities.
+  const duplicate = {
+    ...study.server.materials[2],
+    id: "scoped-33",
+    name: "社会33另范围",
+  };
+  study.server.materials = [...study.server.materials, duplicate];
+  study.server.bag = [...study.server.bag, duplicate.id];
+  view.rerender(<VariableBag {...props} />);
+  const rowIds = () =>
+    screen
+      .getAllByRole("checkbox")
+      .map((box) => box.closest("li")!.dataset.materialId);
+  const insertion = [...study.server.bag];
+  expect(rowIds()).toEqual(insertion);
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 社会33另范围" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "材料排序" }), {
+    target: { value: "database" },
+  });
+  expect(rowIds()).toEqual([
+    cards[3].id,
+    cards[2].id,
+    duplicate.id,
+    cards[0].id,
+    cards[1].id,
+  ]);
+  expect(
+    screen.getByRole("checkbox", { name: "选择 社会33另范围" }),
+  ).toHaveProperty("checked", true);
+  const dataTransfer = transfer();
+  fireEvent.dragStart(
+    screen.getByRole("checkbox", { name: "选择 社会33另范围" }).closest("li")!,
+    { dataTransfer },
+  );
+  expect(readResearchElementsDrop(dataTransfer)?.references).toEqual([
+    { kind: "material", material_id: duplicate.id, concept: "问题" },
+  ]);
+  fireEvent.change(screen.getByRole("combobox", { name: "材料排序" }), {
+    target: { value: "added" },
+  });
+  expect(rowIds()).toEqual(insertion);
+  expect(study.server.bag).toEqual(insertion);
+});
+
+it("keeps exploration and removal in a bottom action bar including filtered selections", async () => {
+  const { props, view } = setup([
+    card("dplace:EA033", "社会33", "D-PLACE"),
+    card("wals:30A", "语言30", "WALS"),
+  ]);
+  const onExplore = vi.fn();
+  view.rerender(<VariableBag {...props} onExplore={onExplore} />);
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 社会33" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言30" }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找材料架变量" }), {
+    target: { value: "社会33" },
+  });
+  const footer = screen.getByRole("contentinfo", { name: "所选材料操作" });
+  const list = screen
+    .getByRole("checkbox", { name: "选择 社会33" })
+    .closest("ul")!;
+  expect(
+    list.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(within(footer).getByText("含 1 项未显示")).toBeTruthy();
+  fireEvent.click(within(footer).getByRole("button", { name: "联合观察" }));
+  expect(onExplore).toHaveBeenCalledWith(["dplace:EA033", "wals:30A"]);
+  fireEvent.click(
+    within(footer).getByRole("button", { name: "移除所选（2）" }),
+  );
+  await waitFor(() => expect(workspaceApi.remove).toHaveBeenCalledTimes(2));
+  expect(workspaceApi.remove).toHaveBeenCalledWith("r", "wals:30A");
+});

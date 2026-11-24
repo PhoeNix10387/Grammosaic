@@ -1,0 +1,392 @@
+"""Current judgments, with object-based discovery and original detail readers."""
+
+from typing import Literal
+
+from pydantic import Field
+from sqlalchemy import select
+
+from grammosaic.app.storage import TaskRow
+from grammosaic.errors import NotFoundError
+from grammosaic.platform.contracts import Model
+from grammosaic.research.memory_contracts import ResearchMemory, record_reading
+from grammosaic.research.objects import RecordTarget
+from grammosaic.research.records import read_records, revision
+
+
+class MemoryRead(Model):
+    targets: list[RecordTarget] = Field(default_factory=list)
+    delegation_id: str | None = None
+    record_types: list[Literal["finding", "expert_guidance", "reason"]] = Field(
+        default_factory=list
+    )
+    include_global: bool = True
+    include_superseded: bool = False
+
+
+def snapshot(session, research, *, discussion_target=None):
+    """Shared judgments only; calls, candidates and failed attempts stay in history."""
+    return ResearchMemory(
+        version=revision(session, research.id),
+        research_id=research.id,
+        entries=read_records(session, research, discussion_target=discussion_target),
+    )
+
+
+def _matches(target, requested):
+    return (
+        target.kind == requested.kind
+        and target.id == requested.id
+        and (
+            requested.artifact_name is None
+            or target.artifact_name in {None, requested.artifact_name}
+        )
+    )
+
+
+def select_entries(
+    entries,
+    *,
+    targets=(),
+    task_ids=(),
+    record_ids=(),
+    include_global=True,
+    scoped=False,
+    include_related_concerns=True,
+):
+    """Select explicit object/turn relationships; never guess relevance from prose."""
+    if not scoped and not targets and not task_ids and not record_ids:
+        return list(entries)
+    anchors = {
+        entry.id
+        for entry in entries
+        if entry.id in record_ids
+        or entry.source_task in task_ids
+        or any(_matches(target, requested) for target in entry.targets for requested in targets)
+    }
+    by_id = {entry.id: entry for entry in entries}
+    # Dissent is discoverable from the finding it questions. Shared supporting
+    # ancestors (especially global guidance) must not pull unrelated studies in.
+    reverse = {}
+    for entry in entries:
+        challenged = [*entry.challenges_record_ids]
+        challenged.extend(impact.trigger_record_id for impact in entry.pending_impacts)
+        if entry.judgment_review is not None:
+            challenged.append(entry.judgment_review.reviewed_record_id)
+            if entry.judgment_review.resulting_record_id:
+                challenged.append(entry.judgment_review.resulting_record_id)
+        if include_related_concerns and entry.concern is not None:
+            challenged.extend(entry.related_record_ids)
+        for identity in challenged:
+            reverse.setdefault(identity, []).append(entry.id)
+    pending = list(anchors)
+    while pending:
+        entry = by_id[pending.pop()]
+        for identity in [entry.supersedes, entry.superseded_by, *reverse.get(entry.id, [])]:
+            if identity not in by_id:
+                continue
+            if identity not in anchors:
+                anchors.add(identity)
+                pending.append(identity)
+    selected = anchors | {entry.id for entry in entries if include_global and not entry.targets}
+    pending = list(selected)
+    while pending:
+        entry = by_id[pending.pop()]
+        for identity in [
+            entry.supersedes,
+            entry.superseded_by,
+            *entry.related_record_ids,
+            *entry.challenges_record_ids,
+            *(impact.trigger_record_id for impact in entry.pending_impacts),
+            *(
+                [
+                    entry.judgment_review.reviewed_record_id,
+                    entry.judgment_review.resulting_record_id,
+                    *entry.judgment_review.trigger_record_ids,
+                ]
+                if entry.judgment_review is not None
+                else []
+            ),
+        ]:
+            if identity in by_id and identity not in selected:
+                selected.add(identity)
+                pending.append(identity)
+    return [entry for entry in entries if entry.id in selected]
+
+
+def read_memory(session, research, query, *, discussion_target=None):
+    tasks = set()
+    if query.delegation_id is not None:
+        if not any(d["id"] == query.delegation_id for d in research.payload.get("delegations", [])):
+            raise NotFoundError("Research delegation not found")
+        tasks.update(
+            session.scalars(
+                select(TaskRow.id).where(
+                    TaskRow.research_id == research.id,
+                    TaskRow.payload["delegation_id"].as_string() == query.delegation_id,
+                )
+            )
+        )
+    memory = snapshot(session, research, discussion_target=discussion_target)
+    entries = select_entries(
+        memory.entries,
+        targets=query.targets,
+        task_ids=tasks,
+        include_global=query.include_global,
+        scoped=bool(query.targets or query.delegation_id),
+    )
+    return memory.model_copy(
+        update={
+            "entries": [
+                entry
+                for entry in entries
+                if (query.include_superseded or entry.status != "superseded")
+                and (not query.record_types or entry.record_type in query.record_types)
+            ]
+        }
+    )
+
+
+def directory(entries, *, include_superseded_content=False):
+    """One compact representation shared by initial context and the discovery tool."""
+    fields = (
+        "id",
+        "kind",
+        "title",
+        "summary",
+        "record_type",
+        "judgment_kind",
+        "research_question",
+        "origin",
+        "recorder",
+        "source_message_event_id",
+        "source_task",
+        "status",
+        "action",
+        "supersedes",
+        "superseded_by",
+        "basis",
+        "evidence_refs",
+        "evidence_scope",
+        "qualification",
+        "limitations",
+        "bindings",
+        "targets",
+        "related_record_ids",
+        "challenges_record_ids",
+        "reconsider_when",
+        "motivates",
+        "applicability",
+        "applicability_note",
+        "review_reasons",
+        "concern",
+        "closure_review",
+        "judgment_review",
+        "judgment_checks",
+        "material_dependencies",
+        "pending_impacts",
+    )
+    values = []
+    for entry in entries:
+        value = entry.model_dump(mode="json") if hasattr(entry, "model_dump") else entry
+        item = {key: value[key] for key in fields if value.get(key) not in (None, [], "")}
+        item["reading_role"] = record_reading(value)
+        if (item.get("record_type") == "finding" and item["reading_role"] != "history"
+                and item.get("basis") == "source" and not item.get("evidence_scope")):
+            item["evidence_scope_status"] = "not recorded; applicability to another material or sample is unverified"
+
+        if item["reading_role"] == "history" and not include_superseded_content:
+            # Keep the addressed historical object discoverable without supplying
+            # its replaced scientific explanation as current writing material.
+            for key in (
+                "summary",
+                "judgment_kind",
+                "research_question",
+                "basis",
+                "qualification",
+                "evidence_scope",
+                "limitations",
+                "applicability",
+                "applicability_note",
+                "review_reasons",
+                "concern",
+                "closure_review",
+                "judgment_review",
+                "judgment_checks",
+                "pending_impacts",
+                "reconsider_when",
+            ):
+                item.pop(key, None)
+        else:
+            item["summary"] = value.get("summary") or value.get("content") or value.get("text", "")
+        if item["reading_role"] == "closure":
+            # A stopping assessment is not another scientific finding. Its full
+            # answer remains available from the exact original record reader.
+            item.pop("summary", None)
+            item["closure_review"] = {
+                key: value["closure_review"][key] for key in ("outcome", "stop_reason")
+            }
+            uncertainties = value["closure_review"].get("remaining_uncertainties")
+            if uncertainties:
+                item["closure_review"]["remaining_uncertainties"] = uncertainties
+        item["read"] = {"tool": "research.record.read", "arguments": {"record_id": value["id"]}}
+        values.append(item)
+    return values
+
+
+def discussion_targets(references):
+    """Use send-time objects, never the current browser position."""
+    targets, record_ids = [], set()
+    for reference in references:
+        kind = reference["kind"]
+        request = reference.get("request", reference)
+        field = {
+            "material": "material_id",
+            "plan": "plan_id",
+            "code": "run_id",
+            "visualization": "visualization_id",
+            "report": "report_id",
+            "input": "input_job_id",
+            "result": "result_handle",
+            "predictive": "result_handle",
+        }.get(kind)
+        identity = request.get(field) if field else None
+        if kind == "comparison":
+            for side in ("left", "right"):
+                original = request[side]
+                if original.get("result_id"):
+                    targets.append(RecordTarget(kind="result", id=original["result_id"]))
+        if kind == "activity":
+            value = reference.get("value", {})
+            record_ids.update(value.get("record_ids", []))
+            original = value.get("original_message") or {}
+            if original.get("task_id"):
+                targets.append(RecordTarget(kind="task", id=original["task_id"]))
+            source = request.get("source") or {}
+            if source.get("kind") == "record":
+                record_ids.add(source["id"])
+            elif source.get("kind") in {
+                "material",
+                "analysis",
+                "plan",
+                "code",
+                "visualization",
+                "report",
+                "task",
+                "result",
+                "job",
+                "preparation",
+                "reduction",
+            }:
+                targets.append(RecordTarget(kind=source["kind"], id=source["id"]))
+            attached_targets, attached_records = discussion_targets(
+                value.get("original_references", [])
+            )
+            targets.extend(attached_targets)
+            record_ids.update(attached_records)
+        if kind == "research_path":
+            value = reference.get("value", {})
+            nodes = [*value.get("nodes", [])]
+            if value.get("node"):
+                nodes.append(value["node"])
+            for node in nodes:
+                if node.get("target"):
+                    targets.append(RecordTarget.model_validate(node["target"]))
+                if node.get("analysis_id"):
+                    targets.append(RecordTarget(kind="analysis", id=node["analysis_id"]))
+                if node.get("record_id"):
+                    record_ids.add(node["record_id"])
+        if kind == "exploration":
+            query = request.get("query", {})
+            for material in [*query.get("variables", []), *(query.get("sample_variables") or [])]:
+                targets.append(RecordTarget(kind="material", id=material))
+        if kind == "trial":
+            value = reference.get("value", {})
+            for variable in value.get("variables", []):
+                if variable.get("source_material_id"):
+                    targets.append(RecordTarget(kind="material", id=variable["source_material_id"]))
+        if identity:
+            targets.append(
+                RecordTarget(
+                    kind={"input": "job", "predictive": "result"}.get(kind, kind),
+                    id=identity,
+                    artifact_name=request.get("artifact_name") if kind == "code" else None,
+                )
+            )
+    return list({target.model_dump_json(): target for target in targets}.values()), record_ids
+
+
+def activity_record_ids(activity_context):
+    """Resolve current work and its parent purposes; other topics stay discoverable."""
+    activity_context = activity_context or {}
+    activities = {entry["id"]: entry for entry in activity_context.get("activities", [])}
+    pending = list(activity_context.get("current_activity_ids", []))
+    if activity_context.get("primary_activity_id"):
+        pending.append(activity_context["primary_activity_id"])
+    selected, record_ids = set(), set()
+    while pending:
+        identity = pending.pop()
+        if identity in selected:
+            continue
+        selected.add(identity)
+        activity = activities.get(identity, {})
+        if activity.get("parent_id"):
+            pending.append(activity["parent_id"])
+        record_ids.update(record["id"] for record in activity.get("key_records", []))
+    return selected, record_ids
+
+
+def current_memory(service, owner, research_id, task_id, references, *, activity_context=None):
+    """Refresh related judgments, without storing a second research summary."""
+    from grammosaic.assistant.tools.handlers.context import memory_discussion_target
+
+    with service.database.session() as session:
+        research = service.owned(session, owner, research_id)
+        task = session.get(TaskRow, task_id) if task_id else None
+        if task is not None and task.research_id != research_id:
+            raise NotFoundError("Research turn not found")
+        task_ids = set()
+        current = task
+        while (
+            current is not None
+            and current.research_id == research_id
+            and current.id not in task_ids
+        ):
+            task_ids.add(current.id)
+            parent = current.payload.get("parent_id")
+            current = session.get(TaskRow, parent) if parent else None
+        targets, record_ids = discussion_targets(references)
+        activity_ids, activity_records = activity_record_ids(activity_context)
+        record_ids.update(activity_records)
+        delegation_id = task.payload.get("delegation_id") if task else None
+        if delegation_id:
+            task_ids.update(
+                session.scalars(
+                    select(TaskRow.id).where(
+                        TaskRow.research_id == research_id,
+                        TaskRow.payload["delegation_id"].as_string() == delegation_id,
+                    )
+                )
+            )
+            delegation = next(
+                d for d in research.payload["delegations"] if d["id"] == delegation_id
+            )
+            targets.extend(RecordTarget.model_validate(t) for t in delegation.get("targets", []))
+        entries = read_records(
+            session, research, discussion_target=memory_discussion_target(references)
+        )
+        # Current activity records can span several original turns. Their science
+        # belongs here once, not in a second organization summary. Explicit object
+        # references remain relevant even when the task has another primary activity.
+        # An ungrouped new question still receives the research-wide overview.
+        relevant = select_entries(
+            entries,
+            targets=targets,
+            record_ids=record_ids,
+            task_ids=task_ids if targets or record_ids or delegation_id or activity_ids else (),
+            scoped=bool(activity_ids),
+        )
+        return {
+            "updated_at": research.updated_at,
+            "entries": directory(relevant, include_superseded_content=False),
+            "read": {"tool": "research.memory", "arguments": {}},
+        }

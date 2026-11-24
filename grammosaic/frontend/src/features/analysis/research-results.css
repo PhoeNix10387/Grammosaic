@@ -1,0 +1,264 @@
+.research-results {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  container-type: inline-size;
+}
+.research-results-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: var(--workbench-toolbar-height);
+  padding: 4px var(--workbench-gutter);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+.research-results-heading[hidden] {
+  display: none;
+}
+.research-results-heading h2 {
+  flex: 1 1 10rem;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  line-height: 1.4;
+  font-weight: 550;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.research-results-picker {
+  min-width: 0;
+  max-width: min(100%, 17rem);
+  padding: 4px 8px;
+  min-height: 30px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.research-results-body {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.research-results-body.has-notes {
+  grid-template-columns: minmax(0, 1fr) 6px minmax(
+      260px,
+      var(--research-notes-width)
+    );
+}
+.research-results-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.research-results-figures,
+.research-results-domain,
+.research-results-model {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.research-results-figures > .code-runs-panel {
+  flex: 1;
+  padding: var(--workbench-gutter);
+  background: color-mix(in srgb, var(--color-page) 32%, var(--color-surface));
+}
+.research-results-model > .relationship-panel {
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  margin: 0;
+  padding: var(--workbench-gutter);
+}
+.research-results-notes {
+  padding: clamp(16px, 2.3cqi, 28px);
+  border-left: 0;
+  background: var(--color-surface-soft);
+  overflow: auto;
+  min-height: 0;
+}
+.research-results-notes h3,
+.research-figure-findings > h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  color: var(--color-text);
+  margin: 0 0 10px;
+  font-weight: 700;
+}
+.research-figure-findings {
+  padding: 12px clamp(0px, 0.8cqi, 12px) 0;
+}
+.research-results-notes > section + section {
+  margin-top: 22px;
+}
+.research-finding {
+  border-top: 1px solid var(--color-border);
+  padding: 16px 0;
+}
+.research-results-notes section > .research-finding:first-of-type {
+  padding-top: 9px;
+}
+.research-finding .markdown-reading {
+  font-size: var(--text-reading);
+  line-height: 1.7;
+}
+.research-finding .markdown-reading > :first-child {
+  margin-top: 0;
+}
+.research-finding-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.research-finding-meta .icon-button {
+  margin-left: auto;
+}
+.research-finding-pending {
+  color: #8c6016;
+}
+.research-finding-limit {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  border-left: 2px solid var(--color-decoration-line);
+  padding-left: 10px;
+}
+.research-results-domain {
+  overflow: auto;
+  padding: var(--workbench-gutter);
+}
+.research-results-model {
+  overflow: hidden;
+}
+.research-finding-guidance {
+  margin: 10px 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.research-results-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.research-results-heading-actions button {
+  white-space: nowrap;
+}
+.research-notes-divider {
+  cursor: col-resize;
+  touch-action: none;
+  background: var(--color-border);
+  border-inline: 2px solid var(--color-surface);
+}
+.research-notes-divider:hover,
+.research-notes-divider:focus-visible {
+  background: var(--color-primary);
+}
+.research-results-notes[hidden],
+.research-notes-divider[hidden] {
+  display: none;
+}
+.research-results-domain > .domain-visualization {
+  flex: 1;
+  min-height: 0;
+}
+.code-runs-panel:has(.code-reading-with-findings) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.code-reading-with-findings,
+.research-results-domain:has(> .research-figure-findings) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.code-reading-with-findings > .code-artifact-viewport,
+.research-results-domain:has(> .research-figure-findings) > .domain-visualization {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.research-figure-findings {
+  flex: 0 1 auto;
+  max-height: 32%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--color-border);
+}
+
+@container (max-width: 850px) {
+  .research-results-body.has-notes {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .research-results-body.has-notes > .research-notes-divider {
+    display: none;
+  }
+  .research-results-notes {
+    max-height: 30dvh;
+    border-top: 1px solid var(--color-border);
+  }
+}
+
+.research-results-model-toolbar {
+  min-width: 0;
+  max-width: 100%;
+}
+.research-results-model-toolbar .relationship-reading-identity {
+  margin: 0;
+}
+.research-results-model-toolbar .relationship-reading-identity > strong {
+  max-width: 11rem;
+}
+
+.research-figure-toolbar:not(:empty) { margin-inline-end: auto; }
+.research-notes-slot {
+  min-inline-size: 6.5em;
+  display: flex;
+  justify-content: flex-end;
+  font-size: var(--text-small);
+}
+.research-notes-slot:empty { display: none; }
+.research-notes-slot > [role="status"] { color: var(--color-text-secondary); }
+.research-notes-slot button { display: inline-flex; align-items: center; gap: 5px; }
+.research-results-heading:has(.research-notes-slot:empty):not(:has(.research-figure-toolbar > *, .research-results-picker, .research-results-model-toolbar > *, .research-results-heading-actions > :not(.research-notes-slot), h2:not(.sr-only))) { display: none; }
+
+.finding-locator {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.finding-locator > button {
+  align-self: flex-start;
+  padding: 3px;
+  color: var(--color-text-secondary);
+  border: 0;
+  background: transparent;
+}
+.finding-locator { cursor: pointer; }
+.finding-locator:hover, .finding-locator:focus-within,
+.finding-locator:has([aria-pressed="true"]) {
+  background: var(--color-surface-soft);
+}
+.finding-locator:has([aria-pressed="true"]) > button { color: var(--color-text); }

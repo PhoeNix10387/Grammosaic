@@ -1,0 +1,142 @@
+{
+  "schema": "product-research-skills-v2",
+  "skills": [
+    {
+      "id": "research",
+      "version": "1.1.6",
+      "summary": "Advance bounded requests and explicit investigations using domain knowledge, empirical evidence and expert guidance",
+      "files": [
+        "SKILL.md",
+        "worker.md"
+      ],
+      "parts": {
+        "worker": "worker.md"
+      },
+      "part_summaries": {
+        "entry": "Choose consequential reading or analysis within the current request, record its implications, and justify delivery",
+        "worker": "Perform a bounded independent reading or return its findings"
+      },
+      "sha256": "1695328a6853be0055e1c5c8122ced3031af83f364452d2455e4f02f7c621c76"
+    },
+    {
+      "id": "materials",
+      "version": "1.0.16",
+      "summary": "Connect constructs to interpretable materials, samples, scopes and derived measurements",
+      "files": [
+        "SKILL.md",
+        "discovery.md",
+        "data.md",
+        "transforms.md",
+        "measurement-format.md"
+      ],
+      "parts": {
+        "discovery": "discovery.md",
+        "data": "data.md",
+        "transforms": "transforms.md",
+        "measurement-format": "measurement-format.md"
+      },
+      "part_summaries": {
+        "entry": "Material and measurement responsibilities; distinguish recommendation, adoption and exploration",
+        "discovery": "Search concepts, check original definitions, and adopt appropriate materials",
+        "data": "Read object identities, matching, joint availability, missingness, frozen exploration and calculation inputs",
+        "transforms": "Interpret recoding, derived scales, composite measures and reduction axes; reuse fitted parameters",
+        "measurement-format": "Produce and save code-generated measurements using the actual file contract"
+      },
+      "sha256": "8f3353598bcf9f768f0b97d0267d93feb7c9279df0fc22a6117d4f7d1a0b581c"
+    },
+    {
+      "id": "analysis",
+      "version": "1.1.10",
+      "summary": "Choose analyses from the question, substantive knowledge and actual data; use specialist tools or open code",
+      "files": [
+        "SKILL.md",
+        "computation.md",
+        "methods.md",
+        "review.md",
+        "binary-design.md",
+        "binary-settings.md",
+        "binary-results.md",
+        "diagnostics.md",
+        "inclusion.md"
+      ],
+      "parts": {
+        "computation": "computation.md",
+        "methods": "methods.md",
+        "binary-design": "binary-design.md",
+        "binary-settings": "binary-settings.md",
+        "binary-results": "binary-results.md",
+        "diagnostics": "diagnostics.md",
+        "inclusion": "inclusion.md",
+        "review": "review.md"
+      },
+      "part_summaries": {
+        "entry": "Analysis responsibilities and method choice; available implementations do not delimit research",
+        "computation": "Code inputs, work ownership, sandbox scope, missing packages and actual failures",
+        "methods": "Compare actual support, investigate missingness and use open-code sensitivity calculations",
+        "binary-design": "Choose estimands and dependence structures for binary language events and aligned predictors",
+        "binary-settings": "Configure the current binary method, prepare inputs and respect actual execution boundaries",
+        "binary-results": "Interpret binary probabilities, within/between effects, family comparisons, LOO and information ESS",
+        "diagnostics": "Choose predictive checks and holdout targets; read saved checks when relevant",
+        "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
+        "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
+      },
+      "sha256": "0cb07f1afc71f3eeede3694fbc6aba28536bad2c7c51ddfc5531a4d73950d340"
+    },
+    {
+      "id": "workbench",
+      "version": "1.1.14",
+      "summary": "Make research visible, follow precise user selections and expert corrections, and share judgments and actual connections",
+      "files": [
+        "SKILL.md",
+        "visualization.md",
+        "chart-format.md",
+        "operations.md",
+        "history.md"
+      ],
+      "parts": {
+        "visualization": "visualization.md",
+        "chart-format": "chart-format.md",
+        "operations": "operations.md",
+        "history": "history.md"
+      },
+      "part_summaries": {
+        "entry": "Follow shared objects and expert guidance; maintain activities and scientific judgments, with detailed history organization on demand",
+        "visualization": "Choose domain maps, classification forests, joint coverage/missingness views or native code charts",
+        "chart-format": "Declare native code charts, original tables and selectable discussion objects",
+        "operations": "Explain current interface entry points and operation effects when directions are needed",
+        "history": "Organize nested research questions, supported transitions, expert corrections and synthesis for readable retrospective and ongoing work"
+      },
+      "sha256": "3b4d6ea78e1164e8f005f2c5dba124526ef577ed7f8fb6445e899384ffd5c84a"
+    },
+    {
+      "id": "reporting",
+      "version": "1.1.10",
+      "summary": "Explain substantive findings and uncertainty, correct interpretations and deliver evidence-based research narratives",
+      "files": [
+        "SKILL.md",
+        "report.md"
+      ],
+      "parts": {
+        "report": "report.md"
+      },
+      "part_summaries": {
+        "entry": "General interpretation, uncertainty, shared findings and final numerical-result delivery",
+        "report": "Write a standalone report for a typologist new to the study: read definitions and sample context, explain comparisons, and connect original figures to supported findings"
+      },
+      "sha256": "74bea91105b64a657bbc9924729030f4766a17a94933b6dbaa0112bb2cc63bde"
+    },
+    {
+      "id": "literature",
+      "version": "1.2.5",
+      "summary": "Resolve consequential knowledge gaps using saved readings, the installed library or the web",
+      "files": [
+        "SKILL.md"
+      ],
+      "parts": {},
+      "part_summaries": {
+        "entry": "Identify what reading can change, choose relevant sources, check applicability and retain useful attributed judgments"
+      },
+      "sha256": "36285afba5d747b0be0d1ce6bbc5f20d93f1132c7f5dd3a8b5963dde71ec51f4"
+    }
+  ]
+}

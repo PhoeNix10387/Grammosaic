@@ -1,0 +1,385 @@
+// @vitest-environment jsdom
+import { useState } from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Modal } from "../../shared/Modal";
+import {
+  AssistantHome,
+  ModalAssistantProvider,
+} from "../../shared/ModalAssistant";
+import { RESEARCH_ELEMENT_MIME } from "../../shared/ResearchElement";
+import type { ResearchObjectReference } from "../../shared/api/workspace";
+import type { Study } from "../../shared/study";
+import { Assistant, type RecommendationDraft } from "./Assistant";
+import type { NextStep } from "./RecommendationInput";
+import type { Task } from "./taskState";
+import type { Assistance } from "./useAssistant";
+
+const focus = { kind: "report", report_id: "ambient" } as const;
+const selected: ResearchObjectReference = {
+  kind: "visualization",
+  visualization_id: "saved-chart",
+  object_keys: ["language:one", "language:two"],
+  reading: "map",
+  observation_material_id: "saved-material",
+};
+const explicit: ResearchObjectReference = {
+  kind: "variable",
+  measurement: { id: "manual-variable", sha256: "source-sha" },
+};
+const alternative: NextStep = {
+  title: "核对原始定义",
+  reason: "先明确原分类的适用范围。",
+  message: "请核对原始定义与编码差异。",
+  references: [],
+};
+const primary: NextStep = {
+  title: "检查所选语言的资料覆盖",
+  reason: "确认两个对象是否有共同资料。",
+  message: "请先检查这些语言的资料覆盖。",
+  references: [selected],
+};
+const updated: NextStep = {
+  title: "比较两个已有的分析结果",
+  reason: "共同样本已经确定。",
+  message: "请比较两份已保存的结果。",
+  references: [],
+};
+const study = {
+  server: { id: "r", plans: [], materials: [] },
+  context: {},
+  refresh: vi.fn(async () => {}),
+} as unknown as Study;
+const first: Task = {
+  background_delivery: false,
+  id: "first",
+  research_id: "r",
+  kind: "assistant",
+  origin: "initial_question",
+  status: "succeeded",
+  version: 3,
+  generation: 1,
+  question: "先了解这个研究兴趣",
+  created_at: "2026-11-10T00:00:00Z",
+  updated_at: "2026-11-10T00:00:00Z",
+  input: study.server,
+  references: [],
+  result: {
+    text: "可以先从资料覆盖入手。",
+    next_steps: [primary, alternative],
+    fit_executed: false,
+  },
+};
+const next: Task = {
+  ...first,
+  id: "next",
+  origin: "host_continuation",
+  parent_id: first.id,
+  created_at: "2026-11-10T00:02:00Z",
+  result: { next_steps: [updated], fit_executed: false },
+};
+const send = vi.fn(),
+  command = vi.fn();
+
+function View({
+  tasks = [first],
+  initialPrompt = "",
+  initialReferences = [],
+  delegated = false,
+}: {
+  tasks?: Task[];
+  initialPrompt?: string;
+  initialReferences?: ResearchObjectReference[];
+  delegated?: boolean;
+}) {
+  const [prompt, setPrompt] = useState(initialPrompt);
+  const [references, setReferences] = useState(initialReferences);
+  const [recommendationDraft, setRecommendationDraft] =
+    useState<RecommendationDraft | null>(null);
+  const [modal, setModal] = useState(false);
+  const currentStudy = delegated
+    ? {
+        ...study,
+        server: {
+          ...study.server,
+          delegations: [
+            { id: "delegated", deliverable: "research", status: "active" },
+          ] as Study["server"]["delegations"],
+        },
+      }
+    : study;
+  const assistant = (
+    <Assistant
+      study={currentStudy}
+      assistance={
+        { tasks, send, command, busy: false } as unknown as Assistance
+      }
+      openCard={vi.fn()}
+      prompt={prompt}
+      setPrompt={setPrompt}
+      references={references}
+      addReference={(value) => setReferences((old) => [...old, value])}
+      removeReference={(index) =>
+        setReferences((old) => old.filter((_, at) => at !== index))
+      }
+      clearReferences={() => setReferences([])}
+      recommendationDraft={recommendationDraft}
+      setRecommendationDraft={setRecommendationDraft}
+    />
+  );
+  return (
+    <ModalAssistantProvider assistant={assistant}>
+      <AssistantHome reference={focus} />
+      <button onClick={() => setModal(true)}>打开材料窗口</button>
+      {modal && (
+        <Modal
+          title="另一份材料"
+          layout="reading"
+          close={() => setModal(false)}
+          discussionReference={{ kind: "report", report_id: "modal-focus" }}
+        >
+          <p>正在阅读另一份材料。</p>
+        </Modal>
+      )}
+    </ModalAssistantProvider>
+  );
+}
+
+const fetchRequests = vi.fn(async (url: string) => {
+  if (url.includes("/events?")) return Response.json([]);
+  if (url.endsWith("/actions/context"))
+    return Response.json({
+      applicable: true,
+      questions: [],
+      choices: [],
+      proposals: [],
+      authorizations: [],
+      receipts: [],
+    });
+  throw new Error(`Unexpected request: ${url}`);
+});
+beforeEach(() => {
+  fetchRequests.mockClear();
+  send.mockReset().mockResolvedValue(undefined);
+  command.mockReset().mockResolvedValue(undefined);
+  vi.stubGlobal("fetch", fetchRequests);
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+      },
+    },
+    close: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = false;
+      },
+    },
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const message = () =>
+  screen.getByRole<HTMLTextAreaElement>("textbox", { name: "助手消息" });
+const select = (step: NextStep) =>
+  fireEvent.click(screen.getByRole("button", { name: `填入输入框：${step.title}` }));
+const sendMessage = () => fireEvent.submit(message().closest("form")!);
+
+it("fills one editable composer with the exact object selection and sends only the edited text", async () => {
+  render(<View />);
+  const recommendation = screen.getByRole("region", { name: "下一步建议" });
+  expect(within(recommendation).getByText(primary.reason)).toBeTruthy();
+  expect(message().value).toBe("");
+  select(primary);
+  expect(message().value).toBe(primary.message);
+  expect(document.activeElement).toBe(message());
+  expect(
+    screen.getByRole("button", { name: "领域视图 · 所选 2 个对象" }),
+  ).toBeTruthy();
+  expect(send).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalled();
+  fireEvent.change(message(), {
+    target: { value: "只核对已选语言的编码覆盖。" },
+  });
+  sendMessage();
+  await waitFor(() => expect(message().value).toBe(""));
+  expect(send).toHaveBeenCalledExactlyOnceWith("只核对已选语言的编码覆盖。", {
+    viewing: focus,
+    parentTaskId: first.id,
+    recommendationIndex: 0,
+    references: [selected],
+  });
+});
+
+it("protects existing text and explicit attachments, then replaces both only on confirmation", async () => {
+  const sameReferences: Task = {
+    ...first,
+    result: {
+      fit_executed: false,
+      next_steps: [{ ...primary, references: [] }, alternative],
+    },
+  };
+  render(
+    <View
+      tasks={[sameReferences]}
+      initialPrompt="我的未发送草稿"
+      initialReferences={[explicit]}
+    />,
+  );
+  select(primary);
+  fireEvent.click(screen.getByRole("button", { name: "保留草稿" }));
+  expect(message().value).toBe("我的未发送草稿");
+  expect(screen.getByRole("button", { name: "manual-variable" })).toBeTruthy();
+  fireEvent.click(screen.getByText("其他建议"));
+  select(alternative);
+  expect(message().value).toBe("我的未发送草稿");
+  fireEvent.click(screen.getByRole("button", { name: "使用建议" }));
+  expect(message().value).toBe(alternative.message);
+  expect(screen.queryByRole("button", { name: "manual-variable" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "移除引用 1" })).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.change(message(), { target: { value: "继续" } });
+  sendMessage();
+  await waitFor(() => expect(message().value).toBe(""));
+  expect(send).toHaveBeenCalledExactlyOnceWith("继续", {
+    viewing: focus,
+    parentTaskId: first.id,
+    recommendationIndex: 1,
+    references: [],
+  });
+});
+
+it("lets the user explicitly remove or add references without restoring ambient focus", async () => {
+  render(<View />);
+  select(primary);
+  fireEvent.click(screen.getByRole("button", { name: "移除引用 1" }));
+  expect(screen.queryByRole("button", { name: "移除引用 1" })).toBeNull();
+  const additions: ResearchObjectReference[] = [
+    explicit,
+    { ...selected, object_keys: ["language:three"] },
+  ];
+  fireEvent.drop(message(), {
+    dataTransfer: {
+      types: [RESEARCH_ELEMENT_MIME],
+      getData: () => JSON.stringify({ researchId: "r", references: additions }),
+    },
+  });
+  sendMessage();
+  await waitFor(() => expect(message().value).toBe(""));
+  expect(send).toHaveBeenCalledExactlyOnceWith(primary.message, {
+    viewing: focus,
+    parentTaskId: first.id,
+    recommendationIndex: 0,
+    references: additions,
+  });
+});
+
+it("shares the same draft and object binding from the reading modal back to the workspace", async () => {
+  render(<View />);
+  fireEvent.click(screen.getByRole("button", { name: "打开材料窗口" }));
+  const dialog = screen.getByRole("dialog", { name: "另一份材料" });
+  const input = within(dialog).getByRole("textbox", { name: "助手消息" });
+  select(primary);
+  fireEvent.change(input, { target: { value: "保留原图中两个语言的选择。" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "关闭窗口" }));
+  expect(message()).toBe(input);
+  expect(message().value).toBe("保留原图中两个语言的选择。");
+  sendMessage();
+  await waitFor(() => expect(message().value).toBe(""));
+  expect(send).toHaveBeenCalledExactlyOnceWith("保留原图中两个语言的选择。", {
+    viewing: focus,
+    parentTaskId: first.id,
+    recommendationIndex: 0,
+    references: [selected],
+  });
+});
+
+it("replaces the displayed recommendation after a background update and keeps the edited prior draft", async () => {
+  const { rerender } = render(<View />);
+  select(primary);
+  fireEvent.change(message(), { target: { value: "原图的手写问题" } });
+  select(primary);
+  expect(screen.getByRole("button", { name: "使用建议" })).toBeTruthy();
+  rerender(<View tasks={[first, { ...next, status: "running" }]} />);
+  expect(screen.queryByRole("region", { name: "下一步建议" })).toBeNull();
+  rerender(<View tasks={[first, next]} />);
+  expect(screen.getByRole("button", { name: `填入输入框：${updated.title}` })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: `填入输入框：${primary.title}` })).toBeNull();
+  expect(screen.queryByRole("button", { name: "使用建议" })).toBeNull();
+  expect(message().value).toBe("原图的手写问题");
+  expect(send).not.toHaveBeenCalled();
+  sendMessage();
+  await waitFor(() => expect(message().value).toBe(""));
+  expect(send).toHaveBeenCalledExactlyOnceWith("原图的手写问题", {
+    viewing: focus,
+    parentTaskId: first.id,
+    recommendationIndex: 0,
+    references: [selected],
+  });
+});
+
+it("retires the prior suggestion once its follow-up has been accepted", async () => {
+  send.mockResolvedValueOnce({ ...next, status: "queued" });
+  const { rerender } = render(<View />);
+  select(primary);
+  sendMessage();
+  await waitFor(() => expect(message().value).toBe(""));
+  expect(screen.queryByRole("region", { name: "下一步建议" })).toBeNull();
+  rerender(<View tasks={[first, next]} />);
+  expect(screen.getByRole("button", { name: `填入输入框：${updated.title}` })).toBeTruthy();
+});
+
+it("keeps the original reply target when a waiting task takes over the composer", async () => {
+  const { rerender } = render(<View />);
+  select(primary);
+  const waiting: Task = {
+    ...next,
+    status: "waiting_for_input",
+    origin: "user",
+    result: { question: "哪一项是主要比较？", fit_executed: false },
+  };
+  rerender(<View tasks={[first, waiting]} />);
+  await waitFor(() => expect(message().disabled).toBe(false));
+  expect(message().value).toBe("");
+  expect(screen.queryByRole("region", { name: "下一步建议" })).toBeNull();
+  fireEvent.change(message(), { target: { value: "以第一项为主。" } });
+  sendMessage();
+  await waitFor(() => expect(message().value).toBe(""));
+  expect(command).toHaveBeenCalledExactlyOnceWith(
+    waiting,
+    "reply",
+    "以第一项为主。",
+    [],
+    focus,
+  );
+  expect(send).not.toHaveBeenCalled();
+  rerender(<View tasks={[first, next]} />);
+  expect(message().value).toBe(primary.message);
+  expect(
+    screen.getByRole("button", { name: "领域视图 · 所选 2 个对象" }),
+  ).toBeTruthy();
+});
+
+it("shows a continuing full delegation's next step as progress without a confirmation gate", () => {
+  render(<View tasks={[{ ...first, delegation_id: "delegated" }]} delegated />);
+  expect(
+    within(screen.getByRole("region", { name: "研究接续" })).getByText(
+      primary.title,
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: `填入输入框：${primary.title}` })).toBeNull();
+  expect(message().value).toBe("");
+  expect(send).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalled();
+});

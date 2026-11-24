@@ -1,0 +1,90 @@
+from typing import Literal
+
+from pydantic import Field
+
+from grammosaic.app.research.contracts.views import ViewState
+from grammosaic.data.measurements.models import AdoptedReadingReference
+from grammosaic.platform.contracts import Model
+from grammosaic.research.analyses import ResearchAnalysis
+from grammosaic.research.choices import ProposalOut as ProposalOut
+from grammosaic.research.choices import ProposeMeasurements as ProposeMeasurements
+from grammosaic.research.delegations import ResearchDelegation
+from grammosaic.research.files import ResearchFile
+from grammosaic.research.objects import (
+    ChoiceOrigin,
+    LiteratureMaterial,
+    Material,
+    MaterialExclusion,
+    Operation,
+    ReductionSummary,
+    ResearchExplorationQuery,
+    ResearchRequirement,
+    ResearchTrial,
+    TransformSummary,
+    WorkspacePlan,
+)
+
+
+class CreateResearch(Operation):
+    template: Literal["blank"] = "blank"
+    title: str = Field(default="未命名研究", min_length=1, max_length=200)
+    question: str | None = Field(default=None, max_length=20000)
+    start_discussion: bool = False
+
+
+class EditResearch(Operation):
+    expected_version: int = Field(ge=1)
+    title: str = Field(min_length=1, max_length=200)
+    question: str = Field(max_length=20000)
+    notes: str = Field(max_length=200000)
+
+
+class DeleteResearch(Operation):
+    expected_version: int = Field(ge=1)
+
+
+class DeletedResearch(Model):
+    id: str
+    deleted: Literal[True]
+
+
+class ResearchSummary(Model):
+    id: str
+    title: str
+    version: int
+    updated_at: str
+    available: bool
+    unavailable_reason: str | None = None
+
+
+class ResearchOut(Model):
+    id: str
+    title: str
+    question: str
+    goal_origin: ChoiceOrigin | None = None
+    notes: str
+    literature: list[LiteratureMaterial] = Field(default_factory=list)
+    files: list[ResearchFile] = Field(default_factory=list)
+    bag: list[str]
+    materials: list[Material]
+    measurement_readings: dict[str, AdoptedReadingReference] = Field(default_factory=dict)
+    exclusions: list[MaterialExclusion]
+    requirements: list[ResearchRequirement] = Field(default_factory=list)
+    pending_shelf_item_ids: list[str] = Field(default_factory=list)
+    delegations: list[ResearchDelegation] = Field(default_factory=list)
+    exploration: ResearchExplorationQuery | None
+    plans: list[WorkspacePlan]
+    analyses: list[ResearchAnalysis] = Field(default_factory=list)
+    trial: ResearchTrial | None = None
+    products: list[TransformSummary] = Field(default_factory=list)
+    reductions: list[ReductionSummary] = Field(default_factory=list)
+    evidence: str | None
+    version: int
+    view_version: int
+    view: ViewState
+    updated_at: str
+
+
+class RevisionOut(Model):
+    reason: str | dict[str, str]
+    research: ResearchOut

@@ -1,0 +1,30 @@
+.artifact-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 48px;
+  flex: 0 0 64px;
+  padding: 4px;
+  overflow: hidden;
+  color: var(--color-primary);
+  border: 1px solid var(--color-border);
+  border-radius: 3px;
+  background: var(--color-surface-soft);
+}
+.artifact-cover[data-image] { background: white; }
+.artifact-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+.artifact-cover-unavailable {
+  position: absolute;
+  inset: auto 0 0;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  text-align: center;
+}

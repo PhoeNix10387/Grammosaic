@@ -1,0 +1,1321 @@
+// @vitest-environment jsdom
+HTMLDialogElement.prototype.showModal = function () {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+};
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Assistant, currentConversationTask } from "./Assistant";
+import { useAssistant } from "./useAssistant";
+import { type Task } from "./taskState";
+import { ApiError, request } from "../../shared/api/client";
+import type { Study } from "../../shared/study";
+import { useState } from "react";
+import { Modal } from "../../shared/Modal";
+import {
+  AssistantHome,
+  ModalAssistantProvider,
+} from "../../shared/ModalAssistant";
+
+vi.mock("../../shared/api/client", async () => ({
+  ...(await vi.importActual<typeof import("../../shared/api/client")>(
+    "../../shared/api/client",
+  )),
+  request: vi.fn(),
+}));
+const mock = vi.mocked(request);
+const study = {
+  server: { id: "r", version: 1, view_version: 1 },
+  draft: { question: "Question", measurements: [] },
+  context: {},
+  flush: vi.fn(async () => {}),
+  refresh: vi.fn(async () => {}),
+  updateContext: vi.fn(),
+  saveContinuity: vi.fn(async () => ({})),
+  snapshot: () => ({ id: "r", version: 2, view_version: 3 }),
+} as unknown as Study;
+
+it("keeps the same assistant and limits expansion to its home across nested modals", () => {
+  mock.mockResolvedValue([]);
+  const expand = vi.fn();
+  function View() {
+    const [open, setOpen] = useState(false);
+    const [nested, setNested] = useState(false);
+    return (
+      <ModalAssistantProvider
+        assistant={
+          <Assistant
+            study={study}
+            assistance={
+              { tasks: [], busy: false } as unknown as ReturnType<
+                typeof useAssistant
+              >
+            }
+            openCard={vi.fn()}
+            prompt="Draft stays"
+            setPrompt={vi.fn()}
+            expanded
+            onExpand={expand}
+          />
+        }
+      >
+        <AssistantHome />
+        <button onClick={() => setOpen(true)}>Open modal</button>
+        {open && (
+          <Modal title="Outer" close={() => setOpen(false)}>
+            <button onClick={() => setNested(true)}>Open nested</button>
+            {nested && (
+              <Modal title="Inner" close={() => setNested(false)}>
+                Definition
+              </Modal>
+            )}
+          </Modal>
+        )}
+      </ModalAssistantProvider>
+    );
+  }
+  const view = render(<View />);
+  const assistant = screen.getByRole("region", { name: "研究助手" });
+  expect(screen.getByRole("button", { name: "缩小阅读" })).toBeTruthy();
+  fireEvent.click(screen.getByText("Open modal"));
+  expect(
+    within(assistant).queryByRole("button", { name: /缩小阅读|放大阅读/ }),
+  ).toBeNull();
+  expect(assistant.hasAttribute("data-expanded")).toBe(false);
+  fireEvent.click(screen.getByText("Open nested"));
+  expect(
+    within(assistant).queryByRole("button", { name: /缩小阅读|放大阅读/ }),
+  ).toBeNull();
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Inner" })).getByRole("button", {
+      name: "关闭窗口",
+    }),
+  );
+  expect(
+    within(assistant).queryByRole("button", { name: /缩小阅读|放大阅读/ }),
+  ).toBeNull();
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Outer" })).getByRole("button", {
+      name: "关闭窗口",
+    }),
+  );
+  expect(screen.getByRole("region", { name: "研究助手" })).toBe(assistant);
+  fireEvent.click(screen.getByRole("button", { name: "缩小阅读" }));
+  expect(expand).toHaveBeenCalledOnce();
+  view.unmount();
+});
+
+it("keeps a newer discussion and draft displayed when background delivery arrives", async () => {
+  mock.mockResolvedValue([]);
+  const task = {
+    id: "discussion",
+    kind: "assistant",
+    status: "succeeded",
+    question: "看看进度",
+    references: [],
+    result: { text: "仍在计算" },
+  } as unknown as Task;
+  const assistance = {
+    tasks: [task],
+    busy: false,
+    error: "",
+    command: vi.fn(),
+    send: vi.fn(),
+  } as unknown as ReturnType<typeof useAssistant>;
+  const setPrompt = vi.fn();
+  const view = render(
+    <Assistant
+      study={study}
+      assistance={assistance}
+      openCard={vi.fn()}
+      prompt="下一条尚未发送"
+      setPrompt={setPrompt}
+    />,
+  );
+  const delivery = {
+    ...task,
+    id: "delivery",
+    question:
+      "后台preparation internal-id（generation=1）已完成，请继续原研究。",
+    delegation_id: "original-delegation",
+    origin: "host_continuation",
+    background_delivery: false,
+    result: { text: "原分析的解释" },
+  } as unknown as Task;
+  view.rerender(
+    <Assistant
+      study={
+        {
+          ...study,
+          server: {
+            ...study.server,
+            delegations: [{ id: "original-delegation", request: "原分析请求" }],
+          },
+        } as Study
+      }
+      assistance={{ ...assistance, tasks: [task, delivery] }}
+      openCard={vi.fn()}
+      prompt="下一条尚未发送"
+      setPrompt={setPrompt}
+    />,
+  );
+  await act(async () => {});
+  expect(screen.getByText("仍在计算")).toBeTruthy();
+  expect(screen.queryByText("原分析的解释")).toBeNull();
+  expect((screen.getByLabelText("助手消息") as HTMLTextAreaElement).value).toBe(
+    "下一条尚未发送",
+  );
+  expect(setPrompt).not.toHaveBeenCalled();
+  view.rerender(
+    <Assistant
+      study={
+        {
+          ...study,
+          server: {
+            ...study.server,
+            delegations: [{ id: "original-delegation", request: "原分析请求" }],
+          },
+        } as Study
+      }
+      assistance={{ ...assistance, tasks: [task, delivery] }}
+      openCard={vi.fn()}
+      prompt="下一条尚未发送"
+      setPrompt={setPrompt}
+      requestedTask={{ id: delivery.id }}
+    />,
+  );
+  expect(screen.getByText("原分析的解释")).toBeTruthy();
+  expect(screen.getByText("原分析请求")).toBeTruthy();
+  expect(screen.queryByText(/generation=1/)).toBeNull();
+  view.unmount();
+});
+beforeEach(() => {
+  mock.mockReset();
+  vi.mocked(study.refresh).mockClear();
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("sends a free reply to the displayed original waiting task and retains text after failure", async () => {
+  mock.mockResolvedValue([]);
+  const task = {
+    id: "original-waiting",
+    kind: "assistant",
+    status: "waiting_for_input",
+    version: 7,
+    references: [],
+    result: null,
+  } as unknown as Task;
+  const command = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue(task);
+  const send = vi.fn(),
+    setPrompt = vi.fn();
+  const assistance = {
+    tasks: [task],
+    busy: false,
+    error: "",
+    command,
+    send,
+  } as unknown as ReturnType<typeof useAssistant>;
+  const view = render(
+    <Assistant
+      study={study}
+      assistance={assistance}
+      openCard={vi.fn()}
+      prompt="请先核查来源；我不授权运行。"
+      setPrompt={setPrompt}
+    />,
+  );
+  expect(screen.getAllByText("等待补充")).toHaveLength(1);
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "回复" })),
+  );
+  expect(command).toHaveBeenCalledWith(
+    task,
+    "reply",
+    "请先核查来源；我不授权运行。",
+    [],
+    undefined,
+  );
+  expect(send).not.toHaveBeenCalled();
+  expect(setPrompt).not.toHaveBeenCalled();
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "回复" })),
+  );
+  expect(command).toHaveBeenLastCalledWith(
+    task,
+    "reply",
+    "请先核查来源；我不授权运行。",
+    [],
+    undefined,
+  );
+  expect(setPrompt).toHaveBeenCalledWith("");
+  view.unmount();
+});
+
+it("clears a transient polling failure when connectivity recovers", async () => {
+  mock
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValue([]);
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  expect(result.current.connectionError).toContain("正在重连");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  expect(result.current.connectionError).toBe("");
+  expect(result.current.error).toBe("");
+  unmount();
+});
+
+it("shows the accepted task before the next task list arrives", async () => {
+  const previous = {
+    id: "previous",
+    research_id: "r",
+    status: "succeeded",
+    generation: 1,
+    version: 2,
+    created_at: "2026-11-10T12:00:00Z",
+  } as Task;
+  const queued = {
+    ...previous,
+    id: "new",
+    status: "queued",
+    version: 1,
+    created_at: "2026-11-10T12:01:00Z",
+  } as Task;
+  mock
+    .mockResolvedValueOnce([previous])
+    .mockImplementation((_path, options) =>
+      options ? Promise.resolve(queued) : new Promise(() => {}),
+    );
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  expect(result.current.tasks).toEqual([previous]);
+  await act(async () => {
+    await result.current.send("继续寻找");
+  });
+  expect(result.current.submitting).toBe(false);
+  expect(result.current.tasks).toEqual([previous, queued]);
+  unmount();
+});
+
+it("syncs assistant writes during a running task and once when it finishes", async () => {
+  const task = {
+    id: "working",
+    generation: 1,
+    version: 2,
+    status: "running",
+    created_at: "2026-10-17",
+  } as Task;
+  mock.mockResolvedValue([task]);
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  expect(study.refresh).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await result.current.refresh();
+  });
+  // Saving a plan need not change the enclosing assistant task's version.
+  expect(study.refresh).toHaveBeenCalledTimes(2);
+  mock.mockResolvedValue([{ ...task, status: "succeeded", version: 3 }]);
+  await act(async () => {
+    await result.current.refresh();
+  });
+  expect(study.refresh).toHaveBeenCalledTimes(3);
+  await act(async () => {
+    await result.current.refresh();
+  });
+  expect(study.refresh).toHaveBeenCalledTimes(3);
+  unmount();
+});
+
+it("refreshes waiting shared work after its original assistant task finishes", async () => {
+  mock.mockResolvedValue([
+    {
+      id: "original",
+      status: "succeeded",
+      version: 2,
+      generation: 1,
+      created_at: "2026-10-17",
+    },
+  ]);
+  const current = {
+    ...study,
+    server: { ...study.server, delegations: [{ status: "waiting" }] },
+  } as unknown as Study;
+  const { result, unmount, rerender } = renderHook(
+    ({ value }) => useAssistant(value),
+    { initialProps: { value: current } },
+  );
+  await act(async () => {});
+  await act(async () => {
+    await result.current.refresh();
+  });
+  expect(study.refresh).toHaveBeenCalledTimes(2);
+  rerender({
+    value: { ...current, server: { ...current.server, delegations: [] } },
+  });
+  await act(async () => {
+    await result.current.refresh();
+  });
+  expect(study.refresh).toHaveBeenCalledTimes(2);
+  unmount();
+});
+
+it("retries an unknown network outcome with the same operation and saved input versions", async () => {
+  const bodies: unknown[] = [];
+  mock.mockImplementation(async (_path, options) => {
+    if (!options) return [];
+    bodies.push(JSON.parse(String(options.body)));
+    if (bodies.length === 1) throw new Error("offline");
+    return { id: "task" };
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  await act(async () => {
+    await expect(result.current.send("检查当前样本")).rejects.toThrow(
+      "offline",
+    );
+  });
+  await act(async () => {
+    await result.current.send("检查当前样本");
+  });
+  expect(bodies).toHaveLength(2);
+  expect(bodies[0]).toEqual(bodies[1]);
+  expect(bodies[0]).toMatchObject({
+    kind: "assistant",
+    origin: "user",
+    expected_version: 2,
+  });
+  for (const field of [
+    "include_context",
+    "target",
+    "semantic",
+    "search_strategy",
+    "recommendation_index",
+  ])
+    expect(bodies[0]).not.toHaveProperty(field);
+  unmount();
+});
+
+it("ignores late task polls from a previously opened research", async () => {
+  let delayed!: (value: unknown) => void;
+  mock.mockImplementation((path) =>
+    path.includes("/r/tasks")
+      ? new Promise((resolve) => {
+          delayed = resolve;
+        })
+      : Promise.resolve([]),
+  );
+  const { result, rerender, unmount } = renderHook(
+    ({ value }) => useAssistant(value),
+    { initialProps: { value: study } },
+  );
+  rerender({ value: { ...study, server: { ...study.server, id: "other" } } });
+  await act(async () => {
+    delayed([{ id: "old-task", created_at: "2026-09-28" }]);
+  });
+  expect(result.current.tasks).toEqual([]);
+  unmount();
+});
+
+it("replies to the waiting task with its original query reference and saves first", async () => {
+  const bodies: { path: string; body: Record<string, unknown> }[] = [];
+  const waiting = {
+    id: "waiting",
+    kind: "assistant",
+    status: "waiting_for_input",
+    version: 4,
+    created_at: "now",
+  } as Task;
+  mock.mockImplementation(async (path, options) => {
+    if (!options) return path.endsWith("/tasks") ? [waiting] : waiting;
+    const body = JSON.parse(String(options.body));
+    bodies.push({ path, body });
+    return { ...waiting, id: "graph-task", status: "queued" };
+  });
+  const beforeSend = vi.fn(async () => {});
+  const { result, unmount } = renderHook(() => useAssistant(study, beforeSend));
+  await act(async () => {});
+  const discussion = {
+    kind: "wide" as const,
+    preparation_job_id: "original-preparation",
+    read: {
+      source_preparation_id: "ordinary",
+      preparation_id: "readable",
+      expected_generation: 7,
+      offset: 50,
+      limit: 20,
+      query: {
+        variable_ids: ["Y", "X"],
+        scope: { family_roots: [], society_areas: null },
+      },
+    },
+  };
+  await act(async () => {
+    await result.current.command(waiting, "reply", "请审阅这个临时视图", [
+      discussion,
+    ]);
+  });
+  expect(beforeSend).toHaveBeenCalledTimes(1);
+  expect(bodies.some(({ path }) => path.endsWith("/reply"))).toBe(true);
+  expect(
+    bodies.find(({ path }) => path.endsWith("/reply"))?.body,
+  ).toMatchObject({
+    references: [discussion],
+    reply: "请审阅这个临时视图",
+  });
+  expect(study.updateContext).not.toHaveBeenCalledWith(
+    expect.objectContaining({ family_roots: [] }),
+  );
+  unmount();
+});
+
+it("keeps the original result discussion in a pending start when later viewing changes", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  mock.mockImplementation(async (_path, options) => {
+    if (!options) return [];
+    bodies.push(JSON.parse(String(options.body)));
+    if (bodies.length === 1) throw Error("unknown");
+    return { id: "graph" };
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  const original = {
+    kind: "result" as const,
+    result_handle: "original-run",
+    input_id: "original-input",
+    content_result_id: "original-result",
+    contrast_index: 2,
+  };
+  await act(async () => {
+    await expect(
+      result.current.send("解释原结果", { references: [original] }),
+    ).rejects.toThrow();
+  });
+  await act(async () => {
+    await expect(
+      result.current.send("解释原结果", {
+        references: [{ ...original, contrast_index: 0 }],
+      }),
+    ).rejects.toThrow("当前草稿已保留");
+  });
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0].references).toEqual([original]);
+  unmount();
+});
+
+it("retries the same selected recommendation even when two choices share the text and references", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  mock.mockImplementation(async (_path, options) => {
+    if (!options) return [];
+    bodies.push(JSON.parse(String(options.body)));
+    if (bodies.length === 1) throw Error("unknown");
+    return { id: "received" };
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  const parentTaskId = "recommendation-origin";
+  await act(async () => {
+    await expect(
+      result.current.send("继续", { parentTaskId, recommendationIndex: 1 }),
+    ).rejects.toThrow("unknown");
+    await expect(
+      result.current.send("继续", { parentTaskId, recommendationIndex: 0 }),
+    ).rejects.toThrow("当前草稿已保留");
+    await result.current.send("继续", { parentTaskId, recommendationIndex: 1 });
+  });
+  expect(bodies[0]).toMatchObject({
+    question: "继续",
+    parent_id: parentTaskId,
+    recommendation_index: 1,
+    references: [],
+  });
+  expect(bodies).toEqual([bodies[0], bodies[0]]);
+  unmount();
+});
+
+it("confirms a timed-out send only from the original research and operation message", async () => {
+  let operation = "";
+  mock.mockImplementation(async (_path, options) => {
+    if (!options) return [];
+    operation = JSON.parse(String(options.body)).operation_id;
+    throw new ApiError(500, "request timed out");
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  await act(async () => {
+    await result.current.send("Review saved posterior").catch(() => {});
+  });
+  const task = { id: "late", research_id: study.server.id } as Task;
+  const event = (operationId: string) => [
+    {
+      id: 1,
+      generation: 1,
+      at: "2026-11-03",
+      kind: "message",
+      data: {
+        role: "user",
+        source: "user_request",
+        operation_id: operationId,
+        text: "Review saved posterior",
+      },
+    },
+  ];
+  act(() => result.current.observeMessages(task, event("another-operation")));
+  expect(result.current.error).toBe("request timed out");
+  act(() =>
+    result.current.observeMessages(
+      { ...task, research_id: "other" },
+      event(operation),
+    ),
+  );
+  expect(result.current.acceptedMessage).toBeUndefined();
+  act(() => result.current.observeMessages(task, event(operation)));
+  expect(result.current.error).toBe("");
+  expect(result.current.acceptedMessage).toMatchObject({
+    operationId: operation,
+    question: "Review saved posterior",
+    taskId: "late",
+  });
+  expect(
+    mock.mock.calls.filter(([, options]) => options?.method === "POST"),
+  ).toHaveLength(1);
+  unmount();
+});
+
+it("follows a fast action only through its actual receipt, preserving the original generation", async () => {
+  const source = {
+    id: "child",
+    research_id: "r",
+    kind: "assistant",
+    status: "stopped",
+    generation: 2,
+    created_at: "1",
+  } as Task;
+  const unrelated = {
+    id: "unrelated-new",
+    research_id: "r",
+    parent_id: "child",
+    kind: "assistant",
+    status: "queued",
+    generation: 1,
+    created_at: "3",
+  } as Task;
+  const linked = { ...unrelated, id: "actual-next", created_at: "2" } as Task;
+  mock.mockImplementation(async (path, options) => {
+    if (path.endsWith("/tasks/child")) return source;
+    if (path.endsWith("/tasks")) return [source, unrelated, linked];
+    if (path.endsWith("/actions/context")) {
+      const body = JSON.parse(String(options?.body));
+      return {
+        questions: [],
+        choices: [],
+        authorizations: [],
+        proposals: [],
+        receipts:
+          body.task_id === linked.id
+            ? [
+                {
+                  origin: { task_id: source.id, generation: 1 },
+                  continuation_task_id: linked.id,
+                },
+              ]
+            : [],
+        applicable: true,
+      };
+    }
+    throw Error(path);
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  await act(async () => {
+    expect(await result.current.followContinuation("child")).toBe(
+      "actual-next",
+    );
+  });
+  expect(result.current.followedTaskId).toBe("actual-next");
+  unmount();
+});
+
+it("shows candidate measurements in the current assistant flow", () => {
+  mock.mockResolvedValue([]);
+  const task = {
+    id: "new-variables",
+    research_id: "r",
+    kind: "assistant",
+    status: "succeeded",
+    question: "How does possession relate to hierarchy?",
+    references: [],
+    result: {
+      candidate_groups: [
+        {
+          branch: {
+            id: "alienability",
+            concept: "Alienability",
+            rationale: "Research question",
+            queries: [],
+          },
+          status: "partial",
+          gaps: [],
+          candidates: [],
+        },
+      ],
+    },
+  } as unknown as Task;
+  const openCandidates = vi.fn();
+  const assistance = {
+    tasks: [task],
+    busy: false,
+    error: "",
+    connectionError: "",
+    command: vi.fn(),
+    send: vi.fn(),
+  } as unknown as ReturnType<typeof useAssistant>;
+  const view = render(
+    <Assistant
+      study={study}
+      assistance={assistance}
+      openCard={vi.fn()}
+      openCandidates={openCandidates}
+      prompt=""
+      setPrompt={vi.fn()}
+    />,
+  );
+  expect(screen.queryByText("候选测量已就绪 · 1 个概念组")).toBeNull();
+  expect(screen.queryByRole("button", { name: "文献" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "变量" })).toBeNull();
+  const strip = screen.getByRole("navigation", {name: "当前讨论页面"});
+  expect(strip.previousElementSibling?.classList.contains("assistant-output")).toBe(true);
+  expect(strip.nextElementSibling?.classList.contains("assistant-compose")).toBe(true);
+  expect(
+    within(strip).getByRole("button", { name: /查看候选测量/ }),
+  ).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: "查看候选测量" }),
+  );
+  expect(openCandidates).toHaveBeenCalledWith(task);
+  const older = {
+    ...task,
+    id: "older",
+    question: "Earlier question",
+    result: {
+      candidate_groups: [
+        ...(task.result!.candidate_groups ?? []),
+        ...(task.result!.candidate_groups ?? []),
+      ],
+    },
+  } as Task;
+  view.rerender(
+    <Assistant
+      study={study}
+      assistance={{ ...assistance, tasks: [older, task] }}
+      openCard={vi.fn()}
+      openCandidates={openCandidates}
+      prompt=""
+      setPrompt={vi.fn()}
+      requestedTask={{ id: older.id }}
+    />,
+  );
+  fireEvent.click(
+    within(strip).getByRole("button", {
+      name: "查看候选测量",
+    }),
+  );
+  expect(openCandidates).toHaveBeenLastCalledWith(older);
+  expect(within(strip).getAllByText("查看候选测量")).toHaveLength(1);
+  view.unmount();
+});
+
+it("keeps committed source links visible after stopping and resolves the original task before opening", async () => {
+  mock.mockResolvedValue([]);
+  const source = {
+    result_ref: "result:read",
+    title: "Source reading",
+    document_id: "document",
+    identity: "unit:one",
+    page: 4,
+    release: "pinned-release",
+  };
+  const task = {
+    id: "t",
+    kind: "assistant",
+    status: "stopped",
+    question: "读取来源",
+    references: [],
+    result: null,
+    partial_sources: [source],
+    partial_facts: [],
+  } as unknown as Task;
+  const assistance = {
+    tasks: [task],
+    busy: false,
+    error: "",
+    command: vi.fn(),
+    send: vi.fn(),
+  } as unknown as ReturnType<typeof useAssistant>;
+  mock.mockImplementation(async (path, options) => {
+    if (!path.endsWith("/evidence/resolve")) return [];
+    const body = JSON.parse(options!.body as string);
+    return {
+      version: "owned-reference-navigation-v1",
+      research_id: "r",
+      task_id: body.task_id,
+      reference: body.reference,
+      status: "resolved",
+      target: {
+        kind: "source",
+        task_id: body.task_id,
+        reference: body.reference,
+        document_id: source.document_id,
+        release: source.release,
+        identity: source.identity,
+        mode: "text",
+        page: source.page,
+        zoom: 1,
+        offset: 0,
+        scroll: 0,
+      },
+      return_to: body.return_to,
+      value: "Saved original source",
+    };
+  });
+  const { unmount } = render(
+    <Assistant
+      study={study}
+      assistance={assistance}
+      openCard={vi.fn()}
+      prompt=""
+      setPrompt={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "回答详情" })).toBeNull();
+  expect(screen.queryByText("资料事实")).toBeNull();
+  await act(async () => {
+    fireEvent.click(
+      screen.getByRole("button", { name: "Source reading · 第 4 页" }),
+    );
+  });
+  expect(study.saveContinuity).toHaveBeenCalledWith(
+    expect.objectContaining({
+      reading: expect.objectContaining({
+        task_id: "t",
+        reference: source.result_ref,
+        release: "pinned-release",
+        page: 4,
+      }),
+    }),
+  );
+  unmount();
+});
+
+it("resolves the source supporting an individual claim at its original pinned location", async () => {
+  mock.mockResolvedValue([]);
+  const source = {
+    result_ref: "result:source",
+    title: "Sampling source",
+    document_id: "doc",
+    identity: "unit:body",
+    page: 3,
+    release: "fixed",
+  };
+  const task = {
+    id: "t",
+    kind: "assistant",
+    status: "succeeded",
+    question: "核查依据",
+    references: [],
+    result: {
+      claims: [
+        {
+          text: "不同抽样目标需要区分。",
+          basis: "source",
+          evidence_refs: [source.result_ref],
+          qualification: "未判定当前样本代表性。",
+        },
+      ],
+      sources: [source],
+      facts: [],
+    },
+  } as unknown as Task;
+  const assistance = {
+    tasks: [task],
+    busy: false,
+    error: "",
+    command: vi.fn(),
+    send: vi.fn(),
+  } as unknown as ReturnType<typeof useAssistant>;
+  mock.mockImplementation(async (path, options) => {
+    if (!path.endsWith("/evidence/resolve")) return [];
+    const body = JSON.parse(options!.body as string);
+    return {
+      version: "owned-reference-navigation-v1",
+      research_id: "r",
+      task_id: body.task_id,
+      reference: body.reference,
+      status: "resolved",
+      target: {
+        kind: "source",
+        task_id: body.task_id,
+        reference: body.reference,
+        document_id: source.document_id,
+        release: source.release,
+        identity: source.identity,
+        mode: "text",
+        page: source.page,
+        zoom: 1,
+        offset: 0,
+        scroll: 0,
+      },
+      return_to: body.return_to,
+      value: "Saved original source",
+    };
+  });
+  const { unmount } = render(
+    <Assistant
+      study={study}
+      assistance={assistance}
+      openCard={vi.fn()}
+      prompt=""
+      setPrompt={vi.fn()}
+    />,
+  );
+  await act(async () => {
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Sampling source · 第 3 页" })[0],
+    );
+  });
+  expect(study.updateContext).toHaveBeenCalledWith(
+    expect.objectContaining({
+      center: "source",
+      reader: expect.objectContaining({
+        document_id: source.document_id,
+        release: source.release,
+        identity: source.identity,
+        page: source.page,
+      }),
+    }),
+  );
+  expect(screen.getByText("未判定当前样本代表性。")).toBeTruthy();
+  unmount();
+});
+it("sends several explicit objects without stopping an existing task", async () => {
+  const running = { id: "active", status: "running", created_at: "now" };
+  const posts: { path: string; body: Record<string, unknown> }[] = [];
+  mock.mockImplementation(async (path, options) => {
+    if (!options) return [running];
+    posts.push({ path, body: JSON.parse(String(options.body)) });
+    return { id: "next", status: "queued", created_at: "later" };
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  const references = [
+    { kind: "plan" as const, plan_id: "first" },
+    { kind: "plan" as const, plan_id: "second" },
+  ];
+  await act(async () => {
+    await result.current.send("比较这两个方案", { references });
+  });
+  expect(posts).toHaveLength(1);
+  expect(posts[0].path).toBe("/researches/r/tasks");
+  expect(posts[0].body.references).toEqual(references);
+  expect(posts[0].body).not.toHaveProperty("discussion");
+  unmount();
+});
+it("saves visible plan edits before freezing a new referenced message", async () => {
+  let savedVersion = 2;
+  const beforeSend = vi.fn(async () => {
+    savedVersion = 4;
+  });
+  const bodies: Record<string, unknown>[] = [];
+  mock.mockImplementation(async (_path, options) => {
+    if (!options) return [];
+    bodies.push(JSON.parse(String(options.body)));
+    return { id: "next" };
+  });
+  const currentStudy = {
+    ...study,
+    snapshot: () => ({ ...study.snapshot(), version: savedVersion }),
+  } as Study;
+  const { result, unmount } = renderHook(() =>
+    useAssistant(currentStudy, beforeSend),
+  );
+  await act(async () => {
+    await result.current.send("讨论这个方案", {
+      references: [{ kind: "plan", plan_id: "current" }],
+    });
+  });
+  expect(beforeSend).toHaveBeenCalledOnce();
+  expect(bodies[0].expected_version).toBe(4);
+  unmount();
+});
+
+it("stops the active work from the fixed composer while reading completed history", async () => {
+  mock.mockResolvedValue([]);
+  const history = {
+    id: "finished",
+    status: "succeeded",
+    question: "原讨论",
+    references: [],
+    result: { text: "原答复" },
+  } as unknown as Task;
+  const running = {
+    id: "running",
+    status: "running",
+    question: "新工作",
+    references: [],
+    result: null,
+  } as unknown as Task;
+  const command = vi.fn().mockResolvedValue(undefined);
+  const view = render(
+    <Assistant
+      study={study}
+      assistance={
+        {
+          tasks: [history, running],
+          busy: false,
+          command,
+          send: vi.fn(),
+        } as unknown as ReturnType<typeof useAssistant>
+      }
+      openCard={vi.fn()}
+      prompt="未发送草稿"
+      setPrompt={vi.fn()}
+      requestedTask={{ id: history.id }}
+    />,
+  );
+  expect(screen.getByText("原答复")).toBeTruthy();
+  const stop = screen.getByRole("button", { name: "停止" });
+  expect(stop.closest("form")?.className).toContain("assistant-compose");
+  await act(async () => {
+    fireEvent.click(stop);
+  });
+  expect(command).toHaveBeenCalledWith(running, "stop");
+  expect(
+    (within(view.container).getByLabelText("助手消息") as HTMLTextAreaElement)
+      .value,
+  ).toBe("未发送草稿");
+  view.unmount();
+});
+
+it("saves before a direct legacy reply and keeps the command unsent when saving fails", async () => {
+  const beforeSend = vi.fn(async () => {
+    throw Error("save failed");
+  });
+  const waiting = {
+    id: "waiting",
+    status: "waiting_for_input",
+    version: 4,
+  } as Task;
+  mock.mockResolvedValue([]);
+  const { result, unmount } = renderHook(() => useAssistant(study, beforeSend));
+  await act(async () => {});
+  const writesBefore = mock.mock.calls.filter(
+    ([, options]) => options?.method === "POST",
+  ).length;
+  await act(async () => {
+    await expect(
+      result.current.command(waiting, "reply", "原回复", []),
+    ).rejects.toThrow("save failed");
+  });
+  expect(beforeSend).toHaveBeenCalledTimes(1);
+  expect(
+    mock.mock.calls.filter(([, options]) => options?.method === "POST"),
+  ).toHaveLength(writesBefore);
+  unmount();
+});
+
+it.each([false, true])(
+  "sends a parent only when continuing the discussion (new=%s)",
+  async (newDiscussion) => {
+    const parent = {
+      id: "original-research",
+      created_at: "1",
+      status: "succeeded",
+      kind: "assistant",
+      delegation_id: "research",
+    } as Task;
+    const worker = {
+      ...parent,
+      id: "latest-worker",
+      created_at: "2",
+      worker: { role: "worker", parent_task_id: parent.id },
+    } as unknown as Task;
+    let body: Record<string, unknown> | undefined;
+    mock.mockImplementation(async (_path, options) => {
+      if (!options) return [parent, worker];
+      body = JSON.parse(String(options.body));
+      return { ...parent, id: "correction" };
+    });
+    const { result, unmount } = renderHook(() => useAssistant(study));
+    await act(async () => {});
+    await act(async () => {
+      await result.current.send("Correct this term", {
+        parentTaskId: newDiscussion ? null : parent.id,
+      });
+    });
+    expect(body?.parent_id).toBe(newDiscussion ? null : parent.id);
+    unmount();
+  },
+);
+
+it("starts a follow-up on the chosen discussion even while a different task is waiting", async () => {
+  const main = {
+    id: "main-waiting",
+    kind: "assistant",
+    status: "waiting_for_input",
+    version: 4,
+    created_at: "1",
+  } as Task;
+  const original = {
+    ...main,
+    id: "original-finished",
+    status: "succeeded",
+    created_at: "0",
+  } as Task;
+  const earlierWorker = {
+    ...main,
+    id: "earlier-worker",
+    created_at: "0",
+    worker: { role: "worker", parent_task_id: main.id },
+  } as unknown as Task;
+  const latestWorker = {
+    ...earlierWorker,
+    id: "latest-worker",
+    created_at: "2",
+  };
+  const writes: { path: string; body: Record<string, unknown> }[] = [];
+  mock.mockImplementation(async (path, options) => {
+    if (!options)
+      return path.endsWith("/tasks")
+        ? [latestWorker, earlierWorker, main, original]
+        : main;
+    writes.push({ path, body: JSON.parse(String(options.body)) });
+    return main;
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  await act(async () => {
+    await result.current.send("只采用实际使用的定义", {
+      parentTaskId: original.id,
+    });
+  });
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({
+    path: "/researches/r/tasks",
+    body: { question: "只采用实际使用的定义", parent_id: original.id },
+  });
+  expect(result.current.tasks.map((task) => task.id)).toEqual([
+    original.id,
+    main.id,
+  ]);
+  unmount();
+});
+
+it("follows only continuation chains belonging to the newest request", () => {
+  const original = { id: "a", origin: "user", delegation_id: "d" } as Task;
+  const continuation = {
+    id: "b",
+    origin: "host_continuation",
+    delegation_id: "d",
+  } as Task;
+  const next = { id: "c", origin: "host_continuation", parent_id: "b" } as Task;
+  expect(currentConversationTask([original, continuation, next])).toBe(next);
+  const worker = {
+    id: "worker",
+    origin: "host_continuation",
+    parent_id: next.id,
+    worker: { role: "review" },
+  } as unknown as Task;
+  expect(currentConversationTask([original, continuation, next, worker])).toBe(
+    next,
+  );
+  const unrelated = {
+    id: "x",
+    origin: "host_continuation",
+    delegation_id: "other",
+  } as Task;
+  expect(
+    currentConversationTask([original, continuation, next, unrelated]),
+  ).toBe(next);
+  const newer = { id: "new", origin: "user" } as Task;
+  expect(currentConversationTask([original, newer, continuation])).toBe(newer);
+});
+
+it("reads a final continuation by default and keeps explicit history pinned", async () => {
+  mock.mockResolvedValue([]);
+  const original = {
+    id: "request",
+    kind: "assistant",
+    origin: "user",
+    status: "succeeded",
+    question: "原请求",
+    references: [],
+    delegation_id: "d",
+    result: { text: "仍在审阅" },
+  } as unknown as Task;
+  const final = {
+    ...original,
+    id: "final",
+    origin: "host_continuation",
+    parent_id: original.id,
+    result: { text: "审阅已交付" },
+  } as Task;
+  const assistance = {
+    tasks: [original, final],
+    busy: false,
+    error: "",
+    command: vi.fn(),
+    send: vi.fn(),
+  } as unknown as ReturnType<typeof useAssistant>;
+  const props = {
+    study,
+    assistance,
+    openCard: vi.fn(),
+    prompt: "草稿",
+    setPrompt: vi.fn(),
+  };
+  const view = render(<Assistant {...props} />);
+  expect(screen.getByText("审阅已交付")).toBeTruthy();
+  const requestedTask = { id: original.id };
+  view.rerender(<Assistant {...props} requestedTask={requestedTask} />);
+  expect(screen.getByText("仍在审阅")).toBeTruthy();
+  const later = { ...final, id: "later", result: { text: "后续交付" } } as Task;
+  view.rerender(
+    <Assistant
+      {...props}
+      requestedTask={requestedTask}
+      assistance={{ ...assistance, tasks: [original, final, later] }}
+    />,
+  );
+  expect(screen.getByText("仍在审阅")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "返回当前讨论" }));
+  expect(screen.getByText("后续交付")).toBeTruthy();
+  view.unmount();
+});
+
+it("offers saved partial candidates after an empty final answer", () => {
+  mock.mockResolvedValue([]);
+  const task = {
+    id: "discovery",
+    status: "succeeded",
+    origin: "user",
+    question: "寻找测量",
+    references: [],
+    result: { candidate_groups: [] },
+    partial_candidate_groups: [
+      {
+        branch: { id: "a", concept: "概念" },
+        candidates: [],
+        status: "partial",
+      },
+    ],
+  } as unknown as Task;
+  const openCandidates = vi.fn();
+  const view = render(
+    <Assistant
+      study={study}
+      assistance={
+        { tasks: [task], busy: false } as ReturnType<typeof useAssistant>
+      }
+      openCard={vi.fn()}
+      openCandidates={openCandidates}
+      prompt=""
+      setPrompt={vi.fn()}
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "查看候选测量" }),
+  );
+  expect(openCandidates).toHaveBeenCalledWith(task);
+  view.unmount();
+});
+
+it("opens each committed turn product and ignores an empty history attachment", async () => {
+  mock.mockResolvedValue([]);
+  const report = {kind: "report", id: "published"} as const;
+  const code = {kind: "code", id: "run", artifact_name: "probability.view.json"} as const;
+  const open = vi.fn();
+  const send = vi.fn().mockResolvedValue(undefined);
+  const task = {
+    id: "done",
+    research_id: "r",
+    kind: "assistant",
+    generation: 1,
+    status: "succeeded",
+    question: "报告",
+    result: {text: "实际交付"},
+    products: [
+      {label: "正式报告", target: report},
+      {label: "最终概率图", target: code},
+    ],
+    references: [{kind: "activity", request: {kind: "activity"}, label: ""}],
+  } as unknown as Task;
+  render(
+    <Assistant
+      study={study}
+      assistance={{tasks: [task], busy: false, send} as unknown as ReturnType<typeof useAssistant>}
+      openCard={vi.fn()}
+      onOpenDelivery={open}
+      prompt="另一个问题"
+      setPrompt={vi.fn()}
+      references={[{kind: "activity", activity_id: null, source: null}]}
+    />,
+  );
+  const products = screen.getByRole("list", {name: "本轮成果"});
+  fireEvent.click(within(products).getByRole("button", {name: "正式报告"}));
+  fireEvent.click(within(products).getByRole("button", {name: "最终概率图"}));
+  expect(open.mock.calls).toEqual([[report], [code]]);
+  expect(screen.queryByRole("button", {name: "研究历程"})).toBeNull();
+  expect(within(screen.getByLabelText("消息引用")).queryByRole("button")).toBeNull();
+  await act(async () => fireEvent.submit(screen.getByLabelText("助手消息").closest("form")!));
+  expect(send.mock.calls[0][1].references).toEqual([]);
+});
+
+it("keeps a changing run fallback out of live links and opens its final target on completion", () => {
+  mock.mockResolvedValue([]);
+  const open = vi.fn();
+  const target = {kind: "code", id: "last-run"} as const;
+  const renderTurn = (status: Task["status"]) => <Assistant study={study} openCard={vi.fn()}
+    onOpenDelivery={open} prompt="" setPrompt={vi.fn()} assistance={{tasks: [{
+      id: "turn", status, generation: 1, question: "检查文件", references: [],
+      products: [{label: "重算样本", target}],
+    }], busy: false} as unknown as ReturnType<typeof useAssistant>} />;
+  const view = render(renderTurn("running"));
+  expect(within(view.container).queryByRole("navigation", {name: "当前讨论页面"})).toBeNull();
+  view.rerender(renderTurn("succeeded"));
+  fireEvent.click(screen.getByRole("button", {name: "查看最近一次计算结果"}));
+  expect(open).toHaveBeenCalledWith(target);
+});
+
+it("reads the research usage pause on opening the assistant and keeps saved discussion readable", async () => {
+  mock.mockImplementation(async (path, init, decode) => {
+    if (path === "/researches/r/tasks" && decode)
+      return decode(new Response("[]", { headers: { "X-Grammosaic-Assistant-Paused": "usage-limit" } }));
+    return [];
+  });
+  const hook = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  expect(hook.result.current.usagePaused).toBe(true);
+  const old = { id: "prior", kind: "assistant", status: "succeeded", question: "原来的问题",
+    references: [], result: { text: "已保存的回答" } } as unknown as Task;
+  const view = render(<Assistant study={study} assistance={{ ...hook.result.current, tasks: [old] }}
+    openCard={vi.fn()} prompt="我的草稿" setPrompt={vi.fn()} />);
+  expect(screen.getByText("已保存的回答")).toBeTruthy();
+  expect(screen.getByText(/本研究的助手调用已达用量上限/)).toBeTruthy();
+  expect(within(view.container).getByRole("textbox", { name: "助手消息" })).toHaveProperty("disabled", true);
+  view.unmount();
+  hook.unmount();
+});

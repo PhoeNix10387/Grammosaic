@@ -1,0 +1,122 @@
+.object-exploration {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--color-surface);
+}
+.exploration-object-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-height: var(--workbench-toolbar-height);
+  padding: 4px var(--workbench-gutter);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+.exploration-object-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 150px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.exploration-material-chip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 0 auto;
+  max-width: min(235px, 100%);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+}
+.exploration-material-chip .research-element {
+  border: 0;
+  min-width: 0;
+  background: transparent;
+  font-size: var(--text-small);
+}
+.exploration-material-chip .icon-button {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  margin-right: 3px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+.exploration-object-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-shrink: 0;
+}
+.exploration-object-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 27px;
+  white-space: nowrap;
+}
+.exploration-reading-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.exploration-reading-toolbar > .exploration-toolbar {
+  flex: 1;
+}
+.exploration-reading-toolbar:empty {
+  display: none;
+}
+.exploration-sample-note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 3px 10px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.object-exploration > .source-exploration {
+  flex: 1;
+  min-height: 0;
+}
+.processing-page-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--workbench-toolbar-height);
+  padding: 4px var(--workbench-gutter);
+  border-bottom: 1px solid var(--color-border);
+}
+.material-processing-page > .material-processing-workspace {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--workbench-gutter);
+}
+
+.exploration-material-operations {
+  display: inline-flex;
+  gap: 2px;
+  padding: 1px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+.exploration-material-operations > button {
+  width: 28px;
+  height: 28px;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+}
+.exploration-material-operations > button:hover {
+  background: var(--color-selected-surface);
+}

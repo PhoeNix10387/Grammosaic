@@ -1,0 +1,77 @@
+import type { components } from "./generated";
+export type Research = components["schemas"]["ResearchOut"];
+export type ResearchSummary = components["schemas"]["ResearchSummary"];
+export type Revision = components["schemas"]["RevisionOut"];
+export type Proposal = components["schemas"]["ProposalOut"];
+export type ViewState = components["schemas"]["ViewState"];
+export type User = components["schemas"]["UserOut"];
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public code?: string,
+    public issues?: components["schemas"]["PublicIssue"][],
+    public collections?: components["schemas"]["Collection"][],
+  ) {
+    super(message);
+  }
+}
+export async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  decode?: (response: Response) => Promise<T>,
+): Promise<T> {
+  const response = await fetch("/api" + path, {
+    ...init,
+    signal: init.signal ?? AbortSignal.timeout(30000),
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", ...init.headers },
+  }).catch((error: unknown) => {
+    if (error instanceof Error && error.name === "TimeoutError")
+      throw new ApiError(
+        0,
+        "请求超时，尚未确认操作结果，请检查后重试。",
+        "request_timeout",
+      );
+    if (error instanceof TypeError)
+      throw new ApiError(0, "网络连接中断，请重试；当前编辑仍保留在窗口中。");
+    throw error;
+  });
+  if (!response.ok) {
+    const body = await response
+      .json()
+      .catch(() => ({ detail: response.statusText }));
+    if (response.status === 401)
+      window.dispatchEvent(new Event("session-expired"));
+    throw new ApiError(
+      response.status,
+      typeof body.detail === "string" ? body.detail : "请求内容无法保存",
+      typeof body.code === "string" ? body.code : undefined,
+      Array.isArray(body.issues) ? body.issues : undefined,
+      Array.isArray(body.collections) ? body.collections : undefined,
+    );
+  }
+  return response.status === 204
+    ? (undefined as T)
+    : decode
+      ? await decode(response)
+      : await response.json();
+}
+export function operationId(): string {
+  if (typeof globalThis.crypto.randomUUID === "function")
+    return globalThis.crypto.randomUUID();
+  // Internal HTTP origins lack randomUUID; getRandomValues remains available.
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, "0"));
+  return [
+    hex.slice(0, 4),
+    hex.slice(4, 6),
+    hex.slice(6, 8),
+    hex.slice(8, 10),
+    hex.slice(10),
+  ]
+    .map((part) => part.join(""))
+    .join("-");
+}

@@ -1,0 +1,47 @@
+.markdown-reading {
+  max-width: 82ch;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.markdown-reading > :first-child {
+  margin-top: 0;
+}
+.markdown-reading > :last-child {
+  margin-bottom: 0;
+}
+.markdown-reading p {
+  margin: 0 0 1em;
+}
+.markdown-reading :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.4;
+  margin: 1.4em 0 0.6em;
+  font-weight: 600;
+}
+.markdown-reading :is(ul, ol) {
+  padding-left: 1.6em;
+}
+.markdown-reading li + li {
+  margin-top: 0.35em;
+}
+.markdown-reading blockquote {
+  margin-inline: 0;
+  padding-left: 1em;
+  border-left: 3px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+.markdown-reading table {
+  border-collapse: collapse;
+  display: block;
+  max-width: 100%;
+  overflow: auto;
+}
+.markdown-reading :is(th, td) {
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  text-align: left;
+}
+.markdown-reading pre {
+  overflow: auto;
+  white-space: pre-wrap;
+}

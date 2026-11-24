@@ -1,0 +1,48 @@
+{
+  "type": "Topology",
+  "version": "natural-earth-reference-v1",
+  "objects": {
+    "land": {
+      "type": "GeometryCollection",
+      "geometries": [{ "type": "Polygon", "arcs": [[0]] }]
+    },
+    "lakes": { "type": "GeometryCollection", "geometries": [] },
+    "rivers": {
+      "type": "GeometryCollection",
+      "geometries": [{ "type": "LineString", "arcs": [1] }]
+    },
+    "boundaries": {
+      "type": "GeometryCollection",
+      "geometries": [{ "type": "LineString", "arcs": [1] }]
+    }
+  },
+  "arcs": [
+    [
+      [0, 0],
+      [0, 20],
+      [20, 20],
+      [20, 0],
+      [0, 0]
+    ],
+    [
+      [5, 5],
+      [10, 10]
+    ]
+  ],
+  "labels": [
+    {
+      "key": "large",
+      "name": "大范围地名",
+      "longitude": 10,
+      "latitude": 10,
+      "rank": 1
+    },
+    {
+      "key": "small",
+      "name": "局部地名",
+      "longitude": 15,
+      "latitude": 15,
+      "rank": 4
+    }
+  ]
+}

@@ -1,0 +1,327 @@
+"""Uploads have a discoverable scoped reader and compact shared directory."""
+
+import sys
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+
+from grammosaic.assistant.tasks.context import model_research_state, research_content
+from grammosaic.assistant.tools.dispatcher import ResearchTools
+from grammosaic.assistant.tools.handlers.files import ResearchFilesRead, research_files
+from grammosaic.assistant.tools.native_bindings import opening_tools
+from grammosaic.assistant.tools.registry import register_tools
+from grammosaic.assistant.tools.worker_scope import (
+    allowed_worker_tools,
+    review_saved_source_allowed,
+    stage_tools,
+)
+from grammosaic.assistant.workflows.tool_feedback import compact, evidence_reading, segment_feedback
+from tests.fixtures.workspace import clients as clients
+from tests.fixtures.workspace import create
+
+
+def test_upload_reader_passes_exact_scope_and_pagination(monkeypatch):
+    calls = []
+    backend = SimpleNamespace(
+        list_files=lambda *args: calls.append(("list", args)) or [],
+        read_content=lambda *args, **kwargs: (
+            calls.append(("read", args, kwargs)) or {"text": "selected page", "page": 3}
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "grammosaic.research.files", backend)
+    host = SimpleNamespace(service=object())
+    ctx = SimpleNamespace(owner="alice", research_id="research-a")
+    assert research_files(host, ctx, ResearchFilesRead()) == {"value": {"files": []}}
+    result = research_files(
+        host, ctx, ResearchFilesRead(file_id="file-a", offset=60, limit=20, page=3)
+    )
+    assert result["value"]["page"] == 3
+    assert calls == [
+        ("list", (host.service, "alice", "research-a")),
+        (
+            "read",
+            (host.service, "alice", "research-a", "file-a"),
+            {"offset": 60, "limit": 20, "page": 3, "sheet": None},
+        ),
+    ]
+
+
+def test_dispatcher_lists_uploaded_files_then_reads_exact_preview_with_owned_scope(clients):
+    client, other_client, config = clients
+    research_id = create(client)["id"]
+    owner = client.get("/api/auth/me").json()["id"]
+    host = ResearchTools(client.app.state.relationships.research, config)
+    ctx = host.begin(owner, research_id)
+    selectors = {"file_id": None, "offset": 0, "limit": 30, "page": 1, "sheet": None}
+    empty = host.call(ctx, "research.files", selectors)
+    assert empty.status == "ok", empty
+    assert empty.data["value"] == {"files": []}
+
+    uploaded = client.post(
+        f"/api/researches/{research_id}/files",
+        params={"filename": "original.csv", "purpose": "data", "operation_id": uuid4().hex},
+        content=b"id,value\n001,first\n002,second\n",
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    original = uploaded.json()
+    listed = host.call(ctx, "research.files", selectors)
+    assert listed.status == "ok", listed
+    assert listed.data["value"] == {"files": [original]}
+    preview = host.call(
+        ctx, "research.files", {**selectors, "file_id": original["id"], "offset": 1, "limit": 1}
+    )
+    assert preview.status == "ok", preview
+    assert preview.data["value"]["file"] == original
+    assert preview.data["value"]["columns"] == ["id", "value"]
+    assert preview.data["value"]["rows"] == [["002", "second"]]
+    assert preview.data["value"]["total_rows"] == 2
+    assert "files" not in preview.data["value"]
+
+    invalid = host.call(ctx, "research.files", {**selectors, "limit": 201})
+    assert invalid.status == "error" and invalid.error.code == "invalid_input", invalid
+    other_owner = other_client.get("/api/auth/me").json()["id"]
+    other_research_id = create(other_client)["id"]
+    denied = host.call(
+        host.begin(other_owner, other_research_id),
+        "research.files",
+        {**selectors, "file_id": original["id"]},
+    )
+    assert denied.status == "error" and denied.error.code == "not_found", denied
+
+
+@pytest.mark.parametrize("values", [{"limit": 201}, {"offset": -1}, {"page": 0}, {"file_id": ""}])
+def test_invalid_preview_selectors(values):
+    with pytest.raises(ValidationError):
+        ResearchFilesRead(**values)
+
+
+def test_private_pdf_search_passage_and_inline_original_share_scope(clients):
+    import pymupdf
+
+    from grammosaic.research import upload_jobs, upload_text
+
+    client, other_client, config = clients
+    research_id = create(client)["id"]
+    other_research = create(client)["id"]
+    owner = client.get("/api/auth/me").json()["id"]
+    service = client.app.state.relationships.research
+    service.upload_preparation = None
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((50, 50), "Terminology")
+        pdf.new_page().insert_text((50, 50), "The verified distinction.")
+        pdf.set_toc([[1, "Evidence", 2]])
+        original = pdf.tobytes()
+    base = f"/api/researches/{research_id}/files"
+    upload = client.post(
+        base,
+        params={"filename": "paper.pdf", "purpose": "literature", "operation_id": uuid4().hex},
+        content=original,
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert upload.status_code == 200, upload.text
+    file_id = upload.json()["id"]
+    path = base + "/" + file_id
+    assert client.get(path + "/prepared").json()["status"] == "queued"
+
+    directory = config.runtime_root / "uploads" / research_id / file_id
+    summary = upload_text.build_index(directory / "original", directory / "passages.sqlite3")
+    upload_jobs.save(directory, "text", {"status": "ready", **summary})
+    upload_jobs.save(directory, "metadata", {"status": "local", "fields": {"title": "Paper"}})
+    contents = client.get(path + "/prepared", params={"view": "contents"}).json()
+    assert contents["bookmarks"] == [{"level": 1, "title": "Evidence", "page": 2}]
+    assert contents["source"]["title"] == "Paper"
+
+    host = ResearchTools(service, config)
+    ctx = host.begin(owner, research_id)
+    result = host.call(ctx, "research.files", {
+        "file_id": file_id, "view": "search", "query": "verified distinction",
+    })
+    assert result.status == "ok", result
+    item, = result.data["value"]["items"]
+    assert item["page"] == 2
+    passage = host.call(ctx, "research.files", {
+        "file_id": file_id, "view": "passage", "passage_id": item["passage_id"],
+    })
+    assert passage.status == "ok", passage
+    value = passage.data["value"]
+    assert value["source"]["url"] == path + "/original#page=2"
+    assert value["text"] == "The verified distinction."
+    assert value["source"]["sha256"] == upload.json()["sha256"]
+    downloaded = client.get(path + "/original")
+    assert downloaded.content == original
+    assert downloaded.headers["content-disposition"].startswith("inline")
+    assert other_client.get(path + "/prepared").status_code == 404
+    assert other_client.get(path + "/original").status_code == 404
+    other_path = f"/api/researches/{other_research}/files/{file_id}/original"
+    assert client.get(other_path).status_code == 404
+
+
+def test_upload_catalog_is_shared_metadata():
+    catalog = [{"id": "file-a", "name": "observations.csv", "size_bytes": 900}]
+    assert research_content({"files": catalog})["files"] == catalog
+
+
+def test_workspace_upload_catalog_matches_context_and_is_not_repeated(monkeypatch):
+    catalog = [{"id": "file-a", "name": "observations.csv", "size_bytes": 900}]
+    monkeypatch.setattr(
+        "grammosaic.research.reading.research_overview", lambda *args: {"plans": []}
+    )
+    state = model_research_state(None, "alice", "research-a", {"files": catalog})
+    assert state["files"] == catalog
+    receipt = compact(
+        {
+            "tool": "workspace.read",
+            "status": "ok",
+            "result_ref": "saved-read",
+            "data": {"value": {"files": catalog}, "reading": state},
+        }
+    )
+    feedback = segment_feedback(receipt, context={"research_state": state}, supplied={})
+    assert "files" in feedback["supplied_context_fields"]
+    assert "files" not in feedback["data"]["value"]
+
+
+def test_reader_discovery_and_worker_review_boundaries():
+    # Resolve actual registration without invoking a backend or model.
+    class Host:
+        tools = None
+
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: None
+
+    host = Host()
+    host.tools = {}
+    register_tools(host)
+    tool = host.tools["research.files"]
+    assert tool.effect == "read"
+    assert "research.files" in opening_tools(host.tools)
+    allowed = allowed_worker_tools(host.tools)
+    assert "research.files" in allowed
+    # Reviewers can inspect an explicitly supplied saved receipt, but cannot browse
+    # arbitrary uploads across their independently bounded evidence selection.
+    assert "research.files" not in stage_tools({"review": {"facts": {"nodes": {}}}}, allowed)
+    assert review_saved_source_allowed({}, "research.files")
+    assert "complete file" in tool.description
+
+
+def test_saved_upload_passage_preserves_original_file_and_page_identity():
+    original = {
+        "tool": "research.files",
+        "status": "ok",
+        "result_ref": "upload-read",
+        "data": {
+            "value": {
+                "file": {
+                    "id": "file-a",
+                    "filename": "paper.pdf",
+                    "purpose": "literature",
+                    "sha256": "immutable-hash",
+                },
+                "format": "pdf",
+                "page": 3,
+                "page_count": 12,
+                "text": "Original passage",
+            }
+        },
+    }
+    selected = "upload-read#/data/value/text"
+    reading = evidence_reading(
+        {
+            "tool": "evidence.result",
+            "status": "ok",
+            "result_ref": "passage-read",
+            "input": {"result_ref": selected},
+        },
+        {"upload-read": original},
+    )
+    assert reading["source"] == {
+        "kind": "upload",
+        "provenance": "user_provided",
+        "id": "file-a",
+        "filename": "paper.pdf",
+        "purpose": "literature",
+        "sha256": "immutable-hash",
+    }
+    assert reading["reading"]["location"]["page"] == 3
+    assert reading["read"]["arguments"]["result_ref"] == selected
+    assert "Original passage" not in str(reading)
+
+
+def test_reviewer_reads_exact_saved_upload_passage_with_provenance(monkeypatch):
+    from grammosaic.assistant.tasks.reviewers import source_evidence_directory
+
+    original = {
+        "tool": "research.files",
+        "status": "ok",
+        "result_ref": "upload-read",
+        "input": {"file_id": "file-a", "page": 3},
+        "data": {
+            "value": {
+                "file": {
+                    "id": "file-a",
+                    "filename": "paper.pdf",
+                    "purpose": "literature",
+                    "sha256": "immutable-hash",
+                },
+                "source": {
+                    "title": "paper.pdf",
+                    "page_start": 3,
+                    "page_end": 3,
+                    "url": "/api/researches/study-a/files/file-a/download",
+                },
+                "format": "pdf",
+                "page": 3,
+                "text": "Original passage",
+            }
+        },
+    }
+    monkeypatch.setattr("grammosaic.assistant.tasks.session.saved_evidence", lambda *args: original)
+    selected = "upload-read#/data/value/text"
+    directory = source_evidence_directory(
+        None, SimpleNamespace(owner="alice", research_id="study-a"), [selected]
+    )
+    assert directory[0]["read"]["arguments"]["result_ref"] == selected
+    assert directory[0]["source"]["sha256"] == "immutable-hash"
+    assert directory[0]["reading"]["location"]["page_start"] == 3
+    assert directory[0]["availability"] == "ok"
+    assert "Original passage" not in str(directory)
+
+
+def test_report_citation_recovers_upload_through_saved_evidence_wrapper():
+    from grammosaic.assistant.tools.handlers.workspace import WorkspaceTools
+
+    original = {
+        "tool": "research.files",
+        "status": "ok",
+        "result_ref": "upload-read",
+        "data": {
+            "value": {
+                "file": {
+                    "id": "file-a",
+                    "filename": "paper.pdf",
+                    "purpose": "literature",
+                    "sha256": "immutable-hash",
+                },
+                "source": {"page_start": 3, "page_end": 3},
+                "text": "Original passage",
+            }
+        },
+    }
+    wrapper = {
+        "tool": "evidence.result",
+        "status": "ok",
+        "result_ref": "passage-read",
+        "input": {"result_ref": "upload-read#/data/value/text"},
+        "data": {"value": "Original passage"},
+    }
+    host = SimpleNamespace(saved_result=lambda *args: original)
+    ctx = SimpleNamespace(results={"passage-read": wrapper})
+    item = WorkspaceTools._report_evidence(host, ctx, "passage-read#/data/value")
+    assert item.reference == "passage-read#/data/value"
+    assert item.tool == "research.files"
+    assert item.value["source"]["sha256"] == "immutable-hash"
+    assert item.value["location"] == {"page_start": 3, "page_end": 3}
+    assert "Original passage" not in str(item.value)

@@ -1,0 +1,275 @@
+.relationship-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px;
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+.relationship-panel h1 {
+  font-size: 19px;
+  margin: 0;
+}
+.relationship-panel h2 {
+  font-size: 17px;
+}
+.relationship-panel h3 {
+  font-size: var(--text-title);
+}
+.relationship-panel label,
+.relationship-fields label {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+}
+.relationship-panel input:not([type="checkbox"]),
+.relationship-panel select,
+.relationship-panel textarea,
+.relationship-fields input,
+.relationship-fields select,
+.relationship-fields textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 9px;
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+}
+.relationship-panel textarea {
+  min-height: 80px;
+  resize: vertical;
+}
+.relationship-panel fieldset {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  margin: 18px 0;
+  padding: 16px;
+}
+.relationship-panel legend {
+  padding: 0 8px;
+}
+.relationship-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+.relationship-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+}
+.relationship-actions h1 {
+  margin-right: auto;
+}
+.relationship-panel details {
+  margin: 12px 0;
+}
+.relationship-panel p {
+  line-height: 1.7;
+}
+.relationship-prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.relationship-raw {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  font-size: var(--text-small);
+  line-height: 1.7;
+}
+.relationship-reading .modal-body {
+  padding: 16px 24px;
+}
+.relationship-sample {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  margin: 18px 0;
+}
+.relationship-sample dt {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+.relationship-sample dd {
+  margin: 6px 0;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.relationship-stale {
+  background: var(--color-selected-surface);
+  padding: 10px 12px;
+  border-left: 3px solid var(--color-primary);
+}
+
+.relationship-runtime-entry {
+  align-self: start;
+}
+.relationship-run-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.relationship-run-navigation > label {
+  flex: 1 1 300px;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+.relationship-run-navigation select {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+.relationship-run-status p {
+  margin: 8px 0;
+}
+.relationship-error {
+  color: #b33b32;
+}
+
+.relationship-panel :focus-visible,
+.relationship-fields :focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+@media (min-width: 901px) {
+  .relationship-panel h1 {
+    font-size: 22px;
+    line-height: 1.35;
+  }
+  .relationship-panel h2 {
+    margin: 24px 0 12px;
+    line-height: 1.4;
+  }
+  .relationship-panel h3 {
+    margin: 20px 0 10px;
+    line-height: 1.45;
+  }
+  .relationship-panel > header.relationship-actions,
+  .relationship-original-view > header.relationship-actions {
+    margin: 0 0 20px;
+  }
+  .relationship-panel label {
+    margin: 12px 0;
+    line-height: 1.5;
+  }
+  .relationship-fields {
+    gap: 16px 20px;
+    align-items: start;
+  }
+  .relationship-fields label {
+    margin: 0;
+  }
+  .relationship-panel fieldset {
+    margin: 20px 0;
+    padding: 18px 20px;
+  }
+  .relationship-panel legend {
+    font-weight: 600;
+  }
+  .relationship-panel label:has(> input[type="checkbox"]) {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 8px 0;
+  }
+  .relationship-panel input[type="checkbox"] {
+    flex: 0 0 auto;
+    width: auto;
+    min-height: 0;
+    margin: 0.25em 0 0;
+    padding: 0;
+  }
+  .relationship-panel details > summary {
+    cursor: pointer;
+    padding: 6px 0;
+    line-height: 1.5;
+  }
+  .relationship-panel fieldset > .relationship-actions {
+    margin: 18px 0 0;
+  }
+  .relationship-actions > details {
+    margin: 0;
+  }
+  .relationship-editor .research-visual-card {
+    margin: 20px 0;
+    padding: 18px 0 0;
+    border: 0;
+    border-top: 1px solid var(--color-border);
+    border-radius: 0;
+  }
+  .relationship-editor .research-visual-card h4 {
+    margin: 0 0 8px;
+    font-size: var(--text-title);
+    line-height: 1.45;
+  }
+}
+@media (max-width: 720px) {
+  .relationship-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Keep saved reading positions on this single scroller; results flow naturally. */
+.relationship-panel:has(.relationship-result) {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.relationship-original-view:has(.relationship-result),
+.relationship-original-view > .relationship-result {
+  display: block;
+  height: auto;
+  overflow: visible;
+}
+
+.relationship-panel .result-command-bar label,
+.relationship-panel .result-explorer-controls label {
+  margin: 0;
+}
+.relationship-panel .relationship-result > .relationship-stale {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.relationship-reading-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 8px;
+  font-size: var(--text-small);
+}
+.relationship-reading-identity > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+.relationship-reading-identity > select {
+  min-width: 0;
+  max-width: 19rem;
+  min-height: 30px;
+  padding: 4px 8px;
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  text-overflow: ellipsis;
+}
+.relationship-reading-identity > button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}

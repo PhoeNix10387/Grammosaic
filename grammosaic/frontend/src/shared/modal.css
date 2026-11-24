@@ -1,0 +1,176 @@
+.modal .modal-heading {
+  gap: 8px;
+  padding: 8px 16px 8px 24px;
+  min-height: 49px;
+  background: var(--color-surface-soft);
+}
+.research-work-dock-content {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 100;
+}
+.modal .modal-heading h2 {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-title);
+  line-height: 1.45;
+  margin: 0;
+}
+.modal .modal-heading .close,
+.modal .modal-assistant-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+.modal .modal-assistant-toggle[aria-expanded="true"] {
+  background: var(--color-selected-surface);
+  color: var(--color-primary);
+}
+.modal .modal-heading button:hover {
+  border-color: var(--color-border);
+  background: var(--color-selected-surface);
+}
+.modal .modal-heading h2:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 4px;
+}
+.modal.modal-reading {
+  position: fixed;
+  width: 800px;
+  max-width: calc(100% - 48px);
+  max-height: calc(100% - 48px);
+  overflow: hidden;
+  background: var(--color-surface);
+}
+.modal.modal-reading[open] {
+  display: flex;
+  flex-direction: column;
+}
+.modal-reading .modal-heading,
+.modal-reading .modal-footer {
+  flex: 0 0 auto;
+}
+.modal-reading .modal-heading {
+  position: static;
+}
+.modal-reading .modal-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.research-detail-window .modal-body {
+  padding: 20px 24px 24px;
+}
+.modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 24px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
+}
+.modal-footer button {
+  white-space: normal;
+}
+.modal-reading.variable-definition-dialog .modal-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.variable-definition-dialog .card-reader {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overscroll-behavior: contain;
+}
+
+.assistant-dock-home,
+.assistant-dock-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.modal.modal-with-assistant[open] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4px var(--modal-assistant-width, 380px);
+  grid-template-rows: minmax(0, 1fr);
+  width: calc(100vw - 32px);
+  max-width: calc(100vw - 32px);
+  height: min(900px, calc(100dvh - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+  padding: 0;
+}
+.modal-main {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.modal-reading > .modal-main {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.modal-assistant {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--color-surface);
+}
+.modal .modal-assistant[hidden],
+.modal .modal-assistant-splitter[hidden] {
+  display: none;
+}
+@media (max-width: 700px) {
+  .modal.modal-with-assistant[open] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(220px, 40%);
+  }
+  .modal-assistant {
+    border-left: 0;
+    border-top: 1px solid var(--color-border);
+  }
+}
+.modal.modal-with-assistant.modal-assistant-collapsed[open] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.modal-assistant-splitter {
+  position: static;
+  min-width: 0;
+  min-height: 0;
+  width: 4px;
+  box-sizing: border-box;
+  cursor: col-resize;
+  touch-action: none;
+  background: var(--color-surface-soft);
+  border-inline: 1px solid var(--color-border);
+}
+.modal-assistant-splitter:hover,
+.modal-assistant-splitter:focus-visible {
+  background: var(--color-focus);
+  outline: none;
+}
+@media (max-width: 700px) {
+  .modal-assistant-splitter {
+    display: none;
+  }
+}

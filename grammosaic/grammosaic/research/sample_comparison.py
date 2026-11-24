@@ -1,0 +1,49 @@
+"""Read the comparable support of two material selections in one research."""
+
+from grammosaic.data.exploration.sample_comparison import (
+    SampleComparison,
+    compare_samples,
+)
+from grammosaic.data.exploration.sampling import sample_variables, select_population_sample
+from grammosaic.data.sources.frozen import FrozenAssetChangedError
+from grammosaic.errors import AssetChangedError
+from grammosaic.research.material_description import read_material_population
+from grammosaic.research.measurement_interpretations import exploration_inputs
+from grammosaic.research.objects import ResearchExplorationQuery
+from grammosaic.research.transforms import saved_products
+
+
+def compare_explorations(service, owner, research_id, left, right) -> SampleComparison:
+    left = ResearchExplorationQuery.model_validate(left)
+    right = ResearchExplorationQuery.model_validate(right)
+    with service.database.session() as session:
+        record = service.owned(session, owner, research_id)
+        products = saved_products(session, research_id)
+        left_inputs = exploration_inputs(session, research_id, record.payload, left)
+        right_inputs = exploration_inputs(session, research_id, record.payload, right)
+
+    try:
+        assets = service.exploration_assets()
+
+        def sample(request, inputs):
+            population = read_material_population(
+                assets, service.evidence, request, inputs, products
+            )
+            result = select_population_sample(
+                assets, population, population.observations, sample_variables(population.query)
+            )
+            return {
+                **result,
+                "read_assets_id": population.read_assets_id,
+                "columns": population.variables,
+            }
+
+        left_sample = sample(left, left_inputs)
+        right_sample = (
+            left_sample
+            if left == right and left_inputs == right_inputs
+            else sample(right, right_inputs)
+        )
+        return compare_samples(left_sample, right_sample)
+    except FrozenAssetChangedError as error:
+        raise AssetChangedError(str(error)) from error

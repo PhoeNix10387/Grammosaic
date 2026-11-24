@@ -1,0 +1,103 @@
+.file-shelf {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 0;
+  min-height: 0;
+  overflow: auto;
+}
+.file-shelf small {
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.file-upload-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.file-upload-form strong {
+  overflow-wrap: anywhere;
+}
+.file-shelf-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.file-shelf-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.file-shelf-list button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.file-reading {
+  padding: 16px;
+}
+.file-table-scroll {
+  overflow: auto;
+  max-height: 60vh;
+}
+.file-table-scroll table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.file-table-scroll td,
+.file-table-scroll th {
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  white-space: pre-wrap;
+}
+.file-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.file-reading nav {
+  margin-top: 16px;
+}
+
+.file-shelf-upload {
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.file-upload-form {
+  padding: 12px;
+  background: var(--color-surface-soft);
+  border-radius: 8px;
+}
+.file-shelf-list li {
+  padding: 0;
+}
+.file-shelf-list button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  background: transparent;
+  border: 0;
+  padding: 11px 6px;
+}
+.file-shelf-list button:hover {
+  background: var(--color-surface-soft);
+}
+.file-shelf-icon {
+  height: 2.25rem;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--color-surface-soft);
+}
+.file-shelf-text {
+  display: grid;
+  gap: 4px;
+}
+.file-shelf-text strong {
+  font-weight: 550;
+}

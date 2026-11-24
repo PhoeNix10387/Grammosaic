@@ -1,0 +1,25 @@
+# Grammosaic
+
+Grammosaic 是语言类型学专家与研究助手共用的研究工作台。一个仓库包括四个可分别开发和测试的 Python 项目。
+
+## 从这里开始
+
+| 你要做什么 | 入口 |
+|---|---|
+| 了解专家与助手如何在同一个工作台推进研究 | [系统设计](grammosaic/docs/design/system-design.md) |
+| 定位一个行为由哪部分代码实现 | [代码地图](grammosaic/docs/implementation/architecture.md) · [按维护任务找源码](grammosaic/docs/implementation/project-boundaries.md) |
+| 在自己的机器上启动工作台 | [从干净副本部署](grammosaic/docs/operations/install.md) |
+| 维护已有服务或恢复数据库 | [运行与恢复](grammosaic/docs/operations/operations.md) |
+
+## 四个项目的分工
+
+| 想改变的行为 | 从哪里开始 |
+|---|---|
+| 原数据库怎样处理，语言、社会、Area 和谱系怎样对应 | [research-data](research-data/README.md) |
+| 共享文献库怎样整理文献、检索、读回原文 | [research-literature](research-literature/README.md) |
+| 统计量、模型或检查怎样计算 | [research-methods](research-methods/README.md) |
+| 某次研究采用哪些材料、专家怎样纠正、助手如何使用上述能力、结果如何呈现 | [grammosaic](grammosaic/README.md) |
+
+## 维护边界
+
+模型权重、公开数据原件和生成库、共享文献资源、账户和研究运行记录保存在本地。Git 管理程序、依赖锁、可重建资源的来源清单、测试和通用文档。各模块的设计、实现与开发说明见[文档导航](grammosaic/docs/README.md)。

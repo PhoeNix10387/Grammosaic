@@ -1,0 +1,982 @@
+"""Small, isolated, research-owned code operations and their original artifacts."""
+
+import csv
+import hashlib
+import json
+import mimetypes
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from contextlib import nullcontext, suppress
+from pathlib import Path
+from typing import Annotated, Literal
+from urllib.parse import quote
+from uuid import uuid4
+
+import research_methods
+from pydantic import Field, StringConstraints, model_validator
+from sqlalchemy import JSON, func, select, text
+
+from grammosaic.app.storage import CodeRunRow, EventRow, ReceiptRecord, TaskRow
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError, StaleVersionError
+from grammosaic.platform.contracts import Model
+from grammosaic.research.code_inputs import (
+    CodeFileInput,
+    CodeValueInput,
+    ResolvedCodeFile,
+    resolve_files,
+    value_manifest,
+)
+from grammosaic.research.code_views import CodeViewSummary
+from grammosaic.research.objects import ChoiceOrigin, Operation
+from grammosaic.research.operation_basis import OperationBasis, record_operation, resolve_basis
+from grammosaic.research.workspace import now
+
+ChoiceText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
+
+
+class CodeScienceChoices(Model):
+    """Author-declared choices for inspecting the actual calculation."""
+
+    estimand: ChoiceText = Field(description="Actual quantity, comparison, and observation unit.")
+    sample_selection: ChoiceText = Field(
+        description="Actual population, inclusion and exclusion rules, and analytical thresholds."
+    )
+    weighting: ChoiceText = Field(description="Actual weighting, including equal weights if used.")
+    method: ChoiceText = Field(
+        description="Actual estimator and consequential settings, including missing-data handling."
+    )
+    rationale: ChoiceText | None = Field(
+        default=None, description="Why these choices were adopted."
+    )
+
+
+class CodeCommand(Model):
+    operation_basis: OperationBasis | None = None
+    analysis_id: str | None = None
+    operation_id: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=200)
+    language: Literal["python", "r"]
+    code: str = Field(min_length=1, max_length=100_000)
+    inputs: dict = Field(default_factory=dict)
+    files: list[CodeFileInput] = Field(default_factory=list, max_length=30)
+    source_refs: list[dict] = Field(default_factory=list, max_length=100)
+    science_choices: CodeScienceChoices | None = Field(
+        default=None,
+        description="Author-declared scientific choices for this execution. Null means undeclared.",
+    )
+    background: bool = False
+    timeout_seconds: int = Field(default=30, ge=1, le=3600)
+
+    @model_validator(mode="after")
+    def unique_file_names(self):
+        if not self.background and self.timeout_seconds > 120:
+            raise ValueError("Synchronous code execution is limited to 120 seconds; use background")
+        if len({item.name for item in self.files}) != len(self.files):
+            raise ValueError("Code input file names must be unique")
+        return self
+
+
+class CodeArtifact(Model):
+    name: str
+    media_type: str
+    size: int
+    sha256: str
+    url: str
+    view: CodeViewSummary | None = None
+    view_error: str | None = None
+    pairing_counts: dict[str, int] | None = None
+    origin: Literal["execution", "authored_view"] = "execution"
+    created_at: str | None = None
+
+
+class ArtifactIdentity(Model):
+    run_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+
+
+class ArtifactReplacement(ArtifactIdentity):
+    reason: ChoiceText
+
+    def read(self):
+        return {"tool": "code.artifact", "arguments": {"run_id": self.run_id, "name": self.name}}
+
+
+class ReplaceArtifact(Operation):
+    original: ArtifactIdentity
+    replacement: ArtifactReplacement
+
+
+class CodeRun(CodeCommand):
+    resolved_operation_basis: dict = Field(default_factory=dict)
+    execution_origin: ChoiceOrigin | None = None
+    id: str
+    research_id: str
+    status: Literal["queued", "running", "succeeded", "failed", "stopped", "timed_out"]
+    created_at: str
+    finished_at: str | None = None
+    stdout: str = ""
+    stderr: str = ""
+    exit_code: int | None = None
+    error: str | None = None
+    environment: dict = Field(default_factory=dict)
+    artifacts: list[CodeArtifact] = Field(default_factory=list)
+    resolved_files: list[ResolvedCodeFile] = Field(default_factory=list)
+    input_manifest: list[CodeValueInput] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def describe_values(self):
+        self.input_manifest = value_manifest(self.inputs)
+        return self
+
+
+class CodeRunSummary(Model):
+    """Workspace inventory; original command and execution details are read on demand."""
+
+    id: str
+    research_id: str
+    analysis_id: str | None = None
+    operation_id: str
+    title: str
+    language: Literal["python", "r"]
+    status: Literal["queued", "running", "succeeded", "failed", "stopped", "timed_out"]
+    created_at: str
+    finished_at: str | None = None
+    exit_code: int | None = None
+    error: str | None = None
+    artifacts: list[CodeArtifact] = Field(default_factory=list)
+
+
+def _root(service, identity):
+    return service.config.runtime_root.resolve() / "code-runs" / identity
+
+
+def _row(session, research_id, identity):
+    row = session.get(CodeRunRow, identity)
+    if row is None or row.research_id != research_id:
+        raise NotFoundError("本研究中没有该代码运行")
+    return row
+
+
+def validate_reading(
+    session, research_id, run_id, artifact_name=None, row_indices=None, selection_ids=None
+):
+    row = _row(session, research_id, run_id)
+    if artifact_name is not None and not any(
+        item["name"] == artifact_name for item in row.payload.get("artifacts", [])
+    ):
+        raise NotFoundError("Artifact unavailable")
+    if row_indices is not None and not artifact_name.lower().endswith(".csv"):
+        raise InvalidInputError("所选记录只能指向原 CSV 数表。")
+    if selection_ids is not None and not any(
+        item["name"] == artifact_name and item.get("view")
+        for item in row.payload.get("artifacts", [])
+    ):
+        raise InvalidInputError("所选图形对象只能指向已保存的交互视图。")
+
+
+def _output(record, payload):
+    """Project actual ownership once; persisted command fields retain retry identity."""
+    from grammosaic.research.analyses import owner_of
+
+    return CodeRun.model_validate(
+        {
+            **{
+                key: value
+                for key, value in payload.items()
+                if key
+                not in {
+                    "chart_operations",
+                    "task_context",
+                    "continuation_task_id",
+                    "background_notice",
+                    "artifact_replacements",
+                }
+            },
+            "analysis_id": owner_of(record, "code_run_ids", payload["id"]),
+        }
+    )
+
+
+def list_runs(service, owner, research_id):
+    with service.database.session() as session:
+        record = service.owned(session, owner, research_id)
+        from grammosaic.research.analyses import owner_of
+
+        # Select only inventory fields in SQL: loading the JSON payload would also
+        # decode every original input dataset on each workspace refresh.
+        fields = [name for name in CodeRunSummary.model_fields if name != "analysis_id"]
+        rows = session.execute(
+            select(*(CodeRunRow.payload[name].label(name) for name in fields)).where(
+                CodeRunRow.research_id == research_id
+            )
+        ).mappings()
+        return [
+            CodeRunSummary.model_validate(
+                {
+                    **row,
+                    "analysis_id": owner_of(record, "code_run_ids", row["id"]),
+                }
+            )
+            for row in rows
+        ]
+
+
+def pairing_directory(service, owner, research_id):
+    """Read only the small frozen summaries for a new turn, never the observation table."""
+    with service.database.session() as session:
+        service.owned(session, owner, research_id)
+        rows = session.execute(text("""
+            SELECT r.id, json_extract(r.payload,'$.title'), json_extract(r.payload,'$.science_choices.sample_selection'),
+                   json_extract(a.value,'$.name') AS name,
+                   json_extract(a.value,'$.pairing_counts') AS counts
+            FROM workspace_code_runs r, json_each(r.payload,'$.artifacts') a
+            WHERE r.research_id=:research AND json_extract(r.payload,'$.status')='succeeded'
+              AND json_type(a.value,'$.pairing_counts')='object'
+        """), {"research": research_id}).all()
+        if not rows:
+            return []
+        replaced = artifact_replacements(service, owner, research_id, session=session)
+        return [
+            {"run_id": rid, "artifact_name": name, "title": title,
+             "sample_selection": selection, "counts": json.loads(counts)}
+            for rid, title, selection, name, counts in rows if (rid, name) not in replaced
+        ]
+
+
+def read_run(service, owner, research_id, run_id):
+    with service.database.session() as session:
+        record = service.owned(session, owner, research_id)
+        return _output(record, _row(session, research_id, run_id).payload)
+
+
+def _follow_replacement(original, replacement, lookup):
+    seen = {original}
+    while True:
+        target = (replacement.run_id, replacement.name)
+        if target in seen:
+            raise ConflictError("Circular code artifact replacement")
+        seen.add(target)
+        following = lookup(target)
+        if following is None:
+            return replacement
+        replacement = following
+
+
+def artifact_replacements(service, owner, research_id, run_ids=None, *, session=None):
+    """Resolve saved supersession without loading execution inputs or output files."""
+    payload = CodeRunRow.payload
+    statement = select(
+        CodeRunRow.id, func.json_extract(payload, "$.artifact_replacements", type_=JSON)
+    ).where(
+        CodeRunRow.research_id == research_id,
+        func.json_type(payload, "$.artifact_replacements") == "object",
+    )
+    context = service.database.session() if session is None else nullcontext(session)
+    with context as session:
+        service.owned(session, owner, research_id)
+        declared = {
+            (run_id, name): ArtifactReplacement.model_validate(value)
+            for run_id, replacements in session.execute(statement)
+            for name, value in replacements.items()
+        }
+        selected = set(run_ids) if run_ids is not None else None
+        available = {}
+        result = {}
+        for original, first in declared.items():
+            if selected is not None and original[0] not in selected:
+                continue
+            replacement = _follow_replacement(original, first, declared.get)
+            if replacement.run_id not in available:
+                artifacts = session.scalar(
+                    select(func.json_extract(payload, "$.artifacts", type_=JSON)).where(
+                        CodeRunRow.id == replacement.run_id,
+                        CodeRunRow.research_id == research_id,
+                        payload["status"].as_string() == "succeeded",
+                    )
+                )
+                available[replacement.run_id] = {item["name"] for item in artifacts or []}
+            if replacement.name not in available[replacement.run_id]:
+                raise ConflictError("Replacement code artifact is unavailable in this research")
+            result[original] = replacement
+        return result
+
+
+def replace_artifact(service, owner, research_id, command, *, task_context=None):
+    from grammosaic.research.operation_receipts import read_receipt, request_digest
+
+    digest = request_digest(
+        "code_artifact_replace",
+        research_id,
+        command.original.run_id,
+        command.model_dump(mode="json"),
+    )
+    with service.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        research = service.owned(session, owner, research_id)
+        task = service.check_task(session, research_id, task_context)
+        if task is not None and task.payload.get("worker"):
+            raise InvalidInputError("只有主助手可以选择替代研究产物。")
+        receipt = read_receipt(session, owner, command.operation_id, digest)
+        if receipt is not None:
+            return receipt
+
+        def artifact_row(run_id, name):
+            row = _row(session, research_id, run_id)
+            if row.payload["status"] != "succeeded":
+                raise InvalidInputError("替代关系两端必须是成功完成的代码运行。")
+            if not any(item["name"] == name for item in row.payload.get("artifacts", [])):
+                raise NotFoundError("本研究中没有该代码产物。")
+            return row
+
+        def next_replacement(identity):
+            run_id, name = identity
+            value = artifact_row(run_id, name).payload.get("artifact_replacements", {}).get(name)
+            return ArtifactReplacement.model_validate(value) if value is not None else None
+
+        original = command.original
+        row = artifact_row(original.run_id, original.name)
+        replacements = row.payload.get("artifact_replacements", {})
+        replacement = command.replacement.model_dump(mode="json")
+        if original.name in replacements and replacements[original.name] != replacement:
+            raise ConflictError("该产物已被替代。请从当前采用的产物登记下一次替代。")
+        adopted = _follow_replacement(
+            (original.run_id, original.name), command.replacement, next_replacement
+        )
+        row.payload = {
+            **row.payload,
+            "artifact_replacements": {**replacements, original.name: replacement},
+        }
+        result = {
+            "original": original.model_dump(mode="json"),
+            "superseded_by": adopted.model_dump(mode="json"),
+            "adopted_read": adopted.read(),
+        }
+        if any(a.get("pairing_counts") is not None and a["name"] == original.name
+               for a in row.payload.get("artifacts", [])):
+            # Direct immutable inputs only: reading a table does not prove that every
+            # output of a multi-input run used every row or changed scientifically.
+            result["prior_table_readers"] = [
+                dict(item) for item in session.execute(text("""
+                    SELECT r.id AS run_id, json_extract(r.payload,'$.title') AS title
+                    FROM workspace_code_runs r
+                    WHERE r.research_id=:research AND EXISTS (
+                        SELECT 1 FROM json_each(r.payload,'$.files') f
+                        WHERE json_extract(f.value,'$.kind')='artifact'
+                          AND json_extract(f.value,'$.run_id')=:run
+                          AND json_extract(f.value,'$.artifact_name')=:name)
+                """), {"research": research_id, "run": original.run_id, "name": original.name}).mappings()
+            ]
+            result["prior_table_figures"] = [
+                dict(item) for item in session.execute(text("""
+                    SELECT r.id AS run_id, json_extract(a.value,'$.name') AS artifact_name,
+                           json_extract(a.value,'$.view.title') AS title
+                    FROM workspace_code_runs r, json_each(r.payload,'$.artifacts') a
+                    WHERE r.research_id=:research AND
+                          coalesce(json_extract(a.value,'$.view.chart.source.run_id'),r.id)=:run AND
+                          json_extract(a.value,'$.view.chart.source.artifact_name')=:name
+                """), {"research": research_id, "run": original.run_id, "name": original.name}).mappings()
+            ]
+        session.add(
+            ReceiptRecord(
+                owner_id=owner,
+                operation_id=command.operation_id,
+                request_hash=digest,
+                result=result,
+            )
+        )
+        research.updated_at = now()
+        session.commit()
+        return result
+
+
+def stop(service, owner, research_id, run_id):
+    with service.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        service.owned(session, owner, research_id)
+        row = _row(session, research_id, run_id)
+        payload = dict(row.payload)
+        if payload["status"] in {"queued", "running"}:
+            payload["status"] = "stopped"
+            payload["error"] = "Stopped by researcher"
+            payload["finished_at"] = now()
+            row.payload = payload
+            _record_code_work(
+                session,
+                research_id,
+                payload.get("task_context"),
+                run_id,
+                "stopped",
+                bool(payload.get("background")),
+            )
+        session.commit()
+    return read_run(service, owner, research_id, run_id)
+
+
+def _sandbox(root, language, timeout_seconds=120):
+    executable = sys.executable if language == "python" else shutil.which("Rscript")
+    if not executable:
+        raise InvalidInputError("The maintained R runtime is unavailable")
+    executable = str(Path(executable).resolve())
+    args = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
+    for directory in ("/usr", "/bin", "/lib", "/lib64"):
+        if Path(directory).exists():
+            args += ["--ro-bind", directory, directory]
+    if language == "r":
+        # R's Sys.which uses /usr/bin/which, whose Debian alternatives link
+        # leaves /usr. Expose only its executable target, not host /etc.
+        which = Path("/usr/bin/which")
+        if which.is_symlink():
+            target = which.readlink()
+            if not target.is_absolute():
+                target = which.parent / target
+            args += ["--ro-bind", str(which.resolve()), str(target)]
+    prefix = Path(sys.prefix).resolve() if language == "python" else Path(executable).parent.parent
+    if not prefix.is_relative_to("/usr"):
+        args += ["--ro-bind", str(prefix), str(prefix)]
+    package = Path(__file__).resolve().parents[1]
+    args += ["--ro-bind", str(package), str(package)]
+    methods_package = Path(research_methods.__file__).resolve().parent
+    args += ["--ro-bind", str(methods_package), str(methods_package)]
+    if language == "r":
+        for variable, directory in (("PROJ_DATA", "proj"), ("GDAL_DATA", "gdal")):
+            resource = prefix / "share" / directory
+            if resource.is_dir():
+                args += ["--setenv", variable, str(resource)]
+        args += ["--setenv", "RESEARCH_METHODS_R", str(methods_package / "dependence/components.R")]
+        args += ["--setenv", "RESEARCH_VALIDATION_R", str(methods_package / "validation.R")]
+    args += [
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--bind",
+        str(root / "work"),
+        "/work",
+        "--ro-bind",
+        str(root / "input.json"),
+        "/work/input.json",
+        "--ro-bind",
+        str(root / "script"),
+        "/work/script",
+        "--ro-bind",
+        str(root / "files"),
+        "/work/files",
+        "--ro-bind",
+        str(root / "files.json"),
+        "/work/files.json",
+        "--chdir",
+        "/work",
+        "--setenv",
+        "HOME",
+        "/tmp",
+        "--setenv",
+        "PATH",
+        str(Path(executable).parent) + ":/usr/bin:/bin",
+        "--setenv",
+        "LANG",
+        "C.UTF-8",
+        "--setenv",
+        "MPLCONFIGDIR",
+        "/tmp/matplotlib",
+        "--setenv",
+        "OPENBLAS_NUM_THREADS",
+        "1",
+        "--setenv",
+        "OMP_NUM_THREADS",
+        "1",
+    ]
+    args += [
+        "--",
+        "/usr/bin/prlimit",
+        "--fsize=16777216",
+        "--nofile=1024",
+        f"--cpu={timeout_seconds}",
+        "--",
+        executable,
+    ]
+    if language == "python":
+        # Use this release's packages, including editable development installs;
+        # only the package directories above are exposed to the calculation.
+        bootstrap = (
+            "import sys, runpy; "
+            f"sys.path[:0] = {[str(package.parent), str(methods_package.parent)]!r}; "
+            "runpy.run_path('/work/script', run_name='__main__')"
+        )
+        args += ["-I", "-c", bootstrap]
+    else:
+        args += ["--vanilla", "/work/script"]
+    return args, executable
+
+
+def _kill(process):
+    if process is not None:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+
+def _record_code_work(session, research_id, context, run_id, status, background):
+    if context is None:
+        return
+    task = session.get(TaskRow, context["task_id"])
+    if (
+        task is None
+        or task.research_id != research_id
+        or task.generation != context["generation"]
+    ):
+        return
+    session.add(
+        EventRow(
+            task_id=task.id,
+            generation=task.generation,
+            payload={
+                "kind": "code_work",
+                "at": now(),
+                "data": {"run_id": run_id, "status": status, "background": background},
+            },
+        )
+    )
+
+
+def execute(service, owner, research_id, command, task_context=None):
+    command = CodeCommand.model_validate(command)
+    # JSON is the explicit input boundary; never expose host files as inputs.
+    try:
+        serialized = json.dumps(command.inputs, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise InvalidInputError("Code inputs must be valid JSON with finite numbers") from error
+    with service.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        record = service.owned(session, owner, research_id)
+        previous = session.scalar(
+            select(CodeRunRow).where(
+                CodeRunRow.research_id == research_id,
+                CodeRunRow.operation_id == command.operation_id,
+            )
+        )
+        if previous:
+            result = CodeRun.model_validate(
+                {
+                    key: value
+                    for key, value in previous.payload.items()
+                    if key
+                    not in {
+                        "chart_operations",
+                        "task_context",
+                        "continuation_task_id",
+                        "background_notice",
+                        "artifact_replacements",
+                    }
+                }
+            )
+            if any(
+                result.model_dump()[key] != value for key, value in command.model_dump().items()
+            ):
+                raise ConflictError("Operation ID already used for different code")
+            return _output(record, previous.payload)
+        source = service.check_task(session, research_id, task_context)
+        if task_context and source and source.payload.get("delegation_id"):
+            task_context = {**task_context, "delegation_id": source.payload["delegation_id"]}
+        basis = resolve_basis(session, record, command.operation_basis)
+        run = CodeRun(
+            resolved_operation_basis=basis,
+            execution_origin=service.choice_origin(source),
+            **command.model_dump(),
+            id=uuid4().hex,
+            research_id=research_id,
+            status="queued" if command.background else "running",
+            created_at=now(),
+        )
+        from grammosaic.research.analyses import register
+
+        register(record, "code_run_ids", run.id, command.analysis_id, title=command.title)
+        session.add(
+            CodeRunRow(
+                id=run.id,
+                research_id=research_id,
+                operation_id=command.operation_id,
+                payload={**run.model_dump(mode="json"), "task_context": task_context},
+            )
+        )
+        _record_code_work(session, research_id, task_context, run.id, run.status, run.background)
+        session.commit()
+    root = _root(service, run.id)
+    try:
+        (root / "work" / "outputs").mkdir(parents=True)
+        run.resolved_files = resolve_files(
+            service, owner, research_id, command.files, root / "files"
+        )
+        (root / "files.json").write_text(
+            json.dumps([f.model_dump(mode="json") for f in run.resolved_files], ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (root / "work" / "files").mkdir()
+        (root / "work" / "files.json").touch()
+        (root / "input.json").write_text(serialized, encoding="utf-8")
+        (root / "script").write_text(command.code, encoding="utf-8")
+        # Mount targets exist before the writable directory is bound.
+        (root / "work" / "input.json").touch()
+        (root / "work" / "script").touch()
+        args, executable = _sandbox(root, command.language, command.timeout_seconds)
+        run.environment = {
+            "executable": executable,
+            "sandbox": "bubblewrap",
+            "network": False,
+            "python_version": sys.version if command.language == "python" else None,
+        }
+        (root / "environment.json").write_text(json.dumps(run.environment), encoding="utf-8")
+        (root / "command.json").write_text(command.model_dump_json(), encoding="utf-8")
+    except Exception as error:
+        run.status, run.error = "failed", f"{type(error).__name__}: {error}"
+        return _finish(service, owner, research_id, run, task_context)
+    try:
+        with service.database.session() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            service.owned(session, owner, research_id)
+            _check_execution_task(service, session, research_id, task_context, run.background)
+            row = _row(session, research_id, run.id)
+            if row.payload["status"] == "stopped":
+                return _output(service.owned(session, owner, research_id), row.payload)
+            row.payload = {**run.model_dump(mode="json"), "task_context": task_context}
+            session.commit()
+    except ConflictError as error:
+        run.status, run.error = "stopped", str(error)
+        return _finish(service, owner, research_id, run, task_context)
+    if command.background:
+        executor = getattr(service, "numerical_executor", None)
+        if executor is None:
+            run.status, run.error = "failed", "The numerical executor is unavailable"
+            return _finish(service, owner, research_id, run, task_context)
+        try:
+            executor.submit(_work, service, owner, research_id, run, args, task_context)
+        except RuntimeError as error:
+            run.status, run.error = "failed", str(error)
+            return _finish(service, owner, research_id, run, task_context)
+        return read_run(service, owner, research_id, run.id)
+    return _work(service, owner, research_id, run, args, task_context)
+
+
+def _check_execution_task(service, session, research_id, context, background):
+    if not background or context is None:
+        return service.check_task(session, research_id, context)
+    task = session.get(TaskRow, context["task_id"])
+    identity = context.get("delegation_id") or (task.payload.get("delegation_id") if task else None)
+    if identity:
+        from grammosaic.app.storage import ResearchRecord
+        from grammosaic.research.delegations import find
+
+        record = session.get(ResearchRecord, research_id)
+        value = find(record, identity)
+        if value["status"] in {"completed", "stopped", "failed", "interrupted"}:
+            raise StaleVersionError("原研究委托已停止或结束，后台代码已停止。")
+        transferred = (
+            context.get("delegation_id") == identity
+            and task is not None
+            and task.research_id == research_id
+            and task.payload.get("delegation_id") == identity
+            and task.status == "stopped"
+            and task.generation == context["generation"] + 1
+            and value.get("task_id") != task.id
+        )
+        if transferred:
+            superseded = session.scalar(
+                select(EventRow.id)
+                .where(
+                    EventRow.task_id == task.id,
+                    EventRow.generation == task.generation,
+                    EventRow.payload["kind"].as_string() == "stopped",
+                    EventRow.payload["data"]["reason"].as_string() == "research_action",
+                )
+                .limit(1)
+            )
+            if superseded is not None:
+                return task
+    if (
+        task is None
+        or task.research_id != research_id
+        or task.generation != context["generation"]
+        or task.status not in {"running", "succeeded", "waiting_for_input"}
+    ):
+        raise StaleVersionError("助手任务已停止或执行代次已改变，后台计算已停止。")
+    return task
+
+
+def _work(service, owner, research_id, run, args, task_context):
+    root = _root(service, run.id)
+    process = None
+    try:
+        with service.database.session() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            service.owned(session, owner, research_id)
+            row = _row(session, research_id, run.id)
+            if row.payload["status"] == "stopped":
+                return _output(service.owned(session, owner, research_id), row.payload)
+            _check_execution_task(service, session, research_id, task_context, run.background)
+            previous = row.payload["status"]
+            run.status = "running"
+            row.payload = {**run.model_dump(mode="json"), "task_context": task_context}
+            if previous != run.status:
+                _record_code_work(
+                    session, research_id, task_context, run.id, run.status, run.background
+                )
+            session.commit()
+        with (root / "stdout.txt").open("wb") as stdout, (root / "stderr.txt").open("wb") as stderr:
+            process = subprocess.Popen(
+                args, stdout=stdout, stderr=stderr, env={}, start_new_session=True
+            )
+            deadline = time.monotonic() + run.timeout_seconds
+            while True:
+                with service.database.session() as session:
+                    service.owned(session, owner, research_id)
+                    current = _row(session, research_id, run.id)
+                    if current.payload["status"] == "stopped":
+                        run.status, run.error = "stopped", current.payload["error"]
+                        break
+                    try:
+                        _check_execution_task(
+                            service, session, research_id, task_context, run.background
+                        )
+                    except ConflictError as error:
+                        run.status, run.error = "stopped", str(error)
+                        break
+                if process.poll() is not None:
+                    run.status = "succeeded" if process.returncode == 0 else "failed"
+                    break
+                if time.monotonic() >= deadline:
+                    run.status, run.error = "timed_out", "Code execution exceeded its time limit"
+                    break
+                time.sleep(0.05)
+            _kill(process)
+            run.exit_code = process.returncode
+    except NotFoundError:
+        return None
+    except ConflictError as error:
+        run.status, run.error = "stopped", str(error)
+    except Exception as error:
+        run.status, run.error = "failed", f"{type(error).__name__}: {error}"
+    finally:
+        _kill(process)
+    try:
+        return _finish(service, owner, research_id, run, task_context)
+    except NotFoundError:
+        return None
+
+
+def _finish(service, owner, research_id, run, task_context):
+    root = _root(service, run.id)
+    for field in ("stdout", "stderr"):
+        path = root / (field + ".txt")
+        if path.exists():
+            setattr(run, field, path.read_bytes().decode("utf-8", errors="replace"))
+    run.artifacts = _artifacts(root, research_id, run.id)
+    if run.status == "succeeded":
+        from grammosaic.research.code_views import attach_views
+
+        attach_views(service, owner, research_id, run)
+    run.finished_at = now()
+    with service.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        row = _row(session, research_id, run.id)
+        previous = row.payload["status"]
+        if row.payload["status"] == "stopped":
+            run.status, run.error = "stopped", row.payload["error"]
+        try:
+            _check_execution_task(service, session, research_id, task_context, run.background)
+        except ConflictError as error:
+            run.status, run.error = "stopped", str(error)
+        row.payload = {**run.model_dump(mode="json"), "task_context": task_context}
+        if previous != run.status:
+            _record_code_work(
+                session, research_id, task_context, run.id, run.status, run.background
+            )
+        if run.background and run.status != "stopped" and task_context:
+            from grammosaic.research.background_work import mark
+
+            mark(row, task_context.get("delegation_id"))
+        record = service.owned(session, owner, research_id)
+        if run.status == "succeeded" and row.payload.get("status") == "succeeded":
+            record_operation(
+                session,
+                record,
+                operation_id=run.operation_id,
+                operation="execute_code",
+                basis=run.resolved_operation_basis,
+                origin=run.execution_origin,
+                inputs=[
+                    {
+                        "kind": "code_run",
+                        "run_id": run.id,
+                        "fields": ["inputs", "source_refs", "resolved_files"],
+                        "files": [
+                            {"name": item.name, "sha256": item.sha256}
+                            for item in run.resolved_files
+                        ],
+                    }
+                ],
+                outputs=[
+                    {
+                        "run_id": run.id,
+                        "status": run.status,
+                        "artifacts": [item.model_dump(mode="json") for item in run.artifacts],
+                    }
+                ],
+                targets=[{"kind": "code", "id": run.id}],
+            )
+        result = _output(record, row.payload)
+        session.commit()
+    callback = getattr(service, "code_completed", None)
+    if run.background and run.status != "stopped" and callback is not None:
+        try:
+            callback(owner, research_id, run.id, task_context)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("Code completion delivery failed for %s", run.id)
+    return result
+
+
+def recover(service):
+    """Interrupted processes are never silently resubmitted after restart or shutdown."""
+    with service.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        for row in session.scalars(
+            select(CodeRunRow).where(
+                CodeRunRow.payload["status"].as_string().in_(["queued", "running"])
+            )
+        ):
+            row.payload = {
+                **row.payload,
+                "status": "stopped",
+                "finished_at": now(),
+                "error": "服务中断；不会自动重新执行，需要新的明确请求。",
+            }
+        session.commit()
+
+
+def _safe_file(root, name):
+    if root.is_symlink():
+        raise NotFoundError("Symbolic links are not artifacts")
+    relative = Path(name)
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        raise NotFoundError("Invalid artifact path")
+    path = root / relative
+    if any(
+        (root / Path(*relative.parts[:i])).is_symlink() for i in range(1, len(relative.parts) + 1)
+    ):
+        raise NotFoundError("Symbolic links are not artifacts")
+    if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+        raise NotFoundError("Artifact unavailable")
+    return path
+
+
+def _artifacts(root, research_id, run_id):
+    directory = root / "work" / "outputs"
+    results = []
+    if not directory.exists() or directory.is_symlink():
+        return results
+    for path in sorted(directory.rglob("*")):
+        name = path.relative_to(directory).as_posix()
+        try:
+            path = _safe_file(directory, name)
+        except NotFoundError:
+            continue
+        pairing = error = None
+        if name.endswith(".pairing.csv"):
+            from grammosaic.data.samples.pairing import summarize_pairing
+
+            try:
+                pairing = summarize_pairing(path)
+            except (ValueError, TypeError, csv.Error) as exc:
+                error = f"Pairing summary unavailable: {exc}"
+        results.append(
+            CodeArtifact(
+                name=name,
+                pairing_counts=pairing,
+                view_error=error,
+                media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
+                size=path.stat().st_size,
+                sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                url=(
+                    f"/api/researches/{quote(research_id, safe='')}/code-runs/"
+                    f"{run_id}/files/{quote(name)}"
+                ),
+            )
+        )
+    return results
+
+
+def read_artifact(service, owner, research_id, run_id, name):
+    run = read_run(service, owner, research_id, run_id)
+    artifact = next((item for item in run.artifacts if item.name == name), None)
+    if artifact is None:
+        raise NotFoundError("Artifact unavailable")
+    root = _root(service, run_id)
+    directory = root / "views" if artifact.origin == "authored_view" else root / "work" / "outputs"
+    path = _safe_file(directory, name)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != artifact.sha256:
+        raise ConflictError("Saved code artifact changed")
+    return path, artifact.media_type
+
+
+def read_bound_assignment(service, run, name, society_id=None):
+    """Read one assignment from this authorized run's original immutable input."""
+    from grammosaic.data.sources.connections import explain_assignment, selection_rule
+
+    item = next((f for f in run.resolved_files if f.name == name and f.kind == "matching"), None)
+    if item is None:
+        raise InvalidInputError("Choose a matching_file from this run's resolved_files")
+    data = _safe_file(_root(service, run.id) / "files", item.name).read_bytes()
+    if hashlib.sha256(data).hexdigest() != item.sha256:
+        raise ConflictError("Saved matching input changed")
+    payload = json.loads(data)
+    matches = payload["matches"]
+    if society_id is None:
+        match = next((r for r in matches if r["state"] == "matched"), next(iter(matches), None))
+    else:
+        match = next((r for r in matches if r["society_object_id"] == society_id), None)
+        if match is None:
+            raise InvalidInputError("The requested society_object_id is absent from this input")
+    rule = payload["foundation"]["language-society"]
+    result = {
+        "id": run.id, "title": run.title, "matching_file": name, "sha256": item.sha256,
+        "profile": payload["profile"], "matching_rule": rule["matching_rule"],
+        "selection_rule": selection_rule(rule), "decision_example": None,
+    }
+    if match:
+        society = match["society_object_id"]
+        candidates = [r for r in payload["candidates"] if r["society_object_id"] == society]
+        result["decision_example"] = explain_assignment({
+            "match": match, "candidates": candidates,
+            "society": next(r for r in payload["societies"] if r["object_id"] == society),
+            "selected_language": next((r for r in payload["languages"]
+                                       if r["object_id"] == match["language_object_id"]), None),
+        })
+        result["candidates"] = candidates
+    return result
+
+
+def read_table_selection(path, row_indices):
+    """Read exact original CSV records, without guessing a scientific counting unit."""
+    from grammosaic.research.objects import CodeTableSelection
+
+    if path.suffix.lower() != ".csv":
+        raise InvalidInputError("只能在保存的 CSV 数表中选择记录。")
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as source:
+            reader = csv.reader(source, strict=True)
+            columns = next(reader, [])
+            selected = set(row_indices)
+            rows = {index: row or [""] for index, row in enumerate(reader) if index in selected}
+    except (csv.Error, UnicodeError) as error:
+        raise InvalidInputError(f"无法读取原 CSV 数表：{error}") from error
+    if set(rows) != selected:
+        raise ConflictError("所选记录不属于这份原数表，请重新选择。")
+    return CodeTableSelection(
+        columns=columns, row_indices=row_indices, rows=[rows[index] for index in row_indices]
+    )

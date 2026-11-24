@@ -1,0 +1,190 @@
+"""Shared research memory, provenance bindings and correction commands."""
+
+from typing import Annotated, Literal, get_args
+
+from pydantic import Field, StringConstraints
+
+from grammosaic.data.measurements.models import ContentReference
+from grammosaic.platform.contracts import Model
+from grammosaic.research.objects import ChoiceOrigin, Operation, RecordTarget
+
+NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+JudgmentKind = Literal["hypothesis", "observation", "interpretation"]
+
+
+def record_reading(entry):
+    """Reading role derived from saved disposition, never from scientific prose.
+
+    A current hypothesis is still a hypothesis. Closing a study does not revise
+    its findings; explicit replacement/withdrawal remains the source of truth.
+    """
+    if isinstance(entry, dict):
+        status, action = entry.get("status", "active"), entry.get("action")
+        record_type, closure = entry.get("record_type"), entry.get("closure_review")
+    else:
+        status, action = entry.status, entry.action
+        record_type, closure = entry.record_type, entry.closure_review
+    if status == "superseded" or action == "retire":
+        return "history"
+    if closure is not None:
+        return "closure"
+    if status == "needs_review":
+        return "pending"
+    return "current" if record_type == "finding" else "context"
+
+
+class ScientificConcern(Model):
+    question: NonBlankText
+    why_it_matters: NonBlankText = Field(
+        description="Why this question can affect the scientific conclusion."
+    )
+    status: Literal["open", "addressed", "unavailable", "not_applicable"]
+    conclusion_impact: NonBlankText = Field(
+        description="Actual impact on the conclusion, or the uncertainty while unresolved."
+    )
+    next_step_or_reason: NonBlankText = Field(
+        description="Useful next step, or why the concern is addressed, "
+        "unavailable or inapplicable."
+    )
+    expected_answer_change: NonBlankText | None = Field(
+        default=None,
+        description="How plausible outcomes of the proposed next step would change "
+        "the answer, its scope or the recommended work; not a claim that work occurred.",
+    )
+
+
+class ClosureReview(Model):
+    outcome: Literal["supported", "evidence_limited", "incomplete"] = Field(
+        description="Scientific assessment of the current answer; never a numerical pass gate."
+    )
+    answer: NonBlankText
+    stop_reason: NonBlankText = Field(
+        description="Why the present work can stop, including unavailable evidence "
+        "or interrupted work."
+    )
+    remaining_uncertainties: list[NonBlankText] = Field(default_factory=list)
+
+
+class JudgmentReview(Model):
+    reviewed_record_id: NonBlankText = Field(
+        description="Exact saved finding revision actually checked."
+    )
+    trigger_record_ids: list[NonBlankText] = Field(
+        min_length=1,
+        description="Exact saved changes or objections actually considered; historical "
+        "change references, not supporting evidence. Later changes require another check.",
+    )
+    outcome: Literal["retain", "revise", "withdraw", "coexist", "pending"] = Field(
+        description="retain keeps the judgment under its stated conditions for these "
+        "changes without certifying truth; revise narrows or changes it; withdraw stops "
+        "maintaining it; coexist preserves separately justified conditions or explanations; "
+        "pending leaves a specific scientific check unresolved.",
+    )
+    reason: NonBlankText = Field(
+        description="Scientific reason for this disposition and any remaining uncertainty; "
+        "cite actual support through the enclosing record's existing evidence fields."
+    )
+    resulting_record_id: NonBlankText | None = Field(
+        default=None,
+        description="Existing finding kept alongside the reviewed finding for coexist. "
+        "Revision and withdrawal instead use the enclosing record's supersedes.",
+    )
+
+
+MaterialAspect = Literal[
+    "measurement", "interpretations", "scope", "included_codes", "representation"
+]
+MATERIAL_ASPECTS = get_args(MaterialAspect)
+
+
+class JudgmentCheck(Model):
+    record_id: str
+    judgment_review: JudgmentReview
+
+
+class MaterialDependency(Model):
+    adoption: ContentReference
+    aspects: list[MaterialAspect] = Field(
+        default_factory=lambda: list(MATERIAL_ASPECTS),
+        min_length=1,
+    )
+    reason: NonBlankText
+
+
+class JudgmentImpact(Model):
+    trigger_record_id: str
+    kind: Literal["material_adoption", "supporting_record"]
+    dependency_record_id: str | None = None
+    material_id: str | None = None
+    adoption: ContentReference | None = None
+    changed_aspects: list[MaterialAspect] = Field(default_factory=list)
+    reason: str
+
+
+class MemoryBinding(Model):
+    analysis_contract: str | None = None
+    analysis_plan: str | None = None
+    analysis_revision: int | None = None
+    analysis_input_job: str | None = None
+    analysis_input_id: str | None = None
+    analysis_result: str | None = None
+    analysis_content_result_id: str | None = None
+
+
+class MemoryEntry(Model):
+    id: str
+    kind: Literal["decision", "evidence", "open_question", "suggestion", "researcher_note"]
+    text: str
+    status: Literal["active", "superseded", "needs_review"] = "active"
+    applicability: Literal["not_checked", "matches", "other_scope", "unknown"] = "not_checked"
+    applicability_note: str | None = None
+    review_reasons: list[str] = Field(default_factory=list)
+    source_task: str | None = None
+    source_revision: int | None = None
+    evidence_refs: list[str] = Field(default_factory=list)
+    supersedes: str | None = None
+    superseded_by: str | None = None
+    bindings: list[MemoryBinding] = Field(default_factory=list)
+    action: Literal["note", "correct", "retire"] | None = None
+    content: str | None = None
+    evidence_scope: NonBlankText | None = None
+    qualification: str | None = None
+    limitations: list[str] = Field(default_factory=list)
+    basis: (
+        Literal["source", "program_fact", "researcher_decision", "inference", "unknown"] | None
+    ) = None
+    title: str | None = None
+    summary: str | None = None
+    record_type: Literal["finding", "expert_guidance", "reason"] | None = None
+    judgment_kind: JudgmentKind | None = None
+    research_question: NonBlankText | None = None
+    origin: ChoiceOrigin | None = None
+    recorder: ChoiceOrigin | None = None
+    source_message: str | None = None
+    source_message_event_id: int | None = None
+    operation: dict | None = None
+    created_at: str | None = None
+    targets: list[RecordTarget] = Field(default_factory=list)
+    related_record_ids: list[str] = Field(default_factory=list)
+    challenges_record_ids: list[NonBlankText] = Field(default_factory=list)
+    reconsider_when: NonBlankText | None = None
+    motivates: list[RecordTarget] = Field(default_factory=list)
+    concern: ScientificConcern | None = None
+    closure_review: ClosureReview | None = None
+    judgment_review: JudgmentReview | None = None
+    judgment_checks: list[JudgmentCheck] = Field(default_factory=list)
+    material_dependencies: list[MaterialDependency] = Field(default_factory=list)
+    pending_impacts: list[JudgmentImpact] = Field(default_factory=list)
+
+
+class ResearchMemory(Model):
+    version: int
+    research_id: str
+    entries: list[MemoryEntry]
+
+
+class CorrectMemory(Operation):
+    expected_version: int = Field(ge=0)
+    entry_id: str | None = None
+    text: str = Field(min_length=1, max_length=20000)
+    action: Literal["note", "correct", "retire"] = "note"

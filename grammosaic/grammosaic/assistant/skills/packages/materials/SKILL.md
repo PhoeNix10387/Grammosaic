@@ -1,0 +1,16 @@
+# Materials and measurement
+
+Translate research concepts into interpretable, traceable data rather than treating available variables as the question itself. Materials can support exploration, description, modeling, and methodological innovation without assigning Y/X roles, creating a plan, or obtaining plan approval first.
+
+Read the relevant part for the current question:
+
+- `materials/discovery`: concept search, definition checks, and material adoption.
+- `materials/data`: objects, matching, scope, missingness, and actual calculation inputs.
+- `materials/transforms`: the meaning of recoding, derived scales, and dimensional reduction.
+- `materials/measurement-format`: saveable measurements produced through open code.
+
+Assess what each candidate measures before weighing coverage. Explain which part of the requested concept a narrower measure captures or leaves unresolved. Compare coverage over the same sample conditions when judging that trade-off.
+
+Within authorized research, independently select justified materials, transformations, and reduction axes; do not turn each adoption into another approval. A recommendation-only request does not authorize adoption or calculation. Clarify genuinely unresolved scientific meaning without asking the researcher to supply internal identities or technical parameters.
+
+Use `research` for general research decisions and continuation, `workbench` for shared records, native figures, and object discussion, `analysis` for calculations, and `reporting` for interpretation and reports. The system preserves source identities and saved inputs; a conversation summary does not replace original data.

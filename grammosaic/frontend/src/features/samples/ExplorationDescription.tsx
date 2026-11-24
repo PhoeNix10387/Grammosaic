@@ -1,0 +1,1317 @@
+import { explorationColumnId } from "./explorationColumns";
+import { formatNumber, formatNumericText } from "../../shared/formatNumber";
+import { plotColors } from "../../shared/scientificVisuals";
+import { sampleReason as reasonLabel } from "./sampleReasons";
+import { Children, isValidElement, useState, type ReactNode } from "react";
+import { Icon } from "../../shared/Icon";
+import { Modal } from "../../shared/Modal";
+import type { ExplorationResult } from "../../shared/api/workspace";
+import "./ExplorationDescription.css";
+import { MissingPatternView } from "./MissingPatternView";
+import {
+  completenessColors,
+  type GroupCoverageSelection,
+} from "./GroupCoverageView";
+
+function DetailWindow({
+  children,
+  className,
+  label,
+  windowTitle,
+}: {
+  children: ReactNode;
+  className?: string;
+  label?: ReactNode;
+  windowTitle?: string;
+}) {
+  const [opened, setOpened] = useState(false);
+  const parts = Children.toArray(children);
+  const heading = parts.find(
+    (child) => isValidElement(child) && child.type === "summary",
+  );
+  const title = isValidElement<{ children: ReactNode }>(heading)
+    ? heading.props.children
+    : "完整数值";
+  return (
+    <div className={className}>
+      <button
+        className="text-button"
+        type="button"
+        aria-haspopup="dialog"
+        title={windowTitle ?? (typeof title === "string" ? title : undefined)}
+        aria-label={
+          windowTitle ?? (typeof title === "string" ? title : undefined)
+        }
+        onClick={() => setOpened(true)}
+      >
+        {label ?? title}
+      </button>
+      {opened && (
+        <Modal
+          title={
+            windowTitle ?? (typeof title === "string" ? title : "描述详情")
+          }
+          close={() => setOpened(false)}
+          layout="reading"
+          className="research-detail-window"
+        >
+          {parts.filter((child) => child !== heading)}
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+type Summary = NonNullable<ExplorationResult["descriptive"]>;
+type Distribution = Summary["variables"][number];
+const number = (value: number | null | undefined) =>
+  value == null ? "不可计算" : formatNumber(value);
+const proportion = (value: number | null | undefined) =>
+  value == null ? "不可计算" : `${number(value * 100)}%`;
+const unitLabel = (unit: string) =>
+  unit === "original_language"
+    ? "语言"
+    : unit === "original_society"
+      ? "社会记录"
+      : "固定连接与未配对原记录";
+const ticks = (low: number, high: number) =>
+  low === high
+    ? [low]
+    : Array.from({ length: 5 }, (_, i) => low + ((high - low) * i) / 4);
+function PageControls({
+  page,
+  pages,
+  change,
+  label,
+}: {
+  page: number;
+  pages: number;
+  change: (page: number) => void;
+  label: string;
+}) {
+  if (pages <= 1) return null;
+  return (
+    <nav className="description-pages" aria-label={label}>
+      <button
+        disabled={page === 0}
+        onClick={() => change(page - 1)}
+        aria-label={`${label}上一页`}
+      >
+        ‹
+      </button>
+      <span>
+        {page + 1} / {pages}
+      </span>
+      <button
+        disabled={page + 1 >= pages}
+        onClick={() => change(page + 1)}
+        aria-label={`${label}下一页`}
+      >
+        ›
+      </button>
+    </nav>
+  );
+}
+export function Bars({
+  rows,
+  percent = false,
+  label,
+}: {
+  rows: {
+    label: string;
+    value: number | null;
+    detail?: string;
+    unit?: string;
+    onSelect?: () => void;
+  }[];
+  percent?: boolean;
+  label: string;
+}) {
+  const [query, setQuery] = useState("");
+  const maximum = percent
+    ? 1
+    : Math.max(...rows.map((row) => row.value ?? 0), 1);
+  return (
+    <div className="description-bars" aria-label={label}>
+      {rows.length > 20 && (
+        <input
+          aria-label={`查找${label}`}
+          placeholder="查找类别"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      )}
+      <div
+        className="description-bars-scroll"
+        tabIndex={0}
+        role={rows.some((row) => row.onSelect) ? "group" : "img"}
+        aria-label={label}
+      >
+        {rows
+          .filter((row) =>
+            row.label.toLowerCase().includes(query.toLowerCase()),
+          )
+          .map((row, index) => (
+            <div
+              className="description-bar-row"
+              key={index}
+              role={row.onSelect ? "button" : undefined}
+              tabIndex={row.onSelect ? 0 : undefined}
+              onClick={row.onSelect}
+              onKeyDown={(event) => {
+                if (
+                  row.onSelect &&
+                  (event.key === "Enter" || event.key === " ")
+                ) {
+                  event.preventDefault();
+                  row.onSelect();
+                }
+              }}
+            >
+              <span title={row.label}>{row.label}</span>
+              <div className="description-bar-track">
+                <span
+                  style={{ width: `${(100 * (row.value ?? 0)) / maximum}%` }}
+                />
+              </div>
+              <strong>
+                {percent ? proportion(row.value) : number(row.value)}
+                {row.unit && ` ${row.unit}`}
+              </strong>
+              {row.detail && <small>{row.detail}</small>}
+            </div>
+          ))}
+      </div>
+    </div>
+  );
+}
+function HorizontalAxis({
+  low,
+  high,
+  y,
+  label,
+}: {
+  low: number;
+  high: number;
+  y: number;
+  label: string;
+}) {
+  return (
+    <g className="description-axis">
+      <line x1={90} x2={550} y1={y} y2={y} />
+      {ticks(low, high).map((tick) => (
+        <g key={tick}>
+          <line
+            x1={90 + (460 * (tick - low)) / (high - low || 1)}
+            x2={90 + (460 * (tick - low)) / (high - low || 1)}
+            y1={y}
+            y2={y + 5}
+          />
+          <text
+            x={90 + (460 * (tick - low)) / (high - low || 1)}
+            y={y + 20}
+            textAnchor="middle"
+          >
+            {number(tick)}
+          </text>
+        </g>
+      ))}
+      <text x={320} y={y + 42} textAnchor="middle">
+        {label}
+      </text>
+    </g>
+  );
+}
+function DistributionView({
+  value,
+  paired,
+  unit,
+}: {
+  value: Distribution;
+  paired: boolean;
+  unit?: string;
+}) {
+  const bins = value.histogram ?? [];
+  const low = bins.length ? Math.min(...bins.map((bin) => bin.lower)) : 0;
+  const high = bins.length ? Math.max(...bins.map((bin) => bin.upper)) : 1;
+  const maximum = Math.max(...bins.map((bin) => bin.weight), 1);
+  const quantity = paired ? "贡献量" : "原记录数";
+  return (
+    <div className="description-distribution">
+      {!!value.categories?.length && (
+        <Bars
+          label="类别有效值比例"
+          percent
+          rows={value.categories.map((category) => ({
+            label: `${category.code} · ${category.label}`,
+            value: category.proportion,
+            detail: `${quantity} ${number(category.weight)}${value.kind === "ordinal" ? ` · 累计 ${proportion(category.cumulative_proportion)}` : ""}`,
+          }))}
+        />
+      )}
+      {!!bins.length && (
+        <div className="description-plot-scroll">
+          <svg
+            className="description-plot"
+            role="img"
+            aria-label="连续变量直方图"
+            viewBox="0 0 600 285"
+          >
+            <text x={90} y={18}>
+              {quantity}
+            </text>
+            {ticks(0, maximum).map((tick) => (
+              <g className="description-axis" key={tick}>
+                <line
+                  x1={90}
+                  x2={550}
+                  y1={220 - (180 * tick) / maximum}
+                  y2={220 - (180 * tick) / maximum}
+                  opacity={0.18}
+                />
+                <text x={80} y={224 - (180 * tick) / maximum} textAnchor="end">
+                  {number(tick)}
+                </text>
+              </g>
+            ))}
+            {bins.map((bin, index) => (
+              <rect
+                className="description-fill"
+                key={index}
+                x={90 + (460 * (bin.lower - low)) / (high - low || 1)}
+                y={220 - (180 * bin.weight) / maximum}
+                width={Math.max(
+                  1,
+                  (460 * (bin.upper - bin.lower)) / (high - low || 1) - 1,
+                )}
+                height={(180 * bin.weight) / maximum}
+              >
+                <title>
+                  {number(bin.lower)}—{number(bin.upper)}：{quantity}{" "}
+                  {number(bin.weight)}
+                </title>
+              </rect>
+            ))}
+            {value.numeric?.q25 != null &&
+              value.numeric.q75 != null &&
+              value.numeric.median != null && (
+                <g aria-label="中位数与四分位范围" stroke={plotColors.estimate}>
+                  <title>
+                    中位数 {number(value.numeric.median)}；四分位范围{" "}
+                    {number(value.numeric.q25)}—{number(value.numeric.q75)}
+                  </title>
+                  <text x={550} y={18} textAnchor="end">
+                    中位数 · 四分位范围
+                  </text>
+                  <line
+                    x1={
+                      90 + (460 * (value.numeric.q25 - low)) / (high - low || 1)
+                    }
+                    x2={
+                      90 + (460 * (value.numeric.q75 - low)) / (high - low || 1)
+                    }
+                    y1={29}
+                    y2={29}
+                    strokeWidth={4}
+                  />
+                  <line
+                    x1={
+                      90 +
+                      (460 * (value.numeric.median - low)) / (high - low || 1)
+                    }
+                    x2={
+                      90 +
+                      (460 * (value.numeric.median - low)) / (high - low || 1)
+                    }
+                    y1={22}
+                    y2={36}
+                    strokeWidth={2}
+                  />
+                </g>
+              )}
+            <HorizontalAxis
+              low={low}
+              high={high}
+              y={220}
+              label={unit ? `原测量值（${unit}）` : "原测量值"}
+            />
+          </svg>
+        </div>
+      )}
+      {value.kind === "continuous" && !bins.length && (
+        <p>没有可绘制的连续分布。</p>
+      )}
+      {(value.numeric || value.kind === "ordinal") && (
+        <DetailWindow>
+          <summary>分布统计</summary>
+          <div className="description-counts">
+            <span>
+              有效 <strong>{value.valid_units}</strong>
+            </span>
+            <span>
+              排除 <strong>{value.excluded_units}</strong>
+            </span>
+            <span>
+              {quantity} <strong>{number(value.weight)}</strong>
+            </span>
+          </div>
+          {!!value.categories?.length && (
+            <table>
+              <thead>
+                <tr>
+                  <th>原码／类别</th>
+                  <th>{quantity}</th>
+                  <th>有效值比例</th>
+                  {value.kind === "ordinal" && <th>累计比例</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {value.categories.map((category) => (
+                  <tr key={category.code}>
+                    <th>
+                      {category.code} · {category.label}
+                    </th>
+                    <td>{number(category.weight)}</td>
+                    <td>{proportion(category.proportion)}</td>
+                    {value.kind === "ordinal" && (
+                      <td>{proportion(category.cumulative_proportion)}</td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {value.numeric && (
+            <dl className="description-statistics">
+              {(
+                [
+                  ["最小值", "minimum"],
+                  ["Q25", "q25"],
+                  ["中位数", "median"],
+                  ["Q75", "q75"],
+                  ["最大值", "maximum"],
+                  ["均值", "mean"],
+                  ["标准差", "standard_deviation"],
+                ] as const
+              ).map(([label, key]) => (
+                <div key={key}>
+                  <dt>{label}</dt>
+                  <dd>{number(value.numeric![key])}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {!!bins.length && (
+            <table>
+              <thead>
+                <tr>
+                  <th>下界</th>
+                  <th>上界</th>
+                  <th>{quantity}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bins.map((bin, index) => (
+                  <tr key={index}>
+                    <td>{number(bin.lower)}</td>
+                    <td>{number(bin.upper)}</td>
+                    <td>{number(bin.weight)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </DetailWindow>
+      )}
+    </div>
+  );
+}
+export function ExplorationDescription({
+  value,
+  name,
+  onPair,
+  mode = "distribution",
+  unit,
+  observationUnit,
+  onCommonSelection,
+  onPatternSelection,
+  selectedPattern,
+  selectedObjects,
+  selectedCoverage,
+  onCoverageSelection,
+  variableId,
+  onVariableChange,
+  onObjectSelection,
+}: {
+  value: Summary;
+  name: (id: string) => string;
+  onPair?: (ids: string[], sample: string[] | null) => void;
+  variableId?: string | null;
+  onVariableChange?: (variableId: string | null) => void;
+  onObjectSelection?: (keys: string[]) => void;
+  mode?: "distribution" | "missing";
+  unit?: (id: string) => string | undefined;
+  observationUnit?: (id: string) => string | undefined;
+  onCommonSelection?: () => void;
+  onPatternSelection?: (reasons: Record<string, string>) => void;
+  selectedPattern?: Record<string, string> | null;
+  selectedObjects?: string[];
+  selectedCoverage?: GroupCoverageSelection | null;
+  onCoverageSelection?: (
+    keys: string[],
+    selection: GroupCoverageSelection,
+  ) => void;
+}) {
+  const [matrixPage, setMatrixPage] = useState(0);
+  const [columnPage, setColumnPage] = useState(0);
+  const [groupPage, setGroupPage] = useState(0);
+  const [localReading, setReading] = useState("main");
+  const [composition, setComposition] = useState("family");
+  const [firstAxis, setFirstAxis] = useState<string | null>(null);
+  const [retainSample, setRetainSample] = useState(true);
+  const reading = onVariableChange
+    ? variableId
+      ? `variable:${variableId}`
+      : localReading
+    : localReading;
+  const currentReading =
+    reading.startsWith("variable:") &&
+    !value.variables.some(
+      (item) => `variable:${explorationColumnId(item)}` === reading,
+    )
+      ? "main"
+      : reading;
+  const paired = value.basis === "language_equal_paired";
+  const hasGroupSample =
+    (value.sample_column_ids ?? value.sample_variables).length > 1;
+  const pair = value.pair;
+  const pairColumns = pair?.column_ids ?? pair?.variables ?? [];
+  const originalRows =
+    pair?.kind === "category_category"
+      ? [...new Set((pair.cells ?? []).map((cell) => cell.row))]
+      : [];
+  const originalColumns =
+    pair?.kind === "category_category"
+      ? [...new Set((pair.cells ?? []).map((cell) => cell.column))]
+      : [];
+  const transpose =
+    originalColumns.length > originalRows.length && originalColumns.length > 4;
+  const allMatrixRows = transpose ? originalColumns : originalRows;
+  const allMatrixColumns = transpose ? originalRows : originalColumns;
+  const matrixPages = Math.max(1, Math.ceil(allMatrixRows.length / 6));
+  const columnPages = Math.max(1, Math.ceil(allMatrixColumns.length / 6));
+  const effectiveMatrixPage = Math.min(matrixPage, matrixPages - 1);
+  const effectiveColumnPage = Math.min(columnPage, columnPages - 1);
+  const matrixRows = allMatrixRows.slice(
+    effectiveMatrixPage * 6,
+    (effectiveMatrixPage + 1) * 6,
+  );
+  const matrixColumns = allMatrixColumns.slice(
+    effectiveColumnPage * 6,
+    (effectiveColumnPage + 1) * 6,
+  );
+  const groupPages = Math.max(1, Math.ceil((pair?.groups?.length ?? 0) / 5));
+  const effectiveGroupPage = Math.min(groupPage, groupPages - 1);
+  const visibleGroups =
+    pair?.groups?.slice(effectiveGroupPage * 5, (effectiveGroupPage + 1) * 5) ??
+    [];
+  const rowVariable = pairColumns[transpose ? 1 : 0] ?? "";
+  const columnVariable = pairColumns[transpose ? 0 : 1] ?? "";
+  const label = (id: string, code: string) =>
+    value.variables
+      .find((item) => explorationColumnId(item) === id)
+      ?.categories?.find((item) => item.code === code)?.label ?? code;
+  const axisLabel = (id: string) =>
+    `${name(id)}${unit?.(id) ? `（${unit(id)}）` : " · 原测量值"}`;
+  const points =
+    pair?.kind === "continuous_continuous"
+      ? pair.points.filter((point) =>
+          pairColumns.every(
+            (id) =>
+              String(point.values[id] ?? "").trim() !== "" &&
+              Number.isFinite(Number(point.values[id])),
+          ),
+        )
+      : [];
+  const maximumPointWeight = Math.max(
+    ...points.map((point) => point.weight),
+    1,
+  );
+  const bounds =
+    pair?.kind === "continuous_continuous" && points.length
+      ? [
+          Math.min(
+            ...points.map((point) => Number(point.values[pairColumns[0]])),
+          ),
+          Math.max(
+            ...points.map((point) => Number(point.values[pairColumns[0]])),
+          ),
+          Math.min(
+            ...points.map((point) => Number(point.values[pairColumns[1]])),
+          ),
+          Math.max(
+            ...points.map((point) => Number(point.values[pairColumns[1]])),
+          ),
+        ]
+      : [0, 1, 0, 1];
+  const groupBounds =
+    pair?.kind === "category_continuous"
+      ? (pair.groups ?? [])
+          .flatMap((group) => [
+            group.distribution.numeric?.minimum,
+            group.distribution.numeric?.maximum,
+          ])
+          .filter((n): n is number => n != null && Number.isFinite(n))
+      : [];
+  const groupLow = groupBounds.length ? Math.min(...groupBounds) : 0,
+    groupHigh = groupBounds.length ? Math.max(...groupBounds) : 1;
+  const singleReading = currentReading.startsWith("variable:")
+    ? value.variables.find(
+        (item) => `variable:${explorationColumnId(item)}` === currentReading,
+      )
+    : !pair && value.variables.length === 1
+      ? value.variables[0]
+      : undefined;
+  const recordUnit = (id: string) => {
+    const actual = observationUnit?.(id);
+    return actual === "original_language_record"
+      ? "语言记录"
+      : actual === "original_society_record"
+        ? "社会记录"
+        : value.variables.length === 1 &&
+            value.candidate_unit !== "fixed_link_or_unlinked_original"
+          ? `${unitLabel(value.candidate_unit)}${value.candidate_unit === "original_language" ? "记录" : ""}`
+          : "原记录";
+  };
+  const valid = singleReading?.valid_units ?? value.common_units;
+  const total = singleReading
+    ? singleReading.valid_units + singleReading.excluded_units
+    : value.candidate_units;
+  const unavailable = singleReading?.excluded_units ?? total - valid;
+  const familyUnit = value.basis === "society_equal" ? "社会记录" : "种语言";
+  const hasCoverage =
+    Number.isFinite(total) && total > 0 && total >= valid && valid >= 0;
+  const content = (
+    <section className="exploration-description" aria-label="描述性分析">
+      <header
+        className={`description-summary-row${mode === "missing" ? " is-missing" : ""}`}
+      >
+        {mode !== "missing" && (
+          <span className="description-relevant-summary">
+            {singleReading ? (
+              <>
+                有效 <strong>{singleReading.valid_units}</strong> /{" "}
+                {singleReading.valid_units + singleReading.excluded_units}{" "}
+                {recordUnit(explorationColumnId(singleReading))}
+              </>
+            ) : paired ? (
+              <>
+                共同有效 <strong>{value.language_count}</strong> 种语言 ·{" "}
+                {value.contribution_count} 条贡献
+              </>
+            ) : (
+              <>
+                共同有效 <strong>{value.common_units}</strong>{" "}
+                {unitLabel(value.candidate_unit)}
+              </>
+            )}
+          </span>
+        )}
+        {mode === "distribution" && hasCoverage && (
+          <div className="description-coverage-meter">
+            <div
+              className="description-sample-ratio"
+              style={completenessColors}
+              role="img"
+              aria-label={`有效 ${number(valid)} / ${number(total)}；未可用 ${number(unavailable)}`}
+            >
+              <span style={{ width: `${(100 * valid) / total}%` }} />
+            </div>
+            <small title="含缺失、排除与未确定，可在缺失页查看">
+              未可用 {number(unavailable)}
+            </small>
+          </div>
+        )}
+        {mode === "distribution" && value.variables.length > 1 && (
+          <label className="description-reading-picker">
+            显示
+            <select
+              aria-label="分布读法"
+              value={currentReading}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (!onVariableChange) {
+                  setReading(next);
+                  return;
+                }
+                const individual = next.startsWith("variable:");
+                setReading(individual ? "main" : next);
+                onVariableChange(
+                  individual ? next.slice("variable:".length) : null,
+                );
+              }}
+            >
+              <option value="main">
+                {value.variables.length === 1
+                  ? "变量分布"
+                  : pair
+                    ? "所选两变量的联合分布"
+                    : "所选变量分别分布"}
+              </option>
+              {value.variables.length > 1 &&
+                value.variables.map((item) => (
+                  <option
+                    key={explorationColumnId(item)}
+                    value={`variable:${explorationColumnId(item)}`}
+                  >
+                    {name(explorationColumnId(item))} · 单变量
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
+        {mode !== "missing" && (
+          <span className="description-counting-basis">
+            {singleReading
+              ? "原记录等权"
+              : paired || value.basis === "language_equal"
+                ? "语言等权"
+                : "社会等权"}
+          </span>
+        )}
+      </header>
+      {firstAxis && value.variables.length > 2 && mode === "distribution" && (
+        <label className="description-pair-controls">
+          <input
+            type="checkbox"
+            checked={retainSample}
+            onChange={(event) => setRetainSample(event.target.checked)}
+          />
+          保留本组共同样本
+        </label>
+      )}
+      {mode === "missing" && (
+        <MissingPatternView
+          value={value}
+          name={name}
+          reasonLabel={reasonLabel}
+          unitLabel={unitLabel}
+          recordUnit={recordUnit}
+          onCommonSelection={onCommonSelection}
+          onPatternSelection={onPatternSelection}
+          selectedPattern={selectedPattern}
+          selectedObjects={selectedObjects}
+          selectedCoverage={selectedCoverage}
+          onCoverageSelection={onCoverageSelection}
+        />
+      )}
+      {mode === "distribution" && (
+        <div className="description-reading-layout">
+          <div
+            className={`description-main${currentReading === "main" && value.variables.length > 2 && !pair ? " is-small-multiples" : ""}`}
+          >
+            {currentReading === "main" &&
+              pair?.kind === "category_category" && (
+                <div className="description-joint">
+                  <h3>联合分布</h3>
+                  <div className="description-matrix-axes">
+                    <span title={name(rowVariable)}>
+                      行 ↓ · {name(rowVariable)}
+                    </span>
+                    <span title={name(columnVariable)}>
+                      列 → · {name(columnVariable)}
+                    </span>
+                  </div>
+                  <p className="description-basis">
+                    联合比例 · 总有效权重为分母
+                  </p>
+                  <PageControls
+                    page={effectiveMatrixPage}
+                    pages={matrixPages}
+                    change={setMatrixPage}
+                    label="矩阵行"
+                  />
+                  <PageControls
+                    page={effectiveColumnPage}
+                    pages={columnPages}
+                    change={setColumnPage}
+                    label="矩阵列"
+                  />
+                  <div className="description-table-scroll">
+                    <table className="description-heatmap">
+                      <thead>
+                        <tr>
+                          <th>行 ↓ / 列 →</th>
+                          {matrixColumns.map((column) => (
+                            <th key={column}>
+                              {label(columnVariable, column)}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {matrixRows.map((row) => (
+                          <tr key={row}>
+                            <th>{label(rowVariable, row)}</th>
+                            {matrixColumns.map((column) => {
+                              const cell = pair.cells?.find((cell) =>
+                                transpose
+                                  ? cell.column === row && cell.row === column
+                                  : cell.row === row && cell.column === column,
+                              );
+                              return (
+                                <td
+                                  key={column}
+                                  style={{
+                                    background:
+                                      cell?.joint_proportion != null
+                                        ? `rgba(46, 135, 104, ${0.08 + 0.72 * cell.joint_proportion})`
+                                        : undefined,
+                                  }}
+                                  title={
+                                    cell
+                                      ? `贡献量 ${number(cell.weight)}；行条件比例 ${proportion(transpose ? cell.column_proportion : cell.row_proportion)}；列条件比例 ${proportion(transpose ? cell.row_proportion : cell.column_proportion)}`
+                                      : "未返回该组合"
+                                  }
+                                >
+                                  {cell
+                                    ? proportion(cell.joint_proportion)
+                                    : "—"}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <DetailWindow>
+                    <summary>联合与条件比例数值</summary>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>行类别</th>
+                          <th>列类别</th>
+                          <th>权重</th>
+                          <th>联合比例</th>
+                          <th>行条件比例</th>
+                          <th>列条件比例</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pair.cells?.map((cell, index) => (
+                          <tr key={index}>
+                            <th>{cell.row}</th>
+                            <th>{cell.column}</th>
+                            <td>{number(cell.weight)}</td>
+                            <td>{proportion(cell.joint_proportion)}</td>
+                            <td>{proportion(cell.row_proportion)}</td>
+                            <td>{proportion(cell.column_proportion)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </DetailWindow>
+                </div>
+              )}
+            {currentReading === "main" &&
+              pair?.kind === "category_continuous" && (
+                <div>
+                  <h3>{pairColumns.map(name).join(" × ")}</h3>
+                  <div className="description-plot-scroll">
+                    <svg
+                      className="description-plot"
+                      role="img"
+                      aria-label="分组箱线图"
+                      viewBox={`0 0 600 ${Math.max(110, visibleGroups.length * 45 + 70)}`}
+                    >
+                      {visibleGroups.map((group, index) => {
+                        const stats = group.distribution.numeric;
+                        if (
+                          !stats ||
+                          stats.minimum == null ||
+                          stats.maximum == null ||
+                          stats.q25 == null ||
+                          stats.q75 == null ||
+                          stats.median == null
+                        )
+                          return null;
+                        const x = (n: number) =>
+                            90 +
+                            (460 * (n - groupLow)) /
+                              (groupHigh - groupLow || 1),
+                          y = 25 + index * 45;
+                        return (
+                          <g key={group.category}>
+                            <text x={80} y={y + 4} textAnchor="end">
+                              {group.category} · n=
+                              {group.distribution.valid_units}
+                            </text>
+                            <line
+                              className="description-whisker"
+                              x1={x(stats.minimum)}
+                              x2={x(stats.maximum)}
+                              y1={y}
+                              y2={y}
+                            />
+                            <line
+                              className="description-whisker"
+                              x1={x(stats.minimum)}
+                              x2={x(stats.minimum)}
+                              y1={y - 7}
+                              y2={y + 7}
+                            />
+                            <line
+                              className="description-whisker"
+                              x1={x(stats.maximum)}
+                              x2={x(stats.maximum)}
+                              y1={y - 7}
+                              y2={y + 7}
+                            />
+                            <rect
+                              className="description-box"
+                              x={x(stats.q25)}
+                              y={y - 11}
+                              width={Math.max(1, x(stats.q75) - x(stats.q25))}
+                              height={22}
+                            />
+                            <line
+                              className="description-median"
+                              x1={x(stats.median)}
+                              x2={x(stats.median)}
+                              y1={y - 11}
+                              y2={y + 11}
+                            />
+                            <title>
+                              {group.category}：最小值 {number(stats.minimum)}
+                              ；Q25 {number(stats.q25)}；中位数{" "}
+                              {number(stats.median)}
+                              ；Q75 {number(stats.q75)}；最大值{" "}
+                              {number(stats.maximum)}
+                              ；权重 {number(group.distribution.weight)}
+                            </title>
+                          </g>
+                        );
+                      })}
+                      <HorizontalAxis
+                        low={groupLow}
+                        high={groupHigh}
+                        y={Math.max(40, visibleGroups.length * 45 + 5)}
+                        label={axisLabel(
+                          (pair.groups?.[0]
+                            ? explorationColumnId(pair.groups[0].distribution)
+                            : undefined) ?? pairColumns[1],
+                        )}
+                      />
+                    </svg>
+                  </div>
+                  <p className="description-basis">
+                    线：最小值—最大值 · 箱：Q25—Q75 · 竖线：中位数 ·{" "}
+                    {paired ? "语言等权贡献" : "原记录等权"}
+                  </p>
+                  <PageControls
+                    page={effectiveGroupPage}
+                    pages={groupPages}
+                    change={setGroupPage}
+                    label="箱线图类别"
+                  />
+                  <div className="description-category-key">
+                    {visibleGroups.map((group) => (
+                      <span key={group.category}>
+                        {group.category} ·{" "}
+                        {label(
+                          pairColumns.find(
+                            (id) =>
+                              id !== explorationColumnId(group.distribution),
+                          ) ?? "",
+                          group.category,
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                  <DetailWindow>
+                    <summary>各组完整数值</summary>
+                    {pair.groups?.map((group) => (
+                      <div key={group.category}>
+                        <h4>{group.category}</h4>
+                        <DistributionView
+                          value={group.distribution}
+                          paired={paired}
+                          unit={unit?.(explorationColumnId(group.distribution))}
+                        />
+                      </div>
+                    ))}
+                  </DetailWindow>
+                </div>
+              )}
+            {currentReading === "main" &&
+              pair?.kind === "continuous_continuous" && (
+                <div>
+                  <h3>{pairColumns.map(name).join(" × ")}</h3>
+                  {points.length ? (
+                    <div className="description-plot-scroll">
+                      <svg
+                        className="description-plot"
+                        role={onObjectSelection ? "group" : "img"}
+                        aria-label="连续变量散点图"
+                        viewBox="0 0 600 340"
+                      >
+                        <title>{pairColumns.map(name).join(" × ")}</title>
+                        {ticks(bounds[2], bounds[3]).map((tick) => (
+                          <g className="description-axis" key={tick}>
+                            <line
+                              x1={90}
+                              x2={550}
+                              y1={
+                                270 -
+                                (230 * (tick - bounds[2])) /
+                                  (bounds[3] - bounds[2] || 1)
+                              }
+                              y2={
+                                270 -
+                                (230 * (tick - bounds[2])) /
+                                  (bounds[3] - bounds[2] || 1)
+                              }
+                              opacity={0.18}
+                            />
+                            <text
+                              x={80}
+                              y={
+                                274 -
+                                (230 * (tick - bounds[2])) /
+                                  (bounds[3] - bounds[2] || 1)
+                              }
+                              textAnchor="end"
+                            >
+                              {number(tick)}
+                            </text>
+                          </g>
+                        ))}
+                        <text x={90} y={18}>
+                          {axisLabel(pairColumns[1])}
+                        </text>
+                        <g
+                          aria-label="共同样本坐标边际"
+                          className="description-rugs"
+                          stroke={plotColors.estimate}
+                        >
+                          {points.map((point, index) => {
+                            const x =
+                              90 +
+                              (460 *
+                                (Number(point.values[pairColumns[0]]) -
+                                  bounds[0])) /
+                                (bounds[1] - bounds[0] || 1);
+                            const y =
+                              270 -
+                              (230 *
+                                (Number(point.values[pairColumns[1]]) -
+                                  bounds[2])) /
+                                (bounds[3] - bounds[2] || 1);
+                            const length =
+                              (12 * point.weight) / maximumPointWeight;
+                            return (
+                              <g key={index}>
+                                <title>
+                                  边际原观察 · 权重 {number(point.weight)}
+                                </title>
+                                <line x1={x} x2={x} y1={32} y2={32 - length} />
+                                <line
+                                  x1={562}
+                                  x2={562 + length}
+                                  y1={y}
+                                  y2={y}
+                                />
+                              </g>
+                            );
+                          })}
+                        </g>
+                        {points.map((point, index) => {
+                          const keys = [
+                            ...new Set(Object.values(point.object_keys)),
+                          ];
+                          const selected =
+                            keys.length > 0 &&
+                            keys.every((key) => selectedObjects?.includes(key));
+                          const choose =
+                            onObjectSelection && keys.length
+                              ? () => onObjectSelection(keys)
+                              : undefined;
+                          return (
+                            <circle
+                              className="description-fill"
+                              key={index}
+                              cx={
+                                90 +
+                                (460 *
+                                  (Number(point.values[pairColumns[0]]) -
+                                    bounds[0])) /
+                                  (bounds[1] - bounds[0] || 1)
+                              }
+                              cy={
+                                270 -
+                                (230 *
+                                  (Number(point.values[pairColumns[1]]) -
+                                    bounds[2])) /
+                                  (bounds[3] - bounds[2] || 1)
+                              }
+                              r={selected ? 5 : 3.5}
+                              opacity={selected ? 1 : 0.55}
+                              role={choose ? "button" : undefined}
+                              tabIndex={choose ? 0 : undefined}
+                              aria-pressed={choose ? selected : undefined}
+                              onClick={choose}
+                              onKeyDown={
+                                choose
+                                  ? (event) => {
+                                      if (
+                                        event.key === "Enter" ||
+                                        event.key === " "
+                                      ) {
+                                        event.preventDefault();
+                                        choose();
+                                      }
+                                    }
+                                  : undefined
+                              }
+                            >
+                              <title>
+                                {pairColumns
+                                  .map(
+                                    (id) =>
+                                      `${name(id)} ${number(Number(point.values[id]))}`,
+                                  )
+                                  .join("；")}
+                                ；权重 {number(point.weight)}；
+                                {Object.values(point.object_keys).join("、")}
+                              </title>
+                            </circle>
+                          );
+                        })}
+                        <HorizontalAxis
+                          low={bounds[0]}
+                          high={bounds[1]}
+                          y={270}
+                          label={axisLabel(pairColumns[0])}
+                        />
+                      </svg>
+                    </div>
+                  ) : (
+                    <p>没有可绘制的数值配对。</p>
+                  )}
+                  <p className="description-basis">
+                    每点为返回的原对象贡献，点大小不表示权重；上／右边缘短线为同一共同样本的坐标边际，长度表示原贡献权重。
+                  </p>
+                  {points.length !== pair.points.length && (
+                    <p role="alert">
+                      {pair.points.length - points.length}{" "}
+                      条配对包含非数值，未绘制；保留在原记录明细中。
+                    </p>
+                  )}
+                  <DetailWindow>
+                    <summary>配对原记录与权重</summary>
+                    <div className="description-table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            {pairColumns.map((id) => (
+                              <th key={id}>{name(id)}</th>
+                            ))}
+                            <th>权重</th>
+                            <th>原对象</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pair.points.map((point, index) => (
+                            <tr key={index}>
+                              {pairColumns.map((id) => (
+                                <td key={id}>
+                                  {formatNumericText(String(point.values[id]))}
+                                </td>
+                              ))}
+                              <td>{number(point.weight)}</td>
+                              <td>
+                                {Object.values(point.object_keys).join("、")}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </DetailWindow>
+                </div>
+              )}
+            {pair?.kind === "category_category" &&
+              currentReading === "main" && (
+                <section
+                  className="description-joint-marginals"
+                  aria-label="共同样本边际分布"
+                >
+                  <h3>共同样本边际分布</h3>
+                  <p className="description-basis">
+                    联合矩阵各行／列的权重和 · 总有效权重{" "}
+                    {number(value.total_weight)} 为分母
+                  </p>
+                  <div className="description-marginal-columns">
+                    {pairColumns.map((id, axis) => {
+                      const codes = [
+                        ...new Set(
+                          (pair.cells ?? []).map((cell) =>
+                            axis === 0 ? cell.row : cell.column,
+                          ),
+                        ),
+                      ];
+                      return (
+                        <div key={id}>
+                          <h4>{name(id)}</h4>
+                          <Bars
+                            label={`${name(id)}边际权重`}
+                            rows={codes.map((code) => ({
+                              label: label(id, code),
+                              value: (pair.cells ?? [])
+                                .filter(
+                                  (cell) =>
+                                    (axis === 0 ? cell.row : cell.column) ===
+                                    code,
+                                )
+                                .reduce((sum, cell) => sum + cell.weight, 0),
+                            }))}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+            {value.variables
+              .filter(
+                (item) =>
+                  currentReading === `variable:${explorationColumnId(item)}` ||
+                  (currentReading === "main" && !pair),
+              )
+              .map((item) => (
+                <div
+                  className="description-variable"
+                  key={explorationColumnId(item)}
+                >
+                  {value.variables.length > 1 && (
+                    <h3>
+                      {name(explorationColumnId(item))} · 单变量分布
+                      {value.variables.length > 2 && onPair && (
+                        <button
+                          className="text-button"
+                          aria-pressed={firstAxis === explorationColumnId(item)}
+                          onClick={() => {
+                            const id = explorationColumnId(item);
+                            if (firstAxis && firstAxis !== id) {
+                              onPair(
+                                [firstAxis, id],
+                                retainSample
+                                  ? (value.sample_column_ids ??
+                                      value.sample_variables)
+                                  : null,
+                              );
+                              setFirstAxis(null);
+                            } else setFirstAxis(firstAxis === id ? null : id);
+                          }}
+                        >
+                          {firstAxis === explorationColumnId(item)
+                            ? "已选第一轴"
+                            : firstAxis
+                              ? "与此变量联看"
+                              : "选作第一轴"}
+                        </button>
+                      )}
+                    </h3>
+                  )}
+                  {value.variables.length > 1 && !singleReading && (
+                    <p className="description-basis">
+                      原记录等权分布 · 有效 {item.valid_units} /{" "}
+                      {item.valid_units + item.excluded_units}{" "}
+                      {recordUnit(explorationColumnId(item))}
+                    </p>
+                  )}
+                  <DistributionView
+                    value={item}
+                    paired={false}
+                    unit={unit?.(explorationColumnId(item))}
+                  />
+                </div>
+              ))}
+          </div>
+          {(!singleReading || !hasGroupSample) && (
+            <section
+              className="description-context description-composition"
+              aria-label="样本构成"
+            >
+              <div className="description-composition-heading">
+                {(!!value.family_composition?.length ||
+                  !!value.area_composition?.length) && (
+                  <label className="description-reading-picker">
+                    样本构成
+                    <select
+                      aria-label="样本构成维度"
+                      value={
+                        composition === "family" &&
+                        !value.family_composition?.length
+                          ? "area"
+                          : composition
+                      }
+                      onChange={(event) => setComposition(event.target.value)}
+                    >
+                      {!!value.family_composition?.length && (
+                        <option value="family">语系</option>
+                      )}
+                      {!!value.area_composition?.length && (
+                        <option value="area">社会 Area</option>
+                      )}
+                    </select>
+                  </label>
+                )}
+                <p className="description-basis">
+                  {!hasGroupSample ? "有效样本" : "整组共同样本"} ·{" "}
+                  {paired
+                    ? "语言等权贡献量"
+                    : value.basis === "language_equal"
+                      ? "语言等权"
+                      : "社会等权"}
+                </p>
+              </div>
+              {composition === "family" &&
+              !!value.family_composition?.length ? (
+                <Bars
+                  label={`${!hasGroupSample ? "有效样本" : "共同样本"}语系权重`}
+                  rows={value.family_composition.map((group) => ({
+                    label: group.name ?? group.root ?? "未知语系",
+                    value: group.weight,
+                    unit: group.units === group.weight ? familyUnit : undefined,
+                    detail:
+                      group.units !== group.weight
+                        ? `${group.units} ${familyUnit}`
+                        : undefined,
+                  }))}
+                />
+              ) : !!value.area_composition?.length ? (
+                <Bars
+                  label={`${!hasGroupSample ? "有效样本" : "共同样本"}社会区域权重`}
+                  rows={value.area_composition.map((group) => ({
+                    label: group.area ?? "未知 Area",
+                    value: group.weight,
+                    unit: group.units === group.weight ? "社会记录" : undefined,
+                    detail:
+                      group.units !== group.weight
+                        ? `${group.units} 社会记录`
+                        : undefined,
+                  }))}
+                />
+              ) : (
+                <p className="description-basis">未提供样本构成汇总</p>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+    </section>
+  );
+  return <div className="description-display">{content}</div>;
+}

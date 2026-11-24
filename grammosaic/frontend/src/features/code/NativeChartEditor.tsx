@@ -1,0 +1,400 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  codeApi,
+  type NativeView,
+  type CodeArtifact,
+} from "../../shared/api/code";
+
+import { Icon } from "../../shared/Icon";
+import { operationId } from "../../shared/api/client";
+
+type Definition = Omit<
+  NativeView,
+  "columns" | "rows" | "row_indices" | "x_offsets" | "derived_selections" | "generated_selection_ids"
+>;
+
+/** Editing creates a new immutable view; original records and discussions stay intact. */
+export function NativeChartEditor({
+  researchId,
+  runId,
+  columns,
+  rows,
+  initialOffsets,
+  initial,
+  onSaved,
+  close,
+  renderPreview,
+}: {
+  researchId: string;
+  runId: string;
+  columns: string[];
+  rows: string[][];
+  initialOffsets?: number[] | null;
+  initial: Definition;
+  onSaved: (artifact: CodeArtifact) => Promise<void> | void;
+  close: () => void;
+  renderPreview: (draft: NativeView) => ReactNode;
+}) {
+  const [value, setValue] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [id] = useState(operationId);
+  const [tab, setTab] = useState("数据映射");
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => form.current?.focus(), []);
+  const update = (patch: Partial<Definition["chart"]>) =>
+    setValue({ ...value, chart: { ...value.chart, ...patch } });
+  const originalCategories = (column: string) => [
+    ...new Set(rows.map((row) => row[columns.indexOf(column)])),
+  ];
+  const categoryScatter = value.chart.kind === "scatter" && value.chart.x_scale === "category";
+  const categorical =
+    value.chart.kind === "bar" || value.chart.kind === "point_interval" || categoryScatter;
+  const keys = value.chart.point_key;
+  const amplitude = categoryScatter ? value.chart.x_jitter || 0 : 0;
+  const originalAmplitude = initial.chart.x_jitter || 0;
+  const useOriginalOffsets = !!initialOffsets && originalAmplitude > 0 &&
+    (keys ?? null) === (initial.chart.point_key ?? null);
+  const [jitter, setJitter] = useState<{ amplitude: number; keys: string | null; offsets: number[] }>();
+  useEffect(() => {
+    if (!amplitude || useOriginalOffsets || !globalThis.crypto?.subtle) return;
+    let current = true;
+    const column = keys ? columns.indexOf(keys) : -1;
+    const encoder = new TextEncoder();
+    void Promise.all(rows.map((row, index) =>
+      crypto.subtle.digest("SHA-256", encoder.encode(row[column] ?? String(index)))
+        .then((hash) => amplitude * (2 * new DataView(hash).getUint32(0) / 0xffffffff - 1)),
+    )).then((offsets) => {
+      if (current) setJitter({ amplitude, keys: keys ?? null, offsets });
+    }).catch(() => {
+      if (current) setJitter(undefined);
+    });
+    return () => { current = false; };
+  }, [amplitude, keys, columns, rows, useOriginalOffsets]);
+  const numericFields = [
+    ...(!categorical ? [value.chart.x] : []),
+    value.chart.y,
+    ...(value.chart.kind === "point_interval" ? [value.chart.lower, value.chart.upper] : []),
+  ];
+  const numericIndices = numericFields.map((field) => columns.indexOf(field ?? ""));
+  const validMapping = columns.includes(value.chart.x) && rows.length > 0 &&
+    numericIndices.every((index) => index >= 0) &&
+    rows.every((row) => numericIndices.every((index) =>
+      row[index]?.trim() && Number.isFinite(Number(row[index])),
+    )) &&
+    (value.chart.kind !== "point_interval" || rows.every((row) => {
+      const [y, lower, upper] = numericIndices.map((index) => Number(row[index]));
+      return lower <= y && y <= upper;
+    }));
+  const offsets = useOriginalOffsets
+    ? initialOffsets.map((offset) => offset * (amplitude / originalAmplitude))
+    : jitter?.amplitude === amplitude && jitter.keys === (keys ?? null)
+      ? jitter.offsets : undefined;
+  const tabs = [
+    "数据映射",
+    "文字标注",
+    ...(categorical || value.chart.group ? ["顺序与图例"] : []),
+  ];
+  return (
+    <form
+      className="chart-editor"
+      aria-label="原生图形设置"
+      ref={form}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || saving) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setSaving(true);
+        setError("");
+        try {
+          const artifact = await codeApi.saveChart(researchId, runId, {
+            ...value,
+            operation_id: id,
+          });
+          await onSaved(artifact);
+          close();
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : "图形保存失败");
+        } finally {
+          setSaving(false);
+        }
+      }}
+    >
+      <nav aria-label="绘图设置">
+        {tabs.map((name) => (
+          <button
+            key={name}
+            type="button"
+            aria-pressed={tab === name}
+            onClick={() => setTab(name)}
+          >
+            {name}
+          </button>
+        ))}
+      </nav>
+      <div className="chart-editor-grid" hidden={tab !== "数据映射"}>
+        <label>
+          图形形式
+          <select
+            value={value.chart.kind}
+            onChange={(e) => {
+              const kind = e.target.value as Definition["chart"]["kind"];
+              update(kind === "scatter" ? {kind} : {
+                kind, x_scale: null, x_jitter: 0, point_key: null,
+              });
+            }}
+          >
+            <option value="bar">条形图</option>
+            <option value="point_interval">点区间图</option>
+            <option value="scatter">散点图</option>
+            <option value="line">线图</option>
+          </select>
+        </label>
+        {value.chart.kind === "scatter" && (
+          <label>
+            横轴类型
+            <select
+              value={categoryScatter ? "category" : "numeric"}
+              onChange={(e) => {
+                const category = e.target.value === "category";
+                update({
+                  x_scale: category ? "category" : "numeric",
+                  category_order: category ? originalCategories(value.chart.x) : [],
+                  category_labels: {},
+                  x_jitter: category ? 0.2 : 0,
+                  point_key: null,
+                });
+              }}
+            >
+              <option value="numeric">数值</option>
+              <option value="category">原始类别</option>
+            </select>
+          </label>
+        )}
+        {(
+          [
+            "x",
+            "y",
+            "group",
+            ...(value.chart.kind === "point_interval"
+              ? (["lower", "upper"] as const)
+              : []),
+          ] as const
+        ).map((field) => (
+          <label key={field}>
+            {
+              {
+                x: "横轴列",
+                y: "纵轴列",
+                group: "分组列",
+                lower: "区间下界",
+                upper: "区间上界",
+              }[field]
+            }
+            <select
+              value={value.chart[field] ?? ""}
+              onInvalid={() => setTab("数据映射")}
+              required={field !== "group"}
+              onChange={(e) =>
+                update({
+                  [field]: e.target.value || null,
+                  ...(field === "x"
+                    ? {
+                        category_order: categoryScatter && e.target.value
+                          ? originalCategories(e.target.value)
+                          : [],
+                        category_labels: {},
+                      }
+                    : field === "group"
+                      ? {
+                          group_order: [],
+                          group_labels: {},
+                          color_namespace: "",
+                          group_keys: {},
+                        }
+                      : {}),
+                })
+              }
+            >
+              <option value="">
+                {field === "group" ? "不分组" : "选择列"}
+              </option>
+              {columns.map((column) => (
+                <option key={column}>{column}</option>
+              ))}
+            </select>
+          </label>
+        ))}
+        {categoryScatter && (
+          <>
+            <label>
+              类别内抖动
+              <input
+                type="number"
+                min="0"
+                max="0.45"
+                step="0.01"
+                value={value.chart.x_jitter ?? 0}
+                onInvalid={() => setTab("数据映射")}
+                onChange={(e) => update({x_jitter: Number(e.target.value)})}
+              />
+            </label>
+            <label>
+              原始对象键
+              <select
+                value={value.chart.point_key ?? ""}
+                onChange={(e) => update({point_key: e.target.value || null})}
+              >
+                <option value="">不指定</option>
+                {columns.map((column) => <option key={column}>{column}</option>)}
+              </select>
+            </label>
+          </>
+        )}
+      </div>
+      <div className="chart-editor-grid" hidden={tab !== "文字标注"}>
+        <label>
+          图形标题
+          <input
+            onInvalid={() => setTab("文字标注")}
+            required
+            value={value.title}
+            onChange={(e) => setValue({ ...value, title: e.target.value })}
+          />
+        </label>
+        <label>
+          说明
+          <input
+            value={value.description ?? ""}
+            onChange={(e) =>
+              setValue({ ...value, description: e.target.value })
+            }
+          />
+        </label>
+        <label>
+          横轴标题
+          <input
+            value={value.chart.x_label ?? ""}
+            onChange={(e) => update({ x_label: e.target.value || null })}
+          />
+        </label>
+        <label>
+          纵轴标题
+          <input
+            value={value.chart.y_label ?? ""}
+            onChange={(e) => update({ y_label: e.target.value || null })}
+          />
+        </label>
+      </div>
+      {tab === "顺序与图例" && (
+        <div className="chart-editor-order">
+          {(["x", "group"] as const).map((field) => {
+            const column = value.chart[field];
+            if (!column || (field === "x" && !categorical)) return null;
+            const order = field === "x" ? "category_order" : "group_order";
+            const labels = field === "x" ? "category_labels" : "group_labels";
+            const labelValues = value.chart[labels] ?? {};
+            const index = columns.indexOf(column);
+            const codes = [
+              ...new Set([
+                ...(value.chart[order] ?? []),
+                ...rows.map((row) => row[index]),
+              ]),
+            ];
+            function move(at: number, offset: number) {
+              const next = [...codes];
+              [next[at], next[at + offset]] = [next[at + offset], next[at]];
+              update({ [order]: next });
+            }
+            return (
+              <section key={field}>
+                <h4>{field === "x" ? "类别" : "分组"}</h4>
+                <ul>
+                  {codes.map((code, at) => (
+                    <li key={code}>
+                      <label>
+                        <span title={code}>{code}</span>
+                        <input
+                          value={Object.hasOwn(labelValues, code) ? labelValues[code] : code}
+                          onChange={(e) =>
+                            update({
+                              [labels]: {
+                                ...value.chart[labels],
+                                [code]: e.target.value,
+                              },
+                            })
+                          }
+                        />
+                      </label>
+                      {([-1, 1] as const).map((offset) => {
+                        const text = (offset === -1 ? "上移 " : "下移 ") + code;
+                        return (
+                          <button
+                            type="button"
+                            key={offset}
+                            aria-label={text}
+                            title={text}
+                            disabled={
+                              at + offset < 0 || at + offset >= codes.length
+                            }
+                            onClick={() => move(at, offset)}
+                          >
+                            <Icon
+                              name={
+                                offset === -1 ? "chevron-up" : "chevron-down"
+                              }
+                              size={14}
+                            />
+                          </button>
+                        );
+                      })}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
+          {value.chart.group && (
+            <label>
+              <input
+                type="checkbox"
+                checked={value.chart.show_legend ?? true}
+                onChange={(e) => update({ show_legend: e.target.checked })}
+              />{" "}
+              显示图例
+            </label>
+          )}
+        </div>
+      )}
+      <section className="chart-editor-preview" aria-label="图形预览">
+        <h4>图形预览</h4>
+        {validMapping ? renderPreview({
+          ...value,
+          title: value.title.trim() || "未命名图形",
+          columns,
+          rows,
+          row_indices: rows.map((_, index) => index),
+          selections: [],
+          x_offsets: amplitude ? offsets : undefined,
+        }) : <p>请选择与图形形式匹配的列和数值，预览将随设置更新。</p>}
+        {validMapping && amplitude > 0 && !offsets && !globalThis.crypto?.subtle && (
+          <p>当前浏览器无法在预览中显示类别抖动。</p>
+        )}
+      </section>
+      <footer>
+        {error && <p role="alert">{error}</p>}
+        <button type="submit" disabled={saving}>
+          {saving ? "正在保存…" : "保存图形"}
+        </button>
+        <button type="button" disabled={saving} onClick={close}>
+          取消
+        </button>
+      </footer>
+    </form>
+  );
+}

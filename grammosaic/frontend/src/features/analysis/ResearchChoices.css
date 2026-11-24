@@ -1,0 +1,210 @@
+.research-choices {
+  font-size: 12px;
+  min-width: 0;
+}
+.research-goal {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.research-goal header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.research-goal p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.research-goal small,
+.research-requirements small {
+  color: var(--color-text-secondary);
+}
+.research-goal textarea {
+  width: 100%;
+  min-height: 64px;
+}
+.research-goal > button {
+  justify-self: start;
+}
+.requirement-targets {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.requirement-targets select {
+  flex: 1;
+  min-width: 0;
+  max-height: 80px;
+  font: inherit;
+}
+.requirement-history {
+  margin: 7px 0;
+}
+.requirement-history p {
+  white-space: pre-wrap;
+}
+.research-suggestions {
+  display: grid;
+  gap: 8px;
+}
+.research-suggestions-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.research-suggestions-heading strong {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+.research-suggestions-heading > button {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  border: 0;
+  background: transparent;
+}
+.research-suggestion {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
+  padding: 9px 0;
+}
+.suggestion-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  grid-column: 1/-1;
+}
+.suggestion-heading > strong {
+  font-size: 11px;
+}
+.suggestion-heading > span {
+  font-size: 10px;
+  color: var(--color-text-secondary);
+}
+.suggestion-targets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.suggestion-targets > small {
+  display: none;
+}
+.suggestion-targets .research-element {
+  padding: 3px 6px;
+  font-size: 11px;
+  max-width: 100%;
+}
+.suggestion-targets .research-element > span:not(.research-element-grip) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.research-suggestion p,
+.research-suggestion ul {
+  margin: 5px 0;
+  line-height: 1.5;
+}
+.research-suggestion > p,
+.research-suggestion > ul,
+.suggestion-evidence {
+  grid-column: 1;
+}
+.research-suggestion > ul {
+  padding-left: 16px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+.suggestion-evidence {
+  font-size: 10px;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.suggestion-actions {
+  grid-column: 2;
+  grid-row: 2 / span 4;
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding-top: 5px;
+}
+.suggestion-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  min-height: 27px;
+  padding: 3px 7px;
+}
+.suggestion-actions button:first-child {
+  color: var(--color-primary);
+}
+.suggestion-adopted {
+  padding: 6px 9px;
+  border-left: 2px solid var(--color-primary);
+  margin: 4px 0;
+  font-size: 11px;
+}
+.research-requirements {
+  border-top: 1px solid var(--color-border);
+  padding-top: 9px;
+  margin-top: 10px;
+}
+.research-requirements > summary,
+.research-suggestions > details > summary {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.research-requirements ul {
+  list-style: none;
+  padding: 0;
+}
+.research-requirements li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.research-requirements textarea {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  margin: 7px 0;
+  font-size: 12px;
+}
+.research-requirements button {
+  font-size: 11px;
+  margin-right: 6px;
+}
+@media (max-width: 700px) {
+  .suggestion-actions {
+    grid-column: 1/-1;
+    grid-row: auto;
+  }
+}
+.research-choices-modal .research-choices {
+  font-size: var(--text-reading);
+}
+.research-choices-modal .research-suggestions-heading strong,
+.research-choices-modal .suggestion-heading > strong,
+.research-choices-modal .research-requirements > summary,
+.research-choices-modal .research-suggestions > details > summary {
+  font-size: var(--text-reading);
+}
+.research-choices-modal .research-requirements textarea {
+  min-height: 72px;
+  font-size: var(--text-reading);
+}
+.research-choices-modal .suggestion-actions button,
+.research-choices-modal .research-requirements button {
+  min-height: 32px;
+  font-size: 13px;
+}

@@ -1,0 +1,905 @@
+"""Owned research actions composed with the existing task and numerical queue stores."""
+
+import hashlib
+import json
+from copy import deepcopy
+from uuid import uuid4
+
+from sqlalchemy import select, text
+
+from grammosaic.app.relationships.contracts import (
+    StartRelationshipAnalysis,
+    StopJob,
+)
+from grammosaic.app.research import action_contracts as c
+from grammosaic.app.research.user_messages import (
+    UserMessage,
+    read_user_message,
+)
+from grammosaic.app.storage import (
+    PreparationRow,
+    ProposalRecord,
+    ReceiptRecord,
+    ResearchActionRow,
+    ResearchRecord,
+    TaskRow,
+)
+from grammosaic.assistant.tasks.store import ACTIVE
+from grammosaic.errors import ConflictError, NotFoundError, StaleVersionError
+from grammosaic.research.choices import (
+    ResolveProposal,
+    proposal_applicable,
+    resolve_proposal,
+    validate_references,
+)
+from grammosaic.research.workspace import now
+
+
+class ResearchActionService:
+    def __init__(self, research, relationships, runtime):
+        self.research, self.database = research, research.database
+        self.relationships, self.tasks = relationships, runtime.store
+        self.runtime = runtime
+
+    def _load(self, session, owner, research_id, identity, kind):
+        self.research.owned(session, owner, research_id)
+        row = session.get(ResearchActionRow, identity)
+        if row is None or row.research_id != research_id or row.kind != kind:
+            raise NotFoundError
+        return row
+
+    def _origin(self, session, owner, research_id, context, *, recovering_question=False):
+        research = self.research.owned(session, owner, research_id)
+        task = self.tasks.owned(session, owner, research_id, context.task_id)
+        if (
+            task.kind != "assistant"
+            or task.generation != context.generation
+            or task.status
+            not in (
+                {"queued", "running", "waiting_for_input", "succeeded"}
+                | ({"failed", "interrupted"} if recovering_question else set())
+            )
+        ):
+            raise StaleVersionError("原助手任务已停止、失败或进入其他执行代次。")
+        frozen = task.payload["input"]
+        if frozen["evidence"] != research.payload["evidence"]:
+            raise StaleVersionError("分析选择或输入证据已变化，请使用当前目标。")
+        origin = c.ActionOrigin(
+            **context.model_dump(),
+            research_version=frozen["version"],
+            resources=task.payload["resources"],
+            view=frozen["view"],
+        )
+        return research, task, origin
+
+    @staticmethod
+    def _record(session, kind, value):
+        data = value.model_dump(mode="json")
+        session.add(
+            ResearchActionRow(
+                id=value.id,
+                research_id=value.research_id,
+                kind=kind,
+                payload=data,
+                consumed_by=None,
+            )
+        )
+        return data
+
+    def _write(self, owner, research_id, action, command, function, *, prepare=None):
+        digest = hashlib.sha256(
+            json.dumps(
+                ["research-actions-v1", research_id, action, command.model_dump(mode="json")],
+                sort_keys=True,
+                allow_nan=False,
+            ).encode()
+        ).hexdigest()
+        if prepare is not None:
+            # Freeze scientific references before the write transaction; retries keep
+            # their original receipt even if the referenced object has since changed.
+            with self.database.session() as session:
+                self.research.owned(session, owner, research_id)
+                previous = session.get(ReceiptRecord, (owner, command.operation_id))
+                if previous:
+                    if previous.request_hash != digest:
+                        raise ConflictError("操作 ID 已用于不同请求。")
+                    return previous.result
+            prepare()
+        with self.database.session() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            self.research.owned(session, owner, research_id)
+            previous = session.get(ReceiptRecord, (owner, command.operation_id))
+            if previous:
+                if previous.request_hash != digest:
+                    raise ConflictError("操作 ID 已用于不同请求。")
+                return previous.result
+            value, job = function(session)
+            session.add(
+                ReceiptRecord(
+                    owner_id=owner,
+                    operation_id=command.operation_id,
+                    request_hash=digest,
+                    result=value,
+                )
+            )
+            session.commit()
+        if job is not None:
+            if "plan_id" in job:
+                self.relationships.dispatch(job)
+            else:
+                self.relationships.preparations.dispatch(job)
+        if value.get("continuation_task_id"):
+            self.runtime.cancel(value["origin"]["task_id"])
+            self.runtime.submit(
+                owner,
+                research_id,
+                self.tasks.get(owner, research_id, value["continuation_task_id"]),
+            )
+        return value
+
+    def read(self, owner, research_id, identity, kind):
+        with self.database.session() as session:
+            return self._load(session, owner, research_id, identity, kind).payload
+
+    def design_defaults(self, owner, research_id):
+        from grammosaic.app.relationships.defaults import design_defaults
+
+        with self.database.session() as session:
+            self.research.owned(session, owner, research_id)
+        return design_defaults().model_dump(mode="json")
+
+    def user_request(self, owner, research_id, context: c.ActionContext) -> UserMessage:
+        """Internal host read of actual user text; this does not recognize or authorize a run."""
+        with self.database.session() as session:
+            _, task, _ = self._origin(session, owner, research_id, context)
+            return read_user_message(session, task)
+
+    def start_requested(self, owner, research_id, command: c.StartRequestedAnalysis):
+        """Trusted semantic host only; ordinary tools cannot issue this command."""
+        from grammosaic.app.research.initial_analysis import read_prepared_start
+
+        prepared_start = read_prepared_start(self, owner, research_id, command)
+
+        def write(session):
+            context = command.context
+            identity = f"requested-analysis-{context.user_message_event_id}"
+            previous = session.get(ResearchActionRow, identity)
+            if previous is not None:
+                if previous.research_id != research_id:
+                    raise NotFoundError
+                raise ConflictError(f"此用户消息已开始分析，请读取原动作回执：{identity}。")
+            research, task, origin = self._origin(
+                session,
+                owner,
+                research_id,
+                c.ActionContext(task_id=context.task_id, generation=context.generation),
+            )
+            message = read_user_message(session, task, event_id=context.user_message_event_id)
+            if message.evidence != research.payload["evidence"]:
+                raise ConflictError("开始请求必须使用原用户消息的实际证据。")
+            references = [ref for ref in message.references if ref.kind == "plan"]
+            saved_receipt = task.payload.get("saved_plans", {}).get(context.workspace_plan_id)
+            saved = saved_receipt["value"] if saved_receipt else None
+            if (
+                saved is not None
+                and saved_receipt["generation"] == context.generation
+                and (saved["id"], saved["version"])
+                == (context.workspace_plan_id, context.workspace_plan_version)
+            ):
+                from grammosaic.research.objects import WorkspacePlan
+
+                original = WorkspacePlan.model_validate(saved)
+            else:
+                original = None
+            original = original or next(
+                (
+                    ref.value
+                    for ref in references
+                    if ref.value.id == context.workspace_plan_id
+                    and ref.value.version == context.workspace_plan_version
+                ),
+                None,
+            )
+            if original is None:
+                from grammosaic.research.objects import WorkspacePlan
+
+                frozen_plan = next(
+                    (
+                        p
+                        for p in task.payload["input"]["plans"]
+                        if p["id"] == context.workspace_plan_id
+                        and p["version"] == context.workspace_plan_version
+                    ),
+                    None,
+                )
+                original = WorkspacePlan.model_validate(frozen_plan) if frozen_plan else None
+            current = next(
+                (
+                    p
+                    for p in research.payload.get("plans", [])
+                    if p["id"] == context.workspace_plan_id
+                ),
+                None,
+            )
+            if original is not None and current is not None:
+                # Preparation attaches a runtime handle without revising the saved design.
+                # Keep the bound handle so replacement during binding still conflicts.
+                original = original.model_copy(
+                    update={
+                        "preparation_job_id": (
+                            prepared_start.plan if prepared_start is not None else current
+                        )["preparation_job_id"]
+                    }
+                )
+            if original is None or current != original.model_dump(mode="json"):
+                raise StaleVersionError("原消息方案已改变，不能用新内容代替开始请求。")
+            from grammosaic.research.objects import to_execution_design
+
+            to_execution_design(original.definition, original.scope)
+            if not original.analysis_plan_id:
+                from grammosaic.app.research.initial_analysis import begin, start_prepared
+
+                if prepared_start is not None:
+                    return start_prepared(
+                        self,
+                        session,
+                        research,
+                        task,
+                        origin,
+                        message,
+                        command,
+                        original,
+                        prepared_start,
+                    )
+
+                return begin(self, session, research, task, origin, message, command, original)
+            frozen_analysis = next(
+                (ref.analysis_plan for ref in references if ref.value.id == original.id), None
+            )
+            if frozen_analysis is None:
+                from grammosaic.app.relationships.contracts import PlanOut
+
+                binding = task.payload.get("plan_bindings", {}).get(original.id)
+                frozen_analysis = PlanOut.model_validate(binding) if binding else None
+            if frozen_analysis is None or frozen_analysis.id != original.analysis_plan_id:
+                raise ConflictError("原消息没有关联分析的实际保存修订。")
+            _, plan = self._plan_target(
+                session,
+                owner,
+                research_id,
+                original.analysis_plan_id,
+                frozen_analysis.revision,
+            )
+            target = dict(
+                plan_id=plan.id,
+                preparation=plan.payload["preparation"],
+                specification=plan.payload["specification"],
+            )
+            self._finish_source(session, task)
+            started, _ = self.relationships.start_in_session(
+                session,
+                owner,
+                research_id,
+                StartRelationshipAnalysis(
+                    operation_id=self._domain_operation(command),
+                    **target,
+                ),
+                authorization_note=f"用户请求开始分析（原消息 {message.event_id}）",
+                user_message_event_id=message.event_id,
+            )
+            from grammosaic.app.storage import RelationshipJobRow
+            from grammosaic.research.delegations import begin
+
+            begin(
+                session,
+                research,
+                original.model_dump(mode="json"),
+                session.get(RelationshipJobRow, started["job"]["id"]),
+                "input",
+                source=task,
+                message=message,
+                deliverable="analysis_result",
+            )
+            receipt = c.ActionReceipt(
+                id=identity,
+                research_id=research_id,
+                action="start",
+                origin=origin,
+                user_message_event_id=message.event_id,
+                plan=started["plan"],
+                job=started["job"],
+                continuation_task_id=None,
+                created_at=now(),
+            )
+            return self._record(session, "receipt", receipt), started["job"]
+
+        return self._write(owner, research_id, "start", command, write)
+
+    def _question_origin(self, session, owner, research_id, question):
+        """Keep the question's origin, but reply through its current live research turn."""
+        origin_task = self.tasks.owned(session, owner, research_id, question.origin.task_id)
+        delegation_id = origin_task.payload.get("delegation_id")
+        if delegation_id:
+            from grammosaic.research.delegations import find
+
+            research = self.research.owned(session, owner, research_id)
+            delegation = find(research, delegation_id)
+            if delegation["status"] in {"stopped", "completed"}:
+                raise StaleVersionError("原研究委托已停止或完成。")
+            current = self.tasks.owned(session, owner, research_id, delegation["task_id"])
+            if current.payload.get("delegation_id") != delegation_id:
+                raise ConflictError("问题不属于当前研究委托。")
+            return self._origin(
+                session,
+                owner,
+                research_id,
+                c.ActionContext(
+                    task_id=current.id,
+                    generation=current.generation,
+                ),
+                recovering_question=True,
+            )
+        # Explicit action/background continuations replace a turn even without a
+        # persistent research mandate. Ordinary parent-linked discussions do not.
+        current = origin_task
+        seen = set()
+        while True:
+            if current.id in seen:
+                raise ValueError("Research conversation continuation cycle")
+            seen.add(current.id)
+            successors = list(
+                session.scalars(
+                    select(TaskRow).where(
+                        TaskRow.research_id == research_id,
+                        TaskRow.payload["parent_id"].as_string() == current.id,
+                        TaskRow.payload["session_context"]["continuation_from"]["reason"]
+                        .as_string()
+                        .in_({"research_action", "background_work", "background_delivery"}),
+                    )
+                )
+            )
+            if not successors:
+                break
+            if len(successors) != 1:
+                raise ValueError("Research conversation has competing authoritative continuations")
+            current = successors[0]
+        return self._origin(
+            session,
+            owner,
+            research_id,
+            c.ActionContext(task_id=current.id, generation=current.generation),
+            recovering_question=True,
+        )
+
+    def _pending_questions(self, session, owner, research_id, *, task_id=None):
+        rows = list(
+            session.scalars(
+                select(ResearchActionRow).where(
+                    ResearchActionRow.research_id == research_id,
+                    ResearchActionRow.kind.in_(("question", "choice")),
+                )
+            )
+        )
+        answered = {row.payload["question_id"] for row in rows if row.kind == "choice"}
+        questions = []
+        for row in rows:
+            if row.kind != "question" or row.consumed_by or row.id in answered:
+                continue
+            question = c.QuestionOut.model_validate(row.payload)
+            try:
+                _, current, _ = self._question_origin(session, owner, research_id, question)
+            except ConflictError:
+                continue
+            if task_id is not None and current.id != task_id:
+                continue
+            questions.append(question)
+        return sorted(questions, key=lambda question: (question.created_at, question.id))
+
+    def pending_questions(self, owner, research_id, *, task_id=None):
+        """Read actual unanswered questions, optionally for one current research turn."""
+        with self.database.session() as session:
+            self.research.owned(session, owner, research_id)
+            return self._pending_questions(session, owner, research_id, task_id=task_id)
+
+    def record_conversation_reply(self, session, research, task, question, text):
+        """Bind an actual ordinary reply to its sole blocking question, not validate its answer."""
+        message = read_user_message(session, task)
+        if message.text != text:
+            raise ConflictError("问题回复与当前真实用户消息不一致。")
+        row = self._load(session, research.owner_id, research.id, question.id, "question")
+        if row.consumed_by:
+            raise ConflictError("该问题已经保存回复。")
+        choice = c.ChoiceOut(
+            id=str(uuid4()),
+            research_id=research.id,
+            question_id=question.id,
+            origin=question.origin,
+            outcome="free_text",
+            option_id=None,
+            text=text,
+            selected=None,
+            references=message.references,
+            created_at=now(),
+            continuation_task_id=task.id,
+        )
+        row.consumed_by = choice.id
+        return self._record(session, "choice", choice)
+
+    def state(self, owner, research_id, context):
+        """Read original and linked records even when no longer actionable."""
+        names = {
+            "question": "questions",
+            "choice": "choices",
+            "receipt": "receipts",
+        }
+        with self.database.session() as session:
+            self.tasks.owned(session, owner, research_id, context.task_id)
+            values = {name: [] for name in names.values()}
+            rows = {
+                row.id: row
+                for row in session.scalars(
+                    select(ResearchActionRow).where(
+                        ResearchActionRow.research_id == research_id,
+                        ResearchActionRow.kind.in_(names),
+                    )
+                )
+            }
+            pending = []
+            for row in rows.values():
+                p = row.payload
+                if row.kind == "question" and not row.consumed_by:
+                    try:
+                        _, current, _ = self._question_origin(
+                            session, owner, research_id, c.QuestionOut.model_validate(p)
+                        )
+                    except ConflictError:
+                        pass
+                    else:
+                        if current.id == context.task_id:
+                            pending.append(row.id)
+                if (
+                    p["origin"]["task_id"] == context.task_id
+                    and p["origin"]["generation"] == context.generation
+                    or p.get("continuation_task_id") == context.task_id
+                ):
+                    pending.append(row.id)
+            seen = set()
+            while pending:
+                identity = pending.pop(0)
+                if identity in seen or identity not in rows:
+                    continue
+                seen.add(identity)
+                row = rows[identity]
+                p = row.payload
+                values[names[row.kind]].append(p)
+                pending.extend(p[key] for key in ("question_id", "choice_id") if p.get(key))
+                options = p.get("options", []) + ([p["selected"]] if p.get("selected") else [])
+                pending.extend(
+                    option["target"]["proposal_id"]
+                    for option in options
+                    if option["target"].get("proposal_id")
+                )
+            try:
+                self._origin(session, owner, research_id, context)
+                applicable = True
+            except ConflictError:
+                applicable = False
+            preparations = [
+                row.payload
+                for row in session.scalars(
+                    select(PreparationRow)
+                    .where(
+                        PreparationRow.research_id == research_id,
+                        PreparationRow.owner_id == owner,
+                    )
+                    .order_by(PreparationRow.payload["created_at"].as_string().desc())
+                )
+            ]
+            # Status conversations can navigate from a preparation to the actual
+            # start receipt even when they are not continuations of that task.
+            preparation_ids = {preparation["id"] for preparation in preparations}
+            values["receipts"].extend(
+                row.payload
+                for row in rows.values()
+                if row.id not in seen
+                and row.kind == "receipt"
+                and row.payload.get("action") == "start"
+                and (row.payload.get("preparation") or {}).get("id") in preparation_ids
+            )
+            return c.ActionState(
+                **values, applicable=applicable, preparations=preparations
+            ).model_dump(mode="json")
+
+    def _plan_target(self, session, owner, research_id, plan_id, revision):
+        research, plan = self.relationships._plan(session, owner, research_id, plan_id)
+        if plan.revision != revision:
+            raise ConflictError("目标规格或选择版本已变化。")
+        return research, plan
+
+    def _workspace_target(self, session, owner, research_id, target):
+        record = self.research.owned(session, owner, research_id)
+        plan = self.research.plan_from_record(record, target.workspace_plan_id)
+        if plan["version"] != target.workspace_plan_version:
+            raise ConflictError("所选方案已修改，请读取当前内容。")
+        return plan
+
+    def publish(self, owner, research_id, command):
+        def write(session):
+            research, task, origin = self._origin(session, owner, research_id, command.context)
+            available = {
+                "material": {item["id"] for item in research.payload["materials"]},
+                "plan": {item["id"] for item in research.payload["plans"]},
+                "trial": {research.payload["trial"]["id"]}
+                if research.payload.get("trial")
+                else set(),
+            }
+            if any(target.id not in available[target.kind] for target in command.targets):
+                raise ConflictError("问题所影响的对象不属于当前研究。")
+            refs = [
+                *command.evidence_refs,
+                *(command.visual.evidence_refs if command.visual else []),
+            ]
+            for option in command.options:
+                refs += option.evidence_refs
+                if option.action == "adopt_proposal":
+                    self._proposal_target(session, research_id, option.target.proposal_id)
+                elif option.action == "execute":
+                    self._workspace_target(session, owner, research_id, option.target)
+            validate_references(session, task.research_id, refs)
+            result = c.QuestionOut(
+                id=str(uuid4()),
+                research_id=research_id,
+                origin=origin,
+                created_at=now(),
+                **command.model_dump(exclude={"operation_id", "context"}),
+            )
+            return self._record(session, "question", result), None
+
+        return self._write(owner, research_id, "publish", command, write)
+
+    def _proposal_target(self, session, research_id, identity):
+        row = session.get(ProposalRecord, identity)
+        if row is None or row.research_id != research_id:
+            raise NotFoundError
+        record = session.get(ResearchRecord, research_id)
+        if row.payload["status"] != "pending" or not proposal_applicable(row.payload, record):
+            raise ConflictError("建议已处理或依据的选择已改变，请读取当前研究。")
+        return row
+
+    def _finish_source(self, session, source):
+        if source.status in ACTIVE:
+            from grammosaic.assistant.tasks.session import preserve_user_request
+
+            preserve_user_request(session, source)
+            source.status = "stopped"
+            source.generation += 1
+            source.version += 1
+            source.payload = {**source.payload, "updated_at": now()}
+            self.tasks.event(session, source, "stopped", {"reason": "research_action"})
+            session.flush()
+
+    def _continue(
+        self,
+        session,
+        research,
+        source,
+        owner,
+        message,
+        *,
+        resources,
+        user_message_operation_id=None,
+        user_reply=False,
+        discussion_references=None,
+        workspace_plan=None,
+        delegation=None,
+        continuation_reason=None,
+    ):
+        from grammosaic.research.delegations import find, put
+
+        self.tasks.usage.admit(research.id, session)
+        if continuation_reason != "interpretation_review" and delegation is None and source and source.payload.get("delegation_id"):
+            delegation = find(research, source.payload["delegation_id"])
+        if delegation is not None and delegation["status"] in {"completed", "stopped"}:
+            raise ConflictError("原委托已结束，不能接续旧交付。")
+        background_from = (
+            {"task_id": source.id, "generation": source.generation}
+            if source is not None and continuation_reason == "background_work"
+            else None
+        )
+        if (
+            source is not None
+            and not source.payload.get("delegated_request")
+            and source.payload.get("user_message_event_id") is not None
+        ):
+            source.payload = {
+                **source.payload,
+                "delegated_request": read_user_message(session, source).model_dump(mode="json"),
+            }
+        if source is not None:
+            # Supersede the old turn atomically, including within a persistent
+            # delegation. Cancelling its provider after commit must not let the
+            # old generation publish a failure or another tool result.
+            self._finish_source(session, source)
+        references = (
+            discussion_references
+            if discussion_references is not None
+            else deepcopy(source.payload.get("references", []))
+            if source
+            else []
+        )
+        if workspace_plan is not None:
+            from grammosaic.app.research.discussion_contracts import PlanSnapshot
+
+            scientific = (
+                self.relationships.plan(owner, research.id, workspace_plan["analysis_plan_id"])
+                if workspace_plan.get("analysis_plan_id")
+                else None
+            )
+            plan_reference = PlanSnapshot(
+                request={"kind": "plan", "plan_id": workspace_plan["id"]},
+                value=workspace_plan,
+                analysis_plan=scientific,
+            ).model_dump(mode="json")
+            references = [
+                plan_reference,
+                *[
+                    reference
+                    for reference in references
+                    if not (
+                        reference.get("kind") == "plan"
+                        and reference.get("value", {}).get("id") == workspace_plan["id"]
+                    )
+                ],
+            ]
+        from grammosaic.assistant.tasks.session import initialize_turn, new_turn
+
+        row = new_turn(
+            session,
+            research,
+            owner=owner,
+            question=message,
+            resources=resources,
+            parent_id=source.id if source else None,
+            origin="user"
+            if user_message_operation_id is not None or user_reply
+            else "host_continuation",
+            references=references,
+            extra={
+                **({"background_from": background_from} if background_from else {}),
+                "delegated_request": source.payload.get("delegated_request")
+                if source is not None
+                else None,
+                "delegation_id": delegation["id"] if delegation else None,
+                "background_delivery": (
+                    bool(source and source.payload.get("background_delivery"))
+                    if continuation_reason == "background_work"
+                    else delegation is not None
+                    and user_message_operation_id is None
+                    and not user_reply
+                    and (delegation["deliverable"] != "research" or source is not None)
+                ),
+            },
+        )
+        identity = row.id
+        if delegation is not None:
+            if delegation["deliverable"] == "preparation_overview":
+                prep = session.get(PreparationRow, delegation["preparation_job_id"])
+                row.payload = {
+                    **row.payload,
+                    "preparation_overview": {
+                        "preparation_job_id": prep.id,
+                        "expected_generation": prep.generation,
+                        "source_preparation_id": prep.payload["source_preparation_id"],
+                        "preparation_id": prep.payload["preparation_id"],
+                    },
+                }
+                prep.payload = {**prep.payload, "overview_task_id": row.id, "overview_error": None}
+            put(
+                research,
+                {**delegation, "status": "delivering", "task_id": identity, "waiting": None},
+            )
+        initialize_turn(
+            session,
+            research,
+            row,
+            source="user_request" if user_message_operation_id is not None else "host_continuation",
+            message=message,
+            operation_id=user_message_operation_id,
+            new_references=discussion_references is not None or workspace_plan is not None,
+            continuation_from={
+                **(background_from or {}),
+                "task_id": source.id if source else None,
+                "reason": continuation_reason
+                or ("background_delivery" if delegation else "research_action"),
+            },
+        )
+        return identity
+
+    def reply_user(self, owner, research_id, command):
+        """HTTP user input only. Do not register this method as a model tool."""
+        frozen_references = None
+        resources = None
+        measurement_readings = {}
+
+        def prepare():
+            nonlocal frozen_references, resources, measurement_readings
+            from grammosaic.app.research.discussions import freeze_reference
+
+            measurements = []
+            if command.outcome == "select":
+                with self.database.session() as session:
+                    question = self._load(
+                        session, owner, research_id, command.question_id, "question"
+                    )
+                    q = c.QuestionOut.model_validate(question.payload)
+                    self._question_origin(session, owner, research_id, q)
+                    selected = next((o for o in q.options if o.id == command.option_id), None)
+                    if selected and selected.action == "adopt_proposal":
+                        proposal = self._proposal_target(
+                            session, research_id, selected.target.proposal_id
+                        )
+                        measurements = proposal.payload.get("measurements", [])
+            if measurements:
+                from grammosaic.research.measurement_interpretations import prepare_readings
+
+                measurement_readings = prepare_readings(
+                    self.research, owner, research_id, measurements
+                )
+            if command.references is not None:
+                frozen_references = [
+                    freeze_reference(self.research, owner, research_id, reference)
+                    for reference in command.references
+                ]
+            resources = self.tasks.resources()
+
+        def write(session):
+            question = self._load(session, owner, research_id, command.question_id, "question")
+            if question.consumed_by:
+                raise ConflictError("该问题已经保存回复，请读取原回执。")
+            q = c.QuestionOut.model_validate(question.payload)
+            research, task, origin = self._question_origin(session, owner, research_id, q)
+            selected = None
+            if command.outcome == "select":
+                selected = next((o for o in q.options if o.id == command.option_id), None)
+                if selected is None:
+                    raise ConflictError("选项不属于原问题。")
+            identity = str(uuid4())
+            continuation = None
+            if selected and selected.action == "adopt_proposal":
+                proposal = self._proposal_target(session, research_id, selected.target.proposal_id)
+                self._finish_source(session, task)
+                resolve_proposal(
+                    self.research,
+                    session,
+                    owner,
+                    research,
+                    proposal,
+                    ResolveProposal(operation_id=command.operation_id, outcome="adopt"),
+                    readings=measurement_readings,
+                )
+            if command.outcome == "free_text" or selected and selected.action != "defer":
+                if selected and selected.action == "execute":
+                    selected_plan = self._workspace_target(
+                        session, owner, research_id, selected.target
+                    )
+                    continuation = self._continue(
+                        session,
+                        research,
+                        task,
+                        owner,
+                        selected.label + ("\n" + command.text if command.text else ""),
+                        resources=resources,
+                        workspace_plan=selected_plan,
+                        discussion_references=frozen_references,
+                        user_reply=True,
+                        user_message_operation_id=command.operation_id,
+                    )
+                else:
+                    message = (
+                        command.text
+                        if command.outcome == "free_text"
+                        else (
+                            f"研究者选择：{selected.label}。{command.text}\n选择回执：{identity}。"
+                            "请读取 research actions 的原回执和目标。"
+                        )
+                    )
+                    if selected and selected.action == "adopt_proposal":
+                        message += (
+                            "\n所选建议已采用到当前研究；请读取实际方案和背包继续，"
+                            "尚未准备资料或授权拟合。"
+                        )
+                    continuation = self._continue(
+                        session,
+                        research,
+                        task,
+                        owner,
+                        message,
+                        resources=resources,
+                        user_reply=True,
+                        user_message_operation_id=(
+                            command.operation_id if command.outcome == "free_text" else None
+                        ),
+                        discussion_references=frozen_references,
+                    )
+            elif command.text.strip():
+                continuation = self._continue(
+                    session,
+                    research,
+                    task,
+                    owner,
+                    command.text,
+                    resources=resources,
+                    discussion_references=frozen_references,
+                    user_reply=True,
+                    user_message_operation_id=command.operation_id,
+                )
+            elif task.status == "waiting_for_input":
+                continuation = self._continue(
+                    session,
+                    research,
+                    task,
+                    owner,
+                    "The researcher "
+                    + ("deferred" if command.outcome == "defer" or selected else "declined")
+                    + " this question and supplied no answer. Continue only independent work "
+                    "within the original research request. The dependent work remains unresolved; "
+                    "do not infer or supply the missing expert judgment."
+                    + ("\n" + command.text if command.text else ""),
+                    resources=resources,
+                    discussion_references=frozen_references,
+                    user_reply=True,
+                )
+            value = c.ChoiceOut(
+                id=identity,
+                research_id=research_id,
+                origin=origin,
+                selected=selected,
+                references=(
+                    frozen_references
+                    if frozen_references is not None
+                    else task.payload.get("references", [])
+                ),
+                created_at=now(),
+                continuation_task_id=continuation,
+                **command.model_dump(exclude={"operation_id", "references"}),
+            )
+            question.consumed_by = identity
+            return self._record(session, "choice", value), None
+
+        return self._write(owner, research_id, "reply", command, write, prepare=prepare)
+
+    @staticmethod
+    def _domain_operation(command):
+        return "action-domain-" + hashlib.sha256(command.operation_id.encode()).hexdigest()
+
+    def job(self, owner, research_id, identity):
+        with self.database.session() as session:
+            self.research.owned(session, owner, research_id)
+            preparation = session.get(PreparationRow, identity)
+            if preparation is not None:
+                return self.relationships.preparations._owned(
+                    session, owner, research_id, identity
+                ).payload
+        return self.relationships.job(owner, research_id, identity)
+
+    def stop(self, owner, research_id, command):
+        def write(session):
+            self._origin(session, owner, research_id, command.context)
+            service = (
+                self.relationships.preparations
+                if session.get(PreparationRow, command.job_id) is not None
+                else self.relationships
+            )
+            value = service.stop_in_session(
+                session,
+                owner,
+                research_id,
+                command.job_id,
+                StopJob(
+                    operation_id=self._domain_operation(command),
+                    expected_generation=command.expected_generation,
+                ),
+            )
+            return value, None
+
+        return self._write(owner, research_id, "stop", command, write)

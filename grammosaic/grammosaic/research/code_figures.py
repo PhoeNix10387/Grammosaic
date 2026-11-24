@@ -1,0 +1,416 @@
+"""Pure SVG rendering of the resolved original records used by the workbench."""
+
+from math import isfinite, ulp
+from sys import float_info
+
+from grammosaic.research.code_views import ResolvedCodeView, ViewChart
+from grammosaic.research.visual_style import PLOT, category_color
+
+
+def _group_color(chart: ViewChart, group: str):
+    if not chart.group:
+        return PLOT["estimate"]
+    return category_color(chart.group_keys.get(group, group), chart.color_namespace)
+
+
+def _legend_mark(x, y, kind, color):
+    if kind == "bar":
+        mark = f'<rect x="4" y="2" width="10" height="8" fill="{color}"/>'
+    else:
+        mark = ""
+        if kind in {"line", "point_interval"}:
+            path = "M0 6H18" if kind == "line" else "M1 2V10M1 6H17M17 2V10"
+            mark = f'<path d="{path}" stroke="{color}" stroke-width="1.5"/>'
+        mark += f'<circle cx="9" cy="6" r="3.5" fill="{color}"/>'
+    return f'<g transform="translate({x:g} {y - 10:g})" data-role="legend-mark">{mark}</g>'
+
+
+def _label_lines(label, width):
+    """Wrap full labels, including CJK and words wider than their column."""
+    import re
+
+    def size(value):
+        return sum(4 if char.isspace() else 13 if ord(char) > 255 else 7 for char in value)
+
+    lines, line = [], ""
+    for token in re.findall(r"[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*|\s+|.", label):
+        for part in token if size(token) > width else [token]:
+            if line and size(line) + size(part) > width:
+                lines.append(line.rstrip())
+                line = ""
+            if not line and not part.strip():
+                continue
+            line += part
+    if line:
+        lines.append(line.rstrip())
+    return lines or [""]
+
+
+def _svg_text(x, y, lines, *, anchor="start", size=13, color=PLOT["text"], role=""):
+    from html import escape
+
+    return (
+        f'<text x="{x:.2f}" y="{y:.2f}" text-anchor="{anchor}" font-size="{size}" '
+        f'fill="{color}" data-role="{role}">'
+        + "".join(
+            f'<tspan x="{x:.2f}" dy="{18 if index else 0}">{escape(line)}</tspan>'
+            for index, line in enumerate(lines)
+        )
+        + "</text>"
+    )
+
+
+def _axis_domain(values, *, zero_baseline=False):
+    if not values:
+        return 0.0, 1.0
+    low, high = min(values), max(values)
+    if zero_baseline:
+        return min(0.0, low), 1.0 if low == high == 0 else max(0.0, high)
+    padding = (abs(low) or 1) * 0.05 if low == high else high * 0.05 - low * 0.05
+    padding = max(ulp(0.0), padding)
+    return max(-float_info.max, low - padding), min(float_info.max, high + padding)
+
+
+def _axis_scale(domain, start, end):
+    low, high = domain
+    divisor = 1 if isfinite(high - low) else 2
+    base = low / divisor
+    span = high / divisor - base
+
+    def scale(value):
+        return start + (value / divisor - base) / span * (end - start)
+
+    return scale
+
+
+def _axis_number(value):
+    if abs(value) >= 1e21 or value != 0 and float(f"{value:.3f}") == 0:
+        mantissa, exponent = f"{value:.3e}".split("e")
+        return f"{mantissa.rstrip('0').rstrip('.')}e{int(exponent)}"
+    return f"{value:.3f}".rstrip("0").rstrip(".")
+
+
+def _axis_ticks(domain, divisions=4):
+    low, high = domain
+    values = list(
+        dict.fromkeys(
+            low * (1 - i / divisions) + high * (i / divisions) for i in range(divisions + 1)
+        )
+    )
+    positions = {}
+    for value in values:
+        label = _axis_number(value) if value else "0"
+        positions.setdefault(label, []).append(value)
+    ticks = [(values[(len(values) - 1) // 2], label) for label, values in positions.items()]
+    span = f"坐标轴跨度 {_axis_number(high - low)}" if len(ticks) < len(values) else None
+    return ticks, span
+
+
+def _render_categorical_svg(view):
+    """One horizontal lane per saved row, grouped under its original category.
+
+    Horizontal labels and a flowing legend keep adjustment stages and long
+    contrasts readable. Only geometry changes: no estimates, uncertainty levels
+    or additional comparisons are computed or inferred.
+    """
+    from html import escape
+
+    c = view.chart
+    col = {name: index for index, name in enumerate(view.columns)}
+    categories = list(dict.fromkeys([*c.category_order, *(r[col[c.x]] for r in view.rows)]))
+    groups = (
+        list(dict.fromkeys([*c.group_order, *(r[col[c.group]] for r in view.rows)]))
+        if c.group
+        else [""]
+    )
+    fields = (c.y,) if c.kind == "bar" else (c.y, c.lower, c.upper)
+    values = [float(row[col[field]]) for row in view.rows for field in fields]
+    domain = _axis_domain(values, zero_baseline=c.kind == "bar")
+    ticks, axis_span = _axis_ticks(domain)
+    longest_tick = 7 * max(len(label) for _, label in ticks)
+    left, right = 300, min(910, 952 - longest_tick / 2)
+    x = _axis_scale(domain, left, right)
+    show_zero = domain[0] <= 0 <= domain[1]
+    if longest_tick > (right - left) / 4:
+        ticks, _ = _axis_ticks(domain, divisions=2)
+    if c.kind == "bar" and all(tick != 0 for tick, _ in ticks):
+        baseline = x(0)
+        ticks = sorted(
+            [
+                (tick, label)
+                for tick, label in ticks
+                if abs(x(tick) - baseline) > 7 * len(label) / 2 + 12
+            ]
+            + [(0.0, "0")]
+        )
+
+    title_lines = _label_lines(view.title, 880 * 13 / 17)
+    bits = [_svg_text(24, 28, title_lines, size=17, role="title")]
+    heading_y = 28 + len(title_lines) * 18 + 10
+    if c.group and c.show_legend:
+        # Two bounded columns; each legend row reserves its full wrapped height.
+        for start in range(0, len(groups), 2):
+            entries = groups[start : start + 2]
+            wrapped = [_label_lines(c.group_labels.get(group, group), 400) for group in entries]
+            for column, (group, lines) in enumerate(zip(entries, wrapped, strict=True)):
+                legend_x = 35 + column * 455
+                color = _group_color(c, group)
+                bits.append(_legend_mark(legend_x - 9, heading_y, c.kind, color))
+                bits.append(_svg_text(legend_x + 12, heading_y, lines, role="legend"))
+            heading_y += max(map(len, wrapped)) * 18 + 10
+    category_axis_lines = _label_lines(c.x_label or c.x, 250)
+    metric_lines = _label_lines(c.y_label or c.y, right - left)
+    if axis_span:
+        metric_lines.append(axis_span)
+    top = heading_y + max(len(category_axis_lines), len(metric_lines)) * 18 + 14
+    bits.append(_svg_text(24, heading_y, category_axis_lines, role="category-axis"))
+    bits.append(
+        _svg_text((left + right) / 2, heading_y, metric_lines, anchor="middle", role="value-axis")
+    )
+    cursor = top
+    by_category = {category: [] for category in categories}
+    for index, row in enumerate(view.rows):
+        by_category[row[col[c.x]]].append((index, row))
+    group_order = {group: i for i, group in enumerate(groups)}
+    marks = []
+    for category_index, category in enumerate(categories):
+        members = by_category[category]
+        if c.group:
+            members.sort(key=lambda item: group_order[item[1][col[c.group]]])
+        lines = _label_lines(c.category_labels.get(category, category), 250)
+        block_height = max(len(lines) * 18 + 16, len(members) * 23 + 16)
+        if category_index % 2 == 0:
+            bits.append(
+                f'<rect x="16" y="{cursor:.2f}" width="920" height="{block_height:.2f}" '
+                f'fill="{PLOT["grid"]}" fill-opacity="0.45" data-role="category-band"/>'
+            )
+        center = cursor + block_height / 2
+        bits.append(_svg_text(24, center - (len(lines) - 1) * 9 + 4, lines, role="category"))
+        for lane, (source_index, row) in enumerate(members):
+            y = center + (lane - (len(members) - 1) / 2) * 23
+            group = row[col[c.group]] if c.group else ""
+            color = _group_color(c, group)
+            estimate = float(row[col[c.y]])
+            tooltip = f"{c.category_labels.get(category, category)}"
+            if c.group:
+                tooltip += f" · {c.group_labels.get(group, group)}"
+            tooltip += f": {row[col[c.y]]}"
+            if c.kind == "point_interval":
+                lower, upper = (float(row[col[field]]) for field in (c.lower, c.upper))
+                tooltip += f" [{row[col[c.lower]]}, {row[col[c.upper]]}]"
+            marks.append(
+                f'<g data-source-row="{view.row_indices[source_index]}">'
+                f"<title>{escape(tooltip)}</title>"
+            )
+            if c.kind == "point_interval":
+                marks.append(
+                    f'<path d="M{x(lower):.2f} {y:.2f}H{x(upper):.2f}'
+                    f"M{x(lower):.2f} {y - 4:.2f}V{y + 4:.2f}"
+                    f'M{x(upper):.2f} {y - 4:.2f}V{y + 4:.2f}" '
+                    f'fill="none" stroke="{color}" stroke-width="2" data-role="interval"/>'
+                )
+                marks.append(
+                    f'<circle cx="{x(estimate):.2f}" cy="{y:.2f}" r="4" '
+                    f'fill="{color}" data-role="estimate"/>'
+                )
+            elif estimate == 0:
+                marks.append(
+                    f'<line x1="{x(0):.2f}" x2="{x(0):.2f}" y1="{y - 6:.2f}" y2="{y + 6:.2f}" '
+                    f'stroke="{color}" stroke-width="2" data-role="zero-bar"/>'
+                )
+            else:
+                marks.append(
+                    f'<rect x="{min(x(0), x(estimate)):.2f}" y="{y - 6:.2f}" '
+                    f'width="{abs(x(estimate) - x(0)):.2f}" height="12" fill="{color}" '
+                    'data-role="bar"/>'
+                )
+            marks.append("</g>")
+        cursor += block_height
+    bottom = cursor
+    for tick, label in ticks:
+        bits.append(
+            f'<path d="M{x(tick):.2f} {top:.2f}V{bottom:.2f}" fill="none" '
+            f'stroke="{PLOT["grid"]}" data-role="grid"/>'
+        )
+        bits.append(
+            _svg_text(
+                x(tick),
+                top - 8,
+                [label],
+                anchor="middle",
+                size=11,
+                color=PLOT["muted"],
+                role="tick",
+            )
+        )
+    bits.append(f'<path d="M{left} {top}H{right}" fill="none" stroke="{PLOT["axis"]}"/>')
+    if show_zero:
+        dash = ' stroke-dasharray="5 4"' if c.kind == "point_interval" else ""
+        bits.append(
+            f'<path d="M{x(0):.2f} {top:.2f}V{bottom:.2f}" fill="none" '
+            f'stroke="{PLOT["axis"]}"{dash} data-role="zero-reference"/>'
+        )
+    bits.extend(marks)
+    cursor = bottom
+    if c.kind == "point_interval":
+        bits.append(
+            _svg_text(
+                24,
+                bottom + 22,
+                ["点为保存的估计，横线为保存的区间。" + ("虚线为0。" if show_zero else "")],
+                size=12,
+                role="interval-note",
+            )
+        )
+        cursor += 24
+    height = cursor + 16
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 {height}" '
+        'font-family="Arial, sans-serif" role="img">'
+        f"<title>{escape(view.title)}</title><desc>{escape(view.description)}</desc>"
+        f'<rect width="960" height="{height}" fill="{PLOT["surface"]}"/>' + "".join(bits) + "</svg>"
+    )
+
+
+def render_view_svg(view: ResolvedCodeView):
+    """Static rendering from the same resolved original records as the workbench."""
+    from html import escape
+
+    c = view.chart
+    if c.kind in {"bar", "point_interval"}:
+        return _render_categorical_svg(view)
+    col = {name: i for i, name in enumerate(view.columns)}
+    rows = view.rows
+
+    def number(row, field):
+        return float(row[col[field]])
+
+    fields = (c.y, c.lower, c.upper) if c.lower and c.upper else (c.y,)
+    values = [number(row, field) for row in rows for field in fields]
+    y_domain = _axis_domain(values)
+    y_ticks, y_axis_span = _axis_ticks(y_domain)
+    categories = {key: i for i, key in enumerate(c.category_order)} if c.category_scatter else {}
+    if categories:
+        offsets = view.x_offsets or [0] * len(rows)
+        positions = [
+            categories[row[col[c.x]]] + offset for row, offset in zip(rows, offsets, strict=True)
+        ]
+        x_domain = (-0.5, len(categories) - 0.5)
+        x_ticks = [(i, c.category_labels.get(key, key)) for key, i in categories.items()]
+        x_axis_span = None
+        longest_x_tick = 0
+    else:
+        positions = [number(row, c.x) for row in rows]
+        x_domain = _axis_domain(positions)
+        x_ticks, x_axis_span = _axis_ticks(x_domain)
+        longest_x_tick = 7 * max(len(label) for _, label in x_ticks)
+    left = max(75, 8 + longest_x_tick / 2, 16 + 7 * max(len(label) for _, label in y_ticks))
+    right = min(665, 732 - longest_x_tick / 2)
+    width = right - left
+    if longest_x_tick > width / 4:
+        x_ticks, _ = _axis_ticks(x_domain, divisions=2)
+    tick_lines = [
+        _label_lines(label, max(10, width / len(categories) - 4)) if categories else [label]
+        for _, label in x_ticks
+    ]
+    title_lines = _label_lines(view.title, 650 * 13 / 17)
+    ylabel_lines = _label_lines(c.y_label or c.y, width)
+    if y_axis_span:
+        ylabel_lines.append(y_axis_span)
+    ylabel_y = 25 + len(title_lines) * 18 + 8
+    top = ylabel_y + len(ylabel_lines) * 18
+    bottom = top + 285
+    sx = _axis_scale(x_domain, left, right)
+    sy = _axis_scale(y_domain, bottom, top)
+
+    groups = (
+        list(dict.fromkeys([*c.group_order, *(row[col[c.group]] for row in rows)]))
+        if c.group
+        else [""]
+    )
+    xlabel_y = bottom + 46 + (max(map(len, tick_lines)) - 1) * 18
+    xlabel_lines = _label_lines(c.x_label or c.x, width)
+    if x_axis_span:
+        xlabel_lines.append(x_axis_span)
+    legend_y = xlabel_y + len(xlabel_lines) * 18 + 16
+    legend_lines = [_label_lines(c.group_labels.get(g, g), 590) for g in groups]
+    height = max(
+        440,
+        legend_y
+        + (sum(len(lines) * 18 + 8 for lines in legend_lines) if c.group and c.show_legend else 0),
+    )
+    bits = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 {height}" '
+        'font-family="Arial, sans-serif" role="img">',
+        f"<title>{escape(view.title)}</title><desc>{escape(view.description)}</desc>",
+        f'<rect width="740" height="{height}" fill="{PLOT["surface"]}"/>',
+        _svg_text(30, 25, title_lines, size=17),
+        _svg_text(left, ylabel_y, ylabel_lines, role="y-axis"),
+    ]
+    for tick, label in y_ticks:
+        y = sy(tick)
+        bits.append(f'<path d="M{left} {y:.2f}H{right}" fill="none" stroke="{PLOT["grid"]}"/>')
+        bits.append(
+            _svg_text(
+                left - 8, y + 4, [label], anchor="end", size=11, color=PLOT["muted"], role="y-tick"
+            )
+        )
+    bits.append(f'<path d="M{left} {top}V{bottom}H{right}" fill="none" stroke="{PLOT["axis"]}"/>')
+    for gi, group in enumerate(groups):
+        members = [
+            (i, row) for i, row in enumerate(rows) if not c.group or row[col[c.group]] == group
+        ]
+        color = _group_color(c, group)
+        if c.kind == "line" and members:
+            members.sort(key=lambda item: number(item[1], c.x))
+            points = " ".join(
+                f"{sx(number(r, c.x)):.2f},{sy(number(r, c.y)):.2f}" for _, r in members
+            )
+            bits.append(
+                f'<polyline points="{points}" fill="none" stroke="{color}" stroke-width="2"/>'
+            )
+        for source_index, row in members:
+            x, y = sx(positions[source_index]), sy(number(row, c.y))
+            tooltip = "\n".join(
+                f"{name}: {cell}" for name, cell in zip(view.columns, row, strict=True)
+            )
+            identity = (
+                f' data-object-key="{escape(row[col[c.point_key]], quote=True)}"'
+                if c.point_key
+                else ""
+            )
+            bits.append(
+                f'<g data-source-row="{view.row_indices[source_index]}"{identity}>'
+                f"<title>{escape(tooltip)}</title>"
+            )
+            if c.lower and c.upper:
+                low, high = sy(number(row, c.lower)), sy(number(row, c.upper))
+                bits.append(
+                    f'<path d="M{x:.2f} {low:.2f}V{high:.2f}'
+                    f'M{x - 5:.2f} {low:.2f}H{x + 5:.2f}M{x - 5:.2f} {high:.2f}H{x + 5:.2f}" '
+                    f'fill="none" stroke="{color}" stroke-width="2"/>'
+                )
+            bits.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="4" fill="{color}"/></g>')
+        if c.group and c.show_legend:
+            bits.append(_legend_mark(75, legend_y, c.kind, color))
+            bits.append(_svg_text(98, legend_y, legend_lines[gi], size=12, role="legend"))
+            legend_y += len(legend_lines[gi]) * 18 + 8
+    for (tick, _), labels in zip(x_ticks, tick_lines, strict=True):
+        bits.append(
+            _svg_text(
+                sx(tick),
+                bottom + 21,
+                labels,
+                anchor="middle",
+                size=11,
+                color=PLOT["muted"],
+                role="x-tick",
+            )
+        )
+    bits.extend(
+        [
+            _svg_text((left + right) / 2, xlabel_y, xlabel_lines, anchor="middle", role="x-axis"),
+            "</svg>",
+        ]
+    )
+    return "".join(bits)

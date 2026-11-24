@@ -1,0 +1,50 @@
+/* Shared design values */
+:root {
+  --text-small: 12px;
+  --text-body: 13px;
+  --text-title: 15px;
+  --text-reading: 13.5px;
+  /* Basic interface colors; scientific encodings and status cues stay local. */
+  --color-page: #f2efe9;
+  --color-surface: #fffefb;
+  --color-surface-soft: #f7f4ee;
+  --color-primary: #98543d;
+  --color-primary-hover: #7d422f;
+  --color-selected-surface: #f4e5da;
+  --color-text: #342f2a;
+  --color-text-secondary: #71685f;
+  --color-border: #ddd5ca;
+  --color-focus: #98543d;
+  --color-rail: #e9e2d8;
+  --color-rail-text: #685b4e;
+  --color-danger: #ad303c;
+  --color-accent: #b38a50;
+  --color-decoration-line: #cbbcaa;
+  /* Scientific marks retain their previous encoding independently of the UI. */
+  --color-data-primary: #236b66;
+  --color-plot-surface: #ffffff;
+  /* Plot annotations and interaction are neutral, independent of UI accents. */
+  --color-plot-subtle: #f5f5f5;
+  --color-plot-grid: #e6e6e6;
+  --color-plot-reference: #888888;
+  --color-plot-ink: #333333;
+  --color-plot-muted: #666666;
+  --color-on-primary: #ffffff;
+  --color-shadow-rgb: 61, 46, 32;
+  --text-muted: var(--color-text-secondary);
+  --workbench-gutter: clamp(16px, 1.5vw, 26px);
+  --workbench-toolbar-height: 44px;
+  --workbench-panel-padding: 14px;
+  --space: 16px;
+  --control-height: 32px;
+  --radius-control: 10px;
+  --radius-panel: 16px;
+  --shadow-panel: 0 16px 48px rgba(var(--color-shadow-rgb), .14), 0 2px 8px rgba(var(--color-shadow-rgb), .06);
+
+  font-family: Inter, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: var(--color-text);
+  background: var(--color-page);
+  font-synthesis: none;
+  font-size: var(--text-body);
+  line-height: 1.5;
+}

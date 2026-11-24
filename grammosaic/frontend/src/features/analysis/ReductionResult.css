@@ -1,0 +1,117 @@
+.reduction-result {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.reduction-command,
+.reduction-retained {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.reduction-command > strong {
+  margin-right: auto;
+}
+.reduction-retained {
+  padding: 10px 12px;
+  background: var(--surface-muted, #f0f5f2);
+}
+.reduction-retained small {
+  margin-left: auto;
+}
+.reduction-save {
+  padding-block-start: 8px;
+  border-top: 1px solid var(--line);
+}
+.reduction-charts {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(300px, 1.2fr);
+  gap: 24px;
+}
+.reduction-charts h3 {
+  font-size: 14px;
+  margin: 0 0 10px;
+}
+.reduction-axis-list,
+.reduction-coefficients {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reduction-axis-list > div {
+  display: grid;
+  grid-template-columns: 80px minmax(120px, 1fr) 85px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px;
+}
+.reduction-axis-list > div.is-active {
+  background: #eef4f0;
+}
+.reduction-axis-list label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.reduction-axis-list button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 4px;
+}
+.reduction-bar-track {
+  display: block;
+  flex: 1;
+  min-width: 30px;
+  height: 16px;
+  background: #eef0ef;
+}
+.reduction-bar-track i {
+  display: block;
+  height: 100%;
+  background: #4b8875;
+}
+.reduction-coefficients > div {
+  display: grid;
+  grid-template-columns: minmax(95px, 1fr) minmax(50px, 1fr) 58px 65px;
+  gap: 8px;
+  align-items: center;
+  min-height: 32px;
+}
+.reduction-coefficients > div > span:first-child {
+  overflow-wrap: anywhere;
+}
+.reduction-details dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.reduction-details dl > div {
+  display: flex;
+  gap: 8px;
+}
+.reduction-details dd {
+  margin: 0;
+}
+.reduction-details pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1100px) {
+  .reduction-charts {
+    grid-template-columns: 1fr;
+  }
+}
+.reduction-input-name {
+  display: block;
+  color: var(--text-muted, #57645e);
+  font-size: 12px;
+}
+.reduction-axis-list label span {
+  overflow-wrap: anywhere;
+}

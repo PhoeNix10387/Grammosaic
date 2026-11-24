@@ -1,0 +1,48 @@
+.member-map svg[data-area-overview] .basemap-label {
+  visibility: hidden;
+}
+
+.member-map-area {
+  cursor: pointer;
+  outline: none;
+}
+
+.member-map-area[data-dimmed] {
+  opacity: 0.15;
+}
+
+.member-map-area:is(:hover, :focus-visible) .member-area-icon {
+  filter: brightness(0.83);
+}
+
+.member-area-leader {
+  stroke: var(--color-plot-muted);
+  stroke-opacity: 0.65;
+  stroke-width: 0.75;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.member-area-body {
+  fill: var(--color-plot-surface);
+}
+
+.member-area-segment {
+  stroke: var(--color-plot-surface);
+  stroke-width: 0.5;
+}
+
+.member-area-count,
+.member-area-label {
+  fill: var(--color-plot-ink);
+  font-size: 11px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+.member-area-label {
+  paint-order: stroke;
+  stroke: var(--color-plot-surface);
+  stroke-width: 3;
+  stroke-linejoin: round;
+}

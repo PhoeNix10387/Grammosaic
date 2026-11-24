@@ -1,0 +1,2431 @@
+{
+  "version": "global-area-coordinate-draft-v1",
+  "status": "reviewable approximation, not official geometry or adopted production rule",
+  "source": {
+    "path": "figures/areas.jpg",
+    "fixed_commit": "a8f294f4810ed882ae6dbffa4e5490e3bafa041e",
+    "url": "https://github.com/autotyp/autotyp-data/blob/a8f294f4810ed882ae6dbffa4e5490e3bafa041e/figures/areas.jpg",
+    "sha256": "4d1709b8d8ddd22a8be7a9b4b224b4fa9123a27a58f316be9e95d9867df20743",
+    "size": [
+      1841,
+      859
+    ],
+    "format": "JPEG RGB",
+    "geospatial_metadata": "No geographic extents, CRS, geographic control points or georeferencing found in inspected EXIF/XMP.",
+    "visual_basemap": "Google mark at lower left; topographic/satellite-style land and bathymetric ocean; translucent color polygons and white text overlaid. Google Maps projection documentation is a lead, not proof of which application or historical renderer made this file."
+  },
+  "registration": {
+    "x_slope_px_per_deg": 5.087247162660641,
+    "x_intercept_px": 935.4779500692644,
+    "y_slope_px_per_transformed_deg": -5.133509969567192,
+    "y_intercept_px": 517.6517943064613,
+    "heldout_max_px": 6.519421360684725,
+    "heldout_rms_px": 3.866522874088557
+  },
+  "geographic_controls": [
+    {
+      "name": "Africa_south",
+      "lon": 20.020605,
+      "lat": -34.785742,
+      "manual_pixel": [
+        1037,
+        710
+      ],
+      "role": "calibration",
+      "residual_px": 1.7031895328663451
+    },
+    {
+      "name": "Madagascar_north",
+      "lon": 49.207031,
+      "lat": -12.07959,
+      "manual_pixel": [
+        1188,
+        578
+      ],
+      "role": "calibration",
+      "residual_px": 3.055606144442077
+    },
+    {
+      "name": "Madagascar_south",
+      "lon": 45.205762,
+      "lat": -25.570508,
+      "manual_pixel": [
+        1165,
+        654
+      ],
+      "role": "held_out_from_fit",
+      "residual_px": 0.668714482468546
+    },
+    {
+      "name": "SriLanka_south",
+      "lon": 80.495801,
+      "lat": 5.949365,
+      "manual_pixel": [
+        1345,
+        486
+      ],
+      "role": "calibration",
+      "residual_px": 1.0558291125188173
+    },
+    {
+      "name": "Australia_north",
+      "lon": 142.456445,
+      "lat": -10.707324,
+      "manual_pixel": [
+        1659,
+        574
+      ],
+      "role": "calibration",
+      "residual_px": 1.5924994410389248
+    },
+    {
+      "name": "Australia_south",
+      "lon": 146.4,
+      "lat": -39.145508,
+      "manual_pixel": [
+        1680,
+        735
+      ],
+      "role": "held_out_from_fit",
+      "residual_px": 1.377381271501176
+    },
+    {
+      "name": "Tasmania_south",
+      "lon": 146.834277,
+      "lat": -43.619336,
+      "manual_pixel": [
+        1680,
+        764
+      ],
+      "role": "held_out_from_fit",
+      "residual_px": 3.8668829099291977
+    },
+    {
+      "name": "Greenland_south",
+      "lon": -43.906543,
+      "lat": 59.815479,
+      "manual_pixel": [
+        710,
+        130
+      ],
+      "role": "calibration",
+      "residual_px": 3.0415022334760673
+    },
+    {
+      "name": "Iceland_south",
+      "lon": -18.653613,
+      "lat": 63.406689,
+      "manual_pixel": [
+        842,
+        96
+      ],
+      "role": "calibration",
+      "residual_px": 2.9949803889108946
+    },
+    {
+      "name": "SouthAmerica_east",
+      "lon": -34.805469,
+      "lat": -7.288379,
+      "manual_pixel": [
+        752,
+        554
+      ],
+      "role": "held_out_from_fit",
+      "residual_px": 6.519421360684725
+    }
+  ],
+  "registration_limitations": [
+    "Longitude controls range only -43.9 to146.8 degrees; no North America west-coast control and no independent date-line repeat control.",
+    "One South America east control has largest 6.52pixel residual; correspondence should be independently repicked before global deployment.",
+    "High-latitude top of image and southern clipped areas lack control coverage; original map ends around55S under the candidate transform.",
+    "Google appearance does not identify renderer version, basemap date, original zoom or polygon creation program."
+  ],
+  "registration_band_px": 13.64,
+  "tracing_allowance_px": 2.0,
+  "band_interpretation": "13.64px supplemental observed residual plus manual control-pick radius; plus provisional 2px tracing allowance. A review screening rule, not a confidence interval or error bound. No tuning against Area labels.",
+  "areas": [
+    {
+      "area": "Alaska-Oregon",
+      "polygons_px": [
+        [
+          [
+            63,
+            0
+          ],
+          [
+            261,
+            12
+          ],
+          [
+            307,
+            96
+          ],
+          [
+            319,
+            176
+          ],
+          [
+            342,
+            184
+          ],
+          [
+            306,
+            271
+          ],
+          [
+            294,
+            282
+          ],
+          [
+            199,
+            149
+          ],
+          [
+            130,
+            194
+          ],
+          [
+            85,
+            123
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "Basin and Plains",
+      "polygons_px": [
+        [
+          [
+            342,
+            184
+          ],
+          [
+            417,
+            211
+          ],
+          [
+            431,
+            231
+          ],
+          [
+            444,
+            257
+          ],
+          [
+            458,
+            260
+          ],
+          [
+            465,
+            285
+          ],
+          [
+            478,
+            321
+          ],
+          [
+            455,
+            356
+          ],
+          [
+            453,
+            372
+          ],
+          [
+            442,
+            382
+          ],
+          [
+            434,
+            369
+          ],
+          [
+            405,
+            358
+          ],
+          [
+            344,
+            338
+          ],
+          [
+            318,
+            303
+          ],
+          [
+            306,
+            271
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "California",
+      "polygons_px": [
+        [
+          [
+            294,
+            282
+          ],
+          [
+            306,
+            271
+          ],
+          [
+            318,
+            303
+          ],
+          [
+            344,
+            338
+          ],
+          [
+            322,
+            340
+          ],
+          [
+            309,
+            320
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "E North America",
+      "polygons_px": [
+        [
+          [
+            261,
+            12
+          ],
+          [
+            182,
+            10
+          ],
+          [
+            147,
+            0
+          ],
+          [
+            850,
+            0
+          ],
+          [
+            833,
+            32
+          ],
+          [
+            767,
+            102
+          ],
+          [
+            737,
+            147
+          ],
+          [
+            706,
+            196
+          ],
+          [
+            674,
+            264
+          ],
+          [
+            521,
+            350
+          ],
+          [
+            523,
+            390
+          ],
+          [
+            453,
+            372
+          ],
+          [
+            455,
+            356
+          ],
+          [
+            478,
+            321
+          ],
+          [
+            465,
+            285
+          ],
+          [
+            458,
+            260
+          ],
+          [
+            444,
+            257
+          ],
+          [
+            431,
+            231
+          ],
+          [
+            417,
+            211
+          ],
+          [
+            342,
+            184
+          ],
+          [
+            319,
+            176
+          ],
+          [
+            307,
+            96
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "Europe",
+      "polygons_px": [
+        [
+          [
+            1041,
+            0
+          ],
+          [
+            1038,
+            87
+          ],
+          [
+            1030,
+            130
+          ],
+          [
+            1034,
+            194
+          ],
+          [
+            1046,
+            224
+          ],
+          [
+            1073,
+            255
+          ],
+          [
+            1081,
+            274
+          ],
+          [
+            1070,
+            290
+          ],
+          [
+            1061,
+            298
+          ],
+          [
+            1062,
+            323
+          ],
+          [
+            1072,
+            345
+          ],
+          [
+            1005,
+            330
+          ],
+          [
+            999,
+            319
+          ],
+          [
+            955,
+            313
+          ],
+          [
+            929,
+            323
+          ],
+          [
+            880,
+            325
+          ],
+          [
+            851,
+            296
+          ],
+          [
+            810,
+            67
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "Inner Asia",
+      "polygons_px": [
+        [
+          [
+            1041,
+            0
+          ],
+          [
+            1777,
+            0
+          ],
+          [
+            1727,
+            100
+          ],
+          [
+            1702,
+            124
+          ],
+          [
+            1661,
+            126
+          ],
+          [
+            1640,
+            137
+          ],
+          [
+            1601,
+            174
+          ],
+          [
+            1610,
+            235
+          ],
+          [
+            1550,
+            301
+          ],
+          [
+            1494,
+            298
+          ],
+          [
+            1459,
+            333
+          ],
+          [
+            1434,
+            357
+          ],
+          [
+            1437,
+            374
+          ],
+          [
+            1423,
+            376
+          ],
+          [
+            1414,
+            356
+          ],
+          [
+            1386,
+            369
+          ],
+          [
+            1357,
+            366
+          ],
+          [
+            1314,
+            334
+          ],
+          [
+            1311,
+            296
+          ],
+          [
+            1277,
+            300
+          ],
+          [
+            1269,
+            310
+          ],
+          [
+            1278,
+            312
+          ],
+          [
+            1276,
+            328
+          ],
+          [
+            1253,
+            328
+          ],
+          [
+            1199,
+            288
+          ],
+          [
+            1168,
+            267
+          ],
+          [
+            1125,
+            260
+          ],
+          [
+            1081,
+            280
+          ],
+          [
+            1073,
+            255
+          ],
+          [
+            1046,
+            224
+          ],
+          [
+            1034,
+            194
+          ],
+          [
+            1030,
+            130
+          ],
+          [
+            1038,
+            87
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "Greater Mesopotamia",
+      "polygons_px": [
+        [
+          [
+            1061,
+            298
+          ],
+          [
+            1070,
+            290
+          ],
+          [
+            1081,
+            280
+          ],
+          [
+            1125,
+            260
+          ],
+          [
+            1168,
+            267
+          ],
+          [
+            1199,
+            288
+          ],
+          [
+            1253,
+            328
+          ],
+          [
+            1276,
+            328
+          ],
+          [
+            1278,
+            335
+          ],
+          [
+            1289,
+            340
+          ],
+          [
+            1278,
+            366
+          ],
+          [
+            1269,
+            368
+          ],
+          [
+            1265,
+            392
+          ],
+          [
+            1234,
+            435
+          ],
+          [
+            1150,
+            465
+          ],
+          [
+            1137,
+            433
+          ],
+          [
+            1112,
+            387
+          ],
+          [
+            1095,
+            351
+          ],
+          [
+            1072,
+            345
+          ],
+          [
+            1062,
+            323
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "Indic",
+      "polygons_px": [
+        [
+          [
+            1278,
+            366
+          ],
+          [
+            1289,
+            340
+          ],
+          [
+            1278,
+            335
+          ],
+          [
+            1276,
+            328
+          ],
+          [
+            1278,
+            312
+          ],
+          [
+            1269,
+            310
+          ],
+          [
+            1277,
+            300
+          ],
+          [
+            1311,
+            296
+          ],
+          [
+            1314,
+            334
+          ],
+          [
+            1357,
+            366
+          ],
+          [
+            1386,
+            369
+          ],
+          [
+            1414,
+            356
+          ],
+          [
+            1423,
+            376
+          ],
+          [
+            1437,
+            374
+          ],
+          [
+            1407,
+            380
+          ],
+          [
+            1400,
+            397
+          ],
+          [
+            1402,
+            414
+          ],
+          [
+            1388,
+            413
+          ],
+          [
+            1378,
+            434
+          ],
+          [
+            1350,
+            491
+          ],
+          [
+            1333,
+            496
+          ],
+          [
+            1301,
+            480
+          ],
+          [
+            1265,
+            407
+          ],
+          [
+            1265,
+            392
+          ],
+          [
+            1269,
+            368
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "N Africa",
+      "polygons_px": [
+        [
+          [
+            880,
+            325
+          ],
+          [
+            929,
+            323
+          ],
+          [
+            955,
+            313
+          ],
+          [
+            999,
+            319
+          ],
+          [
+            1005,
+            330
+          ],
+          [
+            1072,
+            345
+          ],
+          [
+            1095,
+            351
+          ],
+          [
+            1112,
+            387
+          ],
+          [
+            1137,
+            433
+          ],
+          [
+            1115,
+            431
+          ],
+          [
+            1097,
+            439
+          ],
+          [
+            967,
+            415
+          ],
+          [
+            826,
+            428
+          ],
+          [
+            840,
+            383
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "African Savannah",
+      "polygons_px": [
+        [
+          [
+            826,
+            428
+          ],
+          [
+            967,
+            415
+          ],
+          [
+            1097,
+            439
+          ],
+          [
+            1115,
+            431
+          ],
+          [
+            1137,
+            433
+          ],
+          [
+            1150,
+            465
+          ],
+          [
+            1100,
+            501
+          ],
+          [
+            1035,
+            498
+          ],
+          [
+            1028,
+            491
+          ],
+          [
+            1011,
+            507
+          ],
+          [
+            1010,
+            518
+          ],
+          [
+            1001,
+            523
+          ],
+          [
+            958,
+            514
+          ],
+          [
+            875,
+            509
+          ],
+          [
+            801,
+            451
+          ],
+          [
+            801,
+            432
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "Greater Abyssinia",
+      "polygons_px": [
+        [
+          [
+            1137,
+            433
+          ],
+          [
+            1150,
+            465
+          ],
+          [
+            1219,
+            450
+          ],
+          [
+            1172,
+            520
+          ],
+          [
+            1100,
+            501
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "S Africa",
+      "polygons_px": [
+        [
+          [
+            958,
+            514
+          ],
+          [
+            1001,
+            523
+          ],
+          [
+            1010,
+            518
+          ],
+          [
+            1011,
+            507
+          ],
+          [
+            1028,
+            491
+          ],
+          [
+            1035,
+            498
+          ],
+          [
+            1100,
+            501
+          ],
+          [
+            1172,
+            520
+          ],
+          [
+            1170,
+            590
+          ],
+          [
+            1139,
+            609
+          ],
+          [
+            1116,
+            651
+          ],
+          [
+            1096,
+            689
+          ],
+          [
+            1071,
+            713
+          ],
+          [
+            1031,
+            727
+          ],
+          [
+            1008,
+            715
+          ],
+          [
+            1002,
+            689
+          ],
+          [
+            982,
+            618
+          ],
+          [
+            988,
+            581
+          ],
+          [
+            974,
+            545
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "Mesoamerica",
+      "polygons_px": [
+        [
+          [
+            322,
+            340
+          ],
+          [
+            344,
+            338
+          ],
+          [
+            405,
+            358
+          ],
+          [
+            434,
+            369
+          ],
+          [
+            442,
+            382
+          ],
+          [
+            453,
+            396
+          ],
+          [
+            489,
+            392
+          ],
+          [
+            514,
+            392
+          ],
+          [
+            527,
+            381
+          ],
+          [
+            624,
+            428
+          ],
+          [
+            638,
+            461
+          ],
+          [
+            621,
+            459
+          ],
+          [
+            613,
+            465
+          ],
+          [
+            562,
+            455
+          ],
+          [
+            534,
+            468
+          ],
+          [
+            524,
+            484
+          ],
+          [
+            484,
+            466
+          ],
+          [
+            399,
+            420
+          ],
+          [
+            359,
+            382
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "Andean",
+      "polygons_px": [
+        [
+          [
+            534,
+            468
+          ],
+          [
+            545,
+            481
+          ],
+          [
+            550,
+            498
+          ],
+          [
+            534,
+            522
+          ],
+          [
+            529,
+            548
+          ],
+          [
+            542,
+            571
+          ],
+          [
+            561,
+            585
+          ],
+          [
+            581,
+            590
+          ],
+          [
+            610,
+            613
+          ],
+          [
+            609,
+            640
+          ],
+          [
+            589,
+            683
+          ],
+          [
+            580,
+            727
+          ],
+          [
+            568,
+            766
+          ],
+          [
+            560,
+            798
+          ],
+          [
+            545,
+            804
+          ],
+          [
+            551,
+            758
+          ],
+          [
+            554,
+            703
+          ],
+          [
+            563,
+            623
+          ],
+          [
+            552,
+            600
+          ],
+          [
+            530,
+            570
+          ],
+          [
+            516,
+            548
+          ],
+          [
+            520,
+            519
+          ],
+          [
+            532,
+            496
+          ],
+          [
+            527,
+            481
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "NE South America",
+      "polygons_px": [
+        [
+          [
+            562,
+            455
+          ],
+          [
+            613,
+            465
+          ],
+          [
+            621,
+            459
+          ],
+          [
+            638,
+            461
+          ],
+          [
+            675,
+            505
+          ],
+          [
+            716,
+            526
+          ],
+          [
+            753,
+            539
+          ],
+          [
+            759,
+            555
+          ],
+          [
+            759,
+            572
+          ],
+          [
+            737,
+            617
+          ],
+          [
+            610,
+            613
+          ],
+          [
+            581,
+            590
+          ],
+          [
+            561,
+            585
+          ],
+          [
+            542,
+            571
+          ],
+          [
+            529,
+            548
+          ],
+          [
+            534,
+            522
+          ],
+          [
+            550,
+            498
+          ],
+          [
+            545,
+            481
+          ],
+          [
+            534,
+            468
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "SE South America",
+      "polygons_px": [
+        [
+          [
+            610,
+            613
+          ],
+          [
+            737,
+            617
+          ],
+          [
+            726,
+            645
+          ],
+          [
+            697,
+            646
+          ],
+          [
+            674,
+            683
+          ],
+          [
+            651,
+            714
+          ],
+          [
+            631,
+            743
+          ],
+          [
+            618,
+            754
+          ],
+          [
+            612,
+            775
+          ],
+          [
+            595,
+            783
+          ],
+          [
+            604,
+            793
+          ],
+          [
+            584,
+            822
+          ],
+          [
+            595,
+            838
+          ],
+          [
+            599,
+            858
+          ],
+          [
+            555,
+            858
+          ],
+          [
+            546,
+            830
+          ],
+          [
+            545,
+            804
+          ],
+          [
+            560,
+            798
+          ],
+          [
+            568,
+            766
+          ],
+          [
+            580,
+            727
+          ],
+          [
+            589,
+            683
+          ],
+          [
+            609,
+            640
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "N Coast Asia",
+      "polygons_px": [
+        [
+          [
+            1777,
+            0
+          ],
+          [
+            1840,
+            0
+          ],
+          [
+            1840,
+            284
+          ],
+          [
+            1751,
+            319
+          ],
+          [
+            1595,
+            385
+          ],
+          [
+            1550,
+            381
+          ],
+          [
+            1572,
+            336
+          ],
+          [
+            1550,
+            301
+          ],
+          [
+            1610,
+            235
+          ],
+          [
+            1601,
+            174
+          ],
+          [
+            1640,
+            137
+          ],
+          [
+            1661,
+            126
+          ],
+          [
+            1702,
+            124
+          ],
+          [
+            1727,
+            100
+          ]
+        ],
+        [
+          [
+            20,
+            0
+          ],
+          [
+            63,
+            0
+          ],
+          [
+            85,
+            123
+          ],
+          [
+            130,
+            194
+          ],
+          [
+            20,
+            250
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "Southeast Asia",
+      "polygons_px": [
+        [
+          [
+            1494,
+            298
+          ],
+          [
+            1550,
+            301
+          ],
+          [
+            1572,
+            336
+          ],
+          [
+            1550,
+            381
+          ],
+          [
+            1542,
+            400
+          ],
+          [
+            1524,
+            457
+          ],
+          [
+            1525,
+            480
+          ],
+          [
+            1540,
+            499
+          ],
+          [
+            1501,
+            623
+          ],
+          [
+            1204,
+            651
+          ],
+          [
+            1173,
+            669
+          ],
+          [
+            1146,
+            656
+          ],
+          [
+            1147,
+            609
+          ],
+          [
+            1170,
+            590
+          ],
+          [
+            1172,
+            520
+          ],
+          [
+            1204,
+            510
+          ],
+          [
+            1230,
+            497
+          ],
+          [
+            1291,
+            480
+          ],
+          [
+            1301,
+            480
+          ],
+          [
+            1333,
+            496
+          ],
+          [
+            1350,
+            491
+          ],
+          [
+            1378,
+            434
+          ],
+          [
+            1388,
+            413
+          ],
+          [
+            1402,
+            414
+          ],
+          [
+            1400,
+            397
+          ],
+          [
+            1407,
+            380
+          ],
+          [
+            1437,
+            374
+          ],
+          [
+            1434,
+            357
+          ],
+          [
+            1459,
+            333
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "Oceania",
+      "polygons_px": [
+        [
+          [
+            1840,
+            284
+          ],
+          [
+            1751,
+            319
+          ],
+          [
+            1595,
+            385
+          ],
+          [
+            1550,
+            381
+          ],
+          [
+            1542,
+            400
+          ],
+          [
+            1524,
+            457
+          ],
+          [
+            1525,
+            480
+          ],
+          [
+            1540,
+            499
+          ],
+          [
+            1509,
+            593
+          ],
+          [
+            1532,
+            604
+          ],
+          [
+            1590,
+            566
+          ],
+          [
+            1620,
+            568
+          ],
+          [
+            1662,
+            548
+          ],
+          [
+            1686,
+            549
+          ],
+          [
+            1717,
+            580
+          ],
+          [
+            1735,
+            653
+          ],
+          [
+            1747,
+            858
+          ],
+          [
+            1840,
+            736
+          ]
+        ],
+        [
+          [
+            18,
+            411
+          ],
+          [
+            137,
+            385
+          ],
+          [
+            201,
+            414
+          ],
+          [
+            409,
+            681
+          ],
+          [
+            192,
+            699
+          ],
+          [
+            45,
+            748
+          ],
+          [
+            18,
+            744
+          ]
+        ]
+      ],
+      "evidence": "visible fixed-source raster outline; manually simplified",
+      "unresolved_interior": false,
+      "latitude_domain": null
+    },
+    {
+      "area": "N Australia",
+      "polygons_px": [
+        [
+          [
+            1544,
+            616
+          ],
+          [
+            1555,
+            596
+          ],
+          [
+            1590,
+            574
+          ],
+          [
+            1620,
+            568
+          ],
+          [
+            1649,
+            574
+          ],
+          [
+            1670,
+            574
+          ],
+          [
+            1670,
+            600
+          ],
+          [
+            1677,
+            621
+          ],
+          [
+            1686,
+            625
+          ],
+          [
+            1706,
+            656
+          ],
+          [
+            1709,
+            698
+          ],
+          [
+            1694,
+            740
+          ],
+          [
+            1680,
+            773
+          ],
+          [
+            1668,
+            770
+          ],
+          [
+            1650,
+            734
+          ],
+          [
+            1594,
+            707
+          ],
+          [
+            1549,
+            716
+          ],
+          [
+            1515,
+            713
+          ],
+          [
+            1506,
+            659
+          ],
+          [
+            1510,
+            639
+          ]
+        ]
+      ],
+      "evidence": "source-map outer footprint + fixed Definition literal 18S",
+      "unresolved_interior": false,
+      "latitude_domain": {
+        "minimum": -18,
+        "maximum": 90
+      }
+    },
+    {
+      "area": "S Australia",
+      "polygons_px": [
+        [
+          [
+            1544,
+            616
+          ],
+          [
+            1555,
+            596
+          ],
+          [
+            1590,
+            574
+          ],
+          [
+            1620,
+            568
+          ],
+          [
+            1649,
+            574
+          ],
+          [
+            1670,
+            574
+          ],
+          [
+            1670,
+            600
+          ],
+          [
+            1677,
+            621
+          ],
+          [
+            1686,
+            625
+          ],
+          [
+            1706,
+            656
+          ],
+          [
+            1709,
+            698
+          ],
+          [
+            1694,
+            740
+          ],
+          [
+            1680,
+            773
+          ],
+          [
+            1668,
+            770
+          ],
+          [
+            1650,
+            734
+          ],
+          [
+            1594,
+            707
+          ],
+          [
+            1549,
+            716
+          ],
+          [
+            1515,
+            713
+          ],
+          [
+            1506,
+            659
+          ],
+          [
+            1510,
+            639
+          ]
+        ]
+      ],
+      "evidence": "source-map outer footprint + fixed Definition literal 18S",
+      "unresolved_interior": false,
+      "latitude_domain": {
+        "minimum": -90,
+        "maximum": -18
+      }
+    },
+    {
+      "area": "N Coast New Guinea",
+      "polygons_px": [
+        [
+          [
+            1547,
+            514
+          ],
+          [
+            1578,
+            503
+          ],
+          [
+            1611,
+            516
+          ],
+          [
+            1643,
+            524
+          ],
+          [
+            1657,
+            539
+          ],
+          [
+            1686,
+            537
+          ],
+          [
+            1707,
+            561
+          ],
+          [
+            1717,
+            580
+          ],
+          [
+            1680,
+            575
+          ],
+          [
+            1662,
+            565
+          ],
+          [
+            1620,
+            568
+          ],
+          [
+            1590,
+            566
+          ],
+          [
+            1532,
+            604
+          ],
+          [
+            1509,
+            593
+          ]
+        ]
+      ],
+      "evidence": "common approximate outer envelope only; hidden three-way division unresolved",
+      "unresolved_interior": true,
+      "latitude_domain": null
+    },
+    {
+      "area": "Interior New Guinea",
+      "polygons_px": [
+        [
+          [
+            1547,
+            514
+          ],
+          [
+            1578,
+            503
+          ],
+          [
+            1611,
+            516
+          ],
+          [
+            1643,
+            524
+          ],
+          [
+            1657,
+            539
+          ],
+          [
+            1686,
+            537
+          ],
+          [
+            1707,
+            561
+          ],
+          [
+            1717,
+            580
+          ],
+          [
+            1680,
+            575
+          ],
+          [
+            1662,
+            565
+          ],
+          [
+            1620,
+            568
+          ],
+          [
+            1590,
+            566
+          ],
+          [
+            1532,
+            604
+          ],
+          [
+            1509,
+            593
+          ]
+        ]
+      ],
+      "evidence": "common approximate outer envelope only; hidden three-way division unresolved",
+      "unresolved_interior": true,
+      "latitude_domain": null
+    },
+    {
+      "area": "S New Guinea",
+      "polygons_px": [
+        [
+          [
+            1547,
+            514
+          ],
+          [
+            1578,
+            503
+          ],
+          [
+            1611,
+            516
+          ],
+          [
+            1643,
+            524
+          ],
+          [
+            1657,
+            539
+          ],
+          [
+            1686,
+            537
+          ],
+          [
+            1707,
+            561
+          ],
+          [
+            1717,
+            580
+          ],
+          [
+            1680,
+            575
+          ],
+          [
+            1662,
+            565
+          ],
+          [
+            1620,
+            568
+          ],
+          [
+            1590,
+            566
+          ],
+          [
+            1532,
+            604
+          ],
+          [
+            1509,
+            593
+          ]
+        ]
+      ],
+      "evidence": "common approximate outer envelope only; hidden three-way division unresolved",
+      "unresolved_interior": true,
+      "latitude_domain": null
+    }
+  ],
+  "limitations": [
+    "No categorical RGB extraction, label-trained tessellation or nearest-fill.",
+    "Frame limits are retained; no extrapolation to Arctic or clipped southern regions.",
+    "Map/prose disagreements other than explicit Australia cut are unresolved: this is a map-trace baseline.",
+    "New Guinea three-way division is not reconstructed; only candidate envelope supplied.",
+    "No physical land mask: the pictured footprints include ocean and small islands only insofar as drawn.",
+    "Detailed cultural/terrain/river definitions are not reproduced by simplified raster strokes.",
+    "Target-point uncertainty and map-registration systematic errors are not quantified by this screening band.",
+    "Simplified straight segments and occluded outlines may deviate by more than the nominal 2px tracing allowance; this allowance has not been independently measured."
+  ],
+  "additional_registration_checks": {
+    "date": "2026-10-06",
+    "method": "Additional geographic landmarks checked against the existing frozen spherical-Mercator formula. No coefficient refitting, no language/Area labels. Manual points read from enlarged physical-coast crops; colored polygon edges are not coast controls.",
+    "frozen_formula": {
+      "x_slope_px_per_deg": 5.087247162660641,
+      "x_intercept_px": 935.4779500692644,
+      "y_slope_px_per_transformed_deg": -5.133509969567192,
+      "y_intercept_px": 517.6517943064613
+    },
+    "formula_file_sha256": "6eec3d184f9fffbca5ccc9b28e989e17e52c033b76c3aca5d98b512f1ec31798",
+    "geographic_source": {
+      "source_url": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/ca96624a56bd078437bca8184e78163e5039ad19/geojson/ne_50m_land.geojson",
+      "source_commit": "ca96624a56bd078437bca8184e78163e5039ad19",
+      "source_sha256": "e874b27a51d146452be360cafb3cc50c86001074a67d534113e6534682f9826b"
+    },
+    "points": [
+      {
+        "name": "Baja_south",
+        "lon": -109.923437,
+        "lat": 22.885889,
+        "selection_landmass_point": [
+          -110,
+          24
+        ],
+        "selection_bbox": [
+          -111,
+          22,
+          -109,
+          25
+        ],
+        "selection_extreme_axis": 1,
+        "selection_extreme_sign": -1,
+        "manual_pixel": [
+          375,
+          399
+        ],
+        "estimated_radial_read_uncertainty_px": 4,
+        "reading_status": "credible with coast blur",
+        "frozen_predicted_pixel": [
+          376.27025708110864,
+          396.9120899204862
+        ],
+        "residual_vector_px": [
+          -1.2702570811086389,
+          2.08791007951379
+        ],
+        "residual_norm_px": 2.443956127315284,
+        "conservative_residual_plus_read_radius_px": 6.443956127315284
+      },
+      {
+        "name": "Florida_mainland_south",
+        "lon": -81.011963,
+        "lat": 25.133252,
+        "selection_landmass_point": [
+          -81,
+          26
+        ],
+        "selection_bbox": [
+          -82,
+          24,
+          -80,
+          27
+        ],
+        "selection_extreme_axis": 1,
+        "selection_extreme_sign": -1,
+        "manual_pixel": [
+          519,
+          378
+        ],
+        "estimated_radial_read_uncertainty_px": 6,
+        "reading_status": "credible but mainland-vs-Keys read difficult",
+        "frozen_predicted_pixel": [
+          523.3500711559456,
+          384.28135352638196
+        ],
+        "residual_vector_px": [
+          -4.350071155945557,
+          -6.281353526381963
+        ],
+        "residual_norm_px": 7.64058382489065,
+        "conservative_residual_plus_read_radius_px": 13.640583824890651
+      },
+      {
+        "name": "CapeMendocino",
+        "lon": -124.37168,
+        "lat": 40.491211,
+        "selection_landmass_point": [
+          -120,
+          40
+        ],
+        "selection_bbox": [
+          -125,
+          39,
+          -123,
+          42
+        ],
+        "selection_extreme_axis": 0,
+        "selection_extreme_sign": -1,
+        "manual_pixel": [
+          304,
+          292
+        ],
+        "estimated_radial_read_uncertainty_px": 5,
+        "reading_status": "credible physical coast, generalized point",
+        "frozen_predicted_pixel": [
+          302.7684738739272,
+          289.9546560816344
+        ],
+        "residual_vector_px": [
+          1.231526126072822,
+          2.0453439183655746
+        ],
+        "residual_norm_px": 2.3874857787209907,
+        "conservative_residual_plus_read_radius_px": 7.387485778720991
+      },
+      {
+        "name": "Alaska_CapePrinceWales",
+        "lon": -168.088379,
+        "lat": 65.657764,
+        "selection_landmass_point": [
+          -165,
+          66
+        ],
+        "selection_bbox": [
+          -169,
+          64,
+          -165,
+          68
+        ],
+        "selection_extreme_axis": 0,
+        "selection_extreme_sign": -1,
+        "manual_pixel": [
+          82,
+          68
+        ],
+        "estimated_radial_read_uncertainty_px": 8,
+        "reading_status": "tentative; no clearly separated opposite coasts",
+        "frozen_predicted_pixel": [
+          80.37082092528783,
+          66.47075289279331
+        ],
+        "residual_vector_px": [
+          1.6291790747121695,
+          1.529247107206686
+        ],
+        "residual_norm_px": 2.2344621662449375,
+        "conservative_residual_plus_read_radius_px": 10.234462166244938
+      },
+      {
+        "name": "Russia_CapeDezhnev",
+        "lon": -169.72915,
+        "lat": 66.058105,
+        "selection_landmass_point": [
+          -174,
+          66
+        ],
+        "selection_bbox": [
+          -172,
+          64,
+          -168,
+          68
+        ],
+        "selection_extreme_axis": 0,
+        "selection_extreme_sign": 1,
+        "manual_pixel": [
+          75,
+          67
+        ],
+        "estimated_radial_read_uncertainty_px": 8,
+        "reading_status": "tentative; tint obscures Bering Strait shore",
+        "frozen_predicted_pixel": [
+          72.02381331096194,
+          61.44581982336024
+        ],
+        "residual_vector_px": [
+          2.976186689038059,
+          5.554180176639761
+        ],
+        "residual_norm_px": 6.301317690974279,
+        "conservative_residual_plus_read_radius_px": 14.30131769097428
+      },
+      {
+        "name": "NZ_north_tip",
+        "lon": 173.043945,
+        "lat": -34.429102,
+        "selection_landmass_point": [
+          176,
+          -38
+        ],
+        "selection_bbox": [
+          172,
+          -36,
+          174,
+          -34
+        ],
+        "selection_extreme_axis": 1,
+        "selection_extreme_sign": 1,
+        "manual_pixel": [
+          1811,
+          703
+        ],
+        "estimated_radial_read_uncertainty_px": 5,
+        "reading_status": "credible with very small land tip",
+        "frozen_predicted_pixel": [
+          1815.7952682861182,
+          706.104236417516
+        ],
+        "residual_vector_px": [
+          -4.795268286118244,
+          -3.104236417515949
+        ],
+        "residual_norm_px": 5.712344673746819,
+        "conservative_residual_plus_read_radius_px": 10.71234467374682
+      }
+    ],
+    "limitations": [
+      "Florida mainland south point must be distinguished from Florida Keys; the corresponding basemap coast is blurred and tinted.",
+      "Cape Mendocino is a generalized westernmost NE50m vertex; a precise lighthouse point is not used.",
+      "New Zealand northernmost vertex at173.04E is not the named Cape Reinga point. It was chosen as the northernmost mainland vertex within the fixed geographic selection bbox.",
+      "Bering pair is tentative and should not be used as high-confidence independent residual estimates. Physical opposite coasts cannot be distinctly recovered from this JPEG.",
+      "The image right edge at177.8E clips NZ East Cape178.54E; a right-edge duplicate of the Bering landmarks is outside the image. Neither has a readable pixel control.",
+      "Date-line wrap itself has not been verified by matching two readable copies of the same physical landmark. NZ north tip and Bering points test nearby longitudes only."
+    ],
+    "credible_names": [
+      "Baja_south",
+      "Florida_mainland_south",
+      "CapeMendocino",
+      "NZ_north_tip"
+    ],
+    "unreadable_or_tentative": [
+      "Bering Strait coast pair tentative",
+      "NZ East Cape outside raster",
+      "Bering duplicate outside raster"
+    ],
+    "no_recalibration": true,
+    "worst_credible_residual_px": 7.64058382489065,
+    "worst_credible_residual_plus_read_radius_px": 13.640583824890651,
+    "draft_registration_retention_band": {
+      "recommended_minimum_px": 15,
+      "basis": "Round up the largest credible additional residual plus its assigned reading radius; includes previous6.52px heldout residual. This is an operational conservative screen, not a probabilistic95percent confidence bound or global guaranteed error.",
+      "at_equator_km_approx": 328.232528636704,
+      "notes": "Use >=15pixels registration ambiguity around drawn boundaries for the global draft. Keep unverified Bering/date-line, image edges and occluded narrow bands unresolved rather than relying on this buffer. Additional target and boundary-definition errors remain separate."
+    }
+  },
+  "copy_review": {
+    "basis": "independent fixed-raster review, no access to target predictions or reference labels",
+    "corrections": [
+      "Restore two visible shared vertices of Basin/E North America.",
+      "Remove falsely joined uncolored Indian Ocean gap from Greater Abyssinia."
+    ],
+    "unresolved": [
+      "California/Basin/Meso visible outlines agree with the initial tracing but do not reconstruct detailed cultural/terrain definitions.",
+      "Madagascar is not inside S Africa in the pictured raster. No label-informed island extension adopted."
+    ]
+  }
+}

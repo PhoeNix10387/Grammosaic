@@ -1,0 +1,295 @@
+"""Returned web observations remain scoped, owned receipts rather than generated prose."""
+
+import json
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+
+from grammosaic.assistant.tasks.web_sources import web_artifacts, web_index
+from grammosaic.assistant.tools.contracts import ToolResult
+
+
+def test_web_receipts_keep_snippet_and_opaque_page_separate():
+    response = {
+        "id": "response-one",
+        "output": [
+            {
+                "type": "web_search_call",
+                "id": "search-one",
+                "status": "completed",
+                "action": {
+                    "type": "search",
+                    "sources": [
+                        {
+                            "url": "https://wals.info/",
+                            "title": "WALS",
+                            "snippet": "Actual returned snippet",
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "web_search_call",
+                "id": "page-one",
+                "status": "completed",
+                "action": {"type": "open_page", "url": "https://wals.info/"},
+                "page": {"title": "WALS"},
+                "signature": "OPAQUE",
+            },
+            {
+                "type": "message",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "Generated claims are not source text",
+                        "annotations": [
+                            {
+                                "type": "url_citation",
+                                "url": "https://example.org/",
+                                "title": "Citation",
+                            }
+                        ],
+                    }
+                ],
+            },
+        ],
+    }
+    before = deepcopy(response)
+    results = web_artifacts(
+        response, research_id="owned", evidence="evidence", resources={"literature": "version"}
+    )
+    assert results == web_artifacts(
+        response, research_id="owned", evidence="evidence", resources={"literature": "version"}
+    )
+    assert response == before
+    assert len({r["result_ref"] for r in results}) == 3
+    for result in results:
+        ToolResult.model_validate(result)
+        assert result["research_id"] == "owned"
+        assert "OPAQUE" not in json.dumps(result)
+        assert "Generated claims" not in json.dumps(result)
+    snippet, page, citation = [r["data"]["value"] for r in results]
+    assert snippet["content"] == {"snippet": "Actual returned snippet"}
+    assert page["reading"]["scope"] == "page_read"
+    assert page["reading"]["full_text_available"] is False
+    assert page["content"] == {}
+    assert citation["reading"]["scope"] == "citation_only"
+    assert citation["content"] == {}
+    assert web_index(results[0])["source"]["url"] == "https://wals.info/"
+
+
+def test_failed_and_invalid_sources_are_not_successful_reads():
+    response = {
+        "output": [
+            {
+                "type": "web_search_call",
+                "status": "failed",
+                "action": {"type": "search", "sources": [{"url": "https://example.org"}]},
+            },
+            {
+                "type": "web_search_call",
+                "status": "completed",
+                "action": {
+                    "type": "search",
+                    "sources": [
+                        {"url": "javascript:alert(1)"},
+                        {"title": "Missing URL"},
+                        {"url": "https://[broken"},
+                        {"url": "https://invalid host/path"},
+                    ],
+                },
+            },
+        ]
+    }
+    assert web_artifacts(response, research_id="owned") == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["responses-web-only", "responses-read-only", "product-combined-read", "client-search-wire"],
+)
+def test_saved_native_response_fixture(name):
+    path = Path("runtime/development/native-web-20261115") / (name + "-response.json")
+    if not path.exists():
+        pytest.skip("Local native provider probe fixture is not installed")
+    response = json.loads(path.read_text())
+    results = web_artifacts(response, research_id="isolated-probe")
+    assert results
+    for result in results:
+        ToolResult.model_validate(result)
+        value = result["data"]["value"]
+        assert "signature" not in value["content"]
+        assert value["source"]["authors"] == []
+
+
+def test_native_receipts_saved_atomically_in_owned_artifact_store(tools):
+    from uuid import uuid4
+
+    from sqlalchemy import select
+
+    from grammosaic.app.storage import EventRow, TaskRow
+    from grammosaic.assistant.tasks.session import saved_evidence
+    from grammosaic.assistant.tasks.store import StartTask, TaskStore
+    from tests.fixtures.assistant.tools import begin
+
+    ctx = begin(tools)
+    store = TaskStore(tools.service, tools.config)
+    research = tools.service.get(ctx.owner, ctx.research_id)
+    task = store.command(
+        ctx.owner,
+        ctx.research_id,
+        "start",
+        StartTask(operation_id=uuid4().hex, expected_version=research["version"], question="Read"),
+    )
+    response = {
+        "id": "saved-native",
+        "output": [
+            {
+                "type": "web_search_call",
+                "id": "page",
+                "status": "completed",
+                "action": {"type": "open_page", "url": "https://example.com"},
+                "page": {"title": "Example Domain"},
+                "signature": "ONLY_RAW_REPLAY",
+            }
+        ],
+    }
+    assert store.write(task["id"], 1, "model_completed", {"response": response})
+    reference = web_artifacts(response, research_id=ctx.research_id)[0]["result_ref"]
+    artifact = saved_evidence(tools.service, ctx.owner, ctx.research_id, reference)
+    assert artifact["research_id"] == ctx.research_id
+    assert artifact["evidence"] == research["evidence"]
+    assert "ONLY_RAW_REPLAY" not in json.dumps(artifact)
+    with store.database.session() as session:
+        event = session.scalars(
+            select(EventRow).where(EventRow.task_id == task["id"]).order_by(EventRow.id.desc())
+        ).first()
+        assert event.payload["data"]["response"] == response
+        assert event.payload["data"]["saved_web_sources"][0]["result_ref"] == reference
+        row = session.get(TaskRow, task["id"])
+        row.status = "stopped"
+        session.commit()
+    response["id"] = "cancelled-native"
+    assert not store.write(task["id"], 1, "model_completed", {"response": response})
+
+
+from tests.fixtures.assistant.tools import tools as tools  # noqa: E402, F401
+
+
+def test_visible_native_citations_preserve_unicode_offsets_and_original_items():
+    from grammosaic.assistant.workflows.web_citations import visible_message
+
+    item = {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+            {
+                "type": "output_text",
+                "text": "中文😀事实。后续说明。",
+                "annotations": [
+                    {
+                        "type": "url_citation",
+                        "start_index": 0,
+                        "end_index": 5,
+                        "url": "https://example.org/a",
+                        "title": "来源甲",
+                    },
+                    {
+                        "type": "url_citation",
+                        "start_index": 0,
+                        "end_index": 5,
+                        "url": "https://example.org/b(x)",
+                        "title": "来源[乙]",
+                    },
+                    {
+                        "type": "url_citation",
+                        "start_index": 0,
+                        "end_index": 5,
+                        "url": "https://example.org/a",
+                        "title": "重复",
+                    },
+                ],
+            }
+        ],
+    }
+    original = deepcopy(item)
+    assert (
+        visible_message(item)
+        == "中文😀事实 [来源甲](https://example.org/a) [来源\\[乙\\]](https://example.org/b%28x%29)。后续说明。"
+    )
+    assert item == original
+
+
+def test_visible_native_citations_reject_unsafe_urls_and_tolerate_invalid_offsets():
+    from grammosaic.assistant.workflows.web_citations import visible_message
+
+    item = {
+        "content": [
+            {
+                "type": "output_text",
+                "text": "https://example.org/",
+                "annotations": [
+                    {
+                        "type": "url_citation",
+                        "start_index": -1,
+                        "end_index": 999,
+                        "url": "https://example.org/",
+                        "title": "原文",
+                    },
+                    {
+                        "type": "url_citation",
+                        "start_index": 0,
+                        "end_index": 5,
+                        "url": "javascript:alert(1)",
+                    },
+                    {
+                        "type": "url_citation",
+                        "start_index": 0,
+                        "end_index": 5,
+                        "url": "https://example.org/\nattack",
+                    },
+                ],
+            }
+        ]
+    }
+    assert visible_message(item) == "https://example.org/ [原文](https://example.org/)"
+
+
+def test_stage_event_uses_same_visible_citations_without_modifying_raw_event():
+    from types import SimpleNamespace
+
+    from grammosaic.assistant.tasks.session import event_view
+    from grammosaic.assistant.workflows.web_citations import visible_message
+
+    message = {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+            {
+                "type": "output_text",
+                "text": "事实。",
+                "annotations": [
+                    {
+                        "type": "url_citation",
+                        "url": "https://example.org/",
+                        "title": "来源",
+                        "start_index": 0,
+                        "end_index": 2,
+                    }
+                ],
+            }
+        ],
+    }
+    event = SimpleNamespace(
+        id=1,
+        task_id="task",
+        generation=1,
+        payload={
+            "kind": "model_completed",
+            "data": {"response": {"output": [message, {"type": "function_call"}]}},
+        },
+    )
+    original = deepcopy(event.payload)
+    assert event_view(event)["text"] == visible_message(message)
+    assert event.payload == original

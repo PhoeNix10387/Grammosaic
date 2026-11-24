@@ -1,0 +1,1113 @@
+"""Process-local workers backed by durable tasks; restarting never replays paid work."""
+
+import asyncio
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
+
+from sqlalchemy.exc import OperationalError
+
+from grammosaic import assistant
+from grammosaic.assistant.skills.registry import SkillRegistry
+from grammosaic.assistant.tasks.actions import (
+    read_discussion,
+    read_user_request,
+    recover_actions,
+    selection_request,
+)
+from grammosaic.assistant.tasks.context import backend_research, worker_context
+from grammosaic.assistant.tasks.execution import DurableTools, Journal, LoggedClient
+from grammosaic.assistant.tasks.retrieval import Retrieval
+from grammosaic.assistant.tasks.store import ACTIVE, TaskResult, TaskStore, located_source
+from grammosaic.assistant.tools import contracts as c
+from grammosaic.assistant.tools.dispatcher import REUSABLE_READS, Invocation, ToolFailure, digest
+from grammosaic.assistant.tools.handlers.actions import ACTION_TOOLS, ActionHandoff
+from grammosaic.assistant.tools.handlers.frozen_reviews import (
+    FROZEN_REVIEW_READS,
+)
+from grammosaic.assistant.tools.native_bindings import opening_tools
+from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+from grammosaic.config import ResourceConfig
+from grammosaic.errors import ConflictError
+from grammosaic.platform.deepseek import MODEL_INPUT_LIMIT_MESSAGE, DeepSeekClient
+
+
+class AssistantRuntime:
+    def __init__(self, service, config: ResourceConfig, client_factory=None):
+        self.store = TaskStore(service, config)
+        self.usage = self.store.usage
+        self.config = config
+        self.client_factory = client_factory
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="research-task")
+        self.gpu = threading.Lock()
+        self.retrieval = Retrieval(config, catalog=service.evidence)
+        self.lock = threading.RLock()
+        self.active = {}
+        # Submitted user turns may borrow a bounded fit reader's slot at its next safe point.
+        self.pending_questions = {}
+        self.contexts = {}
+        self.research_locks = {}
+        self.closing = False
+        self._retrieval_warmup = None
+        from grammosaic.assistant.tasks.code_continuation import install
+
+        install(self)
+
+    def start_retrieval_warmup(self):
+        """Start once in this process, using the same resources and GPU queue as tools."""
+        with self.lock:
+            if self._retrieval_warmup is None:
+                self._retrieval_warmup = self.pool.submit(self._warmup_retrieval)
+            return self._retrieval_warmup
+
+    def _warmup_retrieval(self):
+        try:
+            with self.gpu:
+                self.retrieval.warmup()
+        except Exception:
+            logging.getLogger(__name__).exception("Retrieval resource warmup failed")
+            raise
+
+    def submit(self, owner, research_id, task):
+        if task["status"] != "queued":
+            return
+        if not assistant.MULTI_AGENT_ENABLED and task.get("worker"):
+            self.store.write(task["id"], task["generation"], "stopped", {"message": "独立助手任务已停用。"}, status="stopped")
+            return
+        key = (task["id"], task["generation"])
+        with self.lock:
+            if self.closing:
+                return
+            self.active = {k: f for k, f in self.active.items() if not f.done()}
+            if key in self.active:
+                return
+            if task.get("origin") == "user" and not task.get("worker"):
+                self.pending_questions[key] = (owner, research_id, task)
+            self.active[key] = self.pool.submit(self._execute, owner, research_id, task)
+
+    def cancel(self, task_id):
+        with self.lock:
+            for (identity, _), ctx in self.contexts.items():
+                if identity == task_id:
+                    ctx.cancel()
+
+    def close(self):
+        with self.lock:
+            self.closing = True
+            for ctx in self.contexts.values():
+                ctx.cancel()
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+    def _execute(self, owner, research_id, row, *, owns_slot=False):
+        try:
+            if row.get("worker") or owns_slot:
+                if self.store.live(row["id"], row["generation"]):
+                    self._work(owner, research_id, row)
+                return
+            with self.lock:
+                serial = self.research_locks.setdefault(research_id, threading.Lock())
+            with serial:
+                with self.lock:
+                    self.pending_questions.pop((row["id"], row["generation"]), None)
+                if self.store.live(row["id"], row["generation"]):
+                    self._work(owner, research_id, row)
+        except Exception as exc:
+            self.store.write(
+                row["id"],
+                row["generation"],
+                "error",
+                {"message": "准备未完成；可检查记录后继续。", "detail": str(exc)},
+                status="failed",
+            )
+        finally:
+            if row.get("worker"):
+                from grammosaic.assistant.tasks.workers import after_turn
+
+                after_turn(self, owner, research_id, row["id"], row["generation"])
+
+    def _serve_waiting_questions(self, owner, research_id, tools, ctx):
+        # The caller still owns this research's serial lock. Borrow its slot only
+        # between provider requests, when the automatic reader has no operation in flight.
+        while True:
+            with self.lock:
+                key = next(
+                    (
+                        key
+                        for key, (who, study, _) in self.pending_questions.items()
+                        if who == owner and study == research_id
+                    ),
+                    None,
+                )
+                if key is None or self.closing:
+                    return
+                _, _, question = self.pending_questions.pop(key)
+            self._execute(owner, research_id, question, owns_slot=True)
+            tools.check(ctx)
+
+    def _work(self, owner, research_id, row):
+        generation = row["generation"]
+        key = (row["id"], generation)
+
+        def emit(kind, data):
+            accepted = self.store.write(row["id"], generation, kind, data)
+            if not accepted:
+                self.store.late_audit(row["id"], generation, kind, data)
+            return accepted
+
+        if not self.store.write(
+            row["id"], generation, "progress", {"text": "查看研究记录"}, status="running"
+        ):
+            return
+        try:
+            tools = DurableTools(self, row, generation, emit)
+        except Exception as exc:
+            self.store.write(
+                row["id"],
+                generation,
+                "error",
+                {"message": "证据服务不可用：" + str(exc)},
+                status="failed",
+            )
+            return
+        ctx = Invocation(
+            owner,
+            research_id,
+            backend_research(row["input"]),
+            task_id=row["id"],
+            task_generation=generation,
+            references=row.get("references", []),
+        )
+        ctx.worker_scope = row.get("worker")
+        # Version-compatible read artifacts are reusable, but writes are reconciled through
+        # receipts.
+        prior_tasks = (
+            [self.store.get(owner, research_id, row["parent_id"])] if row.get("parent_id") else []
+        )
+        if row.get("worker"):
+            prior_tasks = [prior for prior in prior_tasks if prior.get("worker") == row["worker"]]
+        current_artifacts = self.store.artifacts(owner, research_id, row["id"])
+        prior_tasks = [row] + [task for task in prior_tasks if task["id"] != row["id"]]
+        for prior in prior_tasks:
+            identity = prior["id"]
+
+            same = prior["input"]["evidence"] == row["input"]["evidence"]
+            artifacts = (
+                current_artifacts
+                if identity == row["id"]
+                else self.store.artifacts(owner, research_id, identity)
+            )
+            for ref, value in artifacts.items():
+                # A continued task already owns these artifacts. Repeated historical copies
+                # carry no new evidence and must not rewrite its partial progress.
+                if ref in ctx.results:
+                    continue
+                reusable = (
+                    same or value["tool"].startswith(("literature.", "variables."))
+                ) and value["tool"] not in {
+                    "research.context",
+                    "research.memory",
+                    "research.record.read",
+                    "workspace.read",
+                    "workspace.plan.read",
+                    "workspace.proposals.read",
+                    "workspace.proposal.create",
+                }
+                if (
+                    value["tool"] == "workspace.proposal.create"
+                    and same
+                    and value.get("status") == "ok"
+                ):
+                    from grammosaic.errors import NotFoundError
+
+                    try:
+                        proposal = tools.service.proposal(
+                            owner, research_id, value["data"]["value"]["id"]
+                        )
+                    except NotFoundError:
+                        reusable = False
+                    else:
+                        reusable = (
+                            proposal == value["data"]["value"]
+                            and proposal["status"] == "pending"
+                            and proposal["kind"] == "measurements"
+                        )
+                        if reusable:
+                            with tools.service.database.session() as session:
+                                research = tools.service.owned(session, owner, research_id)
+                                tools.service.validate_measurements(
+                                    research, proposal["measurements"]
+                                )
+                if value["tool"] in ACTION_TOOLS:
+                    reusable = False
+                # Relationship reads must run the owned reader again; resource release
+                # hashes alone cannot validate saved input/run status or content bindings.
+                if value["tool"] in FROZEN_REVIEW_READS or value["tool"] in {
+                    "analysis.predictive",
+                    "data.assets",
+                    "analysis.binary_defaults",
+                }:
+                    reusable = False
+                if value["tool"] in {
+                    "analysis.plan",
+                    "analysis.input",
+                    "analysis.result",
+                    "analysis.family_options",
+                    "analysis.family_comparison",
+                    "analysis.measurement",
+                    "analysis.contributions",
+                    "analysis.location",
+                }:
+                    reusable = False
+                versions = value.get("resource_versions", {})
+                if (value["tool"] not in tools.tools and value["tool"] != "literature.web") or (
+                    value["tool"] in REUSABLE_READS
+                    and not (
+                        value["tool"] == "literature.read"
+                        and value.get("input", {}).get("source_ref")
+                    )
+                    and tools.read_versions(value["tool"], versions)
+                    != tools.read_versions(value["tool"], tools.resource_versions())
+                ):
+                    reusable = False
+                if reusable and value.get("status") == "ok":
+                    ctx.results[ref] = value
+                    ctx.trace.append({"arguments": value.get("input", {}), "result": value})
+                    if identity != row["id"]:
+                        self.store.write(
+                            row["id"],
+                            generation,
+                            "evidence_reused",
+                            {"from_task": identity, "result_ref": ref},
+                        )
+        from sqlalchemy import select
+
+        from grammosaic.app.storage import EventRow, ReceiptRecord
+
+        with self.store.database.session() as session:
+            for event in session.scalars(
+                select(EventRow).where(EventRow.task_id == row["id"]).order_by(EventRow.id)
+            ):
+                data = event.payload.get("data", {})
+                if event.payload["kind"] != "tool_started" or data.get("tool") not in {
+                    "workspace.proposal.create",
+                }:
+                    continue
+                args = data["arguments"]
+                receipt = session.get(ReceiptRecord, (owner, args["operation_id"]))
+                if receipt and receipt.result.get("research_id") == research_id:
+                    payload = {"value": receipt.result}
+                    ref = "result:" + digest([research_id, ctx.research, data["tool"], payload])
+                    recovered = c.ToolResult(
+                        input=args,
+                        tool=data["tool"],
+                        status="ok",
+                        research_id=research_id,
+                        evidence=ctx.research["evidence"],
+                        result_ref=ref,
+                        data=payload,
+                    ).model_dump()
+                    ctx.results[ref] = recovered
+                    self.store.write(
+                        row["id"],
+                        generation,
+                        "receipt_recovered",
+                        {"result_ref": ref},
+                        artifact=recovered,
+                    )
+        ctx.progress = len(ctx.results)
+        with self.lock:
+            self.contexts[key] = ctx
+        try:
+            tools.check(ctx)
+            if not row.get("worker"):
+                recover_actions(tools, ctx, row)
+            from grammosaic.app.storage import TaskRow
+
+            with self.store.database.session() as session:
+                payload = session.get(TaskRow, row["id"]).payload
+                row = {**row, "session_context": payload["session_context"],
+                       "screen_focus_at_send": (payload.get("request") or {}).get("viewing")}
+                overview_target = payload.get("preparation_overview")
+                overview_group = payload.get("preparation_delivery_group")
+                comparison_group = payload.get("comparison_delivery")
+            # Direction and guidance are live shared content, alongside delegations.
+            # Keep actual task inputs frozen; never rebind scientific results here.
+            current = tools.service.get(owner, research_id)
+            for field in ("question", "goal_origin", "requirements", "delegations", "version"):
+                ctx.research[field] = current.get(field)
+            if overview_target:
+                row = {**row, "preparation_overview": overview_target}
+            if overview_group:
+                row = {**row, "preparation_delivery_group": overview_group}
+            if comparison_group:
+                row = {**row, "comparison_delivery": comparison_group}
+            output = asyncio.run(self._assist(tools, ctx, row, emit))
+            status = (
+                "waiting_for_input"
+                if output.get("status") == "needs_clarification"
+                else "succeeded"
+            )
+            tools.check(ctx)
+            output = TaskResult.model_validate(output).model_dump()
+            self.store.write(
+                row["id"],
+                generation,
+                "result",
+                output,
+                status=status,
+                explained_fit=ctx.explained_fit,
+            )
+        except ActionHandoff:
+            # The shared transaction saved the receipt, stopped this generation and queued
+            # its successor. No writes or automatic continuation on the old task.
+            return
+        except Exception as exc:
+            code = getattr(exc, "code", "no_progress" if "no_progress" in str(exc) else "failed")
+            if isinstance(exc, OperationalError) and (
+                getattr(exc.orig, "sqlite_errorcode", 0) & 0xFF
+            ) in {SQLITE_BUSY, SQLITE_LOCKED}:
+                code = "database_busy"
+            self.store.write(
+                row["id"],
+                generation,
+                "error",
+                {
+                    "message": "输入版本已变化，请重新发起任务。"
+                    if code == "stale_version"
+                    else "保存等待超时，数据库暂时繁忙。已有研究记录可查看，稍后可继续。"
+                    if code == "database_busy"
+                    else MODEL_INPUT_LIMIT_MESSAGE
+                    if code in {"model_input_too_large", "research_token_limit", "research_usage_unavailable"}
+                    else (
+                        "模型服务拒绝访问当前模型。请联系管理员检查模型授权；"
+                        "更改研究问题或重试不会解决权限问题。"
+                    )
+                    if code == "provider_access_denied"
+                    else "模型服务凭据无效。请联系管理员更新凭据后继续，研究内容已保留。"
+                    if code == "provider_authentication"
+                    else "数据概述未完成；已取得的准备资料仍可查看。"
+                    if row.get("preparation_overview")
+                    else (
+                        "解释步骤未完成；已取得的证据仍可查看，继续时将复用这些证据。"
+                        if code == "no_progress"
+                        else "模型接口未满足 JSON Schema 约定；已有证据已保留。这是接口兼容问题。"
+                        if code in {"schema_incompatible", "provider_schema_violation"}
+                        else "操作结果未知；请核对原 operation 回执，不自动重新提交。"
+                        if code == "action_outcome_unknown"
+                        else getattr(
+                            exc, "message", "本次任务未完成，已保存读取记录，可检查后继续。"
+                        )
+                    ),
+                    "diagnostic": str(exc),
+                    "code": code,
+                },
+                status="stale" if code == "stale_version" else "failed",
+            )
+        finally:
+            tools.close()
+            with self.lock:
+                self.contexts.pop(key, None)
+            from grammosaic.assistant.tasks.code_continuation import after_turn
+
+            after_turn(self, owner, research_id, row["id"], generation)
+            from grammosaic.assistant.tasks.workers import after_turn as worker_after_turn
+
+            if not row.get("worker"):
+                worker_after_turn(self, owner, research_id, row["id"], generation)
+
+    async def _assist(self, tools, ctx, row, emit):
+        if self.client_factory:
+            client = self.client_factory()
+        else:
+            api_key = self.config.model_api_key
+            client = DeepSeekClient(
+                api_key=api_key.get_secret_value() if api_key else None,
+                model=self.config.model_name,
+                base_url=self.config.model_base_url,
+                native_web=self.config.model_native_web,
+            )
+        if getattr(client, "client", None):
+            client.client = client.client.with_options(max_retries=0)
+        logged = LoggedClient(
+            client, emit, ctx.cancelled,
+            usage=self.usage if isinstance(client, DeepSeekClient) else None,
+            research_id=ctx.research_id,
+        )
+        try:
+            if row.get("worker"):
+                return await self._assist_worker(tools, ctx, row, emit, logged)
+            from grammosaic.assistant.tasks import reviewers
+
+            saved_draft = reviewers.recover_report(self, ctx)
+            report_resume = saved_draft if assistant.MULTI_AGENT_ENABLED else None
+            draft_delivery = saved_draft["report_id"] if saved_draft else None
+            if report_resume:
+                report_id = report_resume["report_id"]
+                if report_resume.get("publish"):
+                    draft_delivery = report_id
+                worker_ids = reviewers.request_report(self, ctx, report_id)
+                review_statuses = [
+                    self.store.get(ctx.owner, ctx.research_id, identity)
+                    for identity in worker_ids
+                ]
+                if any(worker["status"] in ACTIVE for worker in review_statuses):
+                    return reviewers.wait_for_report(report_id, worker_ids)
+                report_resume = {
+                    "report": {
+                        "tool": "workspace.report.read",
+                        "arguments": {"report_id": report_id, "reading": "body"},
+                    },
+                    "reviews": [
+                        {
+                            "status": worker["status"],
+                            "read": {
+                                "tool": "research.worker.read",
+                                "arguments": {"worker_id": worker["id"]},
+                            },
+                        }
+                        for worker in review_statuses
+                    ],
+                    "instruction": (
+                        "Read this report's rendered body and the returned reviews. Reuse saved "
+                        "scientific work and address consequential concerns within the original "
+                        "request. Record actual treatment with research.review.resolve and an "
+                        "effective linked record. A failed review may be explicitly retried "
+                        "when needed. "
+                        + (
+                            "For report delivery, apply needed edits to the draft and publish the "
+                            "same report_id if it still holds. An unresolved failure leaves the "
+                            "draft available."
+                            if draft_delivery
+                            else "Return the review outcome at the requested scope."
+                        )
+                    ),
+                }
+            overview = None
+            other_overviews = []
+            overview_group = row.get("preparation_delivery_group")
+            if row.get("preparation_overview"):
+                from grammosaic.assistant.tasks.preparation_overview import read_overview
+
+                tools.preparation_delivery_target = row["preparation_overview"]
+                if overview_group:
+                    tools.preparation_delivery_ids = {
+                        target["preparation_job_id"] for target in overview_group["targets"]
+                    }
+                overview = read_overview(
+                    tools,
+                    ctx,
+                    row["preparation_overview"],
+                    emit,
+                    previous=row.get("partial_data_overview"),
+                )
+                if overview_group:
+                    for target in overview_group["targets"][1:]:
+                        other_overviews.append(
+                            read_overview(
+                                tools, ctx, target,
+                                lambda kind, data: emit(
+                                    "group_data_overview" if kind == "data_overview" else kind,
+                                    data,
+                                ),
+                            )
+                        )
+            context = tools.call(ctx, "research.context", {})
+            if context.status == "error":
+                raise ToolFailure(context.error.code, context.error.user_message)
+            review_delivery = None
+            if row.get("origin") == "host_continuation":
+                from grammosaic.app.storage import TaskRow
+
+                with self.store.database.session() as session:
+                    review_delivery = session.get(TaskRow, row["id"]).payload.get("interpretation_review_id")
+                if review_delivery and not assistant.MULTI_AGENT_ENABLED:
+                    return {"text": "独立审阅已停用。", "status": "answered", "disposition": "answer"}
+            request = None if review_delivery else read_user_request(tools, ctx)
+            if request is not None:
+                text = request.text
+            else:
+                from grammosaic.app.storage import TaskRow
+                from grammosaic.assistant.tasks.session import current_turn_text
+
+                with self.store.database.session() as session:
+                    text = current_turn_text(session, session.get(TaskRow, row["id"]))
+            state = {}
+            if getattr(tools.service, "actions", None) is not None:
+                actions = tools.call(ctx, "research.actions", {})
+                if actions.status != "ok":
+                    raise ToolFailure(actions.error.code, actions.error.user_message)
+                state = actions.data["value"]
+            if (
+                request is None
+                and not review_delivery
+                and not report_resume
+                and not overview
+                and not row.get("background_delivery")
+            ):
+                text = selection_request(state, row["id"], ctx.research["question"]) or text
+            discussion = None if report_resume else read_discussion(tools, ctx)
+            reads = (
+                discussion if isinstance(discussion, list) else [discussion] if discussion else []
+            )
+            for observed in reads:
+                self.store.write(
+                    row["id"],
+                    row["generation"],
+                    "reference_read",
+                    {"result_ref": observed["result_ref"]},
+                    artifact=observed,
+                )
+            registry = SkillRegistry()
+            delegation = next(
+                (
+                    item
+                    for item in ctx.research.get("delegations", [])
+                    if item["id"] == row.get("delegation_id")
+                ),
+                None,
+            )
+            from grammosaic.assistant.tasks.autoresearch import permitted
+
+            allowed = permitted(tools.tools, delegation)
+            if review_delivery:
+                allowed = {name for name in allowed if tools.tools[name].effect == "read"
+                           or name in {"research.record.save", "research.review.resolve", "workspace.activity.update"}}
+            tools.research_delegation = (delegation or {}).get("deliverable") == "research"
+            if request is None and not tools.research_delegation:
+                allowed.discard("analysis.stop_job")
+            research_delegation = (delegation or {}).get("deliverable") == "research"
+            background_delivery = bool(row.get("background_delivery") and not research_delegation)
+            if background_delivery or overview:
+                from grammosaic.assistant.tasks.autoresearch import background_report_request
+
+                report_request = background_report_request(tools.service, ctx)
+                allowed = {
+                    name
+                    for name in allowed
+                    if tools.tools[name].effect == "read"
+                    or name == "research.ask"
+                    or name == "workspace.activity.update"
+                    or (name == "workspace.report.generate" and report_request is not None)
+                }
+            if report_resume:
+                allowed = {
+                    name
+                    for name in permitted(tools.tools, delegation)
+                    if tools.tools[name].effect == "read"
+                    or name in {
+                        "research.ask",
+                        "research.record.save",
+                        "research.review.request",
+                        "research.review.resolve",
+                        "workspace.activity.update",
+                        "workspace.report.generate",
+                    }
+                }
+                tools.report_review_resume = True
+            result_binding = (
+                (delegation or {}).get("result") if row.get("background_delivery") else None
+            )
+            comparison_results = (
+                (delegation or {}).get("comparison_results", [])
+                if row.get("background_delivery")
+                else []
+            )
+            comparison_group = row.get("comparison_delivery")
+            if comparison_group:
+                from grammosaic.research.comparison_delivery import comparison_reading
+
+                baseline = None
+                requests = []
+                comparison_results = []
+                for branch in comparison_group["branches"]:
+                    if branch["status"] != "ready":
+                        continue
+                    result = branch["result"]
+                    reference = {"result_id": result["result_handle"]}
+                    observed = tools.call(
+                        ctx, "analysis.result", {**reference, "reading": "findings"}
+                    )
+                    if observed.status != "ok":
+                        branch.update(status="unavailable", reason=observed.error.user_message)
+                        continue
+                    binding = observed.data["binding"]
+                    if (
+                        binding["analysis_input_id"] != result["input_id"]
+                        or binding["analysis_content_result_id"] != result["content_result_id"]
+                    ):
+                        branch.update(status="unavailable", reason="保存结果与原运行的绑定不一致。")
+                        continue
+                    comparison_results.append(result)
+                    tools.comparison_delivery_bindings.append(binding)
+                    branch["findings"] = observed.data.get("findings")
+                    branch["result_ref"] = observed.result_ref
+                    if branch["role"] == "baseline":
+                        baseline = reference
+                    elif baseline:
+                        request_pair = dict(left=baseline, right=reference)
+                        compared = tools.call(ctx, "analysis.model_comparison", request_pair)
+                        if compared.status == "ok":
+                            requests.append(request_pair)
+                            branch["paired_baseline"] = comparison_reading(
+                                compared.data["value"]["value"]
+                            )
+                            branch["paired_baseline"]["result_ref"] = compared.result_ref
+                        else:
+                            branch["paired_baseline"] = {
+                                "comparable": False, "reasons": [compared.error.user_message]
+                            }
+                if background_delivery:
+                    tools.comparison_delivery = requests
+            elif comparison_results:
+                references = [
+                    {
+                        "result_id": result["result_handle"],
+                    }
+                    for result in comparison_results
+                ]
+                tools.comparison_delivery_bindings = []
+                for reference in references:
+                    observed = tools.call(ctx, "analysis.result", reference)
+                    if observed.status != "ok":
+                        raise ToolFailure(observed.error.code, observed.error.user_message)
+                    tools.comparison_delivery_bindings.append(observed.data["binding"])
+                requests = [dict(left=references[0], right=right) for right in references[1:]]
+                for comparison_request in requests:
+                    observed = tools.call(ctx, "analysis.model_comparison", comparison_request)
+                    if observed.status != "ok":
+                        raise ToolFailure(observed.error.code, observed.error.user_message)
+                if background_delivery:
+                    tools.comparison_delivery = requests
+            from grammosaic.research.delegations import default_fit_delivery, pending_fit_delivery
+
+            standard_fit = background_delivery and default_fit_delivery(delegation)
+            if result_binding:
+                result_binding = {
+                    "result_id": result_binding["result_handle"],
+                }
+                observed = tools.call(
+                    ctx,
+                    "analysis.result",
+                    {**result_binding, **({"reading": "findings"} if standard_fit else {})},
+                )
+                if observed.status != "ok":
+                    raise ToolFailure(observed.error.code, observed.error.user_message)
+                if standard_fit:
+                    reads.append(observed.model_dump(mode="json"))
+                if background_delivery:
+                    tools.delivery_binding = observed.data["binding"]
+                    tools.delivery_plan = (delegation or {}).get("plan")
+            if (
+                request is not None
+                and not row.get("delegation_id")
+                and any(
+                    default_fit_delivery(item) and item["status"] in {"waiting", "delivering"}
+                    for item in ctx.research.get("delegations", [])
+                )
+            ):
+                with self.store.database.session() as session:
+                    record = tools.service.owned(session, ctx.owner, ctx.research_id)
+                    ctx.pending_fit = pending_fit_delivery(session, record)
+            requirements = TaskRequirements(
+                background_delivery=bool(
+                    background_delivery or overview or review_delivery or report_resume
+                ),
+                result_ids=[result["result_handle"] for result in comparison_results]
+                if comparison_results
+                else [result_binding["result_id"]]
+                if result_binding and not standard_fit
+                else [],
+                allowed_tools=opening_tools(
+                    allowed,
+                    ctx.references,
+                    saved_fit=bool(ctx.pending_fit)
+                    or any(
+                        (entry.get("result") or {}).get("result_handle")
+                        for entry in ctx.research.get("delegations", [])
+                    ),
+                ),
+                discoverable_tools=sorted(allowed),
+            )
+            if requirements.result_ids:
+                emit("interpretation_started", {"result_ids": requirements.result_ids})
+            driver = ResearchAgent(tools, ctx, requirements, skills=registry)
+            driver.draft_delivery = draft_delivery
+            if saved_draft and not report_resume:
+                driver.open_tools(["workspace.report.read", "workspace.report.generate"])
+            if report_resume:
+                driver.open_tools(
+                    ["workspace.report.read", "research.worker.read", "workspace.report.generate"]
+                )
+            driver.review_delivery_id = review_delivery
+            driver.records = Journal(emit)
+            driver.emit = emit
+            driver.start_request = request
+            driver.on_skill_load = lambda value: emit(
+                "skill_loaded", {k: value[k] for k in ("id", "version", "sha256", "part")}
+            )
+            # Known explicit objects select their reader guidance without a model routing call.
+            activated = set()
+            if research_delegation:
+                from grammosaic.assistant.tasks.autoresearch import frame as autoresearch_frame
+
+                automatic_frame = autoresearch_frame(
+                    delegation,
+                    ctx.research,
+                    service=tools.service,
+                    owner=ctx.owner,
+                    research_id=ctx.research_id,
+                )
+                parts = [("research", "entry")]
+                for selected in parts:
+                    driver.activate(*selected)
+                    activated.add(selected)
+            for reference in ctx.references:
+                selected = {
+                    "report": ("reporting", "entry"),
+                    "comparison": ("analysis", "binary-results"),
+                    "reduction": ("materials", "transforms"),
+                    "transform": ("materials", "transforms"),
+                    "literature": ("literature", "entry"),
+                    "material": ("materials", "entry"),
+                    "trial": ("materials", "data"),
+                    "variable": ("materials", "entry"),
+                    "plan": ("analysis", "binary-settings"),
+                    "input": ("materials", "data"),
+                    "exploration": ("materials", "data"),
+                    "wide": ("materials", "data"),
+                    "code": ("workbench", "entry"),
+                    "research_path": ("workbench", "entry"),
+                    "activity": ("workbench", "entry"),
+                    "visualization": ("workbench", "entry"),
+                    "result": ("analysis", "binary-results"),
+                    "inclusion": ("analysis", "inclusion"),
+                    "predictive": ("analysis", "diagnostics"),
+                }.get(reference["kind"])
+                if selected and selected not in activated:
+                    driver.activate(*selected)
+                    activated.add(selected)
+            frame = worker_context(ctx, row, text, request, state, reads)
+            if comparison_group:
+                frame["comparison_delivery"] = {
+                    **comparison_group,
+                    "instruction": (
+                        "Return one synthesis for the original group. Cover each branch's "
+                        "status, measurement, finding and uncertainty as available. Explain "
+                        "paired results only when paired_baseline.comparable is true. "
+                        "A frozen common sample alone does not establish usable scores or "
+                        "a group ranking. Report missing or failed branches and score "
+                        "reliability. Keep prior pairwise results on their original samples."
+                    ),
+                }
+            if not row.get("worker"):
+                from grammosaic.research.code import pairing_directory
+
+                pairings = pairing_directory(tools.service, ctx.owner, ctx.research_id)
+                if pairings:
+                    frame["saved_pairing_tables"] = pairings
+                frame["source_access"] = {
+                    "provider_web_tools": bool(getattr(client, "native_web", False)),
+                    "standalone_web_tools": sorted({"web.search", "web.fetch"} & allowed),
+                    "code_network": False,
+                    "reading": "Use the declared source capabilities directly. When external access is unavailable, "
+                    "use saved readings rather than probing domains from code. Request an upload only when the missing source is necessary and the researcher can provide it.",
+                    "local_sources": "Uploaded files and installed literature. Use known source identifiers before broader searches.",
+                }
+            if saved_draft and not report_resume:
+                frame["saved_report_draft"] = {
+                    "report_id": draft_delivery,
+                    "instruction": "Resume the original request from this draft. Read the rendered body, revise if needed, and publish the checked edition when requested.",
+                }
+            if report_resume:
+                frame["report_review_resume"] = report_resume
+                driver.activate("reporting", "entry")
+            if background_delivery and (delegation or {}).get("deliverable") == "analysis_result":
+
+                async def yield_slot():
+                    with self.lock:
+                        if not self.pending_questions:
+                            return
+                    await asyncio.to_thread(
+                        self._serve_waiting_questions, ctx.owner, ctx.research_id, tools, ctx
+                    )
+
+                driver.before_reading_step = yield_slot
+                if standard_fit:
+                    frame["fit_explanation"] = (
+                        "The workbench displays the saved estimates. Use the supplied findings "
+                        "to explain the measured relationship, uncertainty and remaining "
+                        "question directly in finish.text. Technical details are available on demand."
+                    )
+            if ctx.pending_fit:
+                frame["pending_fit_explanation"] = {
+                    "result_id": ctx.pending_fit["result_handle"],
+                    "scope": "An original workbench fit also awaits a general explanation. "
+                    "Answer the researcher's current question first. If the same reply "
+                    "explains the main finding, measurement and uncertainty of this fit, "
+                    "read its findings and set finish.explained_pending_fit=true. For "
+                    "other questions leave it false; the original explanation continues.",
+                }
+            if report_resume:
+                frame["background_delivery_scope"] = (
+                    "Continue the original report request using the saved document "
+                    "and independent opinions. Read or document treatment within that scope."
+                )
+            elif background_delivery or overview:
+                frame["background_delivery_scope"] = (
+                    "Read the original saved work. If permitted, save a stage document within "
+                    "the original user's request with workspace.report.generate "
+                    "with complete=false, then read and publish that document with complete=true. "
+                    "This continuation does not authorize new calculations, material changes, "
+                    "or completion of a research mandate."
+                )
+            if research_delegation:
+                frame["autoresearch"] = automatic_frame
+            if overview:
+                from grammosaic.assistant.tasks.preparation_overview import overview_context
+
+                frame["preparation_overview"] = {
+                    "task": "Describe the original prepared data and factual gaps. "
+                    "Additional detail may be read through the same native tools. "
+                    "This is prepared data without a model specification or model input; "
+                    "availability is not final estimation support.",
+                    **overview_context(overview),
+                }
+                if overview_group:
+                    frame["preparation_delivery_group"] = {
+                        "task": "Give the researcher one synthesis for their original request. "
+                        "Identify each preparation and preserve its individual status or failure. "
+                        "A joint overview does not establish a common estimation sample.",
+                        "branches": overview_group["branches"],
+                        "other_ready_preparations": [
+                            overview_context(item) for item in other_overviews
+                        ],
+                    }
+            from grammosaic.assistant.tasks.session import recent_history
+
+            history = (
+                []
+                if report_resume
+                else recent_history(tools.service, ctx.owner, ctx.research_id, ctx.task_id)
+            )
+            import re
+
+            driver.known_measurements = {
+                identity
+                for identity in tools.evidence.cards
+                if identity.partition(":")[0] in {"grambank", "wals", "dplace"}
+                and re.search(
+                    r"(?<![A-Za-z0-9])"
+                    + re.escape(identity.split(":", 1)[-1])
+                    + r"(?![A-Za-z0-9])",
+                    text,
+                    re.IGNORECASE,
+                )
+            }
+            driver.known_measurements.update(
+                card["measurement"]["id"]
+                for event in history
+                for card in event.get("candidates", [])
+            )
+            frame["named_measurements"] = sorted(driver.known_measurements)
+            driver.handles.register_history(history)
+            frame = driver.handles.encode(frame)
+            result = await driver.run(
+                logged,
+                frame,
+                history=[
+                    {
+                        **driver.handles.encode(
+                            {
+                                key: value
+                                for key, value in item.items()
+                                if key != "native_web_output"
+                            }
+                        ),
+                        **(
+                            {"native_web_output": item["native_web_output"]}
+                            if "native_web_output" in item
+                            else {}
+                        ),
+                    }
+                    for item in history
+                ],
+                thinking=self.config.assistant_reasoning_effort,
+            )
+            if overview:
+                from grammosaic.assistant.tasks.preparation_overview import refresh_overview
+
+                refresh_overview(tools, ctx, overview, emit)
+                for item in other_overviews:
+                    refresh_overview(
+                        tools, ctx, item,
+                        lambda kind, data: emit(
+                            "group_data_overview" if kind == "data_overview" else kind, data
+                        ),
+                    )
+                delivery = result.get("delivery") or {
+                    "status": "complete" if result.get("status") == "answered" else "partial",
+                    "items": [],
+                }
+                if delivery["status"] == "complete" and any(
+                    item.data_gaps for item in [overview, *other_overviews]
+                ):
+                    delivery = {**delivery, "status": "partial"}
+                return {
+                    **{
+                        key: value
+                        for key, value in result.items()
+                        if key in TaskResult.model_fields and key != "proposals"
+                    },
+                    "kind": "preparation",
+                    "text": result.get("text") or result.get("question") or "",
+                    "data_overview": overview.model_dump(mode="json"),
+                    "delivery": delivery,
+                    "fit_executed": False,
+                }
+            return {
+                **{key: value for key, value in result.items() if key in TaskResult.model_fields},
+                "sources": [
+                    source for value in ctx.results.values() if (source := located_source(value))
+                ],
+                "proposals": [
+                    value["data"]["value"]
+                    for value in ctx.results.values()
+                    if value["tool"] == "workspace.proposal.create" and value.get("status") == "ok"
+                ],
+                "fit_executed": False,
+            }
+        finally:
+            await client.close()
+
+    async def _assist_worker(self, tools, ctx, row, emit, logged):
+        """Use the native domain loop with a fresh, explicitly bounded context."""
+        from grammosaic.assistant.tasks.context import bounded_worker_context
+        from grammosaic.assistant.tools.worker_scope import allowed_worker_tools, stage_tools
+
+        scope = row["worker"]
+        allowed = set(scope["allowed_tools"]) & set(
+            allowed_worker_tools(tools.tools, scope["allow_computation"])
+        )
+        allowed = stage_tools(scope, allowed)
+        tools.worker_allowed_tools = allowed
+        requirements = TaskRequirements(
+            background_delivery=True,
+            allowed_tools=sorted(
+                allowed
+                if scope.get("review")
+                else allowed
+                & {"evidence.result", "research.record.read", "workspace.requirement.read"}
+            ),
+            discoverable_tools=sorted(allowed),
+        )
+        driver = ResearchAgent(tools, ctx, requirements, skills=SkillRegistry())
+        driver.records = Journal(emit)
+        driver.emit = emit
+        driver.on_skill_load = lambda value: emit(
+            "skill_loaded", {key: value[key] for key in ("id", "version", "sha256", "part")}
+        )
+        driver.activate("research", "worker")
+        reads = read_discussion(tools, ctx)
+        for observed in reads:
+            self.store.write(
+                row["id"],
+                row["generation"],
+                "reference_read",
+                {"result_ref": observed["result_ref"]},
+                artifact=observed,
+            )
+        frame = bounded_worker_context(ctx, row, reads)
+        result = await driver.run(
+            logged,
+            driver.handles.encode(frame),
+            history=[],
+            thinking=self.config.assistant_reasoning_effort,
+        )
+        if scope.get("review") and result.get("disposition") != "blocked":
+            initial = result["worker_output"]
+            if not emit("reviewer_initial", initial):
+                raise ConflictError("Review stopped before its second reading")
+            # A second fresh native loop sees concise first observations and the
+            # author's saved explanations, not a transcript of hidden reasoning.
+            from grammosaic.assistant.tasks.reviewers import author_context
+
+            current_author = author_context(self, ctx, scope["review"])
+            ctx.worker_scope = {
+                **scope,
+                "review_stage": "informed",
+                "informed_evidence_refs": [
+                    item["reference"] for item in current_author["evidence"] if "read" in item
+                ],
+            }
+            allowed = stage_tools(
+                ctx.worker_scope,
+                set(scope["allowed_tools"]) & allowed_worker_tools(tools.tools, False),
+            )
+            requirements = TaskRequirements(
+                background_delivery=True,
+                allowed_tools=sorted(allowed),
+                discoverable_tools=sorted(allowed),
+            )
+            driver = ResearchAgent(tools, ctx, requirements, skills=SkillRegistry())
+            driver.records, driver.emit = Journal(emit), emit
+            driver.activate("research", "worker")
+            frame = {
+                **frame,
+                "review_stage": "informed",
+                "initial_observations": initial,
+                "coordinator_reasoning": current_author.pop("reasoning"),
+                "current_author_basis": current_author,
+                "instructions": "Reassess your initial concerns against the author's "
+                "current saved choices, handled concerns and evidence. The original "
+                "scientific facts and initial observations retain their original identity; "
+                "current_author_basis identifies changed, replaced or removed nodes. "
+                "New context does not extend the original review coverage. "
+                "When documents are listed, read each exact saved report body through its "
+                "provided reader. Assess whether its actual claims, figures and conclusions "
+                "follow from the evidence you inspected. Include supplied knowledge and expert "
+                "choices when assessing how background, interpretation and conclusion relate "
+                "to the actual analysis. A closure record or the author's "
+                "summary is not the report. Distinguish a computational failure, an unread "
+                "check and an adverse scientific diagnostic; state the consequence for the "
+                "claim rather than requiring every possible test. Use original evidence "
+                "and current readers for status, not a historical running receipt. "
+                "Withdraw already answered or mistaken "
+                "objections. Return only consequential remaining review_concerns, with "
+                "basis, possible_answer_change and minimal_remedy. No issue is a valid "
+                "outcome. Do not require additional fits or unanimous agreement.",
+            }
+            result = await driver.run(
+                logged,
+                driver.handles.encode(frame),
+                history=[],
+                thinking=self.config.assistant_reasoning_effort,
+            )
+            documents = {item["report_id"] for item in current_author["documents"]}
+            read_documents = {
+                value["input"]["report_id"]
+                for value in ctx.results.values()
+                if value.get("tool") == "workspace.report.read"
+                and value.get("status") == "ok"
+                and value.get("input", {}).get("reading", "body") in {"body", "details", "html"}
+            }
+            if missing := documents - read_documents:
+                # A completed opinion without reading its document is an incomplete
+                # assignment, not scientific approval or a reason to spin the model loop.
+                output = dict(result["worker_output"])
+                output["limitations"] = [
+                    *output.get("limitations", []),
+                    "Actual saved report body was not read: " + ", ".join(sorted(missing)),
+                ]
+                result = {**result, "disposition": "blocked", "worker_output": output}
+        # Workers deliver opinions through worker_output. Report.proposals contains
+        # references, while persisted TaskResult.proposals contains committed objects.
+        output = {
+            key: value
+            for key, value in result.items()
+            if key in TaskResult.model_fields and key != "proposals"
+        }
+        output["sources"] = [
+            source for value in ctx.results.values() if (source := located_source(value))
+        ]
+        return output

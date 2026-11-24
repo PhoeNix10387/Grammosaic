@@ -1,0 +1,299 @@
+"""Compact reading keeps source qualifications and makes unread context explicit."""
+
+import copy
+import json
+import sqlite3
+
+import pytest
+from research_literature.preparation.chunking import source_units
+from research_literature.preparation.prose_blocks import prose_blocks
+from research_literature.reading.chunks import ChunkReader
+from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+
+from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.config import ResourceConfig
+
+
+def catalogue_result(**filters):
+    return {
+        "tool": "literature.catalogue",
+        "status": "ok",
+        "result_ref": "result:catalogue",
+        "input": {"query": "", "priority": None, "categories": None, "work_ids": None, **filters},
+        "data": {
+            "items": [
+                {
+                    "work_id": "work:one",
+                    "metadata": {
+                        "title": "Scientific title",
+                        "authors": ["Author"],
+                        "year": 2025,
+                        "source_abstract": "Complete scientific qualification. " * 500,
+                    },
+                    "classification": {
+                        "priority": "P1",
+                        "categories": ["linguistic-concepts"],
+                        "reason": "Current curation basis",
+                        "prior": {"reason": "Old administrative reason" * 500},
+                        "batch_id": "administrative-batch",
+                    },
+                    "document_id": "document:one",
+                    "file_available": True,
+                    "readable": True,
+                    "keyword_searchable": False,
+                    "semantic_searchable": False,
+                },
+                {
+                    "work_id": "work:two",
+                    "metadata": {"title": "Unavailable original"},
+                    "classification": {},
+                    "document_id": None,
+                    "file_available": False,
+                    "readable": False,
+                },
+            ]
+        },
+    }
+
+
+def catalogue_reread(original, pointer):
+    from grammosaic.app.evidence.references import resolve
+
+    root = original["result_ref"]
+    reference = root + ("#" + pointer if pointer else "")
+    return compact(
+        {
+            "tool": "evidence.result",
+            "status": "ok",
+            "result_ref": "result:reread",
+            "input": {"result_ref": reference},
+            "data": {"value": resolve({root: original}, reference)},
+        },
+        result_lookup=lambda ref: original,
+    )["data"]["value"]
+
+
+def test_unfiltered_catalogue_is_complete_holdings_overview_and_parent_reads_preserve_it():
+    original = catalogue_result()
+    before = copy.deepcopy(original)
+    overview = compact(original)["data"]
+    assert original == before
+    assert overview["view"] == "holdings_overview"
+    assert overview["work_count"] == 2
+    assert overview["availability_counts"] == {
+        "file_available": 1,
+        "readable": 1,
+        "keyword_searchable": 0,
+        "semantic_searchable": 0,
+    }
+    assert overview["categories"][0] == {
+        "category": "linguistic-concepts",
+        "work_count": 1,
+        "read": {
+            "tool": "literature.catalogue",
+            "arguments": {"categories": ["linguistic-concepts"]},
+        },
+    }
+    assert {item["priority"]: item["work_count"] for item in overview["priorities"]} == {
+        "P1": 1,
+        "unclassified": 1,
+    }
+    assert "source_abstract" not in json.dumps(overview)
+    assert "administrative" not in json.dumps(overview)
+    assert catalogue_reread(original, "")["data"] == overview
+    for pointer in ("/data", "/data/items"):
+        assert catalogue_reread(original, pointer) == overview
+
+
+@pytest.mark.parametrize(
+    "filters", [{"query": "title"}, {"categories": ["linguistic-concepts"]}, {"priority": "P1"}]
+)
+def test_filtered_catalogue_keeps_every_identity_and_exact_metadata_access(filters):
+    original = catalogue_result(**filters)
+    view = compact(original)["data"]
+    assert view["work_count"] == len(original["data"]["items"])
+    assert [row["work_id"] for row in view["items"]] == ["work:one", "work:two"]
+    assert "source_abstract" not in view["items"][0]["metadata"]
+    assert view["items"][0]["classification"] == {
+        "priority": "P1",
+        "categories": ["linguistic-concepts"],
+        "reason": "Current curation basis",
+    }
+    assert catalogue_reread(original, "/data/items") == view["items"]
+    assert (
+        catalogue_reread(original, "/data/items/0/metadata")
+        == original["data"]["items"][0]["metadata"]
+    )
+    assert (
+        catalogue_reread(original, "/data/items/0/classification")
+        == original["data"]["items"][0]["classification"]
+    )
+
+
+def test_exact_work_catalogue_preserves_full_abstract_and_defers_curation_history():
+    original = catalogue_result(work_ids=["work:one", "work:two"])
+    view = compact(original)["data"]
+    assert view["view"] == "selected_work_metadata"
+    assert view["items"][0]["metadata"] == original["data"]["items"][0]["metadata"]
+    assert "prior" not in view["items"][0]["classification"]
+    assert catalogue_reread(original, "/data/items/0") == original["data"]["items"][0]
+
+
+def test_empty_explicit_catalogue_scope_remains_no_matches_not_global_overview():
+    original = catalogue_result(work_ids=[])
+    original["data"]["items"] = []
+    assert compact(original)["data"]["items"] == []
+    assert compact(original)["data"]["work_count"] == 0
+
+
+def sample(blocks):
+    parsed = {
+        "pages": [
+            {
+                "page_idx": 0,
+                "blocks": [
+                    {
+                        "type": kind,
+                        "index": index,
+                        "bbox": [0, 0, 1, 1],
+                        "content": [{"type": "text", "content": text}],
+                    }
+                    for index, (kind, text) in enumerate(blocks)
+                ],
+            }
+        ]
+    }
+    record = {
+        "document_id": "doc",
+        "work_id": "work",
+        "file_sha256": "a" * 64,
+        "preferred": "raw",
+        "limitations": [{"kind": "known_limit"}],
+    }
+    return source_units(parsed, record, "b" * 64, [])[0]
+
+
+def presented(content):
+    result = {
+        "tool": "literature.read",
+        "result_ref": "result:read",
+        "data": {"value": {"source": {"document_id": "doc"}, "content": content}},
+    }
+    original = copy.deepcopy(result)
+    view = compact(result)
+    assert result == original
+    assert view["expand"] == {
+        "tool": "evidence.result",
+        "arguments": {"result_ref": "result:read"},
+    }
+    return view["data"]["content"]
+
+
+def reader_for(tmp_path, units, parents, chunks):
+    path = tmp_path / "reading.sqlite"
+    with sqlite3.connect(path) as db:
+        for table, records in (("units", units), ("parents", parents), ("chunks", chunks)):
+            db.execute(f"CREATE TABLE {table}(id TEXT PRIMARY KEY,payload TEXT)")
+            db.executemany(
+                f"INSERT INTO {table} VALUES (?,?)",
+                [(r["id"], json.dumps(r)) for r in records],
+            )
+    return ChunkReader(path)
+
+
+def test_related_units_and_deferred_context_remain_distinct_from_support(tmp_path):
+    units = sample(
+        [
+            ("paragraph_title", "Methods"),
+            ("text", "First paragraph. " * 160),
+            ("code", "x = y"),
+            ("text", "Second paragraph. " * 160),
+            ("table", "<table><tr><td>" + "large object " * 1000 + "</td></tr></table>"),
+            ("text", "Third paragraph. " * 160),
+        ]
+    )
+    chunks = prose_blocks(units)
+    reader = reader_for(tmp_path, units, [], chunks)
+    try:
+        hit = next(c for c in chunks if "Second paragraph" in c["source_text"])
+        content = reader.context(hit["id"], adjacent=True, max_extra_budget=0)
+        view = presented(content)
+        assert content["related_units"] and content["deferred_context_ids"]
+        assert content["deferred_neighbor_ids"] and not content["adjacent_blocks"]
+        for field in ("relationship", "deferred_context_ids", "deferred_neighbor_ids"):
+            assert view[field] == content[field]
+        assert view["relationship"] == "same_local_section_not_verified_semantic_link"
+        assert view["reading_span"] is None
+        assert view["related_units"] == content["related_units"]
+        assert view["related_units"][0]["kind"] == "code"
+        assert view["related_units"][0]["limitations"] == [{"kind": "known_limit"}]
+        adjacent = reader.context(hit["id"], adjacent=True, max_extra_budget=2000)
+        adjacent_view = presented(adjacent)
+        assert adjacent_view["adjacent_blocks"]
+        assert [c["id"] for c in adjacent_view["adjacent_blocks"]] == [
+            c["id"] for c in adjacent["adjacent_blocks"]
+        ]
+        unit = presented(reader.unit_context(units[2]["id"]))
+        assert unit["relationship"] == "neighboring_source_units_not_verified_semantic_link"
+        assert unit["hit"] == units[2]
+        assert "reading_span" not in unit and "precision" not in unit["hit"]
+    finally:
+        reader.close()
+
+
+def test_existing_block_precision_is_retained_without_upgrade():
+    unit = sample([("text", "A source qualification.")])[0]
+    unit["precision"] = "block"
+    assert presented(unit) == unit
+
+
+def test_selected_reader_directory_and_quote_boundaries():
+    # Read-only regression on the selected release: no pipeline, model or provider calls.
+    with LiteratureKnowledgeBase(ResourceConfig().literature_root) as library:
+        document = next(iter(library.documents))
+        page = library.contents(document, limit=1)
+        assert len(page["units"]) == 1 and page["offset"] == 0
+        assert page["next_offset"] == 1
+        following = library.contents(document, offset=page["next_offset"], limit=1)
+        assert following["offset"] == 1 and following["total"] == page["total"]
+        assert following["units"][0]["id"] != page["units"][0]["id"]
+        unit = page["units"][0]
+        quote = library.quote(document, unit["id"], 0, 1, unit["text_sha256"])
+        assert quote["precision"] == "block"
+        assert quote["limitations"] == unit["limitations"]
+        assert quote["page"] == unit["page"] and quote["file_sha256"] == unit["file_sha256"]
+        with pytest.raises(ValueError, match="checksum"):
+            library.quote(document, unit["id"], 0, 1, "bad")
+        for start, end in ((-1, 1), (0, 0), (0, len(unit["text"]) + 1)):
+            with pytest.raises(ValueError, match="offsets"):
+                library.quote(document, unit["id"], start, end, unit["text_sha256"])
+        with pytest.raises(KeyError):
+            library.quote("../private", unit["id"], 0, 1, unit["text_sha256"])
+        other_document = next(d for d in library.documents if d != document)
+        with pytest.raises(KeyError):
+            library.quote(other_document, unit["id"], 0, 1, unit["text_sha256"])
+
+
+@pytest.mark.parametrize("web", [True, False])
+def test_whole_saved_reading_points_to_exact_text_and_preserves_full_read(web):
+    from grammosaic.app.evidence.references import saved_library_unit
+    text = "The original author's argument. " * 150
+    if web:
+        value = {"title": "Article", "url": "https://example.org/p", "passages": ["## Section", text]}
+    else:
+        value = {"source": {"title": "Book", "document_id": "one"}, "offset": 89, "total": 600,
+                 "units": [{"page": 20, "section_path": ["Chapter"], "kind": "paragraph_title", "text": "Chapter"},
+                           {"page": 21, "section_path": ["Chapter"], "kind": "paragraph", "text": text}]}
+    original = {"tool": "web.fetch" if web else "literature.contents", "status": "ok",
+                "result_ref": "result:old", "data": {"value": value}}
+    index = catalogue_reread(original, "")
+    assert index == catalogue_reread(original, "/data/value")
+    assert text not in str(index)
+    section = index["sections"][0]
+    ref = section["first_text_ref"].split("#")[1]
+    assert catalogue_reread(original, ref) == text
+    assert catalogue_reread(original, index["full_read_ref"].split("#")[1]) == value["passages" if web else "units"]
+    if not web:
+        assert section["pages"] == [20, 21]
+        located = saved_library_unit(original, ref)
+        assert located["content"]["text"] == text and located["reading"]["location"]["page"] == 21

@@ -1,0 +1,252 @@
+"""Selected index reading and verification, independent of index production."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from pathlib import Path
+
+import numpy as np
+
+from research_literature.errors import LiteratureUnavailableError
+from research_literature.reading.identity import sha256, text_hash
+from research_literature.search.fusion import fuse_rrf
+from research_literature.search.profile import PROFILE
+
+
+def _readonly(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+
+
+def verify_release(release: Path) -> dict:
+    """Read back a published index without changing its bytes."""
+    release = Path(release)
+    manifest = json.loads((release / "manifest.json").read_text())
+    if manifest["status"] != "complete_not_selected" or manifest["profile"] != PROFILE["id"]:
+        raise ValueError("Unsupported index manifest")
+    if sha256(release / "vectors.npy") != manifest["vectors_sha256"]:
+        raise ValueError("Vector index checksum changed")
+    if sha256(release / "index.sqlite") != manifest["database_sha256"]:
+        raise ValueError("BM25 index checksum changed")
+    vectors = np.load(release / "vectors.npy", mmap_mode="r", allow_pickle=False)
+    if (
+        vectors.shape != (manifest["rows"], manifest["vector_dimension"])
+        or vectors.dtype != np.float32
+    ):
+        raise ValueError("Vector index shape or dtype changed")
+    if not np.isfinite(vectors).all() or not np.allclose(
+        np.linalg.norm(vectors, axis=1), 1.0, atol=2e-4
+    ):
+        raise ValueError("Vector index contains invalid or non-unit rows")
+    with _readonly(release / "index.sqlite") as db:
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("BM25 index integrity failed")
+        expected = 0
+        for ordinal, text, digest in db.execute(
+            "SELECT ordinal,text,text_sha256 FROM passages ORDER BY ordinal"
+        ):
+            if ordinal != expected or text_hash(text) != digest:
+                raise ValueError("Passage row/text identity changed")
+            expected += 1
+        if expected != manifest["rows"]:
+            raise ValueError("Passage coverage differs from manifest")
+        for table in ("fts_words", "fts_trigrams"):
+            if db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != expected:
+                raise ValueError(f"{table} coverage differs")
+    return {
+        "status": "verified",
+        "documents": manifest["documents"],
+        "rows": expected,
+        "vector_dimension": manifest["vector_dimension"],
+    }
+
+
+_WORDS = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+_HAN = re.compile(r"[\u3400-\u9fff]{3,}")
+
+
+_COMMON = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "for",
+    "from",
+    "how",
+    "in",
+    "is",
+    "of",
+    "on",
+    "or",
+    "the",
+    "to",
+    "what",
+    "which",
+    "with",
+}
+
+
+class LiteratureSearchIndex:
+    """Read-only index access; query encoding and reranking remain separate adapters."""
+
+    def __init__(self, release: Path):
+        self.root = Path(release)
+        self.manifest = json.loads((self.root / "manifest.json").read_text())
+        if (
+            self.manifest["status"] != "complete_not_selected"
+            or self.manifest["profile"] != PROFILE["id"]
+        ):
+            raise ValueError("Unsupported literature search release")
+        self.db = _readonly(self.root / "index.sqlite")
+        self._vectors = None
+
+    @property
+    def vectors(self):
+        """Load dense assets only when a caller requests the vector channel."""
+        if self._vectors is None:
+            path = self.root / "vectors.npy"
+            try:
+                vectors = np.load(path, mmap_mode="r", allow_pickle=False)
+            except FileNotFoundError as exc:
+                raise LiteratureUnavailableError(
+                    "Dense literature search requires vector index; "
+                    "keyword search remains available"
+                ) from exc
+            if vectors.shape != (self.manifest["rows"], self.manifest["vector_dimension"]):
+                raise ValueError("Vector index shape differs from manifest")
+            if vectors.dtype != np.float32:
+                raise ValueError("Vector index dtype differs from float32")
+            self._vectors = vectors
+        return self._vectors
+
+    @vectors.setter
+    def vectors(self, vectors):
+        self._vectors = vectors
+
+    def close(self) -> None:
+        self.db.close()
+
+    def __enter__(self) -> LiteratureSearchIndex:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+    def get(self, ordinal: int) -> dict:
+        row = self.db.execute("SELECT * FROM passages WHERE ordinal=?", (ordinal,)).fetchone()
+        if row is None:
+            raise KeyError(ordinal)
+        keys = (
+            "ordinal",
+            "chunk_id",
+            "document_id",
+            "work_id",
+            "file_sha256",
+            "shard_path",
+            "text_sha256",
+            "pages_json",
+            "section_json",
+            "text",
+        )
+        result = dict(zip(keys, row, strict=True))
+        result["pages"] = json.loads(result.pop("pages_json"))
+        result["section_path"] = json.loads(result.pop("section_json"))
+        return result
+
+    def dense(
+        self, query: np.ndarray, limit: int = 20, *, work_ids: list[str] | None = None
+    ) -> list[tuple[int, float]]:
+        query = np.asarray(query, dtype=np.float32)
+        if query.shape != (self.manifest["vector_dimension"],) or not np.isfinite(query).all():
+            raise ValueError("Query vector has wrong shape or non-finite values")
+        norm = float(np.linalg.norm(query))
+        if norm == 0:
+            raise ValueError("Zero query vector")
+        query = query / norm
+        limit = max(0, min(limit, len(self.vectors)))
+        if not limit:
+            return []
+        if work_ids is None:
+            ordinals = None
+            count = len(self.vectors)
+        else:
+            ordinals = np.fromiter(
+                (
+                    row[0]
+                    for row in self.db.execute(
+                        "SELECT ordinal FROM passages WHERE work_id IN "
+                        "(SELECT value FROM json_each(?)) ORDER BY ordinal",
+                        (json.dumps(work_ids),),
+                    )
+                ),
+                dtype=np.int64,
+            )
+            count = len(ordinals)
+        best: list[tuple[int, float]] = []
+        for start in range(0, count, 4096):
+            selected = (
+                np.arange(start, min(start + 4096, count))
+                if ordinals is None
+                else ordinals[start : start + 4096]
+            )
+            matrix = (
+                self.vectors[start : start + 4096] if ordinals is None else self.vectors[selected]
+            )
+            scores = np.asarray(matrix) @ query
+            candidates = np.argpartition(-scores, min(limit, len(scores)) - 1)[:limit]
+            best.extend((int(selected[i]), float(scores[i])) for i in candidates)
+            best = sorted(best, key=lambda item: (-item[1], item[0]))[:limit]
+        return best
+
+    def lexical(
+        self, query: str, limit: int = 20, *, work_ids: list[str] | None = None
+    ) -> list[tuple[int, float]]:
+        if limit <= 0 or not query.strip() or work_ids == []:
+            return []
+        han = _HAN.search(query)
+        if han:
+            table = "fts_trigrams"
+            match = '"' + han.group(0).replace('"', '""') + '"'
+        else:
+            table = "fts_words"
+            words = [w.casefold() for w in _WORDS.findall(query) if w.casefold() not in _COMMON]
+            if not words:
+                return []
+            match = " OR ".join('"' + w.replace('"', '""') + '"' for w in words)
+        scope = ""
+        parameters = [match]
+        if work_ids is not None:
+            scope = (
+                " AND rowid IN (SELECT ordinal FROM passages WHERE work_id IN "
+                "(SELECT value FROM json_each(?)))"
+            )
+            parameters.append(json.dumps(work_ids))
+        parameters.append(limit)
+        rows = self.db.execute(
+            f"SELECT rowid,bm25({table}) FROM {table} WHERE {table} MATCH ? "
+            f"{scope} ORDER BY bm25({table}),rowid LIMIT ?",
+            parameters,
+        )
+        return [(int(row), float(score)) for row, score in rows]
+
+    def hybrid(
+        self,
+        query: str,
+        vector: np.ndarray,
+        limit: int = 20,
+        *,
+        work_ids: list[str] | None = None,
+    ) -> list[dict]:
+        if limit <= 0:
+            return []
+        dense = self.dense(vector, max(limit, 100), work_ids=work_ids)
+        lexical = self.lexical(query, max(limit, 100), work_ids=work_ids)
+        ranked = fuse_rrf({"dense": dense, "bm25": lexical}, 60)[:limit]
+        return [self.get(int(item["row"])) | item for item in ranked]

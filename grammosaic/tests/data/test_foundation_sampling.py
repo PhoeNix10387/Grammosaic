@@ -1,0 +1,117 @@
+"""Foundation boundary preserves the shared original-record sampling rules."""
+
+from types import SimpleNamespace as NS
+
+import pytest
+
+from grammosaic.data.exploration.sampling import select_sample
+from grammosaic.errors import InvalidInputError
+
+
+def card(variable, source, unit):
+    return NS(
+        variable_id=variable,
+        column_id=variable,
+        unit="original_" + unit + "_record",
+        object_binding=NS(source=NS(source=source)),
+        collection_id=None,
+        scope_object_keys=None,
+    )
+
+
+def observation(variable, key, unit, value=1, usable=True):
+    return NS(
+        variable_id=variable,
+        column_id=variable,
+        object_key=key,
+        object_id=key.split(":")[-1],
+        unit="original_" + unit + "_record",
+        value=value,
+        unit_usable=usable,
+        selection_eligible=True,
+        status="usable" if usable else "unknown",
+        observation_id=key + variable,
+        glottocode=None,
+        name=None,
+        longitude=None,
+        latitude=None,
+    )
+
+
+@pytest.fixture
+def assets():
+    return NS(
+        connections=NS(
+            profiles=lambda *_: [dict(collection_id="ea")],
+            objects=lambda keys: [dict(object_id=k, collection_id="ea") for k in keys],
+            decisions=lambda *_: dict(
+                profile=dict(profile_id="saved"),
+                matches=[
+                    dict(society_object_id=k, language_object_id="gb:l", state="matched")
+                    for k in ["dp:s1", "dp:s2"]
+                ],
+            ),
+        )
+    )
+
+
+def test_multiple_societies_require_every_selected_value_and_reweight(assets):
+    cards = [
+        card("y", "grambank", "language"),
+        card("x", "dplace", "society"),
+        card("z", "dplace", "society"),
+    ]
+    rows = [observation("y", "gb:l", "language")]
+    rows += [observation(v, key, "society") for v in ["x", "z"] for key in ["dp:s1", "dp:s2"]]
+    sample = select_sample(cards, rows, ["y", "x", "z"], assets)
+    assert sample["matching"]["matching_id"] == "saved"
+    assert [m["weight"] for m in sample["members"]] == [0.5, 0.5]
+    rows.pop()
+    sample = select_sample(cards, rows, ["y", "x", "z"], assets)
+    assert len(sample["members"]) == 1
+    assert sample["members"][0]["weight"] == 1
+    assert any(c["reasons"].get("z") == "no_observation" for c in sample["candidates"])
+    rows.append(observation("z", "dp:s2", "society", usable=False))
+    sample = select_sample(cards, rows, ["y", "x", "z"], assets)
+    assert any(c["common_usable"] is None for c in sample["candidates"])
+    with pytest.raises(InvalidInputError):
+        select_sample(cards, rows, ["y", "x", "z"], assets, society_collection_id="absent")
+
+
+def test_saved_foundation_common_sample_and_authoritative_collection():
+    from pathlib import Path
+
+    from grammosaic.data.exploration.reader import read_observations
+    from grammosaic.data.sources.foundation import FoundationData
+
+    pytest.importorskip("research_data.access")
+    root = Path(__file__).resolve().parents[3] / "research-data"
+    if not (root / "associations/language-society/prepared/data.sqlite").exists():
+        pytest.skip("saved foundation associations unavailable")
+    data = FoundationData(root)
+    variables = ["grambank:GB059", "dplace:EA066"]
+    population = read_observations(data, None, {"variables": variables})
+    sample = select_sample(population.variables, population.observations, variables, data)
+    assert sample["counts"]["language_count"] == 507
+    assert sample["counts"]["society_count"] == 611
+    assert sample["counts"]["total_weight"] == 507
+    assert sample["matching"]["society_collection_id"] == "dplace-dataset-ea"
+    # Environmental measurement origins do not define a society collection.
+    variables = ["grambank:GB059", "dplace:EA066", "dplace:BirdRichness"]
+    population = read_observations(
+        data, None, {"variables": variables, "society_collection_id": "dplace-dataset-ea"}
+    )
+    sample = select_sample(
+        population.variables,
+        population.observations,
+        variables,
+        data,
+        society_collection_id="dplace-dataset-ea",
+    )
+    assert sample["matching"]["society_collection_id"] == "dplace-dataset-ea"
+    assert sample["counts"]["society_count"] <= 611
+    for variable in ["grambank:GB059", "dplace:EA066"]:
+        population = read_observations(data, None, {"variables": [variable]})
+        sample = select_sample(population.variables, population.observations, [variable], data)
+        assert sample["matching"] is None
+        assert sample["counts"]["common_units"] > 0

@@ -1,0 +1,940 @@
+import { bagMaterials } from "../../shared/materials";
+import { operationId } from "../../shared/api/client";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type MouseEvent,
+} from "react";
+import type { CardRef } from "../../shared/contracts";
+import type { Study } from "../../shared/study";
+import { workspaceApi, type Material } from "../../shared/api/workspace";
+import { Icon } from "../../shared/Icon";
+import { Modal } from "../../shared/Modal";
+import { writeResearchElementsDrag } from "../../shared/ResearchElement";
+import { FileShelf } from "../files/FileShelf";
+import { LiteratureShelf } from "../sources/LiteratureShelf";
+import { TransformProvenance } from "../analysis/TransformEditor";
+import "./VariableBag.css";
+
+const scopeLabel = (scope: Material["scope"]) => {
+  const include =
+    scope.kind === "language" ? scope.family_roots : scope.society_areas;
+  const exclude =
+    scope.kind === "language"
+      ? scope.excluded_family_roots
+      : scope.excluded_society_areas;
+  return `${scope.kind === "language" ? "谱系" : "Area"}：${include == null ? "全部" : include.length ? include.join("、") : "空范围"}${exclude?.length ? `；排除 ${exclude.join("、")}` : ""}`;
+};
+
+const groups = ["全部", "语言", "社会", "加工"] as const;
+type Group = (typeof groups)[number];
+const materialTabs = ["variables", "literature", "files"] as const;
+type MaterialTab = (typeof materialTabs)[number];
+const identity = (measurement: Material) => measurement.id;
+const naturalOrder = new Intl.Collator("en", {
+  numeric: true,
+  sensitivity: "base",
+});
+
+export function VariableBag({
+  study,
+  cards,
+  openCard,
+  onExplore,
+  discover,
+  focusMaterials,
+  openSource,
+  embedded = false,
+}: {
+  study: Study;
+  cards: CardRef[];
+  openCard: (card: CardRef, materialId: string) => void;
+  onExplore?: (materialIds: string[]) => void;
+  discover: () => void;
+  focusMaterials?: string[];
+  openSource?: (source: { document_id: string; release: string }) => void;
+  embedded?: boolean;
+}) {
+  const Container = embedded ? "div" : "aside";
+  const [tab, setTab] = useState<MaterialTab>("variables");
+  const tabsId = useId();
+  const tooltipId = useId();
+  const [tooltip, setTooltip] = useState<{
+    text: string;
+    left: number;
+    top: number;
+  } | null>(null);
+  const tooltipProps = (text: string) => {
+    const show = (event: MouseEvent<HTMLElement> | FocusEvent<HTMLElement>) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      setTooltip({
+        text,
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - 328)),
+        top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 160)),
+      });
+    };
+    return {
+      onMouseEnter: show,
+      onMouseLeave: () => setTooltip(null),
+      onFocus: show,
+      onBlur: () => setTooltip(null),
+      "aria-describedby": tooltip?.text === text ? tooltipId : undefined,
+    };
+  };
+  const tooltipView = tooltip && (
+    <div
+      id={tooltipId}
+      role="tooltip"
+      className="bag-tooltip"
+      style={{ left: tooltip.left, top: tooltip.top }}
+    >
+      {tooltip.text}
+    </div>
+  );
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [managedMaterial, setManagedMaterial] = useState<Material | null>(null);
+  const managementId = useId();
+  const manageTrigger = useRef<HTMLButtonElement>(null);
+  const renameInput = useRef<HTMLInputElement>(null);
+  const [rename, setRename] = useState("");
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [query, setQuery] = useState("");
+  const [group, setGroup] = useState<Group>("全部");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [sort, setSort] = useState<"added" | "database">("added");
+  const [provenanceOpen, setProvenanceOpen] = useState(false);
+  const [manager, setManager] = useState<"removed" | "saved" | null>(null);
+  const selectTab = (value: MaterialTab) => {
+    setTab(value);
+    setTooltip(null);
+    if (value !== "variables") setManagedMaterial(null);
+  };
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(6);
+  const pane = useRef<HTMLDivElement>(null);
+  const previousStudyId = useRef<string | null>(null);
+  const anchor = useRef<string | null>(null);
+  const bag = bagMaterials(study.server);
+  const hasMaterials = bag.length > 0;
+  const savedOutside = study.server.materials.filter(
+    (item) => !study.server.bag.includes(item.id),
+  );
+  const canManage =
+    study.server.exclusions.length > 0 || savedOutside.length > 0;
+  const isExcluded = (item: Material) =>
+    study.server.exclusions.some((exclusion) =>
+      exclusion.kind === "material"
+        ? exclusion.id === item.id
+        : exclusion.id === item.measurement.id,
+    );
+  const cardFor = (measurement: Material) =>
+    cards.find(
+      (card) =>
+        card.id === measurement.measurement.id &&
+        card.sha256 === measurement.measurement.sha256,
+    );
+  const productFor = (material: Material) =>
+    study.server.products?.find(
+      (product) =>
+        product.measurement.id === material.measurement.id &&
+        product.measurement.sha256 === material.measurement.sha256,
+    );
+  const inputNames = (product: NonNullable<ReturnType<typeof productFor>>) =>
+    product.input_materials.length
+      ? product.input_materials.map((item) => item.name)
+      : product.input_variable_ids;
+  const kindFor = (material: Material): Group =>
+    productFor(material)
+      ? "加工"
+      : material.scope.kind === "society"
+        ? "社会"
+        : "语言";
+  const nameFor = (material: Material) => material.name;
+  const sharedMeasurement = new Set(
+    bag.filter((item, index) => bag.findIndex(other => other.measurement.id === item.measurement.id) !== index)
+      .map(item => item.measurement.id),
+  );
+  const databaseFor = (material: Material) =>
+    cardFor(material)?.database ?? material.measurement.id.split(":")[0];
+  const ordered =
+    sort === "added"
+      ? bag
+      : [...bag].sort(
+          (left, right) =>
+            naturalOrder.compare(databaseFor(left), databaseFor(right)) ||
+            naturalOrder.compare(left.measurement.id, right.measurement.id),
+        );
+  const visible = ordered.filter((measurement) => {
+    const card = cardFor(measurement);
+    return (
+      (group === "全部" || kindFor(measurement) === group) &&
+      `${measurement.measurement.id} ${nameFor(measurement)} ${sharedMeasurement.has(measurement.measurement.id) ? "" : card?.name ?? ""} ${card?.database ?? ""}`
+        .toLocaleLowerCase()
+        .includes(query.trim().toLocaleLowerCase())
+    );
+  });
+  const selectedItems = bag.filter((measurement) =>
+    selected.includes(identity(measurement)),
+  );
+  useEffect(() => {
+    if (!focusMaterials?.length) return;
+    setTab("variables");
+    setGroup("全部");
+    setQuery("");
+    setSelected(focusMaterials);
+    const first = ordered.findIndex(m => focusMaterials.includes(m.id));
+    setPage(Math.max(0, Math.floor(first / pageSize)));
+  }, [focusMaterials]);
+  const pages = Math.max(1, Math.ceil(visible.length / pageSize));
+  const currentPage = Math.min(page, pages - 1);
+  const pageItems = visible.slice(
+    currentPage * pageSize,
+    (currentPage + 1) * pageSize,
+  );
+  const hiddenSelected = selectedItems.filter(
+    (item) =>
+      !pageItems.some((visible) => identity(visible) === identity(item)),
+  );
+  const bagIdentity = JSON.stringify(study.server.bag);
+  const studyId = study.server.id;
+  const focused = bag.find((item) => item.id === focusedId);
+  const soleSelection = selectedItems.length === 1 ? selectedItems[0] : null;
+  const focusedProduct = focused && productFor(focused);
+  useLayoutEffect(() => {
+    const previous = previousStudyId.current;
+    const ids = new Set(study.server.bag);
+    previousStudyId.current = studyId;
+    if (previous !== studyId) {
+      setSelected([]);
+      setFocusedId(null);
+      setManagedMaterial(null);
+      setProvenanceOpen(false);
+      anchor.current = null;
+      return;
+    }
+    setSelected((old) => old.filter((key) => ids.has(key)));
+    if (focusedId && !ids.has(focusedId)) {
+      setFocusedId(null);
+      setProvenanceOpen(false);
+      setManagedMaterial(null);
+    }
+  }, [bagIdentity, studyId]);
+  useEffect(() => {
+    const element = pane.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.height > 0)
+        // A compact row is 48px high with a 3px gap. Long names can wrap and scroll.
+        setPageSize(Math.max(1, Math.floor(entry.contentRect.height / 51)));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [tab, hasMaterials]);
+  useEffect(() => {
+    if (managedMaterial) renameInput.current?.focus();
+  }, [managedMaterial]);
+  const closeManagement = () => {
+    setManagedMaterial(null);
+    manageTrigger.current?.focus();
+  };
+
+  const toggle = (measurement: Material, shift: boolean) => {
+    const key = identity(measurement);
+    setFocusedId(key);
+    setManagedMaterial(null);
+    const start = visible.findIndex(
+      (item) => identity(item) === anchor.current,
+    );
+    const end = visible.findIndex((item) => identity(item) === key);
+    if (shift && start >= 0 && end >= 0) {
+      const keys = visible
+        .slice(Math.min(start, end), Math.max(start, end) + 1)
+        .map(identity);
+      setSelected((old) => [...new Set([...old, ...keys])]);
+    } else {
+      setSelected((old) =>
+        old.includes(key)
+          ? old.filter((value) => value !== key)
+          : [...old, key],
+      );
+    }
+    anchor.current = key;
+  };
+  const remove = async (measurements: Material[]) => {
+    setBusy(true);
+    setError("");
+    try {
+      await study.flush();
+      try {
+        for (const measurement of measurements) {
+          await workspaceApi.remove(study.server.id, measurement.id);
+          setSelected((old) =>
+            old.filter((value) => value !== identity(measurement)),
+          );
+        }
+      } finally {
+        // A partially completed batch must also be reflected in the shared study.
+        await study.refresh();
+      }
+      if (managedMaterial) closeManagement();
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const materialAction = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await study.flush();
+      await action();
+      await study.refresh();
+      if (managedMaterial) closeManagement();
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const exclude = (material: Material, kind: "material" | "measurement") =>
+    materialAction(async () => {
+      await workspaceApi.exclude(study.server.id, {
+        operation_id: operationId(),
+        kind,
+        id: kind === "material" ? material.id : material.measurement.id,
+        reason: reasons[material.id] ?? "",
+      });
+    });
+  const filters = () => (
+    <div className="bag-filters" role="group" aria-label="变量类型">
+      {groups.map((value) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={group === value}
+          onClick={() => {
+            setGroup(value);
+            setPage(0);
+          }}
+        >
+          {value}
+        </button>
+      ))}
+    </div>
+  );
+  const search = (className?: string) => (
+    <input
+      type="search"
+      className={className}
+      aria-label="查找材料架变量"
+      placeholder="查找变量或代码"
+      value={query}
+      onChange={(event) => {
+        setQuery(event.target.value);
+        setPage(0);
+      }}
+    />
+  );
+  const row = (measurement: Material) => {
+    const card = cardFor(measurement);
+    const name = nameFor(measurement);
+    const sourceName = card?.name || name;
+    const displayAlias = name !== sourceName && sharedMeasurement.has(measurement.measurement.id);
+    const kind = kindFor(measurement);
+    const checked = selected.includes(identity(measurement));
+    return (
+      <li
+        key={identity(measurement)}
+        className="bag-item"
+        data-material-id={measurement.id}
+        draggable
+        data-selected={checked || undefined}
+        data-focused={focusedId === measurement.id || undefined}
+        onDragStart={(event) => {
+          const moving = checked ? selectedItems : [measurement];
+          writeResearchElementsDrag(
+            event.dataTransfer,
+            study.server.id,
+            moving.map((item) => ({
+              kind: "material",
+              material_id: item.id,
+              concept: study.draft.question,
+            })),
+          );
+        }}
+      >
+        <input
+          type="checkbox"
+          checked={checked}
+          aria-label={`选择 ${name}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            toggle(measurement, event.shiftKey);
+          }}
+          onChange={() => {}}
+        />
+        <button
+          type="button"
+          className="bag-item-label"
+          aria-pressed={checked}
+          title={sourceName}
+          {...tooltipProps(sourceName)}
+          onClick={(event) => toggle(measurement, event.shiftKey)}
+        >
+          <span className="bag-item-name">{sourceName}</span>
+          {displayAlias && <small>材料名 · {name}</small>}
+          <span className="bag-item-meta">
+            <span className="bag-item-kind">
+              {kind === "加工" ? "加工产物" : kind}
+            </span>
+            {kind !== "加工" && (
+              <>
+                <span className="bag-item-source">
+                  {card?.database ?? measurement.measurement.id.split(":")[0]}
+                </span>
+                <code>{measurement.measurement.id.split(":").pop()}</code>
+              </>
+            )}
+
+          </span>
+        </button>
+        <div className="bag-row-actions">
+          {card && (
+            <button
+              type="button"
+              className="text-button"
+              title="查看定义"
+              aria-label={`查看 ${name} 的定义`}
+              onClick={() => openCard(card, measurement.id)}
+            >
+              <Icon name="book" size={15} />
+            </button>
+          )}
+          {productFor(measurement) && (
+            <button
+              type="button"
+              className="text-button"
+              title="加工依据"
+              aria-label={`查看 ${name} 的加工依据`}
+              onClick={() => {
+                setFocusedId(measurement.id);
+                setProvenanceOpen(true);
+              }}
+            >
+              <Icon name="info" size={15} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-button"
+            title="编辑材料"
+            aria-label={`编辑材料：${name}`}
+            onClick={(event) => {
+              manageTrigger.current = event.currentTarget;
+              setRename(name);
+              setManagedMaterial(measurement);
+            }}
+          >
+            <Icon name="edit" size={15} />
+          </button>
+        </div>
+      </li>
+    );
+  };
+  const materialManagement = managedMaterial && (
+    <div
+      id={managementId}
+      className="bag-material-management"
+      role="group"
+      aria-label="材料操作"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          event.preventDefault();
+          closeManagement();
+        }
+      }}
+    >
+      <header>
+        <strong>编辑 · {managedMaterial.name}</strong>
+        <button type="button" className="text-button" onClick={closeManagement}>
+          关闭
+        </button>
+      </header>
+      <div className="bag-material-rename">
+        <label>
+          材料名称
+          <input
+            ref={renameInput}
+            value={rename}
+            onChange={(event) => setRename(event.target.value)}
+          />
+        </label>
+        <button
+          type="button"
+          disabled={busy || !rename.trim()}
+          onClick={() =>
+            void materialAction(async () => {
+              await workspaceApi.renameMaterial(
+                study.server.id,
+                managedMaterial.id,
+                { operation_id: operationId(), name: rename.trim() },
+              );
+            })
+          }
+        >
+          保存名称
+        </button>
+      </div>
+      <label>
+        排除理由（可选）
+        <input
+          value={reasons[managedMaterial.id] ?? ""}
+          onChange={(event) =>
+            setReasons((old) => ({
+              ...old,
+              [managedMaterial.id]: event.target.value,
+            }))
+          }
+        />
+      </label>
+      <div className="bag-material-exclusions">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void exclude(managedMaterial, "material")}
+        >
+          不考虑这份范围材料
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void exclude(managedMaterial, "measurement")}
+        >
+          不考虑整个测量
+        </button>
+      </div>
+      {error && (
+        <p className="bag-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+  return (
+    <>
+      <Container
+        className="variable-bag"
+        aria-label={embedded ? undefined : "材料架"}
+      >
+        {!embedded && <header>材料架</header>}
+        <>
+          <div
+            className="bag-material-tabs"
+            role="tablist"
+            aria-label="材料类型"
+          >
+            {materialTabs.map((value, index) => (
+              <button
+                key={value}
+                id={`${tabsId}-${value}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === value}
+                aria-controls={`${tabsId}-${value}-panel`}
+                tabIndex={tab === value ? 0 : -1}
+                onClick={() => selectTab(value)}
+                onKeyDown={(event) => {
+                  const next =
+                    event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? materialTabs.length - 1
+                        : event.key === "ArrowLeft" ||
+                            event.key === "ArrowRight"
+                          ? (index +
+                              (event.key === "ArrowRight"
+                                ? 1
+                                : materialTabs.length - 1)) %
+                            materialTabs.length
+                          : null;
+                  if (next === null) return;
+                  event.preventDefault();
+                  const nextTab = materialTabs[next];
+                  selectTab(nextTab);
+                  document.getElementById(`${tabsId}-${nextTab}`)?.focus();
+                }}
+              >
+                {value === "variables"
+                  ? `变量 · ${bag.length}`
+                  : value === "literature"
+                    ? `文献 · ${study.server.literature?.length ?? 0}`
+                    : `文件 · ${study.server.files?.length ?? 0}`}
+              </button>
+            ))}
+          </div>
+          <div
+            className="bag-tab-content"
+            id={`${tabsId}-files-panel`}
+            role="tabpanel"
+            aria-labelledby={`${tabsId}-files`}
+            hidden={tab !== "files"}
+          >
+            <FileShelf study={study} />
+          </div>
+          <div
+            className="bag-tab-content"
+            id={`${tabsId}-literature-panel`}
+            role="tabpanel"
+            aria-labelledby={`${tabsId}-literature`}
+            hidden={tab !== "literature"}
+          >
+            <LiteratureShelf study={study} openSource={openSource} />
+          </div>
+          <div
+            className="bag-tab-content"
+            id={`${tabsId}-variables-panel`}
+            role="tabpanel"
+            aria-labelledby={`${tabsId}-variables`}
+            hidden={tab !== "variables"}
+          >
+            {hasMaterials ? (
+              <>
+                <div className="bag-search-add">
+                  <div className="bag-search-field">
+                    <Icon name="search" size={15} />
+                    {search("bag-search-input")}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="寻找与添加变量"
+                    title="寻找与添加变量"
+                    {...tooltipProps("寻找与添加变量")}
+                    onClick={discover}
+                  >
+                    <Icon name="plus" size={18} />
+                  </button>
+                </div>
+                <div className="bag-view-controls">
+                  {filters()}
+                  <select
+                    aria-label="材料排序"
+                    value={sort}
+                    onChange={(event) => {
+                      setSort(event.target.value as "added" | "database");
+                      setPage(0);
+                    }}
+                  >
+                    <option value="added">添加顺序</option>
+                    <option value="database">数据库 / 编号</option>
+                  </select>
+                </div>
+                <div className="bag-list-pane" ref={pane}>
+                  <ul className="bag-items">{pageItems.map(row)}</ul>
+                  {!visible.length && (
+                    <p className="bag-empty">没有匹配的变量</p>
+                  )}
+                </div>
+                {pages > 1 && (
+                  <nav className="bag-pagination" aria-label="材料架分页">
+                    <button
+                      type="button"
+                      aria-label="材料架上一页"
+                      disabled={!currentPage}
+                      onClick={() => setPage(currentPage - 1)}
+                    >
+                      <Icon name="chevron-left" size={16} />
+                    </button>
+                    <span>
+                      {currentPage + 1} / {pages}
+                      {visible.length !== bag.length &&
+                        ` · ${visible.length} 项`}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="材料架下一页"
+                      disabled={currentPage + 1 >= pages}
+                      onClick={() => setPage(currentPage + 1)}
+                    >
+                      <Icon name="chevron-right" size={16} />
+                    </button>
+                  </nav>
+                )}
+                {selectedItems.length > 0 && (
+                  <footer
+                    className="bag-selection"
+                    aria-label="所选材料操作"
+                    data-active
+                  >
+                    <span className="bag-selection-count" aria-live="polite">
+                      <span>已选 {selectedItems.length}</span>
+                      {hiddenSelected.length > 0 && (
+                        <span
+                          className="bag-hidden-selection"
+                          title={hiddenSelected.map(nameFor).join("、")}
+                        >
+                          含 {hiddenSelected.length} 项未显示
+                        </span>
+                      )}
+                    </span>
+                    {onExplore && (
+                      <button
+                        type="button"
+                        className="primary"
+                        aria-label={
+                          soleSelection
+                            ? `查看此材料：${soleSelection.name}`
+                            : undefined
+                        }
+                        onClick={() => onExplore(selectedItems.map(identity))}
+                      >
+                        {soleSelection ? "单项观察" : "联合观察"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => void remove(selectedItems)}
+                    >
+                      移除所选（{selectedItems.length}）
+                    </button>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => setSelected([])}
+                    >
+                      清除
+                    </button>
+                  </footer>
+                )}
+              </>
+            ) : (
+              <div className="bag-list-pane bag-empty-shelf">
+                <svg
+                  className="bag-empty-illustration"
+                  viewBox="0 0 128 80"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path d="M13 66h102" stroke="var(--color-decoration-line)" />
+                  <rect
+                    x="43"
+                    y="11"
+                    width="60"
+                    height="46"
+                    rx="3"
+                    transform="rotate(9 43 11)"
+                    fill="var(--color-selected-surface)"
+                    stroke="var(--color-accent)"
+                  />
+                  <rect
+                    x="25"
+                    y="17"
+                    width="66"
+                    height="46"
+                    rx="3"
+                    transform="rotate(-7 25 17)"
+                    fill="var(--color-surface)"
+                    stroke="var(--color-decoration-line)"
+                  />
+                  <path
+                    d="M35 25l46-6m-45 16 46-6M37 45l46-6M39 55l46-6M48 23l4 30m7-31 4 30m7-31 4 30"
+                    fill="none"
+                    stroke="var(--color-border)"
+                  />
+                  <path
+                    d="M38 45c11 1 12-14 22-13 8 1 10 7 18 3"
+                    fill="none"
+                    stroke="var(--color-primary)"
+                    strokeLinecap="round"
+                  />
+                  <circle cx="60" cy="32" r="2.7" fill="var(--color-accent)" />
+                </svg>
+                <p>暂无变量</p>
+                <button
+                  type="button"
+                  className="bag-discover"
+                  onClick={discover}
+                >
+                  <Icon name="search" size={16} />
+                  查找材料
+                </button>
+              </div>
+            )}
+            {canManage && (
+              <button
+                type="button"
+                className="bag-manage"
+                onClick={() => {
+                  setManagedMaterial(null);
+                  setManager(savedOutside.length ? "saved" : "removed");
+                  setTooltip(null);
+                }}
+              >
+                <Icon name="settings" size={16} />
+                架外材料
+                {study.server.exclusions.length > 0 &&
+                  ` · 已排除 ${study.server.exclusions.length}`}
+              </button>
+            )}
+          </div>
+          {tooltipView}
+          {!manager && materialManagement}
+          {!manager && !managedMaterial && error && (
+            <p className="bag-error" role="alert">
+              {error}
+            </p>
+          )}
+        </>
+      </Container>
+      {manager && (
+        <Modal
+          title="架外材料"
+          discussionReference={
+            focused
+              ? {
+                  kind: "material",
+                  material_id: focused.id,
+                  concept: study.draft.question,
+                }
+              : undefined
+          }
+          layout="reading"
+          className="bag-management"
+          close={() => {
+            setManager(null);
+            setManagedMaterial(null);
+          }}
+        >
+          <div className="bag-manager-toolbar">
+            <div role="group" aria-label="材料架管理内容">
+              <button
+                type="button"
+                aria-pressed={manager === "removed"}
+                onClick={() => {
+                  setManager("removed");
+                  setManagedMaterial(null);
+                }}
+              >
+                已排除 · {study.server.exclusions.length}
+              </button>
+              <button
+                type="button"
+                aria-pressed={manager === "saved"}
+                onClick={() => {
+                  setManager("saved");
+                  setManagedMaterial(null);
+                }}
+              >
+                架外已保存 · {savedOutside.length}
+              </button>
+            </div>
+          </div>
+          <div className="bag-manager-list" onScroll={() => setTooltip(null)}>
+            {manager === "saved" ? (
+              <ul className="bag-removed">
+                {savedOutside.map((item) => (
+                  <li key={item.id}>
+                    <strong>{item.name}</strong>
+                    <span>{scopeLabel(item.scope)}</span>
+                    {isExcluded(item) ? (
+                      <span className="bag-item-kind">已排除</span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void materialAction(async () => {
+                            await workspaceApi.collectMaterials(
+                              study.server.id,
+                              [item.id],
+                            );
+                          })
+                        }
+                      >
+                        放回材料架
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <ul className="bag-removed">
+                {study.server.exclusions.map((item) => (
+                  <li key={`${item.kind}:${item.id}`}>
+                    <strong>
+                      {item.kind === "material"
+                        ? (study.server.materials.find(
+                            (value) => value.id === item.id,
+                          )?.name ?? item.id)
+                        : (cards.find((card) => card.id === item.id)?.name ??
+                          item.id)}
+                    </strong>
+                    <span>
+                      {item.kind === "material" ? "范围材料" : "整个测量"}
+                    </span>
+                    <code>{item.id}</code>
+                    {item.reason && <p>{item.reason}</p>}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void materialAction(async () => {
+                          await workspaceApi.restoreExclusion(
+                            study.server.id,
+                            item.kind,
+                            item.id,
+                            operationId(),
+                          );
+                        })
+                      }
+                    >
+                      解除排除
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {tooltipView}
+          {materialManagement}
+          {!managedMaterial && error && (
+            <p className="bag-error" role="alert">
+              {error}
+            </p>
+          )}
+        </Modal>
+      )}
+      {provenanceOpen && focusedProduct && (
+        <Modal
+          title={`${focused?.name} · 加工依据`}
+          discussionReference={
+            focused
+              ? {
+                  kind: "material",
+                  material_id: focused.id,
+                  concept: study.draft.question,
+                }
+              : undefined
+          }
+          layout="reading"
+          close={() => setProvenanceOpen(false)}
+        >
+          <TransformProvenance
+            product={focusedProduct}
+            research={studyId}
+            inputNames={inputNames(focusedProduct)}
+          />
+        </Modal>
+      )}
+    </>
+  );
+}

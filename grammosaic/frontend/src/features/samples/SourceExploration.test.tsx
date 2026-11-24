@@ -1,0 +1,821 @@
+// @vitest-environment jsdom
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { useState, type ComponentProps } from "react";
+import { SourceExploration, readExplorationMap } from "./SourceExploration";
+import type { Study } from "../../shared/study";
+import { workspaceApi } from "../../shared/api/workspace";
+const modalRenderer = vi.hoisted(() => vi.fn());
+vi.mock("../../shared/Modal", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../shared/Modal")>();
+  return {
+    Modal: (props: React.ComponentProps<typeof actual.Modal>) => {
+      modalRenderer(props);
+      return <actual.Modal {...props} />;
+    },
+  };
+});
+const reader = vi.hoisted(() => vi.fn());
+const mapRenderer = vi.hoisted(() =>
+  vi.fn(() => <svg data-testid="shared-map" />),
+);
+const treeRenderer = vi.hoisted(() => vi.fn(() => null));
+vi.mock("../analysis/useRelationships", () => ({
+  useRelationshipRead: reader,
+}));
+vi.mock("../../shared/api/workspace", () => ({
+  workspaceApi: {
+    materialScopeOptions: vi.fn(),
+    explore: vi.fn(),
+    exploreMap: vi.fn(),
+    scopeMaterials: vi.fn(),
+  },
+}));
+vi.mock("./FrozenRecordMap", () => ({
+  FrozenRecordMap: mapRenderer,
+  worldViewport: () => ({ x: 0, y: 0, k: 1 }),
+}));
+vi.mock("./ExplorationTopology", () => ({ ExplorationTopology: treeRenderer }));
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+const language = {
+  id: "material:y",
+  name: "Language measure",
+  measurement: { id: "grambank:Y", sha256: "y" },
+  scope: { kind: "language", family_roots: null, excluded_family_roots: [] },
+  role: null,
+  representation: null,
+};
+const society = {
+  id: "material:x",
+  name: "Society measure",
+  measurement: { id: "dplace:X", sha256: "x" },
+  scope: { kind: "society", society_areas: ["A"], excluded_society_areas: [] },
+  role: null,
+  representation: null,
+};
+function study() {
+  return {
+    server: {
+      id: "research",
+      bag: [],
+      products: [],
+      materials: [language, society],
+    },
+    flush: vi.fn(),
+    refresh: vi.fn().mockResolvedValue(undefined),
+  } as unknown as Study;
+}
+type Reference = ComponentProps<typeof SourceExploration>["reference"];
+const materialReference = {
+  kind: "exploration",
+  query: {
+    variables: [language.id, society.id],
+    sample_variables: null,
+    offset: 0,
+    limit: 100,
+  },
+} satisfies Reference;
+const emptyReference = {
+  ...materialReference,
+  query: { ...materialReference.query, variables: [] },
+};
+function Reader({
+  onReferenceChange,
+  initialReference = materialReference,
+  ...props
+}: Omit<
+  ComponentProps<typeof SourceExploration>,
+  "reference" | "onReferenceChange"
+> & {
+  onReferenceChange?: (reference: Reference) => void;
+  initialReference?: Reference;
+}) {
+  const [reference, setReference] = useState(initialReference);
+  return (
+    <SourceExploration
+      {...props}
+      reference={reference}
+      onReferenceChange={(next) => {
+        setReference(next);
+        onReferenceChange?.(next);
+      }}
+    />
+  );
+}
+const result = {
+  query: {
+    variables: ["grambank:Y", "dplace:X"],
+    sample_variables: null,
+    offset: 0,
+    limit: 100,
+    family_roots: null,
+    society_areas: ["A"],
+  },
+  total: 0,
+  offset: 0,
+  has_more: false,
+  observations: [],
+  variables: [],
+  conditions: [],
+  descriptive: {
+    basis: "language_equal_paired",
+    variables: [],
+    sample_variables: [],
+    sample_sites: [],
+    missing_patterns: [],
+    common_member_keys: [],
+    conditions: [],
+  },
+  scope_basis: "side-local",
+  topology: {
+    nodes: [
+      {
+        id: "branch",
+        glottocode: "bran0001",
+        name: "Named branch",
+        parent_id: null,
+      },
+    ],
+    languages: [],
+  },
+};
+function setup() {
+  reader.mockImplementation((identity: string | null) => ({
+    value: identity?.includes("scope-options")
+      ? { nodes: [{ id: "bran0001", name: "Named branch" }], areas: ["A"] }
+      : result,
+    pending: false,
+    retry: vi.fn(),
+  }));
+}
+it("offers only the returned society collections and keeps the chosen collection in the exploration", () => {
+  reader.mockReturnValue({
+    pending: false,
+    error: "Technical message",
+    collections: [
+      { id: "ea", name: "Ethnographic Atlas" },
+      { id: "sccs", name: "SCCS" },
+    ],
+    retry: vi.fn(),
+  });
+  render(<Reader study={study()} cards={[]} openMaterials={vi.fn()} />);
+  const collection = screen.getByRole<HTMLSelectElement>("combobox", {
+    name: "社会集合",
+  });
+  expect(collection.value).toBe("");
+  expect(screen.queryByText(/Technical message/)).toBeNull();
+  fireEvent.change(collection, { target: { value: "ea" } });
+  expect(collection.value).toBe("ea");
+  expect(
+    reader.mock.calls.some(([identity]) =>
+      identity?.includes('"society_collection_id":"ea"'),
+    ),
+  ).toBe(true);
+});
+
+it("reads saved material IDs without sending material scope and accepts returned measurement IDs", async () => {
+  setup();
+  const value = study();
+  render(<Reader study={value} cards={[]} openMaterials={vi.fn()} />);
+  await waitFor(() =>
+    expect(
+      screen.getByRole("heading", {
+        name: "Language measure × Society measure",
+      }),
+    ).toBeTruthy(),
+  );
+  const call = reader.mock.calls.find(([identity]) => identity);
+  expect(JSON.parse(call![0])[1]).toEqual({
+    variables: ["material:y", "material:x"],
+    sample_variables: null,
+    offset: 0,
+    limit: 100,
+  });
+  expect(screen.queryByRole("button", { name: "采用范围" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "原观察" })).toBeNull();
+});
+it("clears visible data when the observation is emptied", () => {
+  setup();
+  const props = {
+    study: study(),
+    cards: [],
+    openMaterials: vi.fn(),
+    onReferenceChange: vi.fn(),
+  };
+  const view = render(
+    <SourceExploration {...props} reference={materialReference} />,
+  );
+  view.rerender(<SourceExploration {...props} reference={emptyReference} />);
+  expect(screen.getByRole("heading", { name: "选择研究材料" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "定义与来源" })).toBeNull();
+  expect(props.onReferenceChange).not.toHaveBeenCalled();
+});
+
+it("opens the material shelf from an empty observation instead of starting a separate discovery route", () => {
+  setup();
+  const value = study();
+  const openMaterials = vi.fn();
+  render(
+    <Reader
+      study={value}
+      initialReference={emptyReference}
+      cards={[]}
+      openMaterials={openMaterials}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "打开材料架" }));
+  expect(openMaterials).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: "寻找变量" })).toBeNull();
+});
+it("opens explicit scope work without mutating the exploration or saving materials", () => {
+  setup();
+  const onScope = vi.fn();
+  const onReferenceChange = vi.fn();
+  render(
+    <Reader
+      study={study()}
+      cards={[]}
+      openMaterials={vi.fn()}
+      onScope={onScope}
+      onReferenceChange={onReferenceChange}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "范围" }));
+  expect(onScope).toHaveBeenCalledOnce();
+  expect(workspaceApi.scopeMaterials).not.toHaveBeenCalled();
+  expect(onReferenceChange).not.toHaveBeenCalled();
+});
+it("full-map reads accept server-resolved query identities and reject partial results", async () => {
+  vi.mocked(workspaceApi.exploreMap).mockResolvedValue(result as never);
+  await expect(
+    readExplorationMap(
+      "research",
+      { variables: ["material:y"], offset: 0, limit: 100 },
+      new AbortController().signal,
+    ),
+  ).resolves.toEqual(result);
+  vi.mocked(workspaceApi.exploreMap).mockResolvedValue({
+    ...result,
+    has_more: true,
+  } as never);
+  await expect(
+    readExplorationMap(
+      "research",
+      { variables: ["material:y"], offset: 0, limit: 100 },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("完整范围");
+});
+
+it("defaults multi-variable map and tree to server-labelled common members", () => {
+  const grouped = {
+    ...result,
+    descriptive: {
+      basis: "language_equal_paired",
+      sample_variables: ["grambank:Y", "dplace:X"],
+      common_member_keys: ["language:ok", "society:ok", "society:two"],
+      variables: [],
+      sample_sites: [
+        {
+          language_key: "language:ok",
+          society_key: "society:ok",
+          object_keys: ["language:ok", "society:ok"],
+          common_usable: true,
+          complete_societies: 2,
+          weight: 0.5,
+          longitude: 22,
+          latitude: 12,
+          name: "语言 → 社会一",
+        },
+        {
+          language_key: "language:ok",
+          society_key: "society:two",
+          object_keys: ["language:ok", "society:two"],
+          common_usable: true,
+          complete_societies: 2,
+          weight: 0.5,
+          longitude: 23,
+          latitude: 13,
+          name: "语言 → 社会二",
+        },
+        {
+          language_key: "language:no-link",
+          society_key: null,
+          object_keys: ["language:no-link"],
+          common_usable: false,
+          complete_societies: 0,
+          weight: null,
+          longitude: 21,
+          latitude: 11,
+          name: "无固定连接语言",
+        },
+        {
+          language_key: "language:unknown",
+          society_key: "society:unknown",
+          object_keys: ["language:unknown", "society:unknown"],
+          common_usable: null,
+          complete_societies: null,
+          weight: null,
+          longitude: 24,
+          latitude: 14,
+          name: "未知候选",
+        },
+        {
+          language_key: "language:unlocated",
+          society_key: "society:unlocated",
+          object_keys: ["language:unlocated", "society:unlocated"],
+          common_usable: false,
+          complete_societies: 0,
+          weight: null,
+          longitude: null,
+          latitude: null,
+          name: "未知社会位置",
+        },
+      ],
+    },
+    topology: {
+      ...result.topology,
+      languages: [
+        { language_id: "language:ok", object_key: "language:ok" },
+        { language_id: "language:no-link", object_key: "language:no-link" },
+      ],
+    },
+    observations: [
+      {
+        variable_id: "grambank:Y",
+        object_key: "language:ok",
+        object_id: "one",
+        unit: "original_language_record",
+        latitude: 10,
+        longitude: 20,
+        unit_usable: true,
+        status: "usable",
+      },
+      {
+        variable_id: "grambank:Y",
+        object_key: "language:no-link",
+        object_id: "two",
+        unit: "original_language_record",
+        latitude: 11,
+        longitude: 21,
+        unit_usable: true,
+        status: "usable",
+      },
+      {
+        variable_id: "dplace:X",
+        object_key: "society:ok",
+        object_id: "society",
+        unit: "original_society_record",
+        latitude: 12,
+        longitude: 22,
+        unit_usable: true,
+        status: "usable",
+      },
+    ],
+  };
+  reader.mockReturnValue({ value: grouped, pending: false, retry: vi.fn() });
+  const onReferenceChange = vi.fn();
+  render(
+    <Reader
+      study={study()}
+      cards={[]}
+      initialMode="map"
+      openMaterials={vi.fn()}
+      onReferenceChange={onReferenceChange}
+    />,
+  );
+  expect(
+    (screen.getByLabelText("地图着色变量") as HTMLSelectElement).value,
+  ).toBe("__common__");
+  const { points, onSelection } = (
+    mapRenderer.mock.calls.at(-1) as unknown as [
+      {
+        points: {
+          key: string;
+          state: string;
+          eligible: string;
+          sector: number | null;
+          longitude: number;
+          latitude: number;
+        }[];
+        onSelection: (keys: string[], operation: "replace") => void;
+      },
+    ]
+  )[0];
+  expect(points).toHaveLength(4);
+  expect(points.filter((point) => point.state === "usable")).toHaveLength(2);
+  expect(points[0]).toMatchObject({
+    sector: 0.5,
+    eligible: "yes",
+    longitude: 22,
+    latitude: 12,
+  });
+  expect(points[1]).toMatchObject({ sector: 0.5, eligible: "yes" });
+  expect(points[2]).toMatchObject({ sector: 0, eligible: "no" });
+  expect(points[3]).toMatchObject({ sector: null, eligible: "unknown" });
+  expect(
+    points.find((point) => point.key.includes("language:no-link"))!.state,
+  ).toBe("unavailable");
+  const coverage = (
+    treeRenderer.mock.calls.at(-1) as unknown as [
+      { coverage: { byLanguage: Map<string, string> } },
+    ]
+  )[0].coverage;
+  expect(coverage.byLanguage.get("language:ok")).toBe("usable");
+  expect(coverage.byLanguage.get("language:no-link")).toBe("unavailable");
+  expect(
+    screen
+      .getByRole("group", { name: "当前图形的颜色图例" })
+      .closest(".exploration-spatial-views"),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "图例与样本条件" })).toBeNull();
+  expect(treeRenderer).toHaveBeenLastCalledWith(
+    expect.objectContaining({ measurementId: null }),
+    undefined,
+  );
+  act(() => onSelection([points[0].key], "replace"));
+  expect(onReferenceChange).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      object_keys: ["language:ok", "society:ok"],
+      selection_label: "1 种原语言 · 1 个原社会",
+    }),
+  );
+  fireEvent.change(screen.getByLabelText("地图着色变量"), {
+    target: { value: "dplace:X" },
+  });
+  expect(treeRenderer).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      measurementId: "dplace:X",
+      measurementMode: "availability",
+    }),
+    undefined,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "取值" }));
+  expect(treeRenderer).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      measurementId: "dplace:X",
+      measurementMode: "value",
+    }),
+    undefined,
+  );
+  fireEvent.change(screen.getByLabelText("地图着色变量"), {
+    target: { value: "__common__" },
+  });
+  expect(treeRenderer).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      measurementId: null,
+      measurementMode: "availability",
+    }),
+    undefined,
+  );
+});
+
+it("expands the same graph without remounting it and attaches the material-ID reading", () => {
+  setup();
+  render(
+    <Reader
+      study={study()}
+      cards={[]}
+      initialMode="map"
+      openMaterials={vi.fn()}
+    />,
+  );
+  const graph = screen.getByTestId("shared-map");
+  fireEvent.click(screen.getByRole("button", { name: "放大当前图形并讨论" }));
+  expect(screen.getByRole("dialog").contains(graph)).toBe(true);
+  expect(modalRenderer.mock.calls.at(-1)![0].discussionReference).toEqual({
+    kind: "exploration",
+    reading: { view: "map", variable_id: "grambank:Y" },
+    query: {
+      variables: ["material:y", "material:x"],
+      sample_variables: null,
+      offset: 0,
+      limit: 100,
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByTestId("shared-map")).toBe(graph);
+});
+
+it("restores externally supplied selections and publishes distribution selection by original object key", () => {
+  setup();
+  const measurementIds = [language.measurement.id, society.measurement.id];
+  const descriptive = {
+    basis: "language_equal_paired",
+    variables: measurementIds.map((variable_id) => ({
+      variable_id,
+      kind: "nominal",
+      categories: [],
+      valid_units: 1,
+      excluded_units: 0,
+    })),
+    sample_variables: measurementIds,
+    missing_patterns: [],
+    sample_sites: [
+      {
+        language_key: "language:a",
+        society_key: "society:b",
+        object_keys: ["language:a", "society:b"],
+        common_usable: true,
+      },
+    ],
+  };
+  reader.mockImplementation((identity: string | null) => ({
+    value: identity ? { ...result, descriptive } : undefined,
+    pending: false,
+    retry: vi.fn(),
+  }));
+  const onReferenceChange = vi.fn();
+  const props = {
+    study: study(),
+    cards: [],
+    openMaterials: vi.fn(),
+    onReferenceChange,
+  };
+  const initial = {
+    ...materialReference,
+    reading: { view: "distribution", variable_id: society.measurement.id },
+    object_keys: ["society:b"],
+  } satisfies Reference;
+  const view = render(<SourceExploration {...props} reference={initial} />);
+  expect(
+    (screen.getByRole("combobox", { name: "分布读法" }) as HTMLSelectElement)
+      .value,
+  ).toBe("variable:dplace:X");
+  expect(screen.getByRole("toolbar", { name: "所选对象与查看" })).toBeTruthy();
+  expect(onReferenceChange).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "高亮共同样本" })).toBeNull();
+  const missingReference = {
+    ...initial,
+    reading: { ...initial.reading, view: "missing" as const },
+  };
+  view.rerender(<SourceExploration {...props} reference={missingReference} />);
+  fireEvent.click(screen.getByRole("button", { name: "全部有效" }));
+  expect(onReferenceChange).toHaveBeenLastCalledWith({
+    ...missingReference,
+    object_keys: ["language:a", "society:b"],
+    coverage: null,
+    selection_label: "1 种原语言 · 1 个原社会",
+  });
+  view.rerender(<SourceExploration {...props} reference={initial} />);
+  fireEvent.change(screen.getByLabelText("分布读法"), {
+    target: { value: "variable:grambank:Y" },
+  });
+  expect(onReferenceChange).toHaveBeenLastCalledWith({
+    ...initial,
+    reading: { view: "distribution", variable_id: language.measurement.id },
+  });
+  reader.mockClear();
+  onReferenceChange.mockClear();
+  view.rerender(
+    <SourceExploration {...props} reference={initial} active={false} />,
+  );
+  expect(reader.mock.calls.every(([identity]) => identity === null)).toBe(true);
+  expect(screen.queryByRole("toolbar", { name: "所选对象与查看" })).toBeNull();
+  expect(onReferenceChange).not.toHaveBeenCalled();
+});
+
+it("pairs domain measurement axes using exact material IDs while retaining the group sample", () => {
+  setup();
+  const third = {
+    ...language,
+    id: "material:z",
+    measurement: { id: "grambank:Z", sha256: "z" },
+  };
+  const alternate = {
+    ...language,
+    id: "material:y-alternate",
+    scope: { ...language.scope, family_roots: ["bran0001"] },
+  };
+  const materials = [alternate, language, society, third];
+  const current = study();
+  const studyValue = {
+    ...current,
+    server: { ...current.server, materials },
+  } as Study;
+  const group = [language, society, third];
+  const descriptive = {
+    basis: "language_equal_paired",
+    variables: group.map(({ measurement }) => ({
+      variable_id: measurement.id,
+      kind: "nominal",
+      categories: [],
+    })),
+    sample_variables: group.map(({ measurement }) => measurement.id),
+    missing_patterns: [],
+  };
+  reader.mockImplementation((identity: string | null) => ({
+    value: identity ? { ...result, descriptive } : undefined,
+    pending: false,
+    retry: vi.fn(),
+  }));
+  const onReferenceChange = vi.fn();
+  const reference = {
+    ...materialReference,
+    query: { ...materialReference.query, variables: group.map(({ id }) => id) },
+  };
+  render(
+    <SourceExploration
+      study={studyValue}
+      cards={[]}
+      openMaterials={vi.fn()}
+      reference={reference}
+      onReferenceChange={onReferenceChange}
+    />,
+  );
+  fireEvent.click(screen.getAllByRole("button", { name: "选作第一轴" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "与此变量联看" })[0]);
+  expect(onReferenceChange).toHaveBeenCalledExactlyOnceWith({
+    kind: "exploration",
+    reading: { view: "distribution", variable_id: null },
+    query: {
+      ...reference.query,
+      variables: [language.id, society.id],
+      sample_variables: reference.query.variables,
+    },
+  });
+});
+
+it("opens missing selections as joint coverage without changing material scope", () => {
+  setup();
+  const onReferenceChange = vi.fn();
+  const initial = {
+    ...materialReference,
+    reading: { view: "missing", variable_id: society.measurement.id },
+    object_keys: ["language:a", "society:b"],
+  } satisfies Reference;
+  render(
+    <SourceExploration
+      study={study()}
+      cards={[]}
+      openMaterials={vi.fn()}
+      reference={initial}
+      onReferenceChange={onReferenceChange}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "在地图中查看" }));
+  expect(onReferenceChange).toHaveBeenLastCalledWith({
+    ...initial,
+    reading: { view: "map", variable_id: null },
+  });
+  expect(screen.queryByRole("button", { name: "在谱系中查看" })).toBeNull();
+  expect(workspaceApi.scopeMaterials).not.toHaveBeenCalled();
+});
+
+it("refreshes current exploration when the same material changes scope or adoption", () => {
+  reader.mockReturnValue({});
+  const current = study();
+  const view = render(
+    <Reader study={current} cards={[]} openMaterials={vi.fn()} />,
+  );
+  const initialKeys = reader.mock.calls.map(([key]) => key);
+  reader.mockClear();
+  current.server.materials = current.server.materials.map((item) =>
+    item.id === language.id
+      ? { ...item, scope: { kind: "language", family_roots: ["changed"] } }
+      : item,
+  );
+  view.rerender(<Reader study={current} cards={[]} openMaterials={vi.fn()} />);
+  const changedKeys = reader.mock.calls.map(([key]) => key);
+  expect(changedKeys).not.toEqual(initialKeys);
+});
+
+it("restores and attaches the exact parallel material column while retaining measurement provenance", () => {
+  const alternative = {
+    ...language,
+    id: "material:y-alternative",
+    name: "Alternative language reading",
+  };
+  const currentStudy = study();
+  currentStudy.server.materials = [
+    language,
+    alternative,
+  ] as typeof currentStudy.server.materials;
+  const columns = [language.id, alternative.id];
+  const data = {
+    ...result,
+    query: {
+      ...result.query,
+      variables: [language.measurement.id, language.measurement.id],
+      column_ids: columns,
+    },
+    variables: columns.map((column_id) => ({
+      variable_id: language.measurement.id,
+      column_id,
+      unit: "original_language_record",
+    })),
+    descriptive: {
+      ...result.descriptive,
+      sample_variables: [language.measurement.id, language.measurement.id],
+      sample_column_ids: columns,
+      variables: columns.map((column_id) => ({
+        variable_id: language.measurement.id,
+        column_id,
+        kind: "nominal",
+        categories: [],
+        valid_units: 1,
+        excluded_units: 0,
+      })),
+    },
+  };
+  reader.mockImplementation((identity: string | null) => ({
+    value: identity ? data : undefined,
+    pending: false,
+    retry: vi.fn(),
+  }));
+  const onReferenceChange = vi.fn();
+  render(
+    <Reader
+      study={currentStudy}
+      cards={[]}
+      openMaterials={vi.fn()}
+      onReferenceChange={onReferenceChange}
+      initialReference={{
+        ...materialReference,
+        query: { ...materialReference.query, variables: columns },
+        reading: {
+          view: "distribution",
+          variable_id: language.measurement.id,
+          column_id: alternative.id,
+        },
+      }}
+    />,
+  );
+  const selector = screen.getByRole("combobox", {
+    name: "分布读法",
+  }) as HTMLSelectElement;
+  expect(selector.value).toBe(`variable:${alternative.id}`);
+  expect(
+    screen.getByRole("option", {
+      name: "Alternative language reading · 单变量",
+    }),
+  ).toBeTruthy();
+  fireEvent.change(selector, { target: { value: `variable:${language.id}` } });
+  expect(onReferenceChange.mock.calls.at(-1)![0].reading).toEqual({
+    view: "distribution",
+    variable_id: language.measurement.id,
+    column_id: language.id,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "地图与谱系" }));
+  const mapSelector = screen.getByRole("combobox", { name: "地图着色变量" });
+  fireEvent.change(mapSelector, { target: { value: alternative.id } });
+  expect(onReferenceChange.mock.calls.at(-1)![0].reading).toEqual({
+    view: "map",
+    variable_id: language.measurement.id,
+    column_id: alternative.id,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "放大当前图形并讨论" }));
+  expect(
+    modalRenderer.mock.calls.at(-1)![0].discussionReference.reading.column_id,
+  ).toBe(alternative.id);
+});
+
+it("keeps explicit material names and read keys after current copies change or disappear", () => {
+  reader.mockReturnValue({});
+  const current = study();
+  const reference: Reference = {
+    ...materialReference,
+    query: {
+      ...materialReference.query,
+      input_materials: current.server.materials,
+    },
+  };
+  const props = {
+    study: current,
+    cards: [],
+    openMaterials: vi.fn(),
+    reference,
+    onReferenceChange: vi.fn(),
+  };
+  const view = render(<SourceExploration {...props} />);
+  const initialKeys = reader.mock.calls.map(([key]) => key);
+  reader.mockClear();
+  current.server.materials = [];
+  current.server.measurement_readings = {
+    [language.id]: { changed: true },
+  } as never;
+  view.rerender(<SourceExploration {...props} />);
+  expect(reader.mock.calls.map(([key]) => key)).toEqual(initialKeys);
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toContain(
+    language.name,
+  );
+});

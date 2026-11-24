@@ -1,0 +1,702 @@
+import { useCallback, useRef, useState } from "react";
+import type { Study } from "../../shared/study";
+import type { components } from "../../shared/api/generated";
+import { operationId } from "../../shared/api/client";
+import {
+  workspaceApi,
+  type ExplorationResult,
+  type Material,
+  type ResearchObjectReference,
+  type ReductionSummary,
+  type TransformSummary,
+} from "../../shared/api/workspace";
+import { ReadFeedback } from "../../shared/ReadFeedback";
+import { materialSelectionScope } from "../../shared/researchVariables";
+import { MaterialScopeEditor } from "./MaterialScopeEditor";
+import { ReductionResult } from "./ReductionResult";
+import { TransformComparisonView } from "./TransformComparisonView";
+import {
+  TransformEditor,
+  type TransformEditorDraft,
+  type TransformLayoutDraft,
+} from "./TransformEditor";
+import { useRelationshipRead } from "./useRelationships";
+import "./MaterialProcessingWorkspace.css";
+
+type Scope = Material["scope"];
+type Side = Scope["kind"];
+type Scopes = components["schemas"]["ProcessingScopesDraft"];
+const sides = ["language", "society"] as const;
+const sideLabel = { language: "语言 · 谱系", society: "社会 · Area" };
+
+export type MaterialProcessingDraft =
+  components["schemas"]["MaterialProcessingDraft"];
+
+type Saved = {
+  label: string;
+  materials: Material[];
+  product?: TransformSummary;
+};
+type ScopeAttempt = {
+  side: Side;
+  input: string;
+  body: Parameters<typeof workspaceApi.scopeMaterials>[1];
+  error?: string;
+  result?: Saved;
+};
+
+const pendingLabel = {
+  transform: "正在生成并保存加工产物…",
+  reduction: "正在计算降维…",
+  components: "正在保存选中成分…",
+  scope: "正在保存材料范围…",
+};
+
+const errorMessage = (cause: unknown) =>
+  cause instanceof Error ? cause.message : String(cause);
+
+const editorSeed = (draft?: MaterialProcessingDraft | null) =>
+  JSON.stringify([
+    draft?.editor ?? draft?.transform ?? null,
+    draft?.layout ?? null,
+  ]);
+
+const scopeSeed = (draft?: MaterialProcessingDraft | null) => {
+  const language = draft?.scopes?.language;
+  const society = draft?.scopes?.society;
+  return JSON.stringify([
+    language
+      ? [language.family_roots ?? null, language.excluded_family_roots ?? []]
+      : null,
+    society
+      ? [society.society_areas ?? null, society.excluded_society_areas ?? []]
+      : null,
+  ]);
+};
+
+export function MaterialProcessingWorkspace({
+  study,
+  materials: currentMaterials,
+  mode,
+  draft,
+  onDraftChange,
+  onOpenMaterials,
+  onDiscussionReference,
+  reductionId,
+  active: visible = true,
+}: {
+  study: Study;
+  materials: Material[];
+  mode: "transform" | "scope" | "reduction";
+  draft?: MaterialProcessingDraft | null;
+  onDraftChange: (draft: MaterialProcessingDraft) => void;
+  onOpenMaterials: (materialIds: string[]) => void;
+  onDiscussionReference?: (reference: ResearchObjectReference | null) => void;
+  reductionId?: string;
+  active?: boolean;
+}) {
+  const materials = draft?.input_materials ?? currentMaterials;
+  const research = study.server.id;
+  const materialIds = materials.map((material) => material.id);
+  const identity = JSON.stringify([research, mode, materials]);
+  const opened = useRef(false);
+  if (visible) opened.current = true;
+  const draftRef = useRef<MaterialProcessingDraft>(draft ?? {});
+  const changeDraft = useRef(onDraftChange);
+  changeDraft.current = onDraftChange;
+  const patchDraft = useCallback(
+    (patch: Partial<MaterialProcessingDraft>) => {
+      const next = {
+        ...draftRef.current,
+        input_materials: draftRef.current.input_materials ?? currentMaterials,
+        ...patch,
+      };
+      if (JSON.stringify(next) === JSON.stringify(draftRef.current)) return;
+      draftRef.current = next;
+      changeDraft.current(next);
+    },
+    [currentMaterials],
+  );
+  const updateEditor = useCallback(
+    (editor: string, transform: TransformEditorDraft | null) =>
+      patchDraft({ editor, transform }),
+    [patchDraft],
+  );
+  const updateLayout = useCallback(
+    (layout: TransformLayoutDraft) => {
+      if (
+        layout.groups.length ||
+        layout.selected.length ||
+        draftRef.current.layout
+      )
+        patchDraft({ layout });
+    },
+    [patchDraft],
+  );
+
+  const [scopes, setScopes] = useState<Scopes>(draft?.scopes ?? {});
+  const [scopeAttempts, setScopeAttempts] = useState<ScopeAttempt[]>([]);
+  const [calculation, setCalculation] = useState<{
+    summary: ReductionSummary;
+    request: string;
+  }>();
+  const [calculationId, setCalculationId] = useState(
+    reductionId ?? draft?.reductionId,
+  );
+  const seedKey = JSON.stringify([
+    editorSeed(draft),
+    scopeSeed(draft),
+    reductionId ?? draft?.reductionId,
+  ]);
+  const [seenSeed, setSeenSeed] = useState(seedKey);
+  const [editorRevision, setEditorRevision] = useState(0);
+  if (seenSeed !== seedKey) {
+    setSeenSeed(seedKey);
+    // A local edit returns through ViewState as an acknowledgement. Only an
+    // external change to the actual editor seed should replace its controls.
+    if (editorSeed(draftRef.current) !== editorSeed(draft))
+      setEditorRevision((revision) => revision + 1);
+    if (scopeSeed(draftRef.current) !== scopeSeed(draft))
+      setScopes(draft?.scopes ?? {});
+    const nextCalculationId = reductionId ?? draft?.reductionId;
+    if (nextCalculationId !== calculationId) {
+      setCalculation(undefined);
+      setCalculationId(nextCalculationId);
+    }
+    draftRef.current = draft ?? {};
+  }
+  const [saved, setSaved] = useState<Saved>();
+  const [savedRequest, setSavedRequest] = useState<string>();
+  const [pending, setPending] = useState<keyof typeof pendingLabel>();
+  const busy = pending !== undefined;
+  const [error, setError] = useState("");
+  const [refreshError, setRefreshError] = useState("");
+  const active = useRef(false);
+  const previousOperation = useRef<{ key: string; id: string } | undefined>(
+    undefined,
+  );
+
+  // Definitions and descriptive previews belong to each exact input, including its own scope.
+  const inputsRead = useRelationshipRead<Record<string, ExplorationResult>>(
+    opened.current && mode !== "scope" && materialIds.length ? identity : null,
+    (signal) =>
+      Promise.all(
+        materialIds.map(
+          async (id) =>
+            [
+              id,
+              await workspaceApi.explore(
+                research,
+                {
+                  variables: [id],
+                  input_materials: materials.filter((item) => item.id === id),
+                  sample_variables: null,
+                  offset: 0,
+                  limit: 1,
+                },
+                signal,
+              ),
+            ] as const,
+        ),
+      ).then(Object.fromEntries),
+  );
+  const scopeOptions = useRelationshipRead(
+    opened.current &&
+      (mode === "scope" ||
+        materials.some(
+          ({ scope }) =>
+            scope.kind === "language" &&
+            (scope.family_roots?.length || scope.excluded_family_roots?.length),
+        ))
+      ? research
+      : null,
+    (signal) => workspaceApi.materialScopeOptions(research, signal),
+  );
+  const bySide = {
+    language: materials.filter((item) => item.scope.kind === "language"),
+    society: materials.filter((item) => item.scope.kind === "society"),
+  };
+  const compatible = {
+    language: materialSelectionScope(bySide.language) !== null,
+    society: materialSelectionScope(bySide.society) !== null,
+  };
+  const jointScope = compatible.language && compatible.society;
+  const scopeSample = useRelationshipRead(
+    opened.current && mode === "scope" && materialIds.length && jointScope
+      ? identity
+      : null,
+    (signal) =>
+      workspaceApi.explore(
+        research,
+        {
+          variables: materialIds,
+          input_materials: materials,
+          sample_variables: materialIds,
+          offset: 0,
+          limit: 1,
+        },
+        signal,
+      ),
+  );
+  const summary =
+    study.server.reductions?.find((item) => item.id === calculationId) ??
+    calculation?.summary;
+  const reductionRead = useRelationshipRead(
+    opened.current && calculationId
+      ? JSON.stringify([research, calculationId])
+      : null,
+    (signal) => workspaceApi.reduction(research, calculationId!, signal),
+  );
+  const comparison = useRelationshipRead(
+    saved?.product
+      ? JSON.stringify([research, saved.product.measurement.id])
+      : null,
+    (signal) =>
+      workspaceApi.transformComparison(
+        research,
+        saved!.product!.measurement.id,
+        signal,
+      ),
+  );
+  const source = inputsRead.value?.[materialIds[0]];
+  const sourceVariable = source?.variables[0];
+  const original = sourceVariable?.measurement;
+  const codes = (original?.value_domain.categories ?? [])
+    .filter((code) =>
+      sourceVariable?.recode_code_ids?.includes(String(code.code)),
+    )
+    .map((code) => ({ ID: String(code.code), Name: code.label ?? undefined }));
+
+  const refresh = async () => {
+    setRefreshError("");
+    try {
+      await study.refresh();
+    } catch (cause) {
+      setRefreshError(errorMessage(cause));
+    }
+  };
+  const run = async (
+    kind: keyof typeof pendingLabel,
+    action: () => Promise<boolean>,
+  ) => {
+    if (active.current) return;
+    active.current = true;
+    setPending(kind);
+    setError("");
+    try {
+      await study.flush();
+      if (await action()) await refresh();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      active.current = false;
+      setPending(undefined);
+    }
+  };
+  const operationFor = (key: string) => {
+    if (previousOperation.current?.key !== key)
+      previousOperation.current = { key, id: operationId() };
+    return previousOperation.current.id;
+  };
+  const execute = (request: TransformEditorDraft) =>
+    void run(
+      request.method.kind === "reduction" ? "reduction" : "transform",
+      async () => {
+        const command = {
+          ...request,
+          input_variable_ids: materialIds,
+          input_materials: materials,
+        };
+        const result = await workspaceApi.transformMaterials(research, {
+          ...command,
+          operation_id: operationFor(JSON.stringify(command)),
+        });
+        previousOperation.current = undefined;
+        if ("reduction" in result) {
+          setCalculation({
+            summary: result.reduction,
+            request: JSON.stringify(request),
+          });
+          setCalculationId(result.reduction.id);
+          patchDraft({ reductionId: result.reduction.id });
+        } else {
+          setSavedRequest(JSON.stringify(request));
+          setSaved({
+            label: "加工产物",
+            materials: [result.material],
+            product: result.product,
+          });
+        }
+        return true;
+      },
+    );
+  const take = (components: number[]) =>
+    void run("components", async () => {
+      if (!calculationId) return false;
+      const result = await workspaceApi.selectMaterialReductionComponents(
+        research,
+        calculationId,
+        {
+          components,
+          operation_id: operationFor(
+            JSON.stringify([calculationId, components]),
+          ),
+        },
+      );
+      previousOperation.current = undefined;
+      setSaved({ label: "降维成分", materials: result.materials });
+      return true;
+    });
+
+  const commonScope = <K extends Side>(side: K) => {
+    const scope =
+      scopes[side] ?? (compatible[side] ? bySide[side][0]?.scope : undefined);
+    return scope?.kind === side ? (scope as Extract<Scope, { kind: K }>) : null;
+  };
+  const changeScope = (scope: Scope) => {
+    const next =
+      scope.kind === "language"
+        ? { ...scopes, language: scope }
+        : { ...scopes, society: scope };
+    setScopes(next);
+    patchDraft({ scopes: next });
+  };
+  const scopeCommands = sides.flatMap((side) => {
+    const scope = scopes[side];
+    const material_ids = bySide[side].map((item) => item.id);
+    if (!scope || !material_ids.length) return [];
+    const existing = scopeAttempts.find(
+      (attempt) =>
+        attempt.side === side &&
+        attempt.input === JSON.stringify(bySide[side]) &&
+        JSON.stringify(attempt.body.scope) === JSON.stringify(scope) &&
+        JSON.stringify(attempt.body.material_ids) ===
+          JSON.stringify(material_ids),
+    );
+    return [{ side, scope, material_ids, existing }];
+  });
+  const pendingScopeIds = new Set(
+    scopeCommands.flatMap(({ existing, material_ids }) =>
+      existing?.result ? [] : material_ids,
+    ),
+  );
+  const pendingScopeMaterials = materials.filter(({ id }) =>
+    pendingScopeIds.has(id),
+  );
+  const scopeRetryIsOnlyAction =
+    scopeCommands.filter(({ existing }) => !existing?.result).length === 1 &&
+    scopeCommands.some(({ existing }) => existing?.error);
+  const saveScopes = (retry?: ScopeAttempt, saveAsNew = false) =>
+    void run("scope", async () => {
+      const previous = retry ? scopeAttempts : [];
+      const attempts = retry
+        ? [retry]
+        : scopeCommands.map(
+            ({ side, scope, material_ids, existing }) =>
+              (!saveAsNew ? existing : undefined) ?? {
+                side,
+                input: JSON.stringify(bySide[side]),
+                body: {
+                  material_ids,
+                  scope,
+                  input_materials: bySide[side],
+                  save_as_new: saveAsNew,
+                  operation_id: operationId(),
+                },
+              },
+          );
+      const completed: ScopeAttempt[] = await Promise.all(
+        attempts.map(async (attempt) => {
+          if (attempt.result) return attempt;
+          try {
+            const result = await workspaceApi.scopeMaterials(
+              research,
+              attempt.body,
+            );
+            return {
+              ...attempt,
+              result: {
+                label: sideLabel[attempt.side],
+                materials: result.materials,
+              },
+              error: undefined,
+            };
+          } catch (cause) {
+            return { ...attempt, error: errorMessage(cause) };
+          }
+        }),
+      );
+      setScopeAttempts(
+        retry
+          ? previous.map((attempt) =>
+              attempt === retry ? completed[0] : attempt,
+            )
+          : completed,
+      );
+      return completed.some((attempt) => !!attempt.result);
+    });
+
+  const savedMaterials = (result: Saved) => {
+    const unique = [
+      ...new Map(
+        result.materials.map((material) => [material.id, material]),
+      ).values(),
+    ];
+    return (
+      <div className="material-processing-receipt">
+        <p className="material-processing-receipt-status" role="status">
+          {result.label} · 已存入材料架 · {unique.length} 项
+        </p>
+        <ul>
+          {unique.map((material) => (
+            <li key={material.id}>
+              <div>
+                <strong>{material.name}</strong>
+                <small>{scopeLabel(material.scope)}</small>
+              </div>
+            </li>
+          ))}
+        </ul>
+        <button
+          className="text-button"
+          type="button"
+          disabled={busy || !!refreshError}
+          onClick={() => onOpenMaterials(unique.map((material) => material.id))}
+        >
+          观察产物
+        </button>
+      </div>
+    );
+  };
+  const inputNames = materials.map((material) => material.name);
+  const scopeDescription = (scope: Scope) => {
+    const language = scope.kind === "language";
+    const included = language ? scope.family_roots : scope.society_areas;
+    const excluded = language
+      ? scope.excluded_family_roots
+      : scope.excluded_society_areas;
+    const groupNames = (ids: string[]) =>
+      ids
+        .map((id) =>
+          language
+            ? (scopeOptions.value?.nodes.find((node) => node.id === id)?.name ??
+              id)
+            : id === "__unknown__"
+              ? "未知 Area"
+              : id,
+        )
+        .join("、");
+    const original =
+      included == null
+        ? "全部来源"
+        : included.length
+          ? groupNames(included)
+          : "空范围";
+    const exclusions = excluded?.length ? `，排除 ${groupNames(excluded)}` : "";
+    return `${original}${exclusions}`;
+  };
+  const scopeLabel = (scope: Scope) =>
+    `${sideLabel[scope.kind]} · ${scopeDescription(scope)}`;
+  const scopeMaterialLabel = ({ name, scope, measurement }: Material) => {
+    if (inputNames.indexOf(name) === inputNames.lastIndexOf(name)) return name;
+    return `${name}（${measurement.id} · ${scopeDescription(scope)}）`;
+  };
+  return (
+    <section
+      className="material-processing-workspace"
+      data-mode={mode}
+      aria-label="材料加工"
+    >
+      {saved && (
+        <section
+          className="material-processing-output"
+          aria-label="已保存的加工产物"
+        >
+          {savedMaterials(saved)}
+          {saved.product && (
+            <section aria-label="加工前后变化">
+              <ReadFeedback label="加工对照" {...comparison} />
+              {comparison.value && (
+                <TransformComparisonView
+                  key={saved.product.measurement.id}
+                  value={comparison.value}
+                  researchId={research}
+                  onReferenceChange={onDiscussionReference}
+                  referenceActive={visible}
+                />
+              )}
+            </section>
+          )}
+        </section>
+      )}
+      {mode === "scope" ? (
+        <>
+          <ReadFeedback label="范围选项" {...scopeOptions} />
+          <ReadFeedback label="原保存范围的共同样本" {...scopeSample} />
+          {!jointScope && (
+            <p role="status">
+              同侧材料的保存范围不同。保存统一范围后，可查看共同样本。
+            </p>
+          )}
+          {scopeOptions.value && (
+            <>
+              <div className="material-processing-scope-context">
+                <ul
+                  className="material-processing-inputs"
+                  aria-label="范围调整材料"
+                >
+                  {materials.map((material) => (
+                    <li key={material.id}>{scopeMaterialLabel(material)}</li>
+                  ))}
+                </ul>
+                {scopeSample.value?.descriptive && (
+                  <p>列表计数来自原保存范围的共同样本。</p>
+                )}
+              </div>
+              <MaterialScopeEditor
+                options={scopeOptions.value}
+                sampleComposition={scopeSample.value?.descriptive ?? undefined}
+                languageScope={commonScope("language")}
+                societyScope={commonScope("society")}
+                languageCount={bySide.language.length}
+                societyCount={bySide.society.length}
+                onLanguageChange={changeScope}
+                onSocietyChange={changeScope}
+                disabled={busy}
+              />
+              {!scopeRetryIsOnlyAction && (
+                <div className="material-processing-scope-save">
+                  <button
+                    className="primary"
+                    type="button"
+                    disabled={busy || !pendingScopeMaterials.length}
+                    onClick={() => saveScopes()}
+                  >
+                    保存材料范围
+                    {!!pendingScopeMaterials.length &&
+                      ` · ${pendingScopeMaterials.length} 项`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || !scopeCommands.length}
+                    onClick={() => saveScopes(undefined, true)}
+                  >
+                    另存范围材料
+                  </button>
+                  {!!pendingScopeMaterials.length && (
+                    <p>
+                      待按草稿范围保存 ·{" "}
+                      {pendingScopeMaterials.map(scopeMaterialLabel).join("、")}
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+          {scopeAttempts.map((attempt) => (
+            <div key={attempt.side}>
+              {attempt.result && savedMaterials(attempt.result)}
+              {attempt.error && (
+                <>
+                  <p role="alert">
+                    {sideLabel[attempt.side]} ·{" "}
+                    {attempt.body.material_ids.length} 项保存失败：
+                    {attempt.error}
+                  </p>
+                  <button
+                    className={scopeRetryIsOnlyAction ? "primary" : undefined}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => saveScopes(attempt)}
+                  >
+                    重试保存 {sideLabel[attempt.side]}
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+        </>
+      ) : (
+        <>
+          <ReadFeedback label="加工输入" {...inputsRead} />
+          {inputsRead.value &&
+            materials.some(
+              (material) =>
+                !inputsRead.value?.[material.id]?.variables[0]?.measurement,
+            ) && (
+              <p role="alert">加工输入缺少测量定义，请检查材料架中的原材料。</p>
+            )}
+          {original &&
+            inputsRead.value &&
+            materials.every(
+              (material) =>
+                inputsRead.value?.[material.id]?.variables[0]?.measurement,
+            ) && (
+              <TransformEditor
+                key={editorRevision}
+                busy={busy}
+                generating={pending === "transform" || pending === "reduction"}
+                execute={execute}
+                numeric={sourceVariable?.distribution_kind === "continuous"}
+                codes={codes}
+                source={source}
+                sources={inputsRead.value}
+                sourceName={materials[0].name}
+                unit={original.value_domain.unit}
+                inputs={materials.map((material) => ({
+                  id: material.id,
+                  name: material.name,
+                  unit: inputsRead.value?.[material.id]?.variables[0]
+                    ?.measurement?.value_domain.unit,
+                  scopeLabel: scopeLabel(material.scope),
+                  numeric:
+                    inputsRead.value?.[material.id]?.variables[0]
+                      ?.distribution_kind === "continuous",
+                }))}
+                scopeLabel="所选材料的保存范围"
+                savedRequest={savedRequest}
+                calculatedRequest={calculation?.request}
+                initialDraft={draft?.transform ?? undefined}
+                initialLayout={draft?.layout ?? undefined}
+                onLayoutChange={updateLayout}
+                editorState={draft?.editor ?? undefined}
+                onEditorState={updateEditor}
+                reductionOnly={mode === "reduction"}
+              />
+            )}
+          {calculationId && (
+            <ReadFeedback label="保存的降维计算" {...reductionRead} />
+          )}
+          {summary && (
+            <p className="material-processing-receipt-status" role="status">
+              降维计算已保存 · {summary.component_count} 个成分
+            </p>
+          )}
+          {summary && reductionRead.value && (
+            <ReductionResult
+              key={calculationId}
+              summary={summary}
+              fit={reductionRead.value}
+              busy={busy}
+              take={take}
+            />
+          )}
+        </>
+      )}
+      {pending && <p role="status">{pendingLabel[pending]}</p>}
+      {error && <p role="alert">加工未完成，草稿已保留。{error}</p>}
+      {refreshError && (
+        <p role="alert">
+          材料架刷新失败：{refreshError}{" "}
+          <button
+            className="text-button"
+            type="button"
+            onClick={() => void refresh()}
+          >
+            重试刷新
+          </button>
+        </p>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,29 @@
+Simplified Natural Earth cartographic reference basemap derived from 1:10m, public domain.
+https://www.naturalearthdata.com/about/terms-of-use/
+
+Pinned upstream repository release: v5.1.2
+Commit: f1890d9f152c896d250a77557a5751a93d494776
+https://github.com/nvkelso/natural-earth-vector/tree/f1890d9f152c896d250a77557a5751a93d494776/geojson
+
+Layers: ne_10m_land; ne_10m_lakes (source scalerank <= 5);
+ne_10m_rivers_lake_centerlines (source scalerank <= 4);
+ne_10m_admin_0_boundary_lines_land.
+Labels: ne_10m_admin_0_countries original LABEL_X/LABEL_Y, LABELRANK,
+and NAME_ZH (fallback NAME_EN/NAME). The country polygons are not included.
+Layer-specific dataset versions may differ from the repository release.
+
+Local resource: world-reference.topo.json
+SHA256: d1094d73224ad9d254a4b9db8840512b6b060c14c5953670e4e7525370a93c13
+The resource records hashes of the five downloaded source files.
+TopoJSON quantization: 1e6, reference geometry only. Shared arcs use Douglas–Peucker
+simplification with a 0.12-degree tolerance; closed rings retain at least three
+original vertices. Shared arc endpoints and all country label coordinates remain unchanged.
+Repack with frontend/scripts/pack-basemap.mjs using those pinned GeoJSON inputs;
+it applies frontend/scripts/simplify-basemap.mjs. The local output was derived
+offline from the installed 10m reference, without downloads.
+No runtime CDN, online tiles, API key, account or archived input is required.
+
+Coasts, boundaries and place names are orientation aids. They do not assign
+research objects to countries or areas and do not define analytical inclusion.
+Research points retain their original native/adopted coordinates and identities;
+research counts, group membership and scientific sources are separate.

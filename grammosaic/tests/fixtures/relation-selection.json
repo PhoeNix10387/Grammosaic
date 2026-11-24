@@ -1,0 +1,416 @@
+{
+  "data": {
+    "languages": {
+      "lang-a": {
+        "source_record": {
+          "Name": "lang-a",
+          "Family_name": "F1",
+          "Macroarea": "R1"
+        },
+        "values": [
+          {
+            "Code_ID": "GB059-1",
+            "Value": "1"
+          }
+        ]
+      },
+      "lang-b": {
+        "source_record": {
+          "Name": "lang-b",
+          "Family_name": "F2",
+          "Macroarea": "R1"
+        },
+        "values": [
+          {
+            "Code_ID": "GB059-1",
+            "Value": "1"
+          }
+        ]
+      },
+      "lang-c": {
+        "source_record": {
+          "Name": "lang-c",
+          "Family_name": null,
+          "Macroarea": "R2"
+        },
+        "values": [
+          {
+            "Code_ID": "GB059-1",
+            "Value": "1"
+          }
+        ]
+      }
+    },
+    "societies": {
+      "s1": {
+        "Name": "s1",
+        "Latitude": 0,
+        "Longitude": 0
+      },
+      "s2": {
+        "Name": "s2",
+        "Latitude": null,
+        "Longitude": null
+      },
+      "s3": {
+        "Name": "s3",
+        "Latitude": 10,
+        "Longitude": 10
+      },
+      "s4": {
+        "Name": "s4",
+        "Latitude": 10,
+        "Longitude": 10
+      }
+    },
+    "relations": {
+      "EA066": {
+        "members": {
+          "EA066:s1": {
+            "society_id": "s1",
+            "glottocode": "code-lang-a",
+            "language_ids": [
+              "lang-a"
+            ],
+            "values": [
+              {
+                "Code_ID": "EA066-1",
+                "Value": "1"
+              }
+            ],
+            "reasons": [],
+            "review_flags": [],
+            "ea_societies_at_glottocode": [],
+            "pair_available": true,
+            "unique_correspondence_candidate": false
+          },
+          "EA066:s2": {
+            "society_id": "s2",
+            "glottocode": "code-lang-a",
+            "language_ids": [
+              "lang-a"
+            ],
+            "values": [
+              {
+                "Code_ID": "EA066-1",
+                "Value": "1"
+              }
+            ],
+            "reasons": [],
+            "review_flags": [],
+            "ea_societies_at_glottocode": [],
+            "pair_available": true,
+            "unique_correspondence_candidate": false
+          },
+          "EA066:s3": {
+            "society_id": "s3",
+            "glottocode": "code-lang-b",
+            "language_ids": [
+              "lang-b"
+            ],
+            "values": [
+              {
+                "Code_ID": "EA066-1",
+                "Value": "1"
+              }
+            ],
+            "reasons": [],
+            "review_flags": [],
+            "ea_societies_at_glottocode": [],
+            "pair_available": true,
+            "unique_correspondence_candidate": true
+          },
+          "EA066:s4": {
+            "society_id": "s4",
+            "glottocode": "code-lang-c",
+            "language_ids": [
+              "lang-c"
+            ],
+            "values": [
+              {
+                "Code_ID": "EA066-1",
+                "Value": "1"
+              }
+            ],
+            "reasons": [],
+            "review_flags": [],
+            "ea_societies_at_glottocode": [],
+            "pair_available": true,
+            "unique_correspondence_candidate": true
+          }
+        },
+        "stages": {
+          "ea_reference": [
+            "EA066:s1",
+            "EA066:s2",
+            "EA066:s3",
+            "EA066:s4"
+          ],
+          "exact_correspondence": [
+            "EA066:s1",
+            "EA066:s2",
+            "EA066:s3",
+            "EA066:s4"
+          ],
+          "usable_gb059": [
+            "EA066:s1",
+            "EA066:s2",
+            "EA066:s3",
+            "EA066:s4"
+          ],
+          "pair_available": [
+            "EA066:s1",
+            "EA066:s2",
+            "EA066:s3",
+            "EA066:s4"
+          ],
+          "unique_correspondence_candidate": [
+            "EA066:s3",
+            "EA066:s4"
+          ],
+          "removed_by_unique_correspondence": [
+            "EA066:s1",
+            "EA066:s2"
+          ]
+        }
+      },
+      "EA033": {
+        "members": {
+          "EA033:s1": {
+            "society_id": "s1",
+            "glottocode": "code-lang-a",
+            "language_ids": [
+              "lang-a"
+            ],
+            "values": [
+              {
+                "Code_ID": "EA033-1",
+                "Value": "1"
+              }
+            ],
+            "reasons": [],
+            "review_flags": [],
+            "ea_societies_at_glottocode": [],
+            "pair_available": true,
+            "unique_correspondence_candidate": false
+          },
+          "EA033:s2": {
+            "society_id": "s2",
+            "glottocode": "code-lang-a",
+            "language_ids": [
+              "lang-a"
+            ],
+            "values": [
+              {
+                "Code_ID": "EA033-1",
+                "Value": "1"
+              }
+            ],
+            "reasons": [],
+            "review_flags": [],
+            "ea_societies_at_glottocode": [],
+            "pair_available": true,
+            "unique_correspondence_candidate": false
+          },
+          "EA033:s3": {
+            "society_id": "s3",
+            "glottocode": "code-lang-b",
+            "language_ids": [
+              "lang-b"
+            ],
+            "values": [
+              {
+                "Code_ID": "EA033-1",
+                "Value": "1"
+              }
+            ],
+            "reasons": [],
+            "review_flags": [],
+            "ea_societies_at_glottocode": [],
+            "pair_available": true,
+            "unique_correspondence_candidate": true
+          },
+          "EA033:s4": {
+            "society_id": "s4",
+            "glottocode": "code-lang-c",
+            "language_ids": [
+              "lang-c"
+            ],
+            "values": [
+              {
+                "Code_ID": "EA033-1",
+                "Value": "1"
+              }
+            ],
+            "reasons": [],
+            "review_flags": [],
+            "ea_societies_at_glottocode": [],
+            "pair_available": false,
+            "unique_correspondence_candidate": true
+          }
+        },
+        "stages": {
+          "ea_reference": [
+            "EA033:s1",
+            "EA033:s2",
+            "EA033:s3",
+            "EA033:s4"
+          ],
+          "exact_correspondence": [
+            "EA033:s1",
+            "EA033:s2",
+            "EA033:s3",
+            "EA033:s4"
+          ],
+          "usable_gb059": [
+            "EA033:s1",
+            "EA033:s2",
+            "EA033:s3",
+            "EA033:s4"
+          ],
+          "pair_available": [
+            "EA033:s1",
+            "EA033:s2",
+            "EA033:s3"
+          ],
+          "unique_correspondence_candidate": [
+            "EA033:s3"
+          ],
+          "removed_by_unique_correspondence": [
+            "EA033:s1",
+            "EA033:s2"
+          ]
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "unrestricted",
+      "relation": "EA066",
+      "selection": null,
+      "filters": {},
+      "visible": [
+        "EA066:s1",
+        "EA066:s2",
+        "EA066:s3",
+        "EA066:s4"
+      ],
+      "selected": [
+        "EA066:s1",
+        "EA066:s2",
+        "EA066:s3",
+        "EA066:s4"
+      ]
+    },
+    {
+      "name": "empty",
+      "relation": "EA066",
+      "selection": {
+        "kind": "relation_member",
+        "ids": []
+      },
+      "filters": {},
+      "visible": [
+        "EA066:s1",
+        "EA066:s2",
+        "EA066:s3",
+        "EA066:s4"
+      ],
+      "selected": []
+    },
+    {
+      "name": "society-local",
+      "relation": "EA033",
+      "selection": {
+        "kind": "society",
+        "relation": "EA066",
+        "ids": [
+          "s1"
+        ]
+      },
+      "filters": {},
+      "visible": [
+        "EA033:s1",
+        "EA033:s2",
+        "EA033:s3"
+      ],
+      "selected": []
+    },
+    {
+      "name": "language-projection",
+      "relation": "EA033",
+      "selection": {
+        "kind": "language",
+        "relation": "EA066",
+        "ids": [
+          "lang-a",
+          "lang-c"
+        ]
+      },
+      "filters": {},
+      "visible": [
+        "EA033:s1",
+        "EA033:s2",
+        "EA033:s3"
+      ],
+      "selected": [
+        "EA033:s1",
+        "EA033:s2"
+      ]
+    },
+    {
+      "name": "union-intersection",
+      "relation": "EA066",
+      "selection": null,
+      "filters": {
+        "family": [
+          "F1",
+          "F2"
+        ],
+        "region": [
+          "R1"
+        ],
+        "members": {
+          "kind": "society",
+          "ids": [
+            "s2",
+            "s4"
+          ]
+        }
+      },
+      "visible": [
+        "EA066:s2"
+      ],
+      "selected": [
+        "EA066:s2"
+      ]
+    },
+    {
+      "name": "empty-category",
+      "relation": "EA066",
+      "selection": null,
+      "filters": {
+        "family": []
+      },
+      "visible": [],
+      "selected": []
+    },
+    {
+      "name": "unknown-category",
+      "relation": "EA066",
+      "selection": null,
+      "filters": {
+        "family": [
+          "unknown"
+        ]
+      },
+      "visible": [
+        "EA066:s4"
+      ],
+      "selected": [
+        "EA066:s4"
+      ]
+    }
+  ]
+}

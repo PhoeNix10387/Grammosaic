@@ -1,0 +1,361 @@
+import { explorationColumnId } from "./explorationColumns";
+import type { VisualizationPlotData } from "../../shared/api/visualizations";
+import { formatNumber } from "../../shared/formatNumber";
+import { availabilityColors, plotColors } from "../../shared/scientificVisuals";
+import type { ClassificationColorSegment } from "./ClassificationCrowns";
+import {
+  explorationJointPoints,
+  selectionExcludedSite,
+  explorationSiteKey,
+  observationAvailability,
+  selectedExplorationSites,
+  spatialPointColor,
+  spatialPointLabel,
+  type ExplorationSampleSite,
+} from "./explorationMap";
+import type { RecordMapPoint } from "./FrozenRecordMap";
+import { sampleReason } from "./sampleReasons";
+import { availabilityLabel } from "./wideMap";
+
+type Observation = VisualizationPlotData["observations"][number];
+type PointColor = Pick<RecordMapPoint, "state" | "stateLabel"> & {
+  color: string;
+};
+
+function fixedPairLanguage(site: ExplorationSampleSite) {
+  const {
+    language_key: language,
+    society_key: society,
+    object_keys: objects,
+  } = site;
+  // A fixed assignment can point to a language outside the read scope.
+  return language &&
+    society &&
+    objects.includes(language) &&
+    objects.includes(society)
+    ? language
+    : undefined;
+}
+
+function unresolved(stateLabel: string): PointColor {
+  return {
+    state: "unresolved",
+    stateLabel,
+    color: availabilityColors.unresolved,
+  };
+}
+
+function commonColor(site: ExplorationSampleSite): PointColor {
+  if (selectionExcludedSite(site))
+    return {
+      state: "excluded_by_selection",
+      stateLabel: "未纳入",
+      color: plotColors.axis,
+    };
+  if (site.common_usable === true)
+    return {
+      state: "usable",
+      stateLabel: "共同可用",
+      color: availabilityColors.usable,
+    };
+  if (site.common_usable === false)
+    return {
+      state: "unavailable",
+      stateLabel: "未共同可用",
+      color: availabilityColors.unavailable,
+    };
+  return unresolved("共同可用性未确定");
+}
+
+function coordinates({
+  latitude,
+  longitude,
+}: {
+  latitude: number | null;
+  longitude: number | null;
+}) {
+  if (
+    latitude === null ||
+    longitude === null ||
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    Math.abs(latitude) > 90 ||
+    Math.abs(longitude) > 180
+  )
+    return undefined;
+  return { latitude, longitude };
+}
+
+export function spatialOverview(
+  data: VisualizationPlotData,
+  variableId: string | null,
+  mode: "value" | "availability",
+  selectedObjects: string[],
+  usableOnly = false,
+) {
+  const { descriptive, topology } = data;
+  const paired = descriptive.basis === "language_equal_paired";
+  const bySite = new Map(
+    (descriptive.sample_sites ?? []).map((site) => [
+      explorationSiteKey(site),
+      site,
+    ]),
+  );
+  const sites = [...bySite.values()];
+  const distribution = descriptive.variables.find(
+    (item) => explorationColumnId(item) === variableId,
+  );
+  const canShowArea =
+    variableId === null ||
+    mode === "availability" ||
+    distribution?.kind === "nominal" ||
+    distribution?.kind === "ordinal";
+  const social =
+    data.variables.find((item) => explorationColumnId(item) === variableId)
+      ?.unit === "original_society_record";
+  const selected = new Set(selectedObjects);
+  const selectedSites = new Set(
+    selectedExplorationSites(sites, selectedObjects),
+  );
+  const pointObjects = new Map<string, string[]>();
+  const byObject = new Map<string, Observation[]>();
+  const objectAreas = new Map<string, string | null>();
+  const languagePositions = new Map<string, Observation>();
+  for (const row of data.observations) {
+    if (explorationColumnId(row) === variableId) {
+      const rows = byObject.get(row.object_key);
+      if (rows) rows.push(row);
+      else byObject.set(row.object_key, [row]);
+    }
+    if (
+      !paired &&
+      variableId === null &&
+      row.unit === "original_language_record"
+    )
+      languagePositions.set(row.object_key, row);
+    if (!row.society_area?.trim()) continue;
+    const area = objectAreas.get(row.object_key);
+    objectAreas.set(
+      row.object_key,
+      area === undefined || area === row.society_area ? row.society_area : null,
+    );
+  }
+
+  const measurement = (rows: Observation[] | undefined): PointColor => {
+    if (!rows?.length) return unresolved("无观察");
+    if (rows.length > 1) return unresolved("未确定 · 多条原观察");
+    const row = rows[0];
+    return {
+      state: observationAvailability(row),
+      stateLabel: spatialPointLabel(
+        row,
+        distribution,
+        mode,
+        availabilityLabel[row.status],
+      ),
+      color: spatialPointColor(row, distribution, mode),
+    };
+  };
+
+  const linkSites = new Map<string, ExplorationSampleSite[]>();
+  const unpairedSites = new Map<string, ExplorationSampleSite>();
+  const pairCounts = new Map<string, number>();
+  const languageObjects = new Set(
+    topology.languages.map((language) => language.object_key),
+  );
+  for (const site of sites) {
+    if (paired) {
+      const language = fixedPairLanguage(site);
+      if (!language) {
+        if (site.society_key === null)
+          for (const key of site.object_keys)
+            if (languageObjects.has(key)) unpairedSites.set(key, site);
+        continue;
+      }
+      pairCounts.set(language, (pairCounts.get(language) ?? 0) + 1);
+    }
+    for (const key of new Set(site.object_keys)) {
+      if (!languageObjects.has(key)) continue;
+      const links = linkSites.get(key);
+      if (links) links.push(site);
+      else linkSites.set(key, [site]);
+    }
+  }
+
+  const areaFields = (
+    object: string | null,
+    recordKey: string | null | undefined,
+    weight: number | undefined,
+  ) => {
+    if (!canShowArea || !object || !recordKey || weight === undefined)
+      return {};
+    const area = objectAreas.get(object);
+    return area ? { area, areaRecordKey: recordKey, areaWeight: weight } : {};
+  };
+  // Allocate a language's display share over all its in-scope fixed pairs.
+  // Common eligibility and the saved contribution weights serve a separate reading.
+  const pairWeight = (site: ExplorationSampleSite) => {
+    const language = fixedPairLanguage(site);
+    const count = language ? pairCounts.get(language) : undefined;
+    return count ? 1 / count : undefined;
+  };
+
+  const siteColor = (site: ExplorationSampleSite) => {
+    if (variableId === null) return commonColor(site);
+    if (social)
+      return site.society_key
+        ? measurement(byObject.get(site.society_key))
+        : unresolved(sampleReason(site.reasons?.__link__ ?? "no_fixed_pair"));
+    const rows = site.object_keys.flatMap((key) => byObject.get(key) ?? []);
+    if (new Set(rows.map((row) => row.object_key)).size > 1)
+      return unresolved(sampleReason("ambiguous_language_identity"));
+    return measurement(rows);
+  };
+  const siteArea = (site: ExplorationSampleSite) => {
+    if (paired)
+      return areaFields(site.society_key, site.language_key, pairWeight(site));
+    if (site.society_key)
+      return areaFields(site.society_key, site.society_key, 1);
+    // The joint language point uses an original record's coordinates. Keep its
+    // installed Area and leave conflicting coincident source assignments ungrouped.
+    const areas = new Set(
+      site.object_keys.flatMap((key) => {
+        const row = languagePositions.get(key);
+        return row &&
+          row.latitude === site.latitude &&
+          row.longitude === site.longitude
+          ? [objectAreas.get(key)]
+          : [];
+      }),
+    );
+    const [area] = areas;
+    return canShowArea && area && areas.size === 1 && site.language_key
+      ? { area, areaRecordKey: site.language_key, areaWeight: 1 }
+      : {};
+  };
+
+  let points: RecordMapPoint[];
+  if (variableId === null) {
+    points = explorationJointPoints(
+      { basis: descriptive.basis, sample_sites: sites },
+      selectedObjects,
+    ).map((point) => {
+      const site = bySite.get(point.key)!;
+      pointObjects.set(point.key, site.object_keys);
+      return { ...point, ...siteArea(site) };
+    });
+  } else if (paired) {
+    points = sites.flatMap((site) => {
+      const position = coordinates(site);
+      if (!position) return [];
+      const key = explorationSiteKey(site);
+      pointObjects.set(key, site.object_keys);
+      const color = siteColor(site);
+      const share = pairWeight(site);
+      return [
+        {
+          ...position,
+          ...color,
+          stateLabel: `${color.stateLabel}${share !== undefined ? ` · 固定配对份额 ${formatNumber(share)}` : ""}`,
+          ...siteArea(site),
+          sector: share,
+          key,
+          name: site.name,
+          role: site.society_key ? "society" : "language",
+          selected: selectedSites.has(site),
+          muted: false,
+        },
+      ];
+    });
+  } else {
+    points = [...byObject].flatMap(([key, rows]) => {
+      const row = rows.find((item) => coordinates(item)) ?? rows[0];
+      const position = coordinates(row);
+      if (!position) return [];
+      const society = row.unit === "original_society_record";
+      pointObjects.set(key, [key]);
+      return [
+        {
+          ...position,
+          ...measurement(rows),
+          ...areaFields(key, key, 1),
+          key,
+          name: row.name ?? row.object_id,
+          role: society ? "society" : "language",
+          selected: selected.has(key),
+          muted: false,
+        },
+      ];
+    });
+  }
+
+  const languageColorSegments = new Map<string, ClassificationColorSegment[]>();
+  for (const language of topology.languages) {
+    const links = linkSites.get(language.object_key) ?? [];
+    if (variableId !== null && !social) {
+      const mark = measurement(byObject.get(language.object_key));
+      if (!usableOnly || mark.state === "usable")
+        languageColorSegments.set(language.language_id, [{ color: mark.color, label: mark.stateLabel }]);
+    } else if (links.length) {
+      const segments = links.flatMap(site => {
+        const mark = siteColor(site);
+        return usableOnly && mark.state !== "usable" ? [] : [{
+          color: mark.color, label: mark.stateLabel,
+          weight: paired ? pairWeight(site) : 1 / links.length,
+        }];
+      });
+      if (segments.length) languageColorSegments.set(language.language_id, segments);
+    } else if (!usableOnly) {
+      const unpaired = unpairedSites.get(language.object_key);
+      const color = unpaired
+        ? siteColor(unpaired).color
+        : availabilityColors.unresolved;
+      languageColorSegments.set(language.language_id, [
+        {
+          color,
+          label: unpaired
+            ? sampleReason(unpaired.reasons?.__link__ ?? "no_fixed_pair")
+            : paired
+              ? "无配对"
+              : "无观察",
+        },
+      ]);
+    }
+  }
+
+  let visibleTopology = topology;
+  if (usableOnly) {
+    points = points.filter(point => point.state === "usable");
+    const languages = topology.languages.filter(language => languageColorSegments.has(language.language_id));
+    const parents = new Map(topology.edges.map(edge => [edge.child_id, edge.parent_id]));
+    const ancestors = new Set<string>();
+    for (const language of languages) {
+      let node = language.node_id;
+      while (node && !ancestors.has(node)) {
+        ancestors.add(node);
+        node = parents.get(node) ?? null;
+      }
+    }
+    visibleTopology = {
+      ...topology, languages, language_count: languages.length,
+      unknown_language_count: languages.filter(language => language.state !== "mapped").length,
+      nodes: topology.nodes.filter(node => ancestors.has(node.id)),
+      edges: topology.edges.filter(edge => ancestors.has(edge.child_id)),
+      display_root_ids: topology.display_root_ids.filter(id => ancestors.has(id)),
+      missing_node_ids: [...new Set(languages.flatMap(language => language.missing_node_ids))],
+    };
+  }
+  return {
+    points,
+    topology: visibleTopology,
+    pointObjects,
+    languageColorSegments,
+    areaUnitLabel: descriptive.basis === "society_equal" ? "原社会" : "原语言",
+    areaWeightLabel: paired
+      ? "语言等权 · 按全部固定配对分摊"
+      : descriptive.basis === "society_equal"
+        ? "按原社会记录计数"
+        : "按原语言记录计数",
+    areaEnabled: points.some((point) => Boolean(point.area)),
+  };
+}

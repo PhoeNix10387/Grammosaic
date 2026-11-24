@@ -1,0 +1,488 @@
+// @vitest-environment jsdom
+HTMLDialogElement.prototype.showModal = function () {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+};
+import { useState } from "react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { Assistant } from "./Assistant";
+import {
+  AssistantHome,
+  ModalDiscussionContext,
+  ModalAssistantProvider,
+} from "../../shared/ModalAssistant";
+import {
+  ResearchElement,
+  RESEARCH_ELEMENT_MIME,
+  readResearchElementsDrop,
+  type ResearchAttachment,
+} from "../../shared/ResearchElement";
+import type { PathTarget, ResearchObjectReference } from "../../shared/api/workspace";
+import type { Study } from "../../shared/study";
+import type { Assistance } from "./useAssistant";
+import type { Task } from "./taskState";
+
+vi.mock("./useResearchActions", () => ({
+  useResearchActions: () => ({ busy: false, unknown: false }),
+}));
+afterEach(cleanup);
+const original: ResearchObjectReference = {
+  kind: "variable",
+  measurement: { id: "GB:1", sha256: "original-source" },
+  concept: "语言",
+};
+const dropped: ResearchObjectReference = {
+  kind: "result",
+  result_handle: "saved",
+  input_id: "input",
+  content_result_id: "content",
+  contrast_index: 2,
+};
+const send = vi.fn(),
+  add = vi.fn();
+function transfer(researchId = "r", reference: unknown = dropped) {
+  const values: Record<string, string> = {
+    [RESEARCH_ELEMENT_MIME]: JSON.stringify({
+      researchId,
+      references: Array.isArray(reference) ? reference : [reference],
+    }),
+  };
+  return {
+    types: Object.keys(values),
+    getData: (key: string) => values[key] ?? "",
+    setData: (key: string, value: string) => {
+      values[key] = value;
+    },
+    effectAllowed: "none",
+  } as unknown as DataTransfer;
+}
+function View({
+  initialReferences = [original],
+  attachmentRequest,
+}: {
+  initialReferences?: ResearchObjectReference[];
+  attachmentRequest?: ResearchAttachment;
+} = {}) {
+  const [references, setReferences] =
+    useState<ResearchObjectReference[]>(initialReferences);
+  const [prompt, setPrompt] = useState("保留我的问题");
+  return (
+    <Assistant
+      study={
+        { server: { id: "r", plans: [] }, context: {} } as unknown as Study
+      }
+      assistance={{ tasks: [], busy: false, send } as unknown as Assistance}
+      prompt={prompt}
+      setPrompt={setPrompt}
+      openCard={vi.fn()}
+      references={references}
+      attachmentRequest={attachmentRequest}
+      addReference={(value) => {
+        add(value);
+        setReferences((old) => [...old, value]);
+      }}
+      removeReference={(index) =>
+        setReferences((old) => old.filter((_, i) => i !== index))
+      }
+    />
+  );
+}
+it("appends the exact dropped reference without sending, retains text and removable attachments", () => {
+  send.mockClear();
+  add.mockClear();
+  render(<View />);
+  const input = screen.getByRole("textbox", {
+    name: "助手消息",
+  }) as HTMLTextAreaElement;
+  fireEvent.drop(input, { dataTransfer: transfer() });
+  expect(add).toHaveBeenCalledExactlyOnceWith(dropped);
+  expect(screen.getByText("GB:1")).toBeTruthy();
+  expect(screen.getByText("分析结果")).toBeTruthy();
+  expect(input.value).toBe("保留我的问题");
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "移除引用 2" }));
+  expect(screen.queryByText("分析结果")).toBeNull();
+  expect(screen.getByText("GB:1")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "继续写问题" } });
+  expect(input.value).toBe("继续写问题");
+});
+it("appends a click attachment and focuses the composer without sending the draft", async () => {
+  send.mockClear();
+  add.mockClear();
+  const view = render(<View />);
+  const input = screen.getByRole("textbox", { name: "助手消息" });
+  const attachmentRequest = { researchId: "r", references: [dropped] };
+  view.rerender(<View attachmentRequest={attachmentRequest} />);
+  view.rerender(<View attachmentRequest={attachmentRequest} />);
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  expect(add).toHaveBeenCalledExactlyOnceWith(dropped);
+  expect(input).toHaveProperty("value", "保留我的问题");
+  expect(send).not.toHaveBeenCalled();
+});
+it("rejects another research and ignores malformed or unrelated drops", () => {
+  add.mockClear();
+  render(<View />);
+  const input = screen.getByRole("textbox", { name: "助手消息" });
+  fireEvent.drop(input, { dataTransfer: transfer("other") });
+  expect(screen.getByRole("alert").textContent).toContain("另一项研究");
+  fireEvent.drop(input, { dataTransfer: transfer("r", { kind: "result" }) });
+  fireEvent.drop(input, {
+    dataTransfer: { types: ["text/plain"], getData: () => "hello" },
+  });
+  expect(add).not.toHaveBeenCalled();
+});
+it("attaches a selected variable group without sending or changing the message", () => {
+  add.mockClear();
+  send.mockClear();
+  render(<View />);
+  const variable: ResearchObjectReference = {
+    kind: "variable",
+    measurement: { id: "dplace:X", sha256: "x-source" },
+  };
+  const input = screen.getByRole("textbox", {
+    name: "助手消息",
+  }) as HTMLTextAreaElement;
+  fireEvent.drop(input, { dataTransfer: transfer("r", [variable, dropped]) });
+  expect(add.mock.calls.map(([value]) => value)).toEqual([variable, dropped]);
+  expect(input.value).toBe("保留我的问题");
+  expect(send).not.toHaveBeenCalled();
+});
+it("exports the domain reference on drag and lets keyboard users open the object", () => {
+  const open = vi.fn();
+  const view = render(
+    <ResearchElement
+      researchId="r"
+      reference={original}
+      label="原变量"
+      onOpen={open}
+    />,
+  );
+  const dataTransfer = transfer();
+  fireEvent.dragStart(screen.getByRole("button"), { dataTransfer });
+  expect(readResearchElementsDrop(dataTransfer)).toEqual({
+    researchId: "r",
+    references: [original],
+  });
+  fireEvent.click(screen.getByRole("button"));
+  expect(open).toHaveBeenCalledOnce();
+  view.rerender(
+    <ResearchElement researchId="r" reference={null} label="尚未保存" />,
+  );
+  expect(screen.getByText("尚未保存").draggable).toBe(false);
+});
+it("names derived attachments without replacing the submitted measurement identity", async () => {
+  const derived: ResearchObjectReference = {
+    kind: "variable",
+    measurement: { id: "dplace:derived_saved", sha256: "saved-content" },
+    concept: "生计",
+  };
+  const sendDerived = vi.fn().mockResolvedValue(undefined);
+  render(
+    <Assistant
+      study={
+        { server: { id: "r", plans: [] }, context: {} } as unknown as Study
+      }
+      assistance={
+        { tasks: [], busy: false, send: sendDerived } as unknown as Assistance
+      }
+      prompt="分析这项加工"
+      setPrompt={vi.fn()}
+      openCard={vi.fn()}
+      references={[derived]}
+      variableNames={{ "dplace:derived_saved": "主要生计方式 · 合并农业类别" }}
+    />,
+  );
+  const label = screen.getByText("主要生计方式 · 合并农业类别");
+  expect(label.closest("span")?.title).toBe("dplace:derived_saved");
+  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  expect(sendDerived).toHaveBeenCalledWith("分析这项加工", {
+    references: [derived],
+    parentTaskId: null,
+  });
+});
+
+it("keeps attachment overflow in a window and preserves draft, exact objects and removal indices", () => {
+  const refs: ResearchObjectReference[] = [
+    original,
+    dropped,
+    { ...original, measurement: { id: "GB:3", sha256: "third" } },
+    { ...dropped, contrast_index: 4 },
+  ];
+  const remove = vi.fn(),
+    openCard = vi.fn();
+  render(
+    <Assistant
+      study={
+        { server: { id: "r", plans: [] }, context: {} } as unknown as Study
+      }
+      assistance={{ tasks: [], busy: false, send } as unknown as Assistance}
+      prompt="保留附件草稿"
+      setPrompt={vi.fn()}
+      openCard={openCard}
+      references={refs}
+      removeReference={remove}
+    />,
+  );
+  expect(
+    document.querySelectorAll(".workspace-reference-list > span"),
+  ).toHaveLength(2);
+  expect(screen.queryByLabelText("移除引用 3")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "另 2 项" }));
+  const dialog = screen.getByRole("dialog", { name: "另 2 项" });
+  expect(screen.queryByRole("button", { name: "原对象与技术身份" })).toBeNull();
+  expect(dialog.textContent).toContain("GB:3");
+  fireEvent.click(screen.getByLabelText("移除引用 3"));
+  expect(remove).toHaveBeenCalledWith(2);
+  fireEvent.click(
+    Array.from(dialog.querySelectorAll("button")).find(
+      (button) => button.textContent === "查看原对象",
+    )!,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "查看变量定义" }));
+  expect(openCard).toHaveBeenCalledWith(original.measurement.id);
+  expect((screen.getByLabelText("助手消息") as HTMLTextAreaElement).value).toBe(
+    "保留附件草稿",
+  );
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("opens attachment reading beside the same assistant without remounting its draft", () => {
+  const assistant = (
+    <Assistant
+      study={
+        { server: { id: "r", plans: [] }, context: {} } as unknown as Study
+      }
+      assistance={{ tasks: [], busy: false, send } as unknown as Assistance}
+      prompt="同一份草稿"
+      setPrompt={vi.fn()}
+      openCard={vi.fn()}
+      references={[original]}
+    />
+  );
+  render(
+    <ModalAssistantProvider assistant={assistant}>
+      <AssistantHome />
+    </ModalAssistantProvider>,
+  );
+  const composer = screen.getByLabelText("助手消息");
+  const home = document.querySelector(".assistant-dock-home")!;
+  expect(home.contains(composer)).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "GB:1" }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.querySelector(".modal-assistant")?.contains(composer)).toBe(
+    true,
+  );
+  expect(screen.getAllByLabelText("助手消息")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
+  expect(home.contains(composer)).toBe(true);
+  expect((composer as HTMLTextAreaElement).value).toBe("同一份草稿");
+});
+
+it("sends current screen separately from explicit attachments", () => {
+  const focus: ResearchObjectReference = {
+    kind: "exploration",
+    query: { variables: ["draft:y", "draft:x"], offset: 0, limit: 100 },
+  };
+  send.mockClear();
+  const view = render(
+    <ModalDiscussionContext.Provider value={focus}>
+      <View initialReferences={[]} />
+    </ModalDiscussionContext.Provider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(send).toHaveBeenCalledWith(
+    "保留我的问题",
+    expect.objectContaining({ references: [], viewing: focus }),
+  );
+  view.unmount();
+  send.mockClear();
+  render(
+    <ModalDiscussionContext.Provider value={focus}>
+      <View />
+    </ModalDiscussionContext.Provider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  expect(send).toHaveBeenCalledWith(
+    "保留我的问题",
+    expect.objectContaining({ references: [original], viewing: focus }),
+  );
+});
+
+it("reveals one prior turn at a time and quotes its answer and selected chart into the existing draft", () => {
+  const chart = {
+    kind: "code",
+    run_id: "run",
+    artifact_name: "contrast.view.json",
+    selection_ids: ["a", "b"],
+  } as const;
+  const focus = {
+    kind: "visualization",
+    visualization_id: "current-view",
+  } as const;
+  const tasks = [1, 2, 3].map((id) => ({
+    id: String(id), generation: 1, research_id: "r", origin: "user", status: "succeeded",
+    question: `第 ${id} 轮问题`, result: { text: `第 ${id} 轮原话` },
+    references: id === 2 ? [{ request: chart, label: "原对比图", kind: "code" }] : [],
+  })) as unknown as Task[];
+  const sendDraft = vi.fn(() => new Promise(() => {}));
+  function Chat() {
+    const [references, setReferences] = useState<ResearchObjectReference[]>([original]);
+    const [prompt, setPrompt] = useState("正在起草的问题");
+    return (
+      <ModalDiscussionContext.Provider value={focus}>
+        <Assistant
+          study={{ server: { id: "r", plans: [] }, context: {} } as unknown as Study}
+          assistance={{ tasks, busy: false, send: sendDraft } as unknown as Assistance}
+          prompt={prompt}
+          setPrompt={setPrompt}
+          openCard={vi.fn()}
+          references={references}
+          addReference={(value) => setReferences((previous) => [...previous, value])}
+        />
+      </ModalDiscussionContext.Provider>
+    );
+  }
+  const { container } = render(<Chat />);
+  expect(screen.getByText("第 3 轮原话")).toBeTruthy();
+  expect(screen.queryByText("第 2 轮原话")).toBeNull();
+  const current = container.querySelector<HTMLElement>(".assistant-current-message")!;
+  const output = container.querySelector<HTMLElement>(".assistant-output")!;
+  vi.spyOn(current, "getBoundingClientRect")
+    .mockReturnValueOnce({ top: 50 } as DOMRect)
+    .mockReturnValueOnce({ top: 220 } as DOMRect);
+  fireEvent.wheel(output, { deltaY: -80 });
+  expect(output.scrollTop).toBe(170);
+  expect(screen.getByText("第 2 轮原话")).toBeTruthy();
+  expect(screen.queryByText("第 1 轮原话")).toBeNull();
+  const message = screen.getByText("第 2 轮原话").closest(".assistant-message") as HTMLElement;
+  fireEvent.click(within(message).getByRole("button", { name: "从这里继续讨论" }));
+  const input = screen.getByRole("textbox", { name: "助手消息" }) as HTMLTextAreaElement;
+  expect(input.value).toBe("正在起草的问题\n\n> 第 2 轮原话\n\n");
+  expect(screen.getByText("当前查看")).toBeTruthy();
+  expect(screen.getByText("图形 · 所选 2 个对象")).toBeTruthy();
+  expect(screen.getByText("GB:1")).toBeTruthy();
+  expect(sendDraft).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: input.value + "想追问原图的两个点" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  expect(sendDraft).toHaveBeenCalledExactlyOnceWith(
+    "正在起草的问题\n\n> 第 2 轮原话\n\n想追问原图的两个点",
+    { references: [original, chart], viewing: focus, parentTaskId: "2" },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "查看上一轮" }));
+  expect(screen.getByText("第 1 轮原话")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "查看上一轮" })).toBeNull();
+});
+
+it.each([
+  ["map", "打开原地图选区"],
+  ["phylogeny", "打开原谱系选区"],
+] as const)("reopens the historical %s delivery after changing the selection and sending a newer turn", (reading, label) => {
+  const originalReading = {
+    kind: "visualization", visualization_id: "published", reading,
+    object_keys: ["language:original"],
+  } satisfies ResearchObjectReference;
+  const newReading = { ...originalReading, object_keys: ["language:new"] };
+  const delivery = {
+    kind: "visualization", id: "published", visualization_reading: originalReading,
+  } satisfies PathTarget;
+  const open = vi.fn();
+  const prior = {
+    id: "first", research_id: "r", origin: "user", generation: 1,
+    status: "succeeded", question: "原选区问题",
+    result: { text: "原选区答复", fit_executed: false },
+    references: [], products: [{ label, target: delivery }],
+  } as unknown as Task;
+  const newer: Task = {
+    ...prior, id: "second", question: "新选区问题",
+    result: { text: "新选区答复", fit_executed: false },
+    products: [],
+  };
+  function Chat({ newTurn = false }: { newTurn?: boolean }) {
+    return (
+      <ModalDiscussionContext.Provider value={newTurn ? newReading : originalReading}>
+        <Assistant
+          study={{ server: { id: "r", plans: [] }, context: {} } as unknown as Study}
+          assistance={{ tasks: newTurn ? [prior, newer] : [prior], busy: false } as unknown as Assistance}
+          prompt=""
+          setPrompt={vi.fn()}
+          openCard={vi.fn()}
+          onOpenDelivery={open}
+        />
+      </ModalDiscussionContext.Provider>
+    );
+  }
+  const view = render(<Chat />);
+  expect(within(screen.getByRole("navigation", { name: "当前讨论页面" }))
+    .getByRole("button", { name: label })).toBeTruthy();
+  view.rerender(<Chat newTurn />);
+  expect(screen.queryByRole("button", { name: label })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看上一轮" }));
+  const history = screen.getByRole("region", { name: "此前讨论" });
+  fireEvent.click(within(history).getByRole("button", { name: label }));
+  expect(screen.getAllByRole("button", { name: label })).toHaveLength(1);
+  expect(open).toHaveBeenCalledExactlyOnceWith(delivery);
+});
+
+it("labels selected CSV attachments with their record count without sending", () => {
+  send.mockClear();
+  add.mockClear();
+  render(<View initialReferences={[]} />);
+  const reference = {
+    kind: "code",
+    run_id: "run",
+    artifact_name: "objects.csv",
+    row_indices: [1, 3],
+  };
+  fireEvent.drop(screen.getByRole("textbox", { name: "助手消息" }), {
+    dataTransfer: transfer("r", reference),
+  });
+  expect(screen.getByText("数表 · 所选 2 条记录")).toBeTruthy();
+  expect(add).toHaveBeenCalledExactlyOnceWith(reference);
+  expect(send).not.toHaveBeenCalled();
+});
+it("distinguishes a whole file attachment from its code run", () => {
+  render(
+    <View
+      initialReferences={[
+        { kind: "code", run_id: "run", artifact_name: "objects.csv" },
+        { kind: "code", run_id: "run", artifact_name: null },
+      ]}
+    />,
+  );
+  expect(screen.getByText("原始数表（整表）")).toBeTruthy();
+  expect(screen.getByText("代码运行")).toBeTruthy();
+});
+
+it.each(["exploration", "visualization"] as const)(
+  "keeps the %s selection name visible without changing its sent identity",
+  (kind) => {
+    send.mockClear();
+    const reference = (
+      kind === "exploration"
+        ? {
+            kind,
+            query: { variables: ["draft:y"], offset: 0, limit: 100 },
+            selection_label: "Austronesian · 323 种语言",
+            object_keys: ["language:original"],
+          }
+        : {
+            kind,
+            visualization_id: "view",
+            selection_label: "Austronesian · 323 种语言",
+            object_keys: ["language:original"],
+          }
+    ) as ResearchObjectReference;
+    render(<View initialReferences={[reference]} />);
+    expect(
+      screen.getByRole("button", { name: "Austronesian · 323 种语言" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+    expect(send).toHaveBeenCalledWith(
+      "保留我的问题",
+      expect.objectContaining({ references: [reference] }),
+    );
+  },
+);

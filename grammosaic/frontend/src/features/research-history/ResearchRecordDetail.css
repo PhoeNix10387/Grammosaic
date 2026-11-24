@@ -1,0 +1,132 @@
+.research-record-detail {
+  --record-annotation-margin: var(--color-accent);
+  --record-annotation-paper: var(--color-surface-soft);
+  container-type: inline-size;
+  color: var(--color-text);
+  font-size: var(--text-reading);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.research-record-detail-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.research-record-detail-status {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+
+.research-record-detail-actions,
+.research-record-detail-references {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.research-record-detail-actions:empty {
+  display: none;
+}
+
+.research-record-detail h4:where(:not(.markdown-reading h4)) {
+  margin: 16px 0 6px;
+  font-size: var(--text-body);
+}
+
+.research-record-detail h4.research-record-title {
+  margin: 0 0 10px;
+  font-size: var(--text-title);
+  line-height: 1.4;
+}
+
+.research-record-detail-references,
+.research-record-detail-notes {
+  margin-block: 16px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-soft);
+}
+
+.research-record-detail-references h4 {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.research-record-detail-notes summary {
+  cursor: pointer;
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.research-record-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.research-record-comparison > section {
+  min-width: 0;
+  max-height: min(65vh, 680px);
+  padding: 0 16px 16px;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+}
+
+.research-record-detail section[data-record-actor="user"] {
+  border-inline-start: 3px solid var(--record-annotation-margin);
+  background-image: linear-gradient(
+    to right,
+    var(--record-annotation-paper),
+    transparent 72px
+  );
+}
+
+.research-record-single > section[data-record-actor="user"] {
+  padding: 1px 12px 1px 16px;
+}
+
+.research-record-version {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 -16px 16px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
+  color: var(--color-text-secondary);
+}
+
+.research-record-version-current {
+  border-bottom-color: var(--color-primary);
+  background: var(--color-selected-surface);
+  color: var(--color-primary);
+}
+
+.research-record-version h4 {
+  margin: 0;
+  font-size: var(--text-small);
+}
+
+.research-record-comparison > section:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+@container (max-width: 620px) {
+  .research-record-comparison {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

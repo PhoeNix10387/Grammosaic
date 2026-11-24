@@ -1,0 +1,147 @@
+import { expect, it } from "vitest";
+import { draft, material } from "../test/materials";
+import { processingReference, resumeMaterialIds } from "./processingPages";
+
+it("freezes the pending scope against exact ordered source materials", () => {
+  const first = material({ id: "grambank:GB001", sha256: "one" });
+  const second = material({ id: "dplace:EA001", sha256: "two" });
+  const proposedScope = {
+    kind: "language" as const,
+    family_roots: ["fami1234"],
+    excluded_family_roots: [],
+  };
+  const page = {
+    id: "scope",
+    title: "范围",
+    mode: "scope" as const,
+    material_ids: [second.id, first.id],
+    draft: { scopes: { language: proposedScope } },
+    open: true,
+  };
+  const saved = [first, second];
+  expect(processingReference(page, saved)).toMatchObject({
+    kind: "trial",
+    draft: {
+      variables: [
+        { id: second.id, source_material_id: second.id, scope: second.scope },
+        { id: first.id, source_material_id: first.id, scope: proposedScope },
+      ],
+      focus: { variable_ids: [second.id, first.id] },
+      transform_draft: null,
+    },
+  });
+  expect(processingReference(page, [first])).toBeNull();
+});
+
+it("restores only exact scoped measurement versions while preserving input order", () => {
+  const first = material(
+    { id: "grambank:GB001", sha256: "one" },
+    "same display name",
+  );
+  const second = material({ id: "grambank:GB002", sha256: "two" });
+  const scoped = {
+    ...first,
+    id: "saved-scope",
+    scope: {
+      kind: "language" as const,
+      family_roots: ["root0001", "root0002"],
+      excluded_family_roots: [],
+    },
+  };
+  const revised = {
+    ...scoped,
+    id: "newer-source",
+    measurement: { ...first.measurement, sha256: "other" },
+  };
+  const original = draft({
+    ...scoped,
+    scope: { ...scoped.scope, family_roots: ["root0002", "root0001"] },
+  });
+  const other = draft(second);
+  expect(
+    resumeMaterialIds(
+      [original, other],
+      [other.id, original.id],
+      [first, revised, second, scoped],
+    ),
+  ).toEqual([second.id, scoped.id]);
+  expect(() =>
+    resumeMaterialIds([original], [original.id], [first, revised]),
+  ).toThrow();
+});
+
+it("keeps the adoption captured when scope editing began", () => {
+  const original = {
+    ...material({ id: "grambank:GB001", sha256: "one" }),
+    adoption: { id: "stable", digest: "old" },
+  };
+  const current = {
+    ...original,
+    adoption: { id: "stable", digest: "current" },
+  };
+  const scope = { kind: "language" as const, family_roots: ["family"] };
+  const page = {
+    id: "scope",
+    title: "范围",
+    mode: "scope" as const,
+    material_ids: [original.id],
+    open: true,
+    draft: { input_materials: [original], scopes: { language: scope } },
+  };
+  expect(processingReference(page, [current])).toMatchObject({
+    draft: {
+      variables: [
+        {
+          source_material_id: original.id,
+          adoption: original.adoption,
+          scope,
+        },
+      ],
+    },
+  });
+});
+
+it("resumes the saved source identity instead of another reading of the same measurement", () => {
+  const first = material({ id: "grambank:GB001", sha256: "one" });
+  const second = { ...first, id: "another-reading" };
+  const choice = draft(second);
+  expect(resumeMaterialIds([choice], [choice.id], [first, second])).toEqual([
+    second.id,
+  ]);
+  expect(() =>
+    resumeMaterialIds(
+      [{ ...choice, source_material_id: null }],
+      [choice.id],
+      [first, second],
+    ),
+  ).toThrow();
+});
+
+it("resumes only matching category selections regardless of set order", () => {
+  const first = {
+    ...material({ id: "dplace:EA001", sha256: "one" }),
+    included_codes: [1, "1"],
+  };
+  const choice = draft(first);
+  expect(
+    resumeMaterialIds(
+      [choice],
+      [choice.id],
+      [{ ...first, included_codes: ["1", 1] }],
+    ),
+  ).toEqual([first.id]);
+  expect(() =>
+    resumeMaterialIds(
+      [choice],
+      [choice.id],
+      [{ ...first, included_codes: [1] }],
+    ),
+  ).toThrow();
+  expect(() =>
+    resumeMaterialIds(
+      [{ ...choice, included_codes: [] }],
+      [choice.id],
+      [{ ...first, included_codes: null }],
+    ),
+  ).toThrow();
+});

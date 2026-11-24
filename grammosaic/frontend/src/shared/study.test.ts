@@ -1,0 +1,398 @@
+import { material } from "../test/materials";
+// @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useStudy } from "./study";
+import { ApiError, request } from "./api/client";
+import type { Research } from "./api/client";
+import type { ContinuityOut, ResearchContinuity } from "./api/continuity";
+vi.mock("./api/client", async () => {
+  const actual =
+    await vi.importActual<typeof import("./api/client")>("./api/client");
+  return {
+    ...actual,
+    request: vi.fn(),
+    operationId: vi.fn(() => crypto.randomUUID()),
+  };
+});
+const initial: Research = {
+  id: "research",
+  title: "Title",
+  question: "Question",
+  notes: "",
+  bag: [],
+  materials: [],
+  plans: [],
+  exclusions: [],
+  exploration: null,
+  evidence: null,
+  version: 1,
+  view_version: 1,
+  updated_at: "2026-09-28",
+  view: {
+    center: "exploration",
+    inspector: "evidence",
+  },
+};
+const mock = vi.mocked(request);
+const continuity: ResearchContinuity = { version: "research-continuity-v1" };
+const continuityReceipt = (version = 2) =>
+  ({
+    version: "owned-research-continuity-v1",
+    research_id: initial.id,
+    view_version: version,
+    value: continuity,
+    current: {},
+  }) as ContinuityOut;
+const deferred = <T>() => {
+  let resolve!: (x: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+};
+beforeEach(() => {
+  mock.mockReset();
+});
+afterEach(() => vi.useRealTimers());
+describe("server-backed research saving", () => {
+  it("serializes durable positions with normal view saves and retains newer gestures", async () => {
+    const saved = deferred<ContinuityOut>();
+    mock.mockReturnValueOnce(saved.promise).mockResolvedValueOnce({
+      ...initial,
+      view_version: 3,
+      view: { ...initial.view, continuity, analysis_scroll: 72 },
+    });
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    let saving!: Promise<ContinuityOut>;
+    await act(async () => {
+      saving = result.current.saveContinuity(continuity);
+      await Promise.resolve();
+    });
+    act(() => result.current.updateContext({ analysis_scroll: 72 }));
+    await act(async () => {
+      saved.resolve(continuityReceipt());
+      await saving;
+      await result.current.flush();
+    });
+    expect(mock.mock.calls[0][0]).toBe("/researches/research/continuity");
+    expect(
+      JSON.parse(mock.mock.calls[0][1]!.body as string).expected_view_version,
+    ).toBe(1);
+    const gesture = JSON.parse(mock.mock.calls[1][1]!.body as string);
+    expect(gesture.expected_version).toBe(2);
+    expect(gesture.view.analysis_scroll).toBe(72);
+    expect(gesture.view.continuity).toEqual(continuity);
+    expect(result.current.server.view_version).toBe(3);
+    expect(result.current.server.version).toBe(1);
+    unmount();
+  });
+  it("retries an uncertain continuity save with the identical operation", async () => {
+    mock
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(continuityReceipt());
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    await act(async () => {
+      await result.current.saveContinuity(continuity).catch(() => {});
+    });
+    expect(result.current.error?.status).toBe(0);
+    await act(async () => {
+      await result.current.saveContinuity(continuity);
+    });
+    expect(mock.mock.calls[1][1]!.body).toBe(mock.mock.calls[0][1]!.body);
+    expect(result.current.context.continuity).toEqual(continuity);
+    unmount();
+  });
+  it("does not rebase or replace durable state after a continuity conflict", async () => {
+    mock.mockRejectedValueOnce(new ApiError(409, "View changed"));
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    await act(async () => {
+      await result.current.saveContinuity(continuity).catch(() => {});
+    });
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect(result.current.error?.status).toBe(409);
+    expect(result.current.server.view_version).toBe(1);
+    expect(result.current.context.continuity).toBeUndefined();
+    unmount();
+  });
+  it("recovers an uncertain receipt before saving subsequent browsing gestures", async () => {
+    mock
+      .mockRejectedValueOnce(new Error("response lost after commit"))
+      .mockResolvedValueOnce(continuityReceipt())
+      .mockResolvedValueOnce({
+        ...initial,
+        view_version: 3,
+        view: { ...initial.view, continuity, analysis_scroll: 91 },
+      });
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    await act(async () => {
+      await result.current.saveContinuity(continuity).catch(() => {});
+    });
+    act(() => result.current.updateContext({ analysis_scroll: 91 }));
+    await act(async () => {
+      await expect(result.current.flush()).rejects.toMatchObject({ status: 0 });
+    });
+    expect(mock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await result.current.saveContinuity(continuity);
+      await result.current.flush();
+    });
+    expect(mock.mock.calls[1][0]).toBe("/researches/research/continuity");
+    expect(mock.mock.calls[1][1]!.body).toBe(mock.mock.calls[0][1]!.body);
+    const gesture = JSON.parse(mock.mock.calls[2][1]!.body as string);
+    expect(gesture.expected_version).toBe(2);
+    expect(gesture.view.analysis_scroll).toBe(91);
+    expect(gesture.view.continuity).toEqual(continuity);
+    expect(result.current.server.view_version).toBe(3);
+    unmount();
+  });
+  it("acknowledges normalized view defaults once without a save loop", async () => {
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    const submitted = { ...initial.view, inspector: "members" as const };
+    mock.mockResolvedValue({
+      ...initial,
+      view_version: 2,
+      view: { ...submitted, reader: null },
+    });
+    act(() => result.current.saveContext(submitted));
+    await act(() => result.current.flush());
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect(result.current.status).toBe("已保存");
+    expect(result.current.context.reader).toBeNull();
+    unmount();
+  });
+  it("debounces typing then saves exactly once", async () => {
+    vi.useFakeTimers();
+    mock.mockResolvedValue({ ...initial, notes: "final", version: 2 });
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    act(() => result.current.edit({ notes: "draft" }));
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    act(() => result.current.edit({ notes: "final" }));
+    await act(() => vi.advanceTimersByTimeAsync(799));
+    expect(mock).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect(result.current.status).toBe("已保存");
+    unmount();
+  });
+  it("serializes newer input and never replaces it with a late response", async () => {
+    const first = deferred<Research>();
+    mock
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ ...initial, notes: "new", version: 3 });
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    act(() => result.current.edit({ notes: "old" }));
+    let saving!: Promise<void>;
+    act(() => {
+      saving = result.current.flush();
+    });
+    act(() => result.current.edit({ notes: "new" }));
+    await act(async () => {
+      first.resolve({ ...initial, notes: "old", version: 2 });
+      await saving;
+    });
+    expect(result.current.draft.notes).toBe("new");
+    expect(mock).toHaveBeenCalledTimes(2);
+    const second = JSON.parse(mock.mock.calls[1][1]!.body as string);
+    expect(second.expected_version).toBe(2);
+    expect(second.notes).toBe("new");
+    unmount();
+  });
+  it("retries the identical operation after an uncertain network failure", async () => {
+    mock
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ...initial, notes: "local", version: 2 });
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    act(() => result.current.edit({ notes: "local" }));
+    await act(async () => {
+      await result.current.flush().catch(() => {});
+    });
+    expect(result.current.status).toBe("保存失败");
+    expect(result.current.draft.notes).toBe("local");
+    await act(() => result.current.flush());
+    expect(mock.mock.calls[0][1]!.body).toEqual(mock.mock.calls[1][1]!.body);
+    expect(result.current.status).toBe("已保存");
+    unmount();
+  });
+  it("view responses cannot advance the version used for a later content edit", async () => {
+    const view = { ...initial.view, inspector: "members" as const };
+    mock
+      .mockResolvedValueOnce({
+        ...initial,
+        notes: "other window",
+        version: 2,
+        view,
+        view_version: 2,
+      })
+      .mockRejectedValueOnce(new ApiError(409, "conflict"));
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    act(() => result.current.saveContext(view));
+    await act(() => result.current.flush());
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect(result.current.server.version).toBe(1);
+    act(() => result.current.edit({ notes: "my changes" }));
+    await act(async () => {
+      await result.current.flush().catch(() => {});
+    });
+    expect(
+      JSON.parse(mock.mock.calls[1][1]!.body as string).expected_version,
+    ).toBe(1);
+    expect(result.current.draft.notes).toBe("my changes");
+    expect(result.current.error?.status).toBe(409);
+    unmount();
+  });
+  it("a rejected invalid title can be corrected without replaying the invalid operation", async () => {
+    mock
+      .mockRejectedValueOnce(new ApiError(422, "title is empty"))
+      .mockResolvedValueOnce({ ...initial, title: "Corrected", version: 2 });
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    act(() => result.current.edit({ title: "" }));
+    await act(async () => {
+      await result.current.flush().catch(() => {});
+    });
+    act(() => result.current.edit({ title: "Corrected" }));
+    await act(() => result.current.flush());
+    expect(JSON.parse(mock.mock.calls[1][1]!.body as string).title).toBe(
+      "Corrected",
+    );
+    expect(result.current.status).toBe("已保存");
+    unmount();
+  });
+  it("conflicts require an explicit decision before rebasing local edits", async () => {
+    mock
+      .mockRejectedValueOnce(new ApiError(409, "conflict"))
+      .mockResolvedValueOnce({ ...initial, notes: "remote", version: 2 })
+      .mockResolvedValueOnce({ ...initial, notes: "local", version: 3 });
+    const { result, unmount } = renderHook(() => useStudy(initial));
+    act(() => result.current.edit({ notes: "local" }));
+    await act(async () => {
+      await result.current.flush().catch(() => {});
+    });
+    expect(mock).toHaveBeenCalledTimes(1);
+    await act(() => result.current.resolve(true));
+    expect(
+      JSON.parse(mock.mock.calls[2][1]!.body as string).expected_version,
+    ).toBe(2);
+    expect(result.current.draft.notes).toBe("local");
+    unmount();
+  });
+});
+
+it("keeps view-only save progress quiet but reports its failure distinctly", async () => {
+  vi.useFakeTimers();
+  mock.mockRejectedValue(new Error("offline"));
+  const { result, unmount } = renderHook(() => useStudy(initial));
+  act(() => result.current.updateContext({ analysis_scroll: 450 }));
+  expect(result.current.status).toBe("已保存");
+  await act(async () => {
+    await result.current.flush().catch(() => {});
+  });
+  expect(result.current.status).toBe("浏览状态保存失败");
+  expect(result.current.errorKind).toBe("view");
+  expect(result.current.context.analysis_scroll).toBe(450);
+  unmount();
+});
+
+it("rebases an explicitly retried view conflict without replacing local viewing or content", async () => {
+  const localView = { ...initial.view, analysis_scroll: 450 };
+  mock
+    .mockRejectedValueOnce(new ApiError(409, "view changed"))
+    .mockResolvedValueOnce({
+      ...initial,
+      version: 2,
+      notes: "Saved by assistant",
+      view_version: 3,
+    })
+    .mockResolvedValueOnce({
+      ...initial,
+      version: 2,
+      notes: "Saved by assistant",
+      view_version: 3,
+    })
+    .mockResolvedValueOnce({
+      ...initial,
+      version: 2,
+      notes: "Saved by assistant",
+      view_version: 4,
+      view: localView,
+    });
+  const { result, unmount } = renderHook(() => useStudy(initial));
+  act(() => result.current.saveContext(localView));
+  await act(async () => {
+    await result.current.flush().catch(() => {});
+  });
+  expect(result.current.errorKind).toBe("view");
+  await act(() => result.current.refresh());
+  expect(result.current.error?.status).toBe(409);
+  expect(result.current.errorKind).toBe("view");
+  await act(async () => {
+    await result.current.resolveView();
+  });
+  expect(result.current.context.analysis_scroll).toBe(450);
+  expect(result.current.draft.notes).toBe("Saved by assistant");
+  expect(JSON.parse(String(mock.mock.calls[3][1]?.body)).expected_version).toBe(
+    3,
+  );
+  expect(result.current.error).toBeUndefined();
+  unmount();
+});
+
+it("keeps acknowledged content and viewing versions after an older refresh resolves", async () => {
+  const refreshed = deferred<Research>();
+  const view = { ...initial.view, analysis_scroll: 450 };
+  const saved = { ...initial, notes: "Already saved", version: 2 };
+  mock
+    .mockReturnValueOnce(refreshed.promise)
+    .mockResolvedValueOnce(saved)
+    .mockResolvedValueOnce({ ...saved, view, view_version: 2 });
+  const { result, unmount } = renderHook(() => useStudy(initial));
+  let refreshing!: Promise<void>;
+  act(() => {
+    refreshing = result.current.refresh();
+    result.current.edit({ notes: saved.notes });
+    result.current.saveContext(view);
+  });
+  await act(() => result.current.flush());
+  await act(async () => {
+    refreshed.resolve(initial);
+    await refreshing;
+    await result.current.flush();
+  });
+  expect(result.current.server).toMatchObject({
+    version: 2,
+    view_version: 2,
+    notes: saved.notes,
+    view,
+  });
+  expect(result.current.context).toEqual(view);
+  expect(result.current.draft.notes).toBe(saved.notes);
+  expect(mock).toHaveBeenCalledTimes(3);
+  unmount();
+});
+
+it("refreshes bag changes while retaining newer local edits", async () => {
+  const refreshed = deferred<Research>();
+  mock.mockReturnValueOnce(refreshed.promise);
+  const { result, unmount } = renderHook(() => useStudy(initial));
+  let refreshing!: Promise<void>;
+  act(() => {
+    refreshing = result.current.refresh();
+  });
+  act(() => {
+    result.current.edit({ notes: "New local note" });
+  });
+  const measurements = [material({ id: "grambank:GB001", sha256: "g" })];
+  await act(async () => {
+    refreshed.resolve({
+      ...initial,
+      bag: measurements.map((item) => item.id),
+      materials: measurements,
+      version: 2,
+    });
+    await refreshing;
+  });
+  expect(result.current.server.bag).toHaveLength(1);
+  expect(result.current.server.bag).toEqual(
+    measurements.map((item) => item.id),
+  );
+  expect(result.current.draft.notes).toBe("New local note");
+  unmount();
+});

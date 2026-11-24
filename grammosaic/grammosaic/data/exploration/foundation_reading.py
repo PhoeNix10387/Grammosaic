@@ -1,0 +1,355 @@
+"""Explore native foundation populations without numerical eligibility filtering."""
+
+from collections import defaultdict
+
+from grammosaic.data.exploration.measurement_reading import (
+    numeric_definition,
+    observation_value,
+    source_code_counts,
+)
+from grammosaic.data.exploration.types import (
+    ExplorationClassificationTopology,
+    ExplorationObservation,
+    ExplorationVariable,
+    ObservationPopulation,
+)
+from grammosaic.data.measurements.foundation import FoundationMeasurementSource
+from grammosaic.data.measurements.semantics import compile_interpretation, default_interpretation
+from grammosaic.data.measurements.store import content_reference
+from grammosaic.data.samples.coordinates import valid_area_point
+from grammosaic.data.samples.classification_topology import classification_closure
+from grammosaic.data.samples.preparation_types import SourceIdentity
+from grammosaic.data.samples.readable_utils import key
+from grammosaic.data.sources.foundation import source_version, split_identity
+from grammosaic.errors import InvalidInputError
+
+
+def observation_column_sources(units):
+    """Meanings of enrichment columns on foundation observation rows."""
+    points = {
+        "original_language_record": "the original language record's coordinates",
+        "original_society_record": "the original society record's coordinates",
+        "external_record": "the mapped source object's coordinates, when available",
+    }
+    endpoints = " or ".join(label for unit, label in points.items() if unit in units)
+    return {
+        "observations.society_area": (
+            "AUTOTYP Area of "
+            + (endpoints or "the original record's coordinates")
+            + ". Assigned from the nearest original AUTOTYP reference point with a published Area; "
+            "AUTOTYP objects with a published Area keep their own. Null means unassigned. "
+            "Use the object key with the attributes reader for the exact assignment."
+        ),
+        "observations.family_root": (
+            "Root of the Glottolog classification path for the object's Glottocode; "
+            "family_name labels that same root."
+        ),
+    }
+
+
+def _selected(value, included, excluded):
+    value = value or "__unknown__"
+    return (included is None or value in included) and value not in (excluded or [])
+
+
+def read_population(
+    data,
+    query,
+    *,
+    catalog=None,
+    interpretations=None,
+    measurement_definitions=None,
+    saved_sources=None,
+):
+    """Return complete per-variable source populations and scoped canonical keys."""
+    from grammosaic.data.exploration.reader import SCOPE_BASIS
+    from grammosaic.data.exploration.transforms import coverage
+
+    data.check()
+    connections = data.connections
+    native_nodes = connections.classification_nodes()
+    nodes = {n["glottocode"]: n for n in native_nodes}
+    known = set(nodes) | {"__unknown__"}
+    if (set(query.family_roots or []) | set(query.excluded_family_roots or [])) - known:
+        raise InvalidInputError("Unknown node in installed Glottolog classification")
+    known_areas = {r["Area"] for r in connections.areas()} | {"__unknown__"}
+    if (set(query.society_areas or []) | set(query.excluded_society_areas or [])) - known_areas:
+        raise InvalidInputError("Unknown Area in installed catalog")
+    with data.open("glottolog") as reader:
+        metadata = reader.metadata["source"]
+        glottolog_source = SourceIdentity(
+            snapshot=metadata["snapshot_commit"],
+            version=source_version(reader),
+            archive_sha256=metadata.get("archive_sha256"),
+        )
+    attributes = {}
+    rows, variables, allowed, language_objects = [], [], {}, {}
+    for identity in dict.fromkeys([*query.variables, *(query.sample_variables or [])]):
+        if identity in (saved_sources or {}):
+            saved = saved_sources[identity]
+            measurement = saved["definition"]
+            society = measurement.object_kind == "society"
+            domains = {row.object_key.partition(":")[0] for row in saved["rows"]}
+            selected_rows = []
+            for original in saved["rows"]:
+                node = nodes.get(original.glottocode)
+                memberships = (
+                    set([*node["ancestors"], original.glottocode]) if node else {"__unknown__"}
+                )
+                if not society:
+                    if query.family_roots is not None and not memberships.intersection(
+                        query.family_roots
+                    ):
+                        continue
+                    if memberships.intersection(query.excluded_family_roots or []):
+                        continue
+                    if (
+                        query.glottocodes is not None
+                        and (original.glottocode or "__unknown__") not in query.glottocodes
+                    ):
+                        continue
+                elif (
+                    not _selected(
+                        original.society_area, query.society_areas, query.excluded_society_areas
+                    )
+                    or query.society_collection_id is not None
+                    and original.object_key.split(":", 2)[1] != query.society_collection_id
+                ):
+                    continue
+                selected_rows.append(original.model_copy(deep=True))
+                if not society:
+                    language_objects[original.object_key] = dict(
+                        object_key=original.object_key,
+                        name=original.name,
+                        glottocode=original.glottocode,
+                    )
+            allowed[identity] = {row.object_key for row in selected_rows}
+            rows.extend(selected_rows)
+            collections = (
+                {row.object_key.split(":", 2)[1] for row in selected_rows} if society else set()
+            )
+            variables.append(
+                ExplorationVariable(
+                    variable_id=identity,
+                    unit=measurement.observation_unit,
+                    measurement=measurement,
+                    object_binding=measurement.bindings[0],
+                    object_source=next(iter(domains)) if len(domains) == 1 else None,
+                    source_measurement={
+                        "id": identity,
+                        "sha256": content_reference(measurement).digest,
+                    },
+                    interpretation=default_interpretation(measurement),
+                    distribution_kind="continuous"
+                    if numeric_definition(measurement)
+                    else "ordinal"
+                    if measurement.value_domain.declared_scale == "ordinal"
+                    else "nominal",
+                    collection_id=next(iter(collections)) if len(collections) == 1 else None,
+                    population_basis="frozen external field records used by the saved measurement",
+                    coverage=coverage(selected_rows),
+                )
+            )
+            continue
+        database, variable_id = split_identity(identity)
+        if database not in attributes:
+            attributes[database] = connections.objects(source=database)
+        with data.open(database) as reader:
+            source = FoundationMeasurementSource(reader)
+            details = source.describe(variable_id)
+            measurement = (measurement_definitions or {}).get(identity) or source.definition(
+                variable_id,
+                measurement_id=identity,
+            )
+            shared = default_interpretation(measurement)
+            adopted = list((interpretations or {}).get(identity, []))
+            readings = [shared, *adopted]
+            interpret = compile_interpretation(measurement, readings)
+            originals = list(source.observations(measurement))
+            by_object = defaultdict(list)
+            raw = {
+                r["_source_row"]: r
+                for r in reader.table(
+                    "observations",
+                    filters=measurement.bindings[0].selector,
+                    raw=True,
+                )
+            }
+            for observation in originals:
+                by_object[observation.conditions["object_id"]].append(observation)
+            society = database == "dplace"
+            collections = list(details.get("society_collections", []))
+            collection = collections[0] if len(collections) == 1 else None
+            if society and query.society_collection_id is not None:
+                if query.society_collection_id not in collections:
+                    raise InvalidInputError(
+                        "Requested society collection conflicts with variable coverage"
+                    )
+                collection = query.society_collection_id
+            objects = [
+                o
+                for o in attributes[database]
+                if not society
+                or (
+                    o["collection_id"] == collection
+                    if collection
+                    else o["collection_id"] in collections
+                )
+            ]
+            available_keys = {o["object_id"] for o in attributes[database]}
+            if set(by_object) - available_keys:
+                raise ValueError("Observation refers to an absent original object")
+            selected, variable_rows = set(), []
+            for obj in objects:
+                object_id, code = obj["object_id"], obj.get("glottocode") or None
+                node = nodes.get(code)
+                path = [*node["ancestors"], code] if node else []
+                root = path[0] if path else None
+                geography = obj.get("geography") or {}
+                area = geography.get("area")
+                # Family selects language endpoints; Area selects society endpoints.
+                if not society:
+                    memberships = set(path) if path else {"__unknown__"}
+                    if query.family_roots is not None and not memberships.intersection(
+                        query.family_roots
+                    ):
+                        continue
+                    if memberships.intersection(query.excluded_family_roots or []):
+                        continue
+                    if (
+                        query.glottocodes is not None
+                        and (code or "__unknown__") not in query.glottocodes
+                    ):
+                        continue
+                elif not _selected(area, query.society_areas, query.excluded_society_areas):
+                    continue
+                selected.add(object_id)
+                if not society:
+                    language_objects[object_id] = dict(
+                        object_key=object_id, name=obj.get("name"), glottocode=code
+                    )
+                point, _ = valid_area_point(geography.get("latitude"), geography.get("longitude"))
+                actual = by_object.get(object_id, [])
+                interpreted = [(o, interpret(o)) for o in actual]
+                values = [
+                    observation_value(measurement, i, interpretations=readings)
+                    for _, i in interpreted
+                ]
+                statuses = [
+                    "usable"
+                    if value is not None and i.semantic == "substantive"
+                    else "undetermined"
+                    if i.semantic in {"substantive", "uninterpreted"}
+                    else i.semantic
+                    for (_, i), value in zip(interpreted, values, strict=True)
+                ]
+                records = list(zip(interpreted, values, statuses, strict=True))
+                for pair, value, status in records or [(None, None, "no_observation")]:
+                    observation, meaning = pair if pair else (None, None)
+                    variable_rows.append(
+                        ExplorationObservation(
+                            variable_id=identity,
+                            source=database,
+                            source_version=source.identity.version,
+                            unit="original_society_record"
+                            if society
+                            else "original_language_record",
+                            object_id=obj["source_id"],
+                            object_key=object_id,
+                            name=obj.get("name"),
+                            glottocode=code,
+                            family_root=root,
+                            family_name=nodes[root].get("name") if root else None,
+                            classification_status="available" if root else "not_matched",
+                            latitude=point[0] if point else None,
+                            longitude=point[1] if point else None,
+                            society_area=area,
+                            observation_id=observation.source_id if observation else None,
+                            ordinal=observation.location.ordinal if observation else None,
+                            value_present=observation.physical_state != "absent_field"
+                            if observation
+                            else False,
+                            raw_value=observation.value if observation else None,
+                            raw_code=observation.code if observation else None,
+                            value=value,
+                            status=status,
+                            unit_observation_count=len(actual),
+                            unit_usable=None if len(actual) > 1 else "usable" in statuses,
+                            raw_record=raw[observation.location.ordinal] if observation else None,
+                            physical_state=observation.physical_state if observation else None,
+                            semantic=meaning.semantic if meaning else None,
+                            support=meaning.support if meaning else None,
+                            semantic_reason=meaning.reason if meaning else None,
+                            known_information=meaning.known_information if meaning else None,
+                            unresolved_information=meaning.unresolved_information
+                            if meaning
+                            else None,
+                        )
+                    )
+            allowed[identity] = selected
+            rows.extend(variable_rows)
+            reference = content_reference(measurement)
+            variables.append(
+                ExplorationVariable(
+                    variable_id=identity,
+                    unit="original_society_record" if society else "original_language_record",
+                    measurement=measurement,
+                    object_binding=measurement.bindings[0],
+                    object_source=database,
+                    source_measurement={
+                        "id": identity,
+                        "sha256": catalog.cards[identity]["sha256"]
+                        if catalog is not None
+                        else reference.digest,
+                    },
+                    interpretation=shared,
+                    adopted_interpretations=adopted,
+                    source_code_counts=source_code_counts(
+                        [o for o in originals if o.conditions["object_id"] in selected],
+                        measurement,
+                        readings,
+                    ),
+                    recode_code_ids=list(
+                        dict.fromkeys(
+                            str(r.value)
+                            for r in variable_rows
+                            if r.status == "usable" and measurement.value_domain.categories
+                        )
+                    ),
+                    distribution_kind="continuous"
+                    if numeric_definition(measurement, readings)
+                    else "ordinal"
+                    if measurement.value_domain.declared_scale == "ordinal"
+                    else "nominal",
+                    collection_id=collection,
+                    population_basis="original society records in declared source collections"
+                    if society
+                    else "original source language records",
+                    coverage=coverage(variable_rows),
+                )
+            )
+    data.check()
+    return ObservationPopulation(
+        read_assets_id=data.id,
+        query=query,
+        scope_basis=SCOPE_BASIS,
+        variables=variables,
+        observations=rows,
+        topology=ExplorationClassificationTopology(
+            read_assets_id=data.id,
+            glottolog_source=glottolog_source,
+            glottolog_table_content_id=key("nodes", native_nodes),
+            **classification_closure(nodes, language_objects),
+        ),
+        conditions=[
+            "Original duplicates and absent observations remain explicit.",
+            *(
+                f"{field}: {meaning}"
+                for field, meaning in observation_column_sources(
+                    {v.unit for v in variables}
+                ).items()
+            ),
+            "Source object coordinates and Glottolog classification do not depend "
+            "on numerical eligibility.",
+        ],
+    ), allowed

@@ -1,0 +1,473 @@
+// @vitest-environment jsdom
+import { useState } from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ResearchPicker } from "./ResearchPicker";
+import { ApiError } from "../shared/api/client";
+import type { ResearchSummary } from "../shared/api/client";
+
+const originalShowModal = Object.getOwnPropertyDescriptor(
+  HTMLDialogElement.prototype,
+  "showModal",
+);
+const originalClose = Object.getOwnPropertyDescriptor(
+  HTMLDialogElement.prototype,
+  "close",
+);
+beforeEach(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+      this.querySelector<HTMLElement>("button,input,textarea")?.focus();
+    },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true,
+    value(this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    },
+  });
+});
+afterEach(() => {
+  cleanup();
+  if (originalShowModal)
+    Object.defineProperty(
+      HTMLDialogElement.prototype,
+      "showModal",
+      originalShowModal,
+    );
+  else Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  if (originalClose)
+    Object.defineProperty(HTMLDialogElement.prototype, "close", originalClose);
+  else Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+});
+const studies = Array.from(
+  { length: 6 },
+  (_, index) =>
+    ({
+      id: `synthetic-${index}`,
+      title: `Relationship question ${index}`,
+      updated_at: "2026-10-08",
+      version: index + 1,
+      available: true,
+      unavailable_reason: null,
+    }) as ResearchSummary,
+);
+const defaults = () => ({
+  items: studies,
+  select: vi.fn().mockResolvedValue(undefined),
+  create: vi.fn().mockResolvedValue(undefined),
+  close: vi.fn(),
+  busy: false,
+});
+function cancelDialog(dialog: HTMLElement) {
+  const cancel = new Event("cancel", { cancelable: true, bubbles: true });
+  fireEvent(dialog, cancel);
+  return cancel;
+}
+function held() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+it("starts from one question, focuses it after native dialog opening and submits its trimmed value", async () => {
+  const props = { ...defaults(), items: [] };
+  render(<ResearchPicker {...props} />);
+  const input = screen.getByLabelText(
+    "你想研究什么问题？",
+  ) as HTMLTextAreaElement;
+  expect(document.activeElement).toBe(input);
+  expect(input.maxLength).toBe(20000);
+  expect(screen.queryByLabelText("研究标题")).toBeNull();
+  expect(screen.queryByText(/模板/)).toBeNull();
+  fireEvent.change(input, { target: { value: "  " } });
+  fireEvent.submit(input.closest("form")!);
+  expect(props.create).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("button", { name: "开始研究" }).hasAttribute("disabled"),
+  ).toBe(true);
+  fireEvent.change(input, {
+    target: { value: "  How does possession relate to hierarchy?  " },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+  await waitFor(() =>
+    expect(props.create).toHaveBeenCalledWith(
+      "How does possession relate to hierarchy?",
+    ),
+  );
+});
+
+it("keeps server order, uses the summary title as label and focuses the search or first research", () => {
+  const view = render(<ResearchPicker {...defaults()} />);
+  expect(document.activeElement).toBe(screen.getByLabelText("查找研究"));
+  expect(
+    screen
+      .getAllByRole("button", { name: /^Relationship question/ })
+      .map((button) => button.textContent?.startsWith("Relationship question")),
+  ).toEqual(Array(6).fill(true));
+  expect(
+    Array.from(document.querySelectorAll(".picker-question")).map(
+      (element) => element.textContent,
+    ),
+  ).toEqual(studies.map((study) => study.title));
+  expect(screen.queryByText("Unused title 0")).toBeNull();
+  view.unmount();
+  render(<ResearchPicker {...defaults()} items={studies.slice(0, 1)} />);
+  expect(screen.queryByLabelText("查找研究")).toBeNull();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: /^Relationship question 0/ }),
+  );
+});
+
+it("clears an unmatched local search and keeps query and new-question draft across mode changes", () => {
+  render(<ResearchPicker {...defaults()} />);
+  const search = screen.getByLabelText("查找研究");
+  fireEvent.change(search, { target: { value: "unmatched" } });
+  expect(screen.getByText("没有匹配的研究")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
+  expect((search as HTMLInputElement).value).toBe("");
+  expect(document.activeElement).toBe(search);
+  fireEvent.change(search, { target: { value: "question 2" } });
+  fireEvent.click(screen.getByRole("button", { name: "新建研究" }));
+  fireEvent.change(screen.getByLabelText("你想研究什么问题？"), {
+    target: { value: "Unsubmitted question draft" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "返回已有研究" }));
+  expect((screen.getByLabelText("查找研究") as HTMLInputElement).value).toBe(
+    "question 2",
+  );
+  expect(
+    screen.queryByRole("button", { name: /^Relationship question 0/ }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "新建研究" }));
+  expect(
+    (screen.getByLabelText("你想研究什么问题？") as HTMLTextAreaElement).value,
+  ).toBe("Unsubmitted question draft");
+});
+
+it("locks creation, mode and dismissal, rejects duplicate submits and focuses failure before retry", async () => {
+  const work = held();
+  const props = defaults();
+  props.create.mockReturnValueOnce(work.promise);
+  render(<ResearchPicker {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "新建研究" }));
+  const input = screen.getByLabelText(
+    "你想研究什么问题？",
+  ) as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "Saved draft question" } });
+  fireEvent.submit(input.closest("form")!);
+  fireEvent.submit(input.closest("form")!);
+  expect(props.create).toHaveBeenCalledTimes(1);
+  expect(input.disabled).toBe(true);
+  expect(
+    screen
+      .getByRole("button", { name: "返回已有研究" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
+  expect(screen.queryByRole("button", { name: "关闭窗口" })).toBeNull();
+  cancelDialog(screen.getByRole("dialog"));
+  expect(props.close).not.toHaveBeenCalled();
+  work.reject(new Error("创建连接中断"));
+  const error = await screen.findByRole("alert");
+  expect(document.activeElement).toBe(error);
+  expect(input.value).toBe("Saved draft question");
+  expect(input.disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+  await waitFor(() => expect(props.create).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("waits for research selection, protects against competing selection and preserves search after failure", async () => {
+  const work = held();
+  const props = defaults();
+  props.select.mockReturnValueOnce(work.promise);
+  render(<ResearchPicker {...props} />);
+  fireEvent.change(screen.getByLabelText("查找研究"), {
+    target: { value: "question" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: /^Relationship question 1/ }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: /^Relationship question 2/ }),
+  );
+  expect(props.select).toHaveBeenCalledTimes(1);
+  expect(props.select).toHaveBeenCalledWith(studies[1]);
+  expect(
+    screen.getByRole("button", { name: "新建研究" }).hasAttribute("disabled"),
+  ).toBe(true);
+  expect((screen.getByLabelText("查找研究") as HTMLInputElement).disabled).toBe(
+    true,
+  );
+  expect(screen.getByRole("status").textContent).toContain("正在打开");
+  cancelDialog(screen.getByRole("dialog"));
+  expect(props.close).not.toHaveBeenCalled();
+  work.reject(new Error("研究读取失败"));
+  const error = await screen.findByRole("alert");
+  await waitFor(() => expect(document.activeElement).toBe(error));
+  expect((screen.getByLabelText("查找研究") as HTMLInputElement).value).toBe(
+    "question",
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: /^Relationship question 1/ }),
+  );
+  await waitFor(() => expect(props.select).toHaveBeenCalledTimes(2));
+});
+
+it("honors externally busy state without starting a new request or enabling dismissal", () => {
+  const props = { ...defaults(), items: [], busy: true };
+  render(<ResearchPicker {...props} />);
+  const input = screen.getByLabelText("你想研究什么问题？");
+  fireEvent.change(input, { target: { value: "Question" } });
+  fireEvent.submit(input.closest("form")!);
+  expect(props.create).not.toHaveBeenCalled();
+  expect(input.hasAttribute("disabled")).toBe(true);
+  expect(screen.queryByRole("button", { name: "关闭窗口" })).toBeNull();
+});
+
+it("reopens an uncertain creation with the original question and allows only that retry", async () => {
+  const props = defaults();
+  render(
+    <ResearchPicker
+      {...props}
+      pendingQuestion="Original uncertain question"
+      error="创建连接中断"
+    />,
+  );
+  const input = screen.getByLabelText(
+    "你想研究什么问题？",
+  ) as HTMLTextAreaElement;
+  expect(input.value).toBe("Original uncertain question");
+  expect(input.readOnly).toBe(true);
+  fireEvent.change(input, { target: { value: "Different question" } });
+  expect(input.value).toBe("Original uncertain question");
+  fireEvent.click(screen.getByRole("button", { name: "重试创建" }));
+  await waitFor(() =>
+    expect(props.create).toHaveBeenCalledWith("Original uncertain question"),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "返回已有研究" }));
+  fireEvent.click(screen.getByRole("button", { name: "新建研究" }));
+  expect(
+    (screen.getByLabelText("你想研究什么问题？") as HTMLTextAreaElement).value,
+  ).toBe("Original uncertain question");
+});
+
+it("requires a second delete action, focuses cancel and returns focus to its trigger on cancellation", () => {
+  const remove = vi.fn().mockResolvedValue(undefined);
+  render(<ResearchPicker {...defaults()} remove={remove} />);
+  const trigger = screen.getByRole("button", {
+    name: "删除研究：Relationship question 0",
+  });
+  trigger.focus();
+  fireEvent.click(trigger);
+  expect(remove).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "取消" }),
+  );
+  cancelDialog(screen.getByRole("dialog", { name: "删除研究" }));
+  expect(screen.queryByRole("dialog", { name: "删除研究" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("locks deletion, retains failed confirmation and retries the same versioned research", async () => {
+  const work = held();
+  const remove = vi
+    .fn()
+    .mockReturnValueOnce(work.promise)
+    .mockResolvedValueOnce(undefined);
+  const props = defaults();
+  render(<ResearchPicker {...props} remove={remove} />);
+  const trigger = screen.getByRole("button", {
+    name: "删除研究：Relationship question 0",
+  });
+  trigger.focus();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  fireEvent.click(screen.getByRole("button", { name: "正在删除…" }));
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(
+    screen.getByRole("button", { name: "取消" }).hasAttribute("disabled"),
+  ).toBe(true);
+  expect(screen.queryByRole("button", { name: "关闭窗口" })).toBeNull();
+  cancelDialog(screen.getByRole("dialog", { name: "删除研究" }));
+  expect(screen.getByRole("dialog", { name: "删除研究" })).toBeTruthy();
+  expect(props.close).not.toHaveBeenCalled();
+  work.reject(new Error("删除连接中断"));
+  const error = await screen.findByRole("alert");
+  expect(document.activeElement).toBe(error);
+  expect(
+    within(screen.getByRole("dialog", { name: "我的研究" })).queryByRole(
+      "alert",
+    ),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "删除研究" })).toBeNull(),
+  );
+  expect(remove.mock.calls.map((call) => call[0])).toEqual([
+    studies[0],
+    studies[0],
+  ]);
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("shows a version-conflict error and restores cancellation focus without deleting the refreshed research", async () => {
+  function Harness() {
+    const [error, setError] = useState("");
+    return (
+      <ResearchPicker
+        {...defaults()}
+        error={error}
+        clearError={() => setError("")}
+        remove={async () => {
+          setError("研究已被修改。请取消删除、检查刷新后的研究，再重新确认。");
+          throw new ApiError(409, "expected_version_conflict");
+        }}
+      />
+    );
+  }
+  render(<Harness />);
+  const trigger = screen.getByRole("button", {
+    name: "删除研究：Relationship question 0",
+  });
+  trigger.focus();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "检查刷新后的研究",
+  );
+  expect(screen.queryByText("expected_version_conflict")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(screen.queryByRole("dialog", { name: "删除研究" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: /^Relationship question 0/ }),
+  ).toBeTruthy();
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("focuses a remaining research after successful deletion removes the original trigger", async () => {
+  function Harness() {
+    const [items, setItems] = useState(studies.slice(0, 2));
+    return (
+      <ResearchPicker
+        {...defaults()}
+        items={items}
+        remove={async (research) => {
+          setItems((current) =>
+            current.filter((item) => item.id !== research.id),
+          );
+        }}
+      />
+    );
+  }
+  render(<Harness />);
+  fireEvent.click(
+    screen.getByRole("button", { name: "删除研究：Relationship question 0" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "删除研究" })).toBeNull(),
+  );
+  expect(
+    screen.queryByRole("button", { name: /^Relationship question 0/ }),
+  ).toBeNull();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: /^Relationship question 1/ }),
+  );
+});
+
+it("keeps an active search editable after deletion reduces the list to four studies", async () => {
+  function Harness() {
+    const [items, setItems] = useState(studies.slice(0, 5));
+    return (
+      <ResearchPicker
+        {...defaults()}
+        items={items}
+        remove={async (research) =>
+          setItems((current) =>
+            current.filter((item) => item.id !== research.id),
+          )
+        }
+      />
+    );
+  }
+  render(<Harness />);
+  fireEvent.change(screen.getByLabelText("查找研究"), {
+    target: { value: "question" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "删除研究：Relationship question 0" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "删除研究" })).toBeNull(),
+  );
+  const search = screen.getByLabelText("查找研究") as HTMLInputElement;
+  expect(search.value).toBe("question");
+  search.focus();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(screen.getByLabelText("查找研究")).toBe(search);
+  expect(document.activeElement).toBe(search);
+  expect(
+    screen.getAllByRole("button", { name: /^Relationship question/ }),
+  ).toHaveLength(4);
+});
+
+it("clears parent feedback when moving from an unrelated failed action to a new form", () => {
+  function Harness() {
+    const [error, setError] = useState("之前的研究读取失败");
+    return (
+      <ResearchPicker
+        {...defaults()}
+        error={error}
+        clearError={() => setError("")}
+      />
+    );
+  }
+  render(<Harness />);
+  expect(screen.getByRole("alert").textContent).toBe("之前的研究读取失败");
+  fireEvent.click(screen.getByRole("button", { name: "新建研究" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(document.activeElement).toBe(
+    screen.getByLabelText("你想研究什么问题？"),
+  );
+});
+
+it("shows unavailable research without opening it and preserves delete and creation actions", async () => {
+  const remove = vi.fn().mockResolvedValue(undefined);
+  const props = defaults();
+  const unavailable = {
+    ...studies[0],
+    available: false,
+    unavailable_reason: "研究内容格式已停用，原始内容仍保留。",
+  };
+  render(<ResearchPicker {...props} items={[unavailable]} remove={remove} />);
+  const open = screen.getByRole("button", { name: /^Relationship question 0/ });
+  expect((open as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(unavailable.unavailable_reason)).toBeTruthy();
+  fireEvent.click(open);
+  expect(props.select).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "删除研究：Relationship question 0" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  await waitFor(() => expect(remove).toHaveBeenCalledWith(unavailable));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "永久删除" })).toBeNull(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "新建研究" }));
+  expect(screen.getByLabelText("你想研究什么问题？")).toBeTruthy();
+});

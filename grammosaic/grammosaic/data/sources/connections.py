@@ -1,0 +1,316 @@
+"""Read saved foundation associations without recomputing research decisions.
+
+All identities and reference kinds belong to research-data. Geography is attached
+to each source object, never copied from the selected matching endpoint.
+"""
+
+from collections import Counter, defaultdict
+from functools import cached_property
+from pathlib import Path
+
+
+def _safe(value):
+    from research_data.tools import json_safe
+
+    return json_safe(value)
+
+
+def selection_rule(metadata):
+    rule = metadata["matching_rule"]
+    if rule == "qualification-first-nearest-language-v2":
+        return (
+            "For each source society, first prefer identical primary Glottocodes, then a "
+            "language covering the society's dialect. A sole best-ranked candidate wins "
+            "regardless of distance. Multiple best-ranked candidates require coordinates "
+            "and are resolved by shortest distance, with a seeded draw for equal distances. "
+            "Measurement availability is evaluated after these fixed assignments."
+        )
+    return rule
+
+
+def explain_assignment(assignment):
+    candidate = next((row for row in assignment["candidates"] if row["selected"]), {})
+    result = dict(assignment["match"], selection_reason=candidate.get("reason"))
+    for side in ("society", "selected_language"):
+        row = assignment[side]
+        result[side] = (
+            {key: row[key] for key in ("object_id", "name", "glottocode")} if row else None
+        )
+    return result
+
+
+class FoundationConnections:
+    def __init__(self, root):
+        self.root = Path(root).expanduser().resolve()
+
+    def profiles(self, language_source=None, collection_ids=None):
+        from research_data.linking import open_language_society
+
+        with open_language_society(root=self.root) as reader:
+            return _safe(reader.profiles(language_source, collection_ids))
+
+    def matching(self, language_source, collection, *, include_candidates=True):
+        """Return fixed decisions and both complete endpoint populations.
+
+        `unmatched_languages` includes every language without a selected society,
+        including source-excluded languages. No variable or model filter applies.
+        """
+        from research_data.linking import open_language_society
+
+        with open_language_society(root=self.root) as reader:
+            profiles = reader.profiles(language_source, [collection])
+            if len(profiles) != 1:
+                raise ValueError(f"No unique profile for {language_source!r}, {collection!r}")
+            profile = profiles[0]
+            profile_id = profile["profile_id"]
+            rule = selection_rule(reader.metadata)
+            languages = reader.objects(profile_id, "language")
+            societies = reader.objects(profile_id, "society")
+            matches = reader.matches(profile_id)
+            candidates = reader.candidates(profile_id) if include_candidates else []
+        attributes = {
+            row["object_id"]: row
+            for row in self.objects([r["object_id"] for r in [*languages, *societies]])
+        }
+        languages = [{**r, **attributes[r["object_id"]]} for r in languages]
+        societies = [{**r, **attributes[r["object_id"]]} for r in societies]
+        selected = {r["language_object_id"] for r in matches if r["state"] == "matched"}
+        return _safe(
+            {
+                "profile": profile,
+                "selection_rule": rule,
+                "languages": languages,
+                "societies": societies,
+                "matches": matches,
+                "candidates": candidates,
+                "unmatched_languages": [r for r in languages if r["object_id"] not in selected],
+            }
+        )
+
+    def decisions(self, language_source, collection):
+        from research_data.linking import open_language_society
+
+        with open_language_society(root=self.root) as reader:
+            profiles = reader.profiles(language_source, [collection])
+            if len(profiles) != 1:
+                raise ValueError(f"No unique profile for {language_source!r}, {collection!r}")
+            profile = profiles[0]
+            return _safe({
+                "profile": profile, "selection_rule": selection_rule(reader.metadata),
+                "matches": reader.matches(profile["profile_id"]),
+            })
+
+    def candidates(self, language_source, collection, society_object_ids=None):
+        from research_data.linking import open_language_society
+
+        with open_language_society(root=self.root) as reader:
+            profiles = reader.profiles(language_source, [collection])
+            if len(profiles) != 1:
+                raise ValueError(f"No unique profile for {language_source!r}, {collection!r}")
+            return _safe(
+                reader.candidates(profiles[0]["profile_id"], society_object_ids=society_object_ids)
+            )
+
+    def assignment_example(self, profile, society_object_id):
+        """Explain a saved decision using the two original endpoints and candidate reason."""
+        from research_data.linking import open_language_society
+
+        with open_language_society(root=self.root) as reader:
+            assignment = reader.assignment(profile["profile_id"], society_object_id)
+        return _safe({
+            **explain_assignment(assignment),
+            "candidate_read": {"kind": "candidates", "language_source": profile["language_source"],
+                               "society_collection_id": profile["collection_id"],
+                               "object_ids": [society_object_id]},
+        })
+
+    @cached_property
+    def _iso_sources(self):
+        from research_data.access import open_database
+
+        sources = defaultdict(lambda: defaultdict(set))
+        with open_database("glottolog", root=self.root) as db:
+            for code, iso in db.iso_identifiers():
+                sources[code]["glottolog"].add(iso)
+        for source, table in (
+            ("wals", "languages"),
+            ("autotyp", "languages"),
+            ("dplace", "languoids"),
+        ):
+            with open_database(source, root=self.root) as db:
+                for code, iso in db.connection.execute(
+                    f"SELECT DISTINCT glottocode, iso639p3code FROM {table} "
+                    "WHERE glottocode IS NOT NULL AND iso639p3code IS NOT NULL"
+                ):
+                    if code.strip() and iso.strip():
+                        sources[code.strip()][source].add(iso.strip())
+        return sources
+
+    def iso_identity(self, glottocode):
+        sources = self._iso_sources.get(glottocode, {})
+        candidates = {iso for codes in sources.values() for iso in codes}
+        canonical = next(iter(sources.get("glottolog", ())), None)
+        return {
+            "glottolog_iso639_3": canonical,
+            "iso639_3_candidates": {source: sorted(values) for source, values in sources.items()},
+            "iso639_3_conflict": len(candidates) > 1,
+        }
+
+    def objects(self, object_ids=None, *, source=None, collection_ids=None):
+        """Return source objects, retaining missing geography and excluded references.
+
+        Coordinates and Area live in `geography`; numerical resolution (including
+        exclusion, inheritance, graft/group/independent distinction) lives in
+        `language_reference`. Neither restricts object readability.
+        """
+        from research_data.linking import open_geographic_areas, open_language_references
+
+        if object_ids is not None and not isinstance(object_ids, str):
+            object_ids = list(object_ids)
+        if collection_ids is not None and not isinstance(collection_ids, str):
+            collection_ids = list(collection_ids)
+        with open_geographic_areas(root=self.root) as reader:
+            geography = list(reader.objects(source, object_ids, collection_ids))
+        with open_language_references(root=self.root) as reader:
+            references = list(
+                reader.objects(source, object_ids, collection_ids, include_excluded=True)
+            )
+        by_id = {r["object_id"]: r for r in references}
+        geo_by_id = {r["object_id"]: r for r in geography}
+        identities = dict.fromkeys([*geo_by_id, *by_id])
+        if object_ids is not None:
+            requested = {object_ids} if isinstance(object_ids, str) else set(object_ids)
+            missing = requested - identities.keys()
+            if missing:
+                raise KeyError(f"Unknown source objects in requested scope: {sorted(missing)}")
+        rows = []
+        for object_id in identities:
+            geo, ref = geo_by_id.get(object_id), by_id.get(object_id)
+            origin = geo or ref
+            row = {
+                key: origin.get(key)
+                for key in (
+                    "object_id",
+                    "source",
+                    "source_id",
+                    "collection_id",
+                    "name",
+                    "glottocode",
+                )
+            }
+            row.update(
+                geography=geo, language_reference=ref, **self.iso_identity(row["glottocode"])
+            )
+            rows.append(row)
+        return _safe(rows)
+
+    def attributes(self, object_ids=None, *, source=None, collection_ids=None):
+        return self.objects(object_ids, source=source, collection_ids=collection_ids)
+
+    def areas(self):
+        from research_data.linking import open_geographic_areas
+
+        with open_geographic_areas(root=self.root) as reader:
+            return _safe(reader.areas())
+
+    def families(self):
+        """Return source classification roots, including isolates and pseudo-roots."""
+        from research_data.access import open_database
+
+        with open_database("glottolog", root=self.root) as reader:
+            return _safe(list(reader.roots()))
+
+    @cached_property
+    def _classification_nodes(self):
+        from research_data.access import open_database
+
+        with open_database("glottolog", root=self.root) as reader:
+            return _safe(list(reader.nodes()))
+
+    def classification_nodes(self):
+        return self._classification_nodes
+
+    @cached_property
+    def _classification_index(self):
+        from research_data.access import open_database
+
+        fields = ["glottocode", "name", "level", "parent_id", "root_id", "ancestors"]
+        with open_database("glottolog", root=self.root) as reader:
+            nodes = {node["glottocode"]: node for node in reader.nodes(columns=fields)}
+        children = defaultdict(list)
+        descendants = defaultdict(Counter)
+        for code, node in nodes.items():
+            children[node["parent_id"]].append(code)
+            for ancestor in node["ancestors"]:
+                descendants[ancestor][node["level"]] += 1
+        return nodes, children, descendants
+
+    def classification_overview(self, glottocode=None):
+        """Read a selected branch and its immediate children with descendant counts."""
+        nodes, children, descendants = self._classification_index
+
+        def summarize(code):
+            node = nodes[code]
+            counts = descendants[code]
+            return {
+                **node,
+                "child_count": len(children[code]),
+                "descendant_count": counts.total(),
+                "descendant_counts_by_level": dict(counts),
+            }
+
+        selected = summarize(glottocode) if glottocode is not None else None
+        return selected, [summarize(code) for code in children[glottocode]]
+
+    def classification_subtree(self, glottocode, *, include_ancestors=True):
+        from research_data.access import open_database
+
+        with open_database("glottolog", root=self.root) as reader:
+            return _safe(reader.subtree(glottocode, include_ancestors=include_ancestors))
+
+    def lineage(self, glottocode):
+        from research_data.linking import open_language_references
+
+        with open_language_references(root=self.root) as reader:
+            return _safe(reader.lineage(glottocode))
+
+    def references(self, reference_ids=None):
+        from research_data.linking import open_language_references
+
+        with open_language_references(root=self.root) as reader:
+            return _safe(list(reader.references(reference_ids)))
+
+    def phylogeny(self, reference_ids=None):
+        """Read root paths and saved grafts; group/independent refs stay separate."""
+        from research_data.linking import open_language_references
+
+        with open_language_references(root=self.root) as reader:
+            return _safe(reader.phylogeny(reference_ids))
+
+    def provenance(self):
+        from research_data.linking import (
+            open_geographic_areas,
+            open_language_references,
+            open_language_society,
+        )
+
+        result = {}
+        for name, opener in (
+            ("language-society", open_language_society),
+            ("geographic-areas", open_geographic_areas),
+            ("language-references", open_language_references),
+        ):
+            with opener(root=self.root) as reader:
+                metadata = reader.metadata
+                result[name] = {
+                    key: value for key, value in metadata.items() if key not in {"inputs", "root"}
+                }
+                result[name]["inputs"] = {
+                    database: {
+                        "snapshot_commit": item["source"].get("snapshot_commit"),
+                        "version": item["source"].get("version")
+                        or item["source"].get("provenance", {}).get("version"),
+                    }
+                    for database, item in metadata.get("inputs", {}).items()
+                }
+        return _safe(result)

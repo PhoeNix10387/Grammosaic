@@ -1,0 +1,745 @@
+{
+  "schema": "variable-retrieval-target-check-v2",
+  "judgment_policy": "Targets fixed from FoundationCatalog source descriptors and code categories before rankings. Direct targets are intentionally selected, non-exhaustive anchors; background IDs are related reading, not positives. No precision or exhaustive relevance claims. WALS 58A and 58B share chapter 58 but measure different properties.",
+  "concepts": [
+    {
+      "id": "alienability",
+      "domain": "linguistic",
+      "queries": {
+        "en": "alienable and inalienable nouns use different adnominal possessive constructions",
+        "zh": "可让渡与不可让渡名词是否使用不同的定中领属构式"
+      },
+      "direct_targets": [
+        "grambank:GB059"
+      ],
+      "background_targets": [
+        "wals:58A",
+        "wals:59A"
+      ],
+      "source_judgments": [
+        {
+          "id": "grambank:GB059",
+          "role": "direct",
+          "name": "Is the adnominal possessive construction different for alienable and inalienable nouns?",
+          "decisive_excerpt": "## Is the adnominal possessive construction different for alienable and inalienable nouns?\r\n\r\n## Summary\r\nIs there a morpho-syntactic difference in attributive possession that can be ascribed to alienability? \r\n\r\nThis feature applies to constructions with both pronominal and nominal possessors. \r\n\r\nTypically, inalienable possession applies to the semantic domains of body parts and kinship, but it is sometimes found in other categories that do not align perfectly with the canonical notion of 'alienability', such as part-whole relationships other than body parts, social relationships other than kinship, or things inherently linked to a person (e.g. a person's voice, mental states, or other attributes).\r\n\r\nThis feature targets splits in possessive marking where different classes of possessum are associated with different constructions, and where one of those possessum classes includes body parts and/or kinship terms, and possibly other categories that have strong semantic associations with their owners, social relationships, or part-whole relationships.\r\n\r\n## Procedure\r\n1. If there are two or more possessive constructions which vary according to the semantic class of the noun being po",
+          "code_meanings": [
+            "absent",
+            "present"
+          ],
+          "chapter_id": null,
+          "descriptor_sha256": "afe1e9693d491e70abd085f72c07b4540f3e4e997d84a4b745778e61354d8f3c",
+          "rationale": "Measures the requested property directly."
+        },
+        {
+          "id": "wals:58A",
+          "role": "background",
+          "name": "Obligatory Possessive Inflection",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "Obligatorily possessed nouns exist",
+            "No obligatorily possessed nouns"
+          ],
+          "chapter_id": "58",
+          "descriptor_sha256": "c106ba570d351cac2d4bb61ee9af02236d5aeeb90f888ec820e8a6cfd078110e",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        },
+        {
+          "id": "wals:59A",
+          "role": "background",
+          "name": "Possessive Classification",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "No possessive classification",
+            "Two classes",
+            "Three to five classes",
+            "More than five classes"
+          ],
+          "chapter_id": "59",
+          "descriptor_sha256": "ba7a2ecef6d579e98053696a919ee9147f6b234a5a1b60b3217f4a536e401726",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        }
+      ]
+    },
+    {
+      "id": "tone",
+      "domain": "linguistic",
+      "queries": {
+        "en": "whether a language has no tones, a simple tone system or a complex tone system",
+        "zh": "语言没有声调还是具有简单或复杂的声调系统"
+      },
+      "direct_targets": [
+        "wals:13A"
+      ],
+      "background_targets": [],
+      "source_judgments": [
+        {
+          "id": "wals:13A",
+          "role": "direct",
+          "name": "Tone",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "No tones",
+            "Simple tone system",
+            "Complex tone system"
+          ],
+          "chapter_id": "13",
+          "descriptor_sha256": "ad0f071c4d04e1c0425a8ebe795b0bee0e075b1fb0e11d59f052f94606c43edd",
+          "rationale": "Measures the requested property directly."
+        }
+      ]
+    },
+    {
+      "id": "obligatory_double_negation",
+      "domain": "linguistic",
+      "queries": {
+        "en": "obligatory double negation in languages with subject verb object order",
+        "zh": "主谓宾语序语言中强制性的双重否定"
+      },
+      "direct_targets": [
+        "wals:144F"
+      ],
+      "background_targets": [
+        "wals:144D",
+        "wals:144E",
+        "wals:144G",
+        "wals:144N",
+        "wals:144U"
+      ],
+      "source_judgments": [
+        {
+          "id": "wals:144F",
+          "role": "direct",
+          "name": "Obligatory Double Negation in SVO languages",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "SNegVONeg",
+            "SNegVNegO",
+            "SVNegONeg",
+            "SVO/VSO in affirmative clauses but NegSVONeg",
+            "S[Neg-V]ONeg",
+            "SNeg[V-Neg]O",
+            "S[Neg-V]NegO",
+            "NegS[V-Neg]O",
+            "S[Neg-V-Neg]O",
+            "SVNegO with negative tone on verb",
+            "S[Neg-V]O with negative tone on verb",
+            "SNegNegVO/SNegVNegO",
+            "SNegVNegO/SNegVONeg",
+            "SNegVONeg/S[Neg-V]ONeg",
+            "(Neg)S(Neg)VONeg (at least one of the preverbal Negs)",
+            "SNeg[V-Neg]O and negative tone on verb / SNegVNegO",
+            "S(Neg)[Neg-V-Neg]O",
+            "SNeg[V(-Neg)]ONeg/S[Neg-V(-Neg)]ONeg",
+            "SNegVONeg/SNegOVNeg",
+            "SVONeg with negative tone on verb / SNegOVNeg",
+            "SNegVONeg/SVNegONeg/NegVOSNeg/VNegOSNeg",
+            "SVO & NegVNeg",
+            "S[Neg-V]O & NegV"
+          ],
+          "chapter_id": "144",
+          "descriptor_sha256": "9aa10ab333069e872ef4c9a8d97aa95688c42ba76f66985bcb9d1ce33faec8a4",
+          "rationale": "Measures the requested property directly."
+        },
+        {
+          "id": "wals:144D",
+          "role": "background",
+          "name": "The Position of Negative Morphemes in SVO Languages",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "NegSVO",
+            "SNegVO",
+            "SVNegO",
+            "SVONeg",
+            "S[Neg-V]O",
+            "S[V-Neg]O",
+            "SVO with tonal negation",
+            "VSO in affirmative clauses, but NegSVO",
+            "SVO/SOV in affirmative clauses, but SVONeg",
+            "SVO/SOV in affirmative clauses, but SNegVO",
+            "Other SVO with preverbal negative word",
+            "Other SVO with postverbal negative word",
+            "More than one negative construction",
+            "SVO with obligatory double negation",
+            "SVO with optional double negation"
+          ],
+          "chapter_id": "144",
+          "descriptor_sha256": "b5f873c56da6d25c5c7a2de17ae280d9539bf7fdb6219dc3ceb6cdafcb7424c5",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        },
+        {
+          "id": "wals:144E",
+          "role": "background",
+          "name": "Multiple Negative Constructions in SVO Languages",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "SNegVO/SVNegO",
+            "NegSVO/SNegVO",
+            "NegSVO/SVNegO",
+            "SNegVO/SVONeg",
+            "SVNegO/SVONeg",
+            "SVO & Flexible Neg",
+            "SNegVO/S[V-Neg]O",
+            "S[Neg-V]O/SVNegO",
+            "NegSVO/SNegVO/S[V-Neg]O",
+            "SNegVO/NegVSO",
+            "SVONeg/VSONeg",
+            "NegSVO/NegVOS",
+            "SNegVO/NegVOS",
+            "S[Neg-V]O/[Neg-V]OS",
+            "SVONeg/SONegV",
+            "SVNegO/SOVNeg",
+            "SVONeg/SNegOV/SOVNeg",
+            "NegSVO/SVNegO/NegSOV/SNegOV",
+            "SNegVO/SONegV/SVONeg/SOVNeg",
+            "S[Neg-V]O/SO[Neg-V]",
+            "S[V-Neg]O/SO[V-Neg]",
+            "SNegVO/SONegV/S[Neg-V]O/SO[Neg-V]",
+            "NegSVO/O[Neg-V]S",
+            "SVO & NegV/VNeg",
+            "SVO & NegV/[V-Neg]",
+            "SVO/VSO & NegV",
+            "SVO/VOS & NegV",
+            "SVO/SOV & NegV/VNeg"
+          ],
+          "chapter_id": "144",
+          "descriptor_sha256": "c8970e8493bdf9eba4aa25d531fa10ce6f1561ba03d82b6278e0e5994a53d4d2",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        },
+        {
+          "id": "wals:144G",
+          "role": "background",
+          "name": "Optional Double Negation in SVO languages",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "SNegVO(Neg)",
+            "S(Neg)VONeg",
+            "S(Neg)VNegO",
+            "SNegV(Neg)O",
+            "(Neg)SVONeg",
+            "SVNegO(Neg)",
+            "NegS[V(-Neg)]O",
+            "S[(Neg-)V]NegO",
+            "S[Neg-V]O(Neg)",
+            "SNegVO or SVNegO with tone on verb",
+            "S(Neg)[V(-Neg)]O",
+            "S[Neg-V(-Neg)]O",
+            "(Neg)SVONeg/S(Neg)VONeg",
+            "S[Neg-V]O/NegSVNegO",
+            "SNeg[V-Neg]O/S[Neg-V-Neg]O",
+            "S[V(-Neg)]O & NegV",
+            "SVO/SOV & (Neg)[V-Neg]",
+            "SVO/VSO & NegV/VNeg/NegVNeg"
+          ],
+          "chapter_id": "144",
+          "descriptor_sha256": "86cb71e25a3edaa6ce52702247be703f4e4ac6400983df204d472bbbf12c1da7",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        },
+        {
+          "id": "wals:144N",
+          "role": "background",
+          "name": "Obligatory Double Negation in SOV languages",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "SONegVNeg",
+            "NegSNegOV but SVO in affirmative clauses",
+            "NegSO[V-Neg]",
+            "SONeg[V-Neg]",
+            "SO[Neg-V]Neg",
+            "SO[Neg-V-Neg]",
+            "SO[Neg-V] with negative tone on verb  SO[Neg-V]&NegTone",
+            "SONegVNeg/SONeg[V-Neg]",
+            "SONeg[V-Neg]/SO[Neg-V-Neg] but SVO in affirmative clauses",
+            "SNegO[V-Neg]/SONeg[V-Neg]",
+            "SO[V-Neg]Neg with optional negative prefix or infix",
+            "SNegOVNeg/SNegVONeg",
+            "SNegOVNeg or SVONeg with negative tone on verb",
+            "SOV & NegVNeg",
+            "SOV & Neg[V-Neg]",
+            "SOV & Neg[Neg-V]",
+            "SV & OV & Neg[V-Neg]",
+            "SV & OV & [Neg-V-Neg]"
+          ],
+          "chapter_id": "144",
+          "descriptor_sha256": "f4defb71127f2bde2360968c7f079fa77afaf8a5d4fe9a44c81204da235dfb59",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        },
+        {
+          "id": "wals:144U",
+          "role": "background",
+          "name": "Double negation in verb-initial languages",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "NegVNegSO",
+            "NegVNegOS",
+            "NegVSONeg",
+            "NegNegVSO",
+            "VNegSONeg",
+            "VS & VO & [Neg-V-Neg]",
+            "NegVOSNeg/VNegOSNeg/SNegVONeg/SVNegONeg",
+            "V(Neg)SONeg",
+            "Neg(Neg)VSO",
+            "NegVSO/[Neg-V-Neg]SO",
+            "NegVSO with optional stem change",
+            "[Neg-V]SO(Neg) but SVO/VSO in affirmative clauses",
+            "VS & VO & Neg[(Neg-)V]",
+            "VS & VO & NegV/[(Neg-)V-Neg]",
+            "VOS & NegVNeg",
+            "VSO/SVO & (Neg)V(Neg)"
+          ],
+          "chapter_id": "144",
+          "descriptor_sha256": "b40746ed7fda6014642e44ee88bfef7a0e0c093c501ca76bd9ea9c353f6fb1b5",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        }
+      ]
+    },
+    {
+      "id": "evidential_semantics",
+      "domain": "linguistic",
+      "queries": {
+        "en": "distinguishing direct and indirect evidence in grammatical evidentiality",
+        "zh": "语法示证性中直接与间接信息来源的语义区分"
+      },
+      "direct_targets": [
+        "wals:77A"
+      ],
+      "background_targets": [
+        "wals:78A"
+      ],
+      "source_judgments": [
+        {
+          "id": "wals:77A",
+          "role": "direct",
+          "name": "Semantic Distinctions of Evidentiality",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "No grammatical evidentials",
+            "Only indirect evidentials",
+            "Both direct and indirect evidentials"
+          ],
+          "chapter_id": "77",
+          "descriptor_sha256": "bdff6478cf55e3f44582c68a425248111d5c1ec52117db38d0bb1bfab43129f6",
+          "rationale": "Measures the requested property directly."
+        },
+        {
+          "id": "wals:78A",
+          "role": "background",
+          "name": "Coding of Evidentiality",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "No grammatical evidentials",
+            "Verbal affix or clitic",
+            "Part of the tense system",
+            "Separate particle",
+            "Modal morpheme",
+            "Mixed systems"
+          ],
+          "chapter_id": "78",
+          "descriptor_sha256": "2e831ec831e46bd5c2cee3cdb55207462f47d4e392bc0a03f39abcb582a8936e",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        }
+      ]
+    },
+    {
+      "id": "evidential_coding",
+      "domain": "linguistic",
+      "queries": {
+        "en": "how evidentiality is coded by verbal affixes or separate words",
+        "zh": "示证性通过动词词缀还是独立词来编码"
+      },
+      "direct_targets": [
+        "wals:78A"
+      ],
+      "background_targets": [
+        "wals:77A"
+      ],
+      "source_judgments": [
+        {
+          "id": "wals:78A",
+          "role": "direct",
+          "name": "Coding of Evidentiality",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "No grammatical evidentials",
+            "Verbal affix or clitic",
+            "Part of the tense system",
+            "Separate particle",
+            "Modal morpheme",
+            "Mixed systems"
+          ],
+          "chapter_id": "78",
+          "descriptor_sha256": "2e831ec831e46bd5c2cee3cdb55207462f47d4e392bc0a03f39abcb582a8936e",
+          "rationale": "Measures the requested property directly."
+        },
+        {
+          "id": "wals:77A",
+          "role": "background",
+          "name": "Semantic Distinctions of Evidentiality",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "No grammatical evidentials",
+            "Only indirect evidentials",
+            "Both direct and indirect evidentials"
+          ],
+          "chapter_id": "77",
+          "descriptor_sha256": "bdff6478cf55e3f44582c68a425248111d5c1ec52117db38d0bb1bfab43129f6",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        }
+      ]
+    },
+    {
+      "id": "sov_order",
+      "domain": "linguistic",
+      "queries": {
+        "en": "dominant ordering of subject object and verb in transitive clauses",
+        "zh": "及物小句中主语宾语和动词的基本语序"
+      },
+      "direct_targets": [
+        "wals:81A"
+      ],
+      "background_targets": [
+        "wals:82A"
+      ],
+      "source_judgments": [
+        {
+          "id": "wals:81A",
+          "role": "direct",
+          "name": "Order of Subject, Object and Verb",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "Subject-object-verb (SOV)",
+            "Subject-verb-object (SVO)",
+            "Verb-subject-object (VSO)",
+            "Verb-object-subject (VOS)",
+            "Object-verb-subject (OVS)",
+            "Object-subject-verb (OSV)",
+            "Lacking a dominant word order"
+          ],
+          "chapter_id": "81",
+          "descriptor_sha256": "736ff6e332bba10ebdaeb00ac20d324079da8de13c851df854354db1b39f5b2a",
+          "rationale": "Measures the requested property directly."
+        },
+        {
+          "id": "wals:82A",
+          "role": "background",
+          "name": "Order of Subject and Verb",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "Subject precedes verb (SV)",
+            "Subject follows verb (VS)",
+            "Both orders with neither order dominant"
+          ],
+          "chapter_id": "82",
+          "descriptor_sha256": "b5fefbc2705b5894d832ac12ad6fa499629fba32af76bfe12c3a10f4a42363ac",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        }
+      ]
+    },
+    {
+      "id": "obligatory_possession",
+      "domain": "linguistic",
+      "queries": {
+        "en": "whether some nouns require obligatory possessive inflection",
+        "zh": "是否有一些名词必须带领属屈折标记"
+      },
+      "direct_targets": [
+        "wals:58A"
+      ],
+      "background_targets": [
+        "wals:58B"
+      ],
+      "source_judgments": [
+        {
+          "id": "wals:58A",
+          "role": "direct",
+          "name": "Obligatory Possessive Inflection",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "Obligatorily possessed nouns exist",
+            "No obligatorily possessed nouns"
+          ],
+          "chapter_id": "58",
+          "descriptor_sha256": "c106ba570d351cac2d4bb61ee9af02236d5aeeb90f888ec820e8a6cfd078110e",
+          "rationale": "Measures the requested property directly."
+        },
+        {
+          "id": "wals:58B",
+          "role": "background",
+          "name": "Number of Possessive Nouns",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "None reported",
+            "One",
+            "Two to four",
+            "Five or more"
+          ],
+          "chapter_id": "58",
+          "descriptor_sha256": "c2501fe98ecc270dfbc0281a8754cdd8d0f97595fc467c17ae9a6507fc3f7426",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        }
+      ]
+    },
+    {
+      "id": "possessive_noun_count",
+      "domain": "linguistic",
+      "queries": {
+        "en": "number of nouns that obligatorily take possessive inflection",
+        "zh": "必须带领属屈折标记的名词数量"
+      },
+      "direct_targets": [
+        "wals:58B"
+      ],
+      "background_targets": [
+        "wals:58A"
+      ],
+      "source_judgments": [
+        {
+          "id": "wals:58B",
+          "role": "direct",
+          "name": "Number of Possessive Nouns",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "None reported",
+            "One",
+            "Two to four",
+            "Five or more"
+          ],
+          "chapter_id": "58",
+          "descriptor_sha256": "c2501fe98ecc270dfbc0281a8754cdd8d0f97595fc467c17ae9a6507fc3f7426",
+          "rationale": "Measures the requested property directly."
+        },
+        {
+          "id": "wals:58A",
+          "role": "background",
+          "name": "Obligatory Possessive Inflection",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "Obligatorily possessed nouns exist",
+            "No obligatorily possessed nouns"
+          ],
+          "chapter_id": "58",
+          "descriptor_sha256": "c106ba570d351cac2d4bb61ee9af02236d5aeeb90f888ec820e8a6cfd078110e",
+          "rationale": "Related background, not a direct target for this specifically scoped query; retrieving it is not by itself an erroneous recommendation."
+        }
+      ]
+    },
+    {
+      "id": "social_class",
+      "domain": "societal",
+      "queries": {
+        "en": "degree and type of social class differentiation excluding purely political and religious statuses",
+        "zh": "排除纯政治和宗教身份的社会阶级分化程度和类型"
+      },
+      "direct_targets": [
+        "dplace:EA066"
+      ],
+      "background_targets": [],
+      "source_judgments": [
+        {
+          "id": "dplace:EA066",
+          "role": "direct",
+          "name": "Class differentiation: primary",
+          "decisive_excerpt": "The degree and type of class differentiation, excluding purely political and religious statuses. See also \"Class differentiation: secondary,\" as some societies exhibit important features of two different types of class differentation.",
+          "code_meanings": [
+            "Absence of significant class distinctions among freemen (slavery is treated in EA070), ignoring variations in individual repute achieved through skill, valor, piety, or wisdom",
+            "Wealth distinctions, based on the possession or distribution of property, present and socially important but not crystallized into distinct and hereditary social classes",
+            "Elite stratification, in which an elite class derives its superior status from, and perpetuates it through, control over scarce resources, particularly land, and is thereby differentiated from a property-less proletariat or serf class",
+            "Dual stratification into a hereditary aristocracy and a lower class of ordinary commoners or freemen, where traditionally ascribed noble status is at least as decisive as control over scarce resources",
+            "Complex stratification into social classes correlated in large measure with extensive differentiation of occupational statuses",
+            "Missing data"
+          ],
+          "chapter_id": null,
+          "descriptor_sha256": "7c11374857dbbe104fb674a0e2f9ee904b8c7d8c86f8c4ac26eee2ea505c1bc9",
+          "rationale": "Measures the requested property directly."
+        }
+      ]
+    },
+    {
+      "id": "political_hierarchy",
+      "domain": "societal",
+      "queries": {
+        "en": "number of jurisdictional levels beyond the local community",
+        "zh": "地方社区以上的行政管辖层级数"
+      },
+      "direct_targets": [
+        "dplace:EA033"
+      ],
+      "background_targets": [],
+      "source_judgments": [
+        {
+          "id": "dplace:EA033",
+          "role": "direct",
+          "name": "Jurisdictional hierarchy beyond local community",
+          "decisive_excerpt": "The number of jurisdictional levels beyond the local community, with 1 representing the theoretical minimum (e.g.,  none/autonomous bands or villages) and 4 representing the theoretical maximum (e.g., villages nested within parishes, districts, provinces, and a complex state). This variable also provides a measure of political complexity, ranging from 1 for stateless societies, through 2 or 3 for petty and larger paramount chiefdoms or their equivalent, to 4 or 5 for large states. Note that different types of organization on the same level are counted as one, and organizations not held to be legitimate, e.g., imposed colonial regimes, are excluded.",
+          "code_meanings": [
+            "No political authority beyond community (e.g., autonomous bands and villages)",
+            "One level (e.g., petty chiefdoms)",
+            "Two levels (e.g., larger chiefdoms)",
+            "Three levels (e.g., states)",
+            "Four levels (e.g., large states)",
+            "Missing data"
+          ],
+          "chapter_id": null,
+          "descriptor_sha256": "100b7032ea214c9fee770433c8fa36fa2f46ee7cb776a52332146010b8df49d8",
+          "rationale": "Measures the requested property directly."
+        }
+      ]
+    },
+    {
+      "id": "agricultural_dependence",
+      "domain": "societal",
+      "queries": {
+        "en": "dependence on agriculture relative to other subsistence activities",
+        "zh": "相对于其他生计活动对农业的依赖程度"
+      },
+      "direct_targets": [
+        "dplace:EA005"
+      ],
+      "background_targets": [],
+      "source_judgments": [
+        {
+          "id": "dplace:EA005",
+          "role": "direct",
+          "name": "Subsistence economy: agriculture",
+          "decisive_excerpt": "Dependence on agriculture, relative to other subsistence activities.",
+          "code_meanings": [
+            "Zero to 5 percent dependence",
+            "6 to 15 percent dependence",
+            "16 to 25 percent dependence",
+            "26 to 35 percent dependence",
+            "36 to 45 percent dependence",
+            "46 to 55 percent dependence",
+            "56 to 65 percent dependence",
+            "66 to 75 percent dependence",
+            "76 to 85 percent dependence",
+            "86 to 100 percent dependence",
+            "Missing data"
+          ],
+          "chapter_id": null,
+          "descriptor_sha256": "a70b48e4d0aec7505dc7ad635d4cbab26fe9c5f4048bb21771db773dfef55d14",
+          "rationale": "Measures the requested property directly."
+        }
+      ]
+    },
+    {
+      "id": "species_richness",
+      "domain": "societal",
+      "queries": {
+        "en": "ecological species richness near societies: numbers of coexisting amphibian bird mammal and vascular plant species",
+        "zh": "社会所在地区的生态物种丰富度：共存的两栖动物、鸟类、哺乳动物和维管植物物种数量"
+      },
+      "direct_targets": [
+        "dplace:AmphibianRichness",
+        "dplace:BirdRichness",
+        "dplace:MammalRichness",
+        "dplace:VascularPlantsRichness"
+      ],
+      "background_targets": [],
+      "source_judgments": [
+        {
+          "id": "dplace:AmphibianRichness",
+          "role": "direct",
+          "name": "Number of coexisting amphibian species",
+          "decisive_excerpt": "Number of coexisting amphibian species.",
+          "code_meanings": [],
+          "chapter_id": null,
+          "descriptor_sha256": "726bda61e5809838476ec9609e0a1ac7e386f16f55337c8c93ea034faadd27cb",
+          "rationale": "Measures the requested property directly."
+        },
+        {
+          "id": "dplace:BirdRichness",
+          "role": "direct",
+          "name": "Number of coexisting bird species",
+          "decisive_excerpt": "Number of coexisting bird species.",
+          "code_meanings": [],
+          "chapter_id": null,
+          "descriptor_sha256": "47bef0cb75eb51fea6797c71636029c4b5149ae55980175a0d32b1ed910635f1",
+          "rationale": "Measures the requested property directly."
+        },
+        {
+          "id": "dplace:MammalRichness",
+          "role": "direct",
+          "name": "Number of coexisting mammal species",
+          "decisive_excerpt": "Number of coexisting mammal species.",
+          "code_meanings": [],
+          "chapter_id": null,
+          "descriptor_sha256": "dfd38fee666ca46017a16c80a0a9576878dc20b63fbdc87e401a8fa3f86bd167",
+          "rationale": "Measures the requested property directly."
+        },
+        {
+          "id": "dplace:VascularPlantsRichness",
+          "role": "direct",
+          "name": "Number of coexisting vascular plant species.",
+          "decisive_excerpt": "Number of coexisting vascular plant species.",
+          "code_meanings": [],
+          "chapter_id": null,
+          "descriptor_sha256": "9372e82f33ffea8001d74c4d7a4b45ab2cfc1ff0271b17132e4c1091151ed528",
+          "rationale": "Measures the requested property directly."
+        }
+      ]
+    },
+    {
+      "id": "gender_count",
+      "domain": "linguistic",
+      "queries": {
+        "en": "how many grammatical genders or noun classes does a language have",
+        "zh": "一种语言有多少个语法性或名词类别"
+      },
+      "direct_targets": [
+        "wals:30A"
+      ],
+      "background_targets": [],
+      "source_judgments": [
+        {
+          "id": "wals:30A",
+          "role": "direct",
+          "name": "Number of Genders",
+          "decisive_excerpt": "",
+          "code_meanings": [
+            "None",
+            "Two",
+            "Three",
+            "Four",
+            "Five or more"
+          ],
+          "chapter_id": "30",
+          "descriptor_sha256": "66403047b0cd12a6f169f8db2f54a2bebd41e80d370a336787b37a5aa7ba420e",
+          "rationale": "Measures the requested property directly."
+        }
+      ]
+    },
+    {
+      "id": "domestic_organization",
+      "domain": "societal",
+      "queries": {
+        "en": "prevailing form of domestic or familial organization",
+        "zh": "占主导的家庭或家户组织形式"
+      },
+      "direct_targets": [
+        "dplace:EA008"
+      ],
+      "background_targets": [],
+      "source_judgments": [
+        {
+          "id": "dplace:EA008",
+          "role": "direct",
+          "name": "Domestic organization",
+          "decisive_excerpt": "The prevailing form of domestic or familial organization.",
+          "code_meanings": [
+            "Independent nuclear families with monogamy",
+            "Independent nuclear families with occasional or limited polygyny",
+            "Independent polyandrous families",
+            "Independent polygynous families, unusual co-wives pattern (either polygyny is preferentially sororal, with cowives in separate quarters or it is typically non-sororal, with cowives in same quarters",
+            "Independent polygynous families, usual co-wives pattern (either polygyny is preferentially sororal, with cowives in same quarters, OR typically non-sororal, with cowives in separate quarters)",
+            "Minimal extended or \"stem\" families, i.e., those consisting of only two related families of procreation (disregarding polygamous unions), particularly of adjacent generations",
+            "Small extended families, i.e., those normally embracing the families of procreation of only one individual in the senior generation but of at least two in the next generation. Such families usually dissolve on the death of the head",
+            "Large extended families, i.e., corporate aggregations of smaller family units occupying a single dwelling or a number of adjacent dwellings and normally embracing the families of procreation of at least two siblings or cousins in each of at least two adjacent generations",
+            "Missing data"
+          ],
+          "chapter_id": null,
+          "descriptor_sha256": "902deaf7e22b6840642feca110e351a6ac6978097d0bedd2f78dbd648c076c83",
+          "rationale": "Measures the requested property directly."
+        }
+      ]
+    }
+  ]
+}

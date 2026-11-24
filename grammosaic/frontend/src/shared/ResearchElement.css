@@ -1,0 +1,56 @@
+.research-element {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: 0.35rem;
+  padding: 0.2rem 0.3rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.research-element {
+  cursor: pointer;
+}
+button.research-element:hover {
+  background: var(--color-selected-surface);
+}
+button.research-element:hover .research-element-label {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+.research-element[draggable="true"] {
+  cursor: grab;
+}
+.research-element[aria-current="true"] {
+  background: var(--color-selected-surface);
+}
+.research-element:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.research-element small {
+  opacity: 0.72;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+}
+.research-element-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.research-element-grip {
+  color: var(--color-text-secondary);
+  flex: 0 0 auto;
+}
+.assistant-compose.receiving-object {
+  outline: 2px dashed var(--color-primary);
+  outline-offset: -5px;
+  background: var(--color-page);
+}

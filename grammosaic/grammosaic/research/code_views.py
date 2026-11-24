@@ -1,0 +1,658 @@
+"""Agent-authored views and their exact saved data, using ordinary code artifacts."""
+
+from typing import Annotated, Literal
+
+from pydantic import Field, StrictInt, ValidationError, model_validator
+
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.platform.contracts import Model
+from grammosaic.research.objects import CodeReference, CodeTableSelection
+
+
+class ViewFile(Model):
+    run_id: str = Field(min_length=1)
+    artifact_name: str = Field(min_length=1)
+
+
+class CodeViewSummary(Model):
+    title: str = Field(min_length=1)
+    description: str = ""
+    chart: "ViewChart"
+    primary: bool = False
+    replaces: ViewFile | None = None
+
+
+class ChartSource(Model):
+    run_id: str | None = None
+    artifact_name: str = Field(min_length=1)
+
+
+class ViewChart(Model):
+    kind: Literal["bar", "point_interval", "scatter", "line"]
+    source: ChartSource
+    x: str = Field(min_length=1)
+    y: str = Field(min_length=1)
+    x_scale: Literal["numeric", "category"] | None = None
+    x_jitter: float | None = Field(
+        default=None,
+        ge=0,
+        le=0.45,
+        description="Half-width in category spacings for scatter marks.",
+    )
+    point_key: str | None = Field(
+        default=None, min_length=1, description="Original unique CSV key for each scatter mark."
+    )
+    group: str | None = None
+    lower: str | None = None
+    upper: str | None = None
+    x_label: str | None = None
+    y_label: str | None = None
+    category_order: list[str] = Field(default_factory=list)
+    category_labels: dict[str, str] = Field(default_factory=dict)
+    group_order: list[str] = Field(default_factory=list)
+    group_labels: dict[str, str] = Field(default_factory=dict)
+    color_namespace: str = Field(
+        default_factory=str, description="Use the exact variable ID for a material's categories."
+    )
+    group_keys: dict[str, str] = Field(
+        default_factory=dict, description="Map original CSV group values to stable category codes."
+    )
+    show_legend: bool = True
+
+    @model_validator(mode="after")
+    def interval(self):
+        if self.kind == "point_interval" and not (self.lower and self.upper):
+            raise ValueError("Point intervals require lower and upper columns")
+        if not self.group and (self.color_namespace or self.group_keys):
+            raise ValueError("Category color identities require a group column")
+        if not self.source.artifact_name.lower().endswith(".csv"):
+            raise ValueError("Charts must reference original CSV records")
+        if self.x_scale is not None and self.kind != "scatter":
+            expected = "numeric" if self.kind == "line" else "category"
+            if self.x_scale != expected:
+                raise ValueError(f"{self.kind} uses a {expected} x axis; choose a compatible chart or column")
+        if (self.x_jitter or self.point_key) and not self.category_scatter:
+            raise ValueError("x_jitter and point_key require a scatter chart with x_scale=category")
+        if self.category_scatter and not self.category_order:
+            raise ValueError("A categorical scatter requires the original category_order")
+        return self
+
+    @property
+    def category_scatter(self):
+        return self.kind == "scatter" and self.x_scale == "category"
+
+
+class ViewMembers(Model):
+    visualization_id: str = Field(min_length=1)
+    keys: list[str] = Field(min_length=1)
+
+
+class ViewSource(Model):
+    run_id: str | None = None
+    artifact_name: str = Field(min_length=1)
+    row_indices: list[Annotated[StrictInt, Field(ge=0)]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def records(self):
+        if not self.artifact_name.lower().endswith(".csv"):
+            raise ValueError("View sources must name original CSV records")
+        if len(set(self.row_indices)) != len(self.row_indices):
+            raise ValueError("Source records must be distinct")
+        return self
+
+    def reference(self, current_run):
+        return CodeReference(
+            run_id=self.run_id or current_run,
+            artifact_name=self.artifact_name,
+            row_indices=self.row_indices,
+        )
+
+
+class ViewObject(Model):
+    id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    unit: str = Field(min_length=1)
+    sources: list[ViewSource] = Field(min_length=1)
+    members: list[ViewMembers] = Field(default_factory=list)
+
+
+class CodeView(CodeViewSummary):
+    selections: list[ViewObject] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def identities(self):
+        if len({item.id for item in self.selections}) != len(self.selections):
+            raise ValueError("Visual object IDs must be distinct")
+        return self
+
+
+class SaveChart(CodeView):
+    operation_id: str = Field(min_length=1, max_length=80)
+
+
+def save_chart(service, owner, research_id, run_id, command, *, task_context=None):
+    """Author an immutable view revision over saved data, without executing code."""
+    import hashlib
+    import json
+    from urllib.parse import quote
+    from uuid import uuid4
+
+    from sqlalchemy import text
+
+    from grammosaic.research.code import CodeArtifact, _root, _row, read_run
+    from grammosaic.research.workspace import now
+
+    run = read_run(service, owner, research_id, run_id)
+    view = CodeView.model_validate(command.model_dump(exclude={"operation_id"}))
+    resolved = _resolve_chart(service, owner, research_id, run, view)
+    _read_sources(service, owner, research_id, run, view.selections)
+    # Persist explicit original identities, including default source run IDs.
+    saved = resolved.original_manifest()
+    view = CodeView.model_validate(saved)
+    if view.replaces:
+        previous = read_run(service, owner, research_id, view.replaces.run_id)
+        if previous.analysis_id != run.analysis_id:
+            raise InvalidInputError("Replacement must belong to the same analysis")
+        read_view(service, owner, research_id, previous.id, view.replaces.artifact_name)
+    encoded = view.model_dump_json().encode()
+    request = command.model_dump(mode="json")
+    # A retry of a previously saved numeric chart retains its operation identity.
+    for field in ("x_scale", "x_jitter", "point_key"):
+        if not request["chart"][field]:
+            del request["chart"][field]
+    command_digest = hashlib.sha256(
+        json.dumps(request, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+    with service.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        record = service.owned(session, owner, research_id)
+        service.check_task(session, research_id, task_context)
+        row = _row(session, research_id, run_id)
+        if row.payload["status"] in {"queued", "running"}:
+            raise ConflictError("请等待原代码运行结束后保存独立图形。")
+        operations = row.payload.get("chart_operations", {})
+        if command.operation_id in operations:
+            existing = operations[command.operation_id]
+            if existing["command_sha256"] != command_digest:
+                raise ConflictError("This chart operation already saved a different view")
+            return CodeArtifact.model_validate(
+                next(a for a in row.payload["artifacts"] if a["name"] == existing["name"])
+            )
+        name = "chart-" + uuid4().hex + ".view.json"
+        directory = _root(service, run_id) / "views"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / name).write_bytes(encoded)
+        artifact = CodeArtifact(
+            name=name,
+            media_type="application/json",
+            size=len(encoded),
+            sha256=hashlib.sha256(encoded).hexdigest(),
+            url=(
+                f"/api/researches/{quote(research_id, safe='')}/code-runs/"
+                f"{quote(run_id, safe='')}/files/{name}"
+            ),
+            view=CodeViewSummary.model_validate(view.model_dump(exclude={"selections"})),
+            origin="authored_view",
+            created_at=now(),
+        )
+        row.payload = {
+            **row.payload,
+            "artifacts": [*row.payload.get("artifacts", []), artifact.model_dump(mode="json")],
+            "chart_operations": {
+                **operations,
+                command.operation_id: {"command_sha256": command_digest, "name": name},
+            },
+        }
+        record.updated_at = now()
+        session.commit()
+    return artifact
+
+
+class VisualSourceSnapshot(Model):
+    reference: CodeReference
+    selection: CodeTableSelection
+
+
+class VisualObjectSnapshot(Model):
+    id: str
+    label: str
+    unit: str
+    sources: list[VisualSourceSnapshot]
+    members: list[ViewMembers] = Field(default_factory=list)
+
+
+class CodeVisualSelection(Model):
+    title: str
+    items: list[VisualObjectSnapshot]
+
+
+def read_findings(service, owner, research_id, run_id, artifact_name=None, *, analysis_scope=False):
+    """Read exact run findings or findings within the run's owning analysis."""
+    from sqlalchemy import select
+
+    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.research.analyses import get, owner_of
+    from grammosaic.research.code import _row
+    from grammosaic.research.record_views import project_findings
+    from grammosaic.research.records import read_records
+
+    with service.database.session() as session:
+        research = service.owned(session, owner, research_id)
+        run = _row(session, research_id, run_id)
+        names = {item["name"] for item in run.payload.get("artifacts", [])}
+        if artifact_name is not None and artifact_name not in names:
+            raise InvalidInputError("未找到此运行中的原图表或文件。")
+        artifacts = {run_id: names}
+        if analysis_scope and artifact_name is None:
+            analysis_id = owner_of(research, "code_run_ids", run_id)
+            if analysis_id:
+                run_ids = get(research, analysis_id)["code_run_ids"]
+                runs = session.execute(
+                    select(CodeRunRow.id, CodeRunRow.payload["artifacts"]).where(
+                        CodeRunRow.research_id == research_id, CodeRunRow.id.in_(run_ids)
+                    )
+                )
+                artifacts.update({
+                    identity: {item["name"] for item in (items or [])}
+                    for identity, items in runs
+                })
+        return project_findings(
+            read_records(session, research),
+            lambda target: (
+                target.kind == "code"
+                and target.id in artifacts
+                and (target.artifact_name is None or target.artifact_name in artifacts[target.id])
+                and (artifact_name is None or target.artifact_name == artifact_name)
+            ),
+            "code",
+        )
+
+
+def _current_file(service, run, name):
+    """Also works during output collection, before the completed run is saved."""
+    from grammosaic.research.code import _root, _safe_file
+
+    if not any(item.name == name for item in run.artifacts):
+        raise InvalidInputError(f"View refers to an unavailable output: {name}")
+    return _safe_file(_root(service, run.id) / "work" / "outputs", name)
+
+
+def _read_sources(service, owner, research_id, run, objects, *, collecting=False):
+    """Read each original table once, even when many marks share its records."""
+    from grammosaic.research.code import read_artifact, read_table_selection
+
+    requests = {}
+    for item in objects:
+        for source in item.sources:
+            key = (source.run_id or run.id, source.artifact_name)
+            requests.setdefault(key, set()).update(source.row_indices)
+    tables = {}
+    for (run_id, name), indices in requests.items():
+        if collecting and run_id == run.id:
+            path = _current_file(service, run, name)
+        else:
+            path, _ = read_artifact(service, owner, research_id, run_id, name)
+        selection = read_table_selection(path, sorted(indices))
+        tables[(run_id, name)] = (
+            selection.columns,
+            dict(zip(selection.row_indices, selection.rows, strict=True)),
+        )
+    return tables
+
+
+class ResolvedCodeView(CodeView):
+    columns: list[str]
+    rows: list[list[str]]
+    row_indices: list[int]
+    x_offsets: list[float] | None = Field(
+        default=None, description="Visual offsets by source row, in category spacings."
+    )
+    derived_selections: bool | None = Field(
+        default=None, description="True when all selections are generated from the chart CSV."
+    )
+    generated_selection_ids: list[str] = Field(default_factory=list)
+
+    def original_manifest(self):
+        """Retain authored selections without persisting row-level UI projections."""
+        generated = set(self.generated_selection_ids)
+        manifest = self.model_dump(
+            mode="json",
+            exclude={"columns", "rows", "row_indices", "x_offsets", "derived_selections",
+                     "generated_selection_ids", "selections"},
+        )
+        manifest["selections"] = [
+            item.model_dump(mode="json") for item in self.selections if item.id not in generated
+        ]
+        return manifest
+
+
+def _scatter_offsets(amplitude, row_keys):
+    from hashlib import sha256
+
+    return [
+        amplitude * (2 * int.from_bytes(sha256(key.encode("utf-8")).digest()[:4]) / 0xFFFFFFFF - 1)
+        for key in row_keys
+    ]
+
+
+def _resolve_chart(service, owner, research_id, run, view, *, collecting=False):
+    import csv
+    import math
+    from collections import Counter
+
+    from grammosaic.research.code import read_artifact
+    from grammosaic.research.visualizations import read as read_visualization
+
+    source = view.chart.source
+    source_run = source.run_id or run.id
+    path = (
+        _current_file(service, run, source.artifact_name)
+        if collecting and source_run == run.id
+        else read_artifact(service, owner, research_id, source_run, source.artifact_name)[0]
+    )
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            reader = csv.reader(stream, strict=True)
+            columns = next(reader, [])
+            rows = list(reader)
+    except (csv.Error, UnicodeError) as error:
+        raise InvalidInputError(f"Cannot read chart CSV: {error}") from error
+    chart = view.chart
+    fields = {
+        name: getattr(chart, name) for name in ("x", "y", "group", "lower", "upper", "point_key")
+    }
+    missing = {name: column for name, column in fields.items() if column and column not in columns}
+    if len(columns) != len(set(columns)) or missing:
+        raise InvalidInputError(
+            "Chart columns must identify distinct original CSV headers. "
+            f"Unavailable fields: {missing!r}; saved headers: {columns!r}."
+        )
+    if not rows or any(len(row) != len(columns) for row in rows):
+        raise InvalidInputError("Chart CSV must contain rectangular data records")
+    numeric = ["y", "lower", "upper"]
+    if chart.kind in {"scatter", "line"} and not chart.category_scatter:
+        numeric.append("x")
+    numeric_columns = {name: columns.index(fields[name]) for name in numeric if fields[name]}
+    for index, row in enumerate(rows):
+        values = {}
+        for name, column in numeric_columns.items():
+            raw = row[column]
+            try:
+                value = float(raw)
+                if not math.isfinite(value):
+                    raise ValueError("not finite")
+            except ValueError as error:
+                raise InvalidInputError(
+                    f"The {chart.kind} chart requires a finite number for chart.{name}. "
+                    f"At row_indices [{index}], chart.{name}={fields[name]!r} "
+                    f"has saved value {raw[:160]!r}. "
+                    "Use a compatible chart kind or an appropriate saved numeric column."
+                ) from error
+            values[name] = value
+        if chart.kind == "point_interval" and not values["lower"] <= values["y"] <= values["upper"]:
+            raise InvalidInputError(
+                "Point intervals require lower <= y <= upper. "
+                f"At row_indices [{index}], lower={values['lower']}, y={values['y']}, "
+                f"upper={values['upper']}; check the lower, y and upper column bindings."
+            )
+    for axis, field, order, labels, keys in (
+        ("category", chart.x, chart.category_order, chart.category_labels.keys(), ()),
+        (
+            "group",
+            chart.group,
+            chart.group_order,
+            chart.group_labels.keys(),
+            chart.group_keys.keys(),
+        ),
+    ):
+        values = list(dict.fromkeys(row[columns.index(field)] for row in rows)) if field else []
+        value_set = set(values)
+        unknown = {
+            f"chart.{axis}_{name}": invalid[:12]
+            for name, supplied in (("order", order), ("labels", labels), ("keys", keys))
+            if (invalid := sorted(set(supplied) - value_set))
+        }
+        duplicate_order = len(order) != len(set(order))
+        if duplicate_order or unknown:
+            raise InvalidInputError(
+                "Chart order, labels and keys must identify original CSV values. "
+                f"Saved column {field!r} has unknown submitted values: {unknown!r}; "
+                f"chart.{axis}_order has duplicates: {duplicate_order}; "
+                f"saved values ({len(values)} total): {values[:12]!r}. "
+                "Use exact saved values or omit optional ordering and labels."
+            )
+        if axis == "category" and chart.category_scatter:
+            omitted = [value for value in values if value not in order or not value.strip()]
+            if omitted:
+                raise InvalidInputError(
+                    "Category scatter requires every nonblank original category in category_order. "
+                    f"Missing or blank saved values: {omitted[:12]!r}."
+                )
+    selections = []
+    for item in view.selections:
+        if not any(
+            (s.run_id or run.id) == source_run and s.artifact_name == source.artifact_name
+            for s in item.sources
+        ):
+            raise InvalidInputError(
+                "Each chart selection must identify its original chart CSV records"
+            )
+        for member in item.members:
+            original = read_visualization(service, owner, research_id, member.visualization_id)
+            if len(member.keys) != len(set(member.keys)) or set(member.keys) - {
+                row.object_key for row in original.data.observations
+            }:
+                raise InvalidInputError("Linked members must belong to the saved domain view")
+        selections.append(
+            item.model_copy(
+                update={
+                    "sources": [
+                        s.model_copy(update={"run_id": s.run_id or run.id}) for s in item.sources
+                    ]
+                }
+            )
+        )
+    keys = [str(i) for i in range(len(rows))]
+    if chart.point_key is not None:
+        key_index = columns.index(chart.point_key)
+        keys = [row[key_index] for row in rows]
+        if any(not key.strip() for key in keys) or len(set(keys)) != len(keys):
+            raise InvalidInputError("Chart point_key must contain distinct nonblank original keys")
+    covered_rows = {
+        index
+        for item in selections
+        for binding in item.sources
+        if binding.run_id == source_run and binding.artifact_name == source.artifact_name
+        for index in binding.row_indices
+    }
+    generated_ids = []
+    occupied_ids = {item.id for item in selections}
+    category_index = columns.index(chart.x)
+    group_index = columns.index(chart.group) if chart.group else None
+    use_point_key = chart.point_key is not None
+    reserved_keys = set(keys) if use_point_key else set()
+    labels = {}
+    for index, row in enumerate(rows):
+        if index in covered_rows:
+            continue
+        category = row[category_index]
+        label_parts = [chart.category_labels.get(category, category)]
+        if group_index is not None:
+            group = row[group_index]
+            label_parts.append(chart.group_labels.get(group, group))
+        labels[index] = " · ".join(part for part in label_parts if part.strip())
+    label_counts = Counter(labels.values())
+    for index, key in enumerate(keys):
+        if index in covered_rows:
+            continue
+        selection_id = key if use_point_key else f"row:{index}"
+        if selection_id in occupied_ids:
+            selection_id = f"row:{selection_id}"
+            while selection_id in occupied_ids or selection_id in reserved_keys:
+                selection_id = f"row:{selection_id}"
+        occupied_ids.add(selection_id)
+        generated_ids.append(selection_id)
+        label = labels[index]
+        if label_counts[label] > 1 or not label:
+            identity = key if use_point_key else f"第 {index + 1} 行"
+            label = f"{label} · {identity}" if label else identity
+        selections.append(
+            ViewObject(
+                id=selection_id,
+                label=label,
+                unit="原记录" if use_point_key else "绘图记录",
+                sources=[
+                    ViewSource(
+                        run_id=source_run,
+                        artifact_name=source.artifact_name,
+                        row_indices=[index],
+                    )
+                ],
+            )
+        )
+    return ResolvedCodeView(
+        **{
+            **view.model_dump(),
+            "chart": view.chart.model_copy(
+                update={"source": source.model_copy(update={"run_id": source_run})}
+            ),
+            "selections": selections,
+            "columns": columns,
+            "rows": rows,
+            "row_indices": list(range(len(rows))),
+            "x_offsets": (
+                _scatter_offsets(chart.x_jitter or 0, keys) if chart.category_scatter else None
+            ),
+            "derived_selections": bool(generated_ids) and not view.selections,
+            "generated_selection_ids": generated_ids,
+        }
+    )
+
+
+def read_view(service, owner, research_id, run_id, name):
+    from grammosaic.research.code import read_artifact, read_run
+
+    run = read_run(service, owner, research_id, run_id)
+    artifact = next((a for a in run.artifacts if a.name == name and a.view), None)
+    if artifact is None:
+        raise InvalidInputError("This artifact is not a validated native view")
+    path, _ = read_artifact(service, owner, research_id, run_id, name)
+    view = CodeView.model_validate_json(path.read_text())
+    view.primary = artifact.view.primary
+    _read_sources(service, owner, research_id, run, view.selections)
+    return _resolve_chart(service, owner, research_id, run, view)
+
+
+def chart_mark_directory(view, query):
+    """Identify selectable chart marks using the same resolved rows as the workbench."""
+    chart = view.chart
+    fields = list(dict.fromkeys(
+        field for field in (chart.x, chart.y, chart.group, chart.lower, chart.upper) if field
+    ))
+    positions = [view.columns.index(field) for field in fields]
+    query = query.strip().casefold()
+    items = []
+    for item in view.selections:
+        indices = dict.fromkeys(
+            index for source in item.sources
+            if source.artifact_name == chart.source.artifact_name
+            and source.run_id == chart.source.run_id
+            for index in source.row_indices
+        )
+        if query and not any(query in text.casefold() for text in (item.id, item.label)):
+            continue
+        items.append({
+            "id": item.id, "label": item.label, "unit": item.unit,
+            "values": [[view.rows[index][pos] for pos in positions] for index in indices],
+        })
+    return {
+        "title": view.title, "kind": chart.kind, "columns": fields,
+        "x": chart.x_label or chart.x, "y": chart.y_label or chart.y,
+        "source": chart.source.model_dump(), "items": items,
+    }
+
+
+def attach_views(service, owner, research_id, run):
+    """Validate external generated declarations; invalid output stays inspectable."""
+    from grammosaic.research.code import read_artifact, read_run
+
+    # Artifacts are ordered by name. Use the first validated requested primary
+    # without rewriting its original declaration.
+    primary_assigned = False
+    for artifact in run.artifacts:
+        if not artifact.name.endswith(".view.json"):
+            continue
+        try:
+            declaration = _current_file(service, run, artifact.name).read_bytes()
+            try:
+                view = CodeView.model_validate_json(declaration)
+            except ValidationError as error:
+                raise InvalidInputError(
+                    "\n".join(
+                        f"{'.'.join(map(str, issue['loc'])) or 'View declaration'}: {issue['msg']}"
+                        for issue in error.errors(include_input=False, include_context=False)
+                    )
+                ) from error
+            _resolve_chart(service, owner, research_id, run, view, collecting=True)
+            _read_sources(service, owner, research_id, run, view.selections, collecting=True)
+            if view.replaces:
+                previous = read_run(service, owner, research_id, view.replaces.run_id)
+                current = read_run(service, owner, research_id, run.id)
+                if previous.analysis_id != current.analysis_id:
+                    raise InvalidInputError("Replacement must belong to the same analysis")
+                if not any(
+                    item.name == view.replaces.artifact_name and item.view
+                    for item in previous.artifacts
+                ):
+                    raise InvalidInputError("Replacement must identify an existing research view")
+                read_artifact(service, owner, research_id, previous.id, view.replaces.artifact_name)
+        except (InvalidInputError, NotFoundError, ConflictError) as error:
+            artifact.view_error = str(error) or error.user_message
+            continue
+        summary = CodeViewSummary(**view.model_dump(exclude={"selections"}))
+        summary.primary = summary.primary and not primary_assigned
+        primary_assigned = primary_assigned or summary.primary
+        artifact.view = summary
+
+
+def read_visual_selection(service, owner, research_id, run_id, name, selection_ids):
+    from grammosaic.research.code import read_artifact, read_run
+
+    run = read_run(service, owner, research_id, run_id)
+    if not any(item.name == name and item.view for item in run.artifacts):
+        raise InvalidInputError("This artifact is not a validated interactive view")
+    path, _ = read_artifact(service, owner, research_id, run_id, name)
+    view = CodeView.model_validate_json(path.read_text())
+    by_id = {item.id: item for item in view.selections}
+    if any(i not in by_id for i in selection_ids):
+        view = _resolve_chart(service, owner, research_id, run, view)
+        by_id = {item.id: item for item in view.selections}
+    if len(set(selection_ids)) != len(selection_ids) or any(i not in by_id for i in selection_ids):
+        raise ConflictError("所选对象不属于这份原视图，请重新选择。")
+    objects = [by_id[i] for i in selection_ids]
+    tables = _read_sources(service, owner, research_id, run, objects)
+    items = []
+    for item in objects:
+        sources = []
+        for source in item.sources:
+            reference = source.reference(run.id)
+            columns, rows = tables[(reference.run_id, reference.artifact_name)]
+            sources.append(
+                VisualSourceSnapshot(
+                    reference=reference,
+                    selection=CodeTableSelection(
+                        columns=columns,
+                        row_indices=source.row_indices,
+                        rows=[rows[index] for index in source.row_indices],
+                    ),
+                )
+            )
+        items.append(
+            VisualObjectSnapshot(
+                id=item.id, label=item.label, unit=item.unit, sources=sources, members=item.members
+            )
+        )
+    return CodeVisualSelection(title=view.title, items=items)
+
+
+CodeViewSummary.model_rebuild()

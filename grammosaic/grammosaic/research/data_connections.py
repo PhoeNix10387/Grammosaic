@@ -1,0 +1,303 @@
+"""Shared, read-only connection queries for the workbench and research assistant."""
+
+from collections import Counter
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from grammosaic.errors import AssetUnavailableError, InvalidInputError
+from grammosaic.platform.contracts import Model
+
+
+class ConnectionQuery(Model):
+    kind: Literal[
+        "profiles",
+        "matching",
+        "candidates",
+        "objects",
+        "object_features",
+        "classification",
+        "phylogeny",
+        "coverage",
+    ]
+    language_source: Literal["grambank", "wals"] | None = None
+    society_collection_id: str | None = None
+    object_ids: list[str] | None = None
+    source: Literal["grambank", "wals", "dplace", "autotyp"] | None = None
+    source_id: str | None = None
+    name: str | None = None
+    glottocode: str | None = None
+    glottolog_iso639_3: str | None = None
+    iso639_3: str | None = None
+    include_subtree: bool = False
+    usable_only: bool = False
+    measurement_ids: list[str] | None = Field(
+        default=None,
+        description=(
+            "Public measurement IDs. Required for coverage. Optional for object_features, "
+            "where they select exact measurements from the canonical object's source."
+        ),
+    )
+    reference_ids: list[str] | None = None
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def selection(self):
+        object_queries = {"objects", "object_features"}
+        if self.kind in object_queries and self.language_source:
+            if self.source is not None and self.source != self.language_source:
+                raise ValueError("source and language_source identify different databases")
+            self.source = self.language_source
+        if self.object_ids is not None and self.kind not in object_queries | {
+            "matching",
+            "candidates",
+        }:
+            raise ValueError("Use kind=objects to look up canonical object_ids")
+        if self.source is not None and self.kind not in object_queries:
+            raise ValueError("Use kind=objects to look up records by source")
+        if self.language_source is not None and self.kind not in object_queries | {
+            "profiles",
+            "matching",
+            "candidates",
+        }:
+            raise ValueError("Use source for object lookup; language_source selects a profile")
+        if self.society_collection_id is not None and self.kind in {"classification", "phylogeny"}:
+            raise ValueError("Use kind=objects to look up records by society_collection_id")
+        if self.kind in {"matching", "candidates"} and (
+            not self.language_source or not self.society_collection_id
+        ):
+            raise ValueError("Select language_source and society_collection_id from profiles")
+        if self.kind == "phylogeny" and not self.reference_ids:
+            raise ValueError("Select explicit reference_ids from object attributes")
+        if self.kind != "phylogeny" and self.reference_ids is not None:
+            raise ValueError("Use kind=phylogeny with explicit reference_ids")
+        if self.kind == "coverage" and not self.measurement_ids:
+            raise ValueError("Select the public measurement IDs whose coverage is required")
+        if self.measurement_ids is not None:
+            if self.kind not in {"coverage", "object_features"}:
+                raise ValueError("measurement_ids apply to coverage and object_features only")
+            if self.kind == "object_features" and not self.measurement_ids:
+                raise ValueError("Select at least one public measurement ID or omit measurement_ids")
+        object_fields = (self.source_id, self.name, self.glottolog_iso639_3, self.iso639_3)
+        if self.kind != "objects" and any(value is not None for value in object_fields):
+            raise ValueError("source_id, name and ISO fields apply to objects only")
+        if self.glottocode is not None and self.kind not in {"objects", "classification"}:
+            raise ValueError("Use kind=objects or kind=classification to look up a glottocode")
+        if self.include_subtree and (self.kind != "classification" or not self.glottocode):
+            raise ValueError("include_subtree requires classification and an explicit glottocode")
+        if self.kind == "object_features" and (
+            not self.object_ids or len(set(self.object_ids)) != 1
+        ):
+            raise ValueError("Select one canonical object ID for object_features")
+        if self.usable_only and self.kind != "object_features":
+            raise ValueError("usable_only applies to object_features only")
+        return self
+
+
+def read_connections(service, query):
+    foundation = getattr(service.evidence, "foundation", None)
+    if foundation is None:
+        raise AssetUnavailableError("新数据基础尚未在当前实例启用。")
+    query = ConnectionQuery.model_validate(query)
+    connections = foundation.connections
+    summary = {}
+    try:
+        if query.kind == "coverage":
+            from grammosaic.data.exploration.reader import read_observations
+            from grammosaic.data.exploration.sampling import (
+                coverage_stages,
+                select_population_sample,
+            )
+            from grammosaic.data.exploration.types import ExplorationQuery
+
+            requested = ExplorationQuery(
+                variables=query.measurement_ids, society_collection_id=query.society_collection_id
+            )
+            population = read_observations(foundation, service.evidence, requested)
+            sample = None
+            if len(requested.variables) > 1:
+                sample = select_population_sample(
+                    foundation, population, population.observations, requested.variables
+                )
+            return {"kind": "coverage", "summary": coverage_stages(population, sample)}
+        if query.kind == "profiles":
+            rows = connections.profiles(
+                query.language_source,
+                [query.society_collection_id] if query.society_collection_id else None,
+            )
+        elif query.kind == "matching":
+            decision = connections.decisions(query.language_source, query.society_collection_id)
+            profile, rows = decision["profile"], decision["matches"]
+            summary = {
+                "profile": profile, "states": dict(Counter(r["state"] for r in rows)),
+                "selection_rule": decision["selection_rule"],
+            }
+            if query.object_ids is not None:
+                selected = set(query.object_ids)
+                rows = [
+                    r
+                    for r in rows
+                    if r["society_object_id"] in selected or r["language_object_id"] in selected
+                ]
+            page = rows[query.offset : query.offset + query.limit]
+            if page:
+                example = next((row for row in page if row["state"] == "matched"), page[0])
+                summary["decision_example"] = connections.assignment_example(
+                    profile, example["society_object_id"]
+                )
+        elif query.kind == "candidates":
+            rows = connections.candidates(
+                query.language_source,
+                query.society_collection_id,
+                society_object_ids=query.object_ids,
+            )
+        elif query.kind in {"objects", "object_features"}:
+            rows = connections.objects(
+                query.object_ids,
+                source=query.source,
+                collection_ids=[query.society_collection_id]
+                if query.society_collection_id
+                else None,
+            )
+            if query.kind == "object_features":
+                summary = {"object": rows[0]}
+                rows, summary["feature_counts"] = _object_features(
+                    foundation, rows[0], measurement_ids=query.measurement_ids
+                )
+                if query.usable_only:
+                    rows = [row for row in rows if row["usable"]]
+            else:
+                fields = {
+                    field: getattr(query, field)
+                    for field in ("source_id", "name", "glottocode", "glottolog_iso639_3")
+                    if getattr(query, field) is not None
+                }
+                summary = {
+                    "filters": fields
+                    | {
+                        field: getattr(query, field)
+                        for field in ("object_ids", "source", "society_collection_id", "iso639_3")
+                        if getattr(query, field) is not None
+                    }
+                }
+                rows = [
+                    row
+                    for row in rows
+                    if all(row[field] == value for field, value in fields.items())
+                    and (
+                        query.iso639_3 is None
+                        or any(
+                            query.iso639_3 in codes for codes in row["iso639_3_candidates"].values()
+                        )
+                    )
+                ]
+        elif query.kind == "classification":
+            if query.include_subtree:
+                # Explicit subtree reading retains the real edges and ancestors.
+                subtree = connections.classification_subtree(query.glottocode)
+                subtree["nodes"] = [_classification_node(row) for row in subtree["nodes"]]
+                return {
+                    "kind": query.kind,
+                    "value": subtree,
+                }
+            node, rows = connections.classification_overview(query.glottocode)
+            summary = {"node": node}
+        else:
+            return {"kind": query.kind, "value": connections.phylogeny(query.reference_ids)}
+    except (ValueError, KeyError) as error:
+        raise InvalidInputError(str(error)) from error
+    stop = query.offset + query.limit
+    return {
+        "kind": query.kind,
+        "summary": summary,
+        "items": rows[query.offset : stop],
+        "total": len(rows),
+        "offset": query.offset,
+        "limit": query.limit,
+        "next_offset": stop if stop < len(rows) else None,
+    }
+
+
+def _classification_node(row):
+    # Local source-file locations are not part of the public classification contract.
+    return {key: value for key, value in row.items() if key != "source_path"}
+
+
+def _object_features(foundation, obj, *, measurement_ids=None):
+    from grammosaic.data.exploration.measurement_reading import observation_value
+    from grammosaic.data.measurements.foundation import FoundationMeasurementSource
+    from grammosaic.data.measurements.semantics import (
+        compile_interpretation,
+        default_interpretation,
+    )
+    from grammosaic.data.sources.foundation import VARIABLE_DATABASES
+
+    database = obj["source"]
+    counts = dict(observed=0, usable=0, multiple_observations=0)
+    if measurement_ids is not None:
+        counts["absent"] = 0
+        if database not in VARIABLE_DATABASES:
+            raise ValueError(f"No public source measurements for {database} objects")
+        prefix = f"{database}:"
+        if any(not identity.startswith(prefix) for identity in measurement_ids):
+            raise ValueError(f"Select public {database} measurement IDs for this source object")
+    if database not in VARIABLE_DATABASES:
+        return [], counts
+    foundation.check()
+    rows = []
+    with foundation.open(database) as reader:
+        source = FoundationMeasurementSource(reader)
+        field = "society_id" if database == "dplace" else "language_id"
+        if measurement_ids is None:
+            variables = dict.fromkeys(
+                row["variable_id"]
+                for row in reader.table(
+                    "observations", columns=["variable_id"], filters={field: obj["source_id"]}
+                )
+            )
+        else:
+            variables = dict.fromkeys(identity.removeprefix(prefix) for identity in measurement_ids)
+        for variable in variables:
+            measurement = source.definition(variable)
+            readings = [default_interpretation(measurement)]
+            interpret = compile_interpretation(measurement, readings)
+            observations = []
+            for observation in source.observations(measurement, object_source_id=obj["source_id"]):
+                if observation.conditions["object_id"] != obj["object_id"]:
+                    continue
+                meaning = interpret(observation)
+                value = observation_value(measurement, meaning, interpretations=readings)
+                entry = {
+                    "observation_id": observation.source_id,
+                    "source_location": observation.location.model_dump(mode="json"),
+                    "raw_value": observation.conditions["raw_value"],
+                    "raw_code": observation.code,
+                    "physical_state": observation.physical_state,
+                    "semantic": meaning.semantic,
+                    "semantic_reason": meaning.reason,
+                    "value": value,
+                }
+                if measurement_ids is not None:
+                    location = observation.location.model_copy(update={"path": []})
+                    entry["raw_record"] = source.read_location(location)
+                    entry["raw_code"] = entry["raw_record"]["code_id"]
+                observations.append(entry)
+            if observations or measurement_ids is not None:
+                usable = len(observations) == 1 and observations[0]["value"] is not None
+                rows.append(
+                    {
+                        "measurement_id": measurement.id,
+                        "name": measurement.name,
+                        "object_id": obj["object_id"],
+                        "observations": observations,
+                        "usable": usable,
+                    }
+                )
+                counts["observed"] += bool(observations)
+                counts["usable"] += usable
+                counts["multiple_observations"] += len(observations) > 1
+                if measurement_ids is not None:
+                    counts["absent"] += not observations
+    foundation.check()
+    return rows, counts

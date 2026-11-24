@@ -1,0 +1,39 @@
+{
+  "autotyp": {
+    "commit": "a8f294f4810ed882ae6dbffa4e5490e3bafa041e",
+    "archive_sha256": "c560298326577ba4a5f5bf9bb61b6f48a0bdc43f2ba9888b2c7f8b0e938a2ae5",
+    "license": "CC-BY-4.0",
+    "url": "https://api.github.com/repos/autotyp/autotyp-data/tarball/a8f294f4810ed882ae6dbffa4e5490e3bafa041e"
+  },
+  "dplace": {
+    "repository": "https://github.com/D-PLACE/dplace-cldf",
+    "commit": "d82fbb6e955d3b33317b80ddc49455fe8a8b1b68",
+    "archive_sha256": "f52786891e5a81985d09f932533375d948c8a2c430d035f0ebcb693350ee46af",
+    "url": "https://codeload.github.com/D-PLACE/dplace-cldf/tar.gz/d82fbb6e955d3b33317b80ddc49455fe8a8b1b68"
+  },
+  "edge": {
+    "version": "v2.0.0",
+    "repository": "https://github.com/rbouckaert/global-language-tree-pipeline",
+    "archive_sha256": "35578af18d987e58172c88793b33e8ba60626404bdad246610cd94e73146cb46",
+    "license": "Release assets retain their original terms; source-code license is not evidence of data license.",
+    "url": "https://github.com/rbouckaert/global-language-tree-pipeline/releases/download/v2.0.0/global-language-summary-tree-relabelled_cartoonised.tree.gz"
+  },
+  "glottolog": {
+    "repository": "https://github.com/glottolog/glottolog",
+    "commit": "8fdbc6f1347328f0bdb3333f7cf8a6fffe586ced",
+    "archive_sha256": "acaad055a24156af0515437efdec0c833d28222012045f6e22d8894ffe8c7536",
+    "url": "https://codeload.github.com/glottolog/glottolog/tar.gz/8fdbc6f1347328f0bdb3333f7cf8a6fffe586ced"
+  },
+  "grambank": {
+    "repository": "https://github.com/grambank/grambank",
+    "commit": "37f73da55cf8b426c82383f46a972bc59ce6cf76",
+    "archive_sha256": "002fab36a031782f32634e568a97cf92f2df5821be9d46e09ca1ab3270c080a4",
+    "url": "https://codeload.github.com/grambank/grambank/tar.gz/37f73da55cf8b426c82383f46a972bc59ce6cf76"
+  },
+  "wals": {
+    "repository": "https://github.com/cldf-datasets/wals",
+    "commit": "f97440d6edbaed0097d1bd307a5a20ea3f09e271",
+    "archive_sha256": "e74423a44c32db6ff13d3981716404a2c9c21eefa292bf18b9dbaef02f7b479f",
+    "url": "https://codeload.github.com/cldf-datasets/wals/tar.gz/f97440d6edbaed0097d1bd307a5a20ea3f09e271"
+  }
+}

@@ -1,0 +1,104 @@
+"""Verified knowledge packages and current machine-readable skill examples."""
+
+import json
+import re
+
+import pytest
+
+from grammosaic.assistant.skills.registry import SkillRegistry
+
+PARTS = {
+    "research": {"entry"},
+    "materials": {"entry", "discovery", "data", "transforms", "measurement-format"},
+    "analysis": {
+        "entry",
+        "computation",
+        "methods",
+        "binary-design",
+        "binary-settings",
+        "binary-results",
+        "diagnostics",
+        "inclusion",
+        "review",
+    },
+    "workbench": {"entry", "visualization", "chart-format", "operations", "history"},
+    "reporting": {"entry", "report"},
+    "literature": {"entry"},
+}
+
+
+def test_registry_exposes_verified_parts_with_readable_summaries():
+    skills = SkillRegistry()
+    assert {item["id"] for item in skills.catalogue()} == set(PARTS)
+    for item in skills.catalogue():
+        identity = item["id"]
+        assert set(skills.parts(identity)) == PARTS[identity]
+        assert set(item["part_summaries"]) == PARTS[identity]
+        assert all(value.strip() for value in item["part_summaries"].values())
+        for part in PARTS[identity]:
+            loaded = skills.load(identity, part)
+            assert loaded["sha256"] == item["sha256"]
+            assert loaded["content"].strip()
+            assert "tools" not in loaded
+        with pytest.raises(KeyError):
+            skills.load(identity, "unregistered-part")
+
+
+def test_owned_fact_aliases_preserve_envelope_locations():
+    from grammosaic.app.evidence.references import resolve
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+
+    result = {
+        "result_ref": "result:wide",
+        "tool": "data.wide_summary",
+        "status": "ok",
+        "data": {"value": {"status": "ready", "value": {"status": "observed", "value": 7}}},
+    }
+    handles = EvidenceHandles()
+    handles.register(result)
+    assert (
+        resolve({result["result_ref"]: result}, handles.decode("E1.value"))
+        == result["data"]["value"]["value"]
+    )
+    assert handles.decode("E1.status") == "result:wide#/data/value/status"
+    assert handles.decode("E1.value.status") == "result:wide#/data/value/value/status"
+    assert handles.decode("E1.value.value") == "result:wide#/data/value/value/value"
+
+
+def test_native_chart_skill_examples_parse_with_the_current_contract():
+    from grammosaic.research.code_views import CodeView
+
+    content = SkillRegistry().load("workbench", "chart-format")["content"]
+    examples = [json.loads(block) for block in re.findall(r"```json\s*\n(.*?)```", content, re.S)]
+    views = [CodeView.model_validate(example) for example in examples if "chart" in example]
+    assert views, "The discoverable format guide must include a usable chart document"
+    for view in views:
+        for selection in view.selections:
+            assert all(
+                source.artifact_name == view.chart.source.artifact_name
+                for source in selection.sources
+            )
+
+
+def test_measurement_format_examples_parse_with_the_current_declaration_contract():
+    from grammosaic.data.exploration.code_measurements import CodeMeasurement
+
+    content = SkillRegistry().load("materials", "measurement-format")["content"]
+    examples = [json.loads(block) for block in re.findall(r"```json\s*\n(.*?)```", content, re.S)]
+    assert examples
+    for example in examples:
+        measurement = CodeMeasurement.model_validate(example)
+        if measurement.anchor is not None:
+            assert any(
+                entry.file == measurement.anchor.file
+                and measurement.anchor.variable_id in entry.variable_ids
+                for entry in measurement.inputs
+            )
+        else:
+            assert measurement.object_source is not None
+            assert any(
+                entry.file == measurement.object_source["file"]
+                and measurement.object_source["field"] in {field.field for field in entry.fields}
+                for entry in measurement.inputs
+            )
+        assert len({value.object_key for value in measurement.values}) == len(measurement.values)

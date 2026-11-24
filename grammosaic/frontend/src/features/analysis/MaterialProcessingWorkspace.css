@@ -1,0 +1,192 @@
+.material-processing-workspace {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 16px;
+  inline-size: 100%;
+  max-inline-size: 1280px;
+  margin-inline: auto;
+  container-type: inline-size;
+}
+
+.material-processing-workspace[data-mode="scope"] {
+  max-inline-size: 1040px;
+}
+
+.material-processing-workspace > .read-feedback:empty {
+  display: none;
+}
+
+/* While processing, keep both the editor and the discussion reachable. The
+ * assistant returns to its preferred placement on the other work pages. */
+.workbench:has(> .central-stage .material-processing-page:not([hidden]))
+  > .workspace-panel-host:has(> #workspace-assistant.floating:not([hidden])) {
+  flex: 0 0 min(var(--aux-width), 44%);
+  border-inline-start: 1px solid var(--color-border);
+}
+.workbench:has(> .central-stage .material-processing-page:not([hidden]))
+  > .workspace-panel-host:has(> #workspace-assistant.floating.expanded:not([hidden])) {
+  flex-basis: min(720px, 44%);
+}
+.workbench:has(> .central-stage .material-processing-page:not([hidden]))
+  #workspace-assistant.floating {
+  position: relative;
+  inset: auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  max-height: none;
+  resize: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.workbench:has(> .central-stage .material-processing-page:not([hidden]))
+  #workspace-assistant.floating .workspace-panel-handle {
+  cursor: default;
+  pointer-events: none;
+}
+.workbench:has(> .central-stage .material-processing-page:not([hidden]))
+  #workspace-assistant.floating .workspace-panel-handle > svg:not(:first-child) {
+  display: none;
+}
+.workbench:has(> .central-stage .material-processing-page:not([hidden]))
+  #workspace-assistant.floating .workspace-panel-handle button {
+  pointer-events: auto;
+}
+
+.material-processing-receipt {
+  padding: 12px 16px;
+  border: 1px solid var(--line, #d9dfda);
+  border-radius: 10px;
+  background: var(--surface, white);
+}
+
+.material-processing-output {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  min-width: 0;
+  border: 1px solid var(--line, #d9dfda);
+  border-radius: 12px;
+}
+
+.material-processing-receipt-status {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--text-muted);
+}
+
+.material-processing-receipt ul {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.material-processing-receipt li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.material-processing-receipt li small {
+  display: block;
+  color: var(--text-muted);
+}
+
+.material-processing-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.material-processing-inputs li {
+  padding: 3px 8px;
+  border: 1px solid var(--line, #d9dfda);
+  border-radius: 8px;
+}
+
+.material-processing-scope-context,
+.material-processing-scope-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.material-processing-scope-context > p,
+.material-processing-scope-save > p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+}
+
+/* Keep editing surfaces bounded and readable without affecting result readers. */
+.material-processing-workspace > .transform-editor > .transform-inputs {
+  margin-bottom: 16px;
+}
+.material-processing-workspace > .transform-editor > .transform-command-bar {
+  gap: 12px 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-soft);
+}
+.material-processing-workspace .transform-command-bar > label:first-of-type {
+  flex: 0 0 252px;
+}
+.material-processing-workspace .transform-command-bar select {
+  min-width: 0;
+  flex: 1;
+}
+.material-processing-workspace
+  > .transform-editor
+  > .transform-estimation-context {
+  padding-block: 8px;
+}
+.material-processing-workspace > .transform-editor > .category-merge-workbench {
+  gap: 24px;
+  margin-top: 16px;
+}
+.material-processing-workspace .category-merge-picker,
+.material-processing-workspace .category-targets {
+  gap: 12px;
+}
+.material-processing-workspace .category-column-heading {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+.material-processing-workspace .category-merge-option {
+  min-height: 52px;
+  padding: 10px 12px;
+}
+.material-processing-workspace .category-source-count {
+  color: var(--color-text-secondary);
+}
+.material-processing-workspace .category-merge-group {
+  padding: 14px;
+  gap: 12px;
+}
+.material-processing-workspace .transform-draft-status {
+  margin-top: 16px;
+  color: var(--color-text-secondary);
+}
+@container (max-width: 720px) {
+  .material-processing-workspace
+    > .transform-editor
+    > .category-merge-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .material-processing-workspace .transform-command-bar > label {
+    flex-basis: 100%;
+  }
+}

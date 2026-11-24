@@ -1,0 +1,43 @@
+# Root contents intended for source distribution
+/*
+!/.gitignore
+!/README.md
+!/grammosaic/
+!/research-data/
+!/research-literature/
+!/research-methods/
+
+# Local configuration and development outputs across components
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+node_modules/
+__pycache__/
+.venv/
+.venvs/
+*.egg-info/
+file:*/
+
+# Installation and experiment notes maintained on this server
+/grammosaic/docs/status.md
+/grammosaic/docs/health-check/
+/grammosaic/docs/research/
+/grammosaic/docs/operations/developer-handoff.md
+/grammosaic/docs/operations/resources.md
+/grammosaic/deployment.json
+*.log
+*.tsbuildinfo
+*.safetensors
+*.pdf
+*.zip
+*.tar.gz
+*.sqlite-*
+*.sqlite3-*

@@ -1,0 +1,1052 @@
+"""Native response items and tool identity survive the active research chain."""
+
+import asyncio
+import json
+from copy import deepcopy
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from grammosaic.app.reports import ProgressReport
+from grammosaic.app.research.contracts import CreateResearch
+from grammosaic.app.storage import ReportRow
+from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+from tests.fixtures.assistant.native import current_frame
+from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
+
+
+@pytest.mark.usefixtures("archived_multi_agent")
+def test_worker_native_references_keep_exact_missingness_selection(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    name = "research.worker.start"
+    agent = ResearchAgent(
+        tools, tools.begin("alice", study["id"]), TaskRequirements(allowed_tools=[name])
+    )
+    functions, _, _ = agent.native_surface()
+    worker = next(function for function in functions if function["name"] == "research__worker__start")
+    for kind in ("ExplorationReference", "VisualizationReference"):
+        pattern = worker["parameters"]["$defs"][kind]["properties"]["missing_pattern"]
+        assert pattern["anyOf"][0]["items"]["required"] == ["column_id", "reason"]
+
+    pattern = [{"column_id": "material-x", "reason": "source_missing"}]
+    arguments = {
+        "purpose": "readability",
+        "title": "Inspect the chart",
+        "question": "Can a reader follow this group?",
+        "rationale": "Check the labels against the chart.",
+        "expected_output": "Describe any ambiguity in the selected group.",
+        "references": [
+            {"kind": "visualization", "visualization_id": "chart", "missing_pattern": pattern}
+        ],
+    }
+    selected = tools.tools[name].input.model_validate(agent.trusted_arguments(name, arguments))
+    assert selected.references[0].missing_pattern == {"material-x": "source_missing"}
+    assert arguments["references"][0]["missing_pattern"] == pattern
+
+
+def test_saved_report_read_keeps_native_loop_usable_without_treating_attachments_as_materials(
+    tools,
+):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    report = ProgressReport(
+        id="saved-report",
+        research_id=study["id"],
+        plan_id=None,
+        title="Saved descriptive report",
+        created_at="2026-10-22T00:00:00+00:00",
+        html="<p>Original saved report.</p>",
+        materials={
+            "research": {
+                key: study[key]
+                for key in (
+                    "id",
+                    "title",
+                    "question",
+                    "notes",
+                    "version",
+                    "bag",
+                )
+            },
+            "plans": [],
+            "analyses": [],
+            "records": [],
+            "delegations": [],
+        },
+    )
+    with tools.service.database.session() as session:
+        session.add(
+            ReportRow(id=report.id, research_id=study["id"], payload=report.model_dump(mode="json"))
+        )
+        session.commit()
+    ctx = tools.begin("alice", study["id"])
+    agent = ResearchAgent(
+        tools,
+        ctx,
+        TaskRequirements(
+            allowed_tools=["workspace.report.read", "workspace.plan.save"],
+        ),
+    )
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(kwargs)
+            if len(self.requests) == 1:
+                return {
+                    "output": [
+                        {
+                            "type": "function_call",
+                            "call_id": "read-saved-report",
+                            "name": "workspace__report__read",
+                            "arguments": json.dumps({"report_id": report.id}),
+                        }
+                    ]
+                }, {}
+            feedback = next(
+                item for item in kwargs["input"] if item.get("type") == "function_call_output"
+            )
+            assert json.loads(feedback["output"])["data"]["value"]["id"] == report.id
+            assert any(tool["name"] == "workspace__plan__save" for tool in kwargs["tools"])
+            return {"output": [message({"text": "已核对原报告。"})]}, {}
+
+    client = Client()
+    result = asyncio.run(
+        agent.run(
+            client,
+            {
+                "current_request": {
+                    "source": "user_request",
+                    "text": "读取并核对已保存报告，不重新分析。",
+                }
+            },
+        )
+    )
+    assert result["text"] == "已核对原报告。" and len(client.requests) == 2
+    assert agent.material_references() == {}
+    saved = next(
+        value for value in ctx.results.values() if value["tool"] == "workspace.report.read"
+    )
+    assert "materials" not in saved["data"]["value"]
+    assert saved["data"]["value"]["body"] == "Original saved report."
+    assert "html" not in saved["data"]["value"]
+
+
+def test_material_references_follow_authoritative_state_not_old_write_receipts(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    ctx = tools.begin("alice", study["id"])
+    original = {
+        "id": "saved-material",
+        "measurement": {"id": "grambank:Y", "sha256": "source"},
+        "name": "Saved measurement",
+        "scope": {"kind": "language"},
+    }
+    ctx.results["result:old-write"] = {
+        "tool": "workspace.bag.add",
+        "status": "ok",
+        "result_ref": "result:old-write",
+        "data": {"value": {"materials": [original]}},
+    }
+    agent = ResearchAgent(tools, ctx, TaskRequirements())
+    # A past write is not a second registry after the material is removed.
+    assert agent.material_references() == {}
+    ctx.research["materials"] = [{**original, "name": "Updated current name"}]
+    assert agent.material_references()[original["id"]]["name"] == "Updated current name"
+
+
+def message(step):
+    return {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": step["text"]}],
+    }
+
+
+def test_turn_created_delegation_has_one_fresh_record_through_correction_and_stop():
+    from contextlib import nullcontext
+
+    from tests.fixtures.assistant.advice import driver
+    from tests.fixtures.assistant.native import response
+
+    agent = driver()
+    agent.tools.service.database = SimpleNamespace(
+        session=lambda: nullcontext(SimpleNamespace(execute=lambda query: []))
+    )
+    agent.tools.service.owned = lambda *args: None
+    research = {"delegations": []}
+    agent.tools.service.get = lambda *args: deepcopy(research)
+    delegation = {
+        "id": "new-mandate",
+        "task_id": agent.ctx.task_id,
+        "request": "Explore the original question",
+        "deliverable": "research",
+        "origin": "user_message",
+        "message_event_id": 17,
+        "source_task_id": agent.ctx.task_id,
+        "status": "active",
+        "plan": None,
+        "targets": [],
+    }
+    reasoning = {"type": "reasoning", "encrypted_content": "original opaque reasoning"}
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(deepcopy(kwargs["input"]))
+            projected = current_frame(kwargs["input"])
+            turn = len(self.requests)
+            if turn == 1:
+                assert projected["delegation"] is None
+                assert "autoresearch" not in projected
+                # A persisted mandate created after the opening must be read
+                # from current domain state before the next provider call.
+                research["delegations"] = [deepcopy(delegation)]
+            else:
+                assert projected["delegation"] == research["delegations"][0]
+                assert projected["autoresearch"] == {
+                    "delegation_id": delegation["id"],
+                    "existing_analyses": [],
+                }
+                original = self.requests[0]
+                assert kwargs["input"][:len(original)] == original
+                assert reasoning in kwargs["input"]
+            if turn == 2:
+                research["delegations"][0].update(
+                    status="stopped", targets=[{"kind": "material", "id": "corrected-target"}]
+                )
+            if turn < 3:
+                output = response({"step": {"kind": "tools", "names": []}})
+                output["output"].insert(0, reasoning if turn == 1 else {"type": "reasoning"})
+                return output, {}
+            assert projected["delegation"]["status"] == "stopped"
+            return {"output": [message({"text": "The stopped mandate remains stopped."})]}, {}
+
+    client = Client()
+    result = asyncio.run(
+        agent.run(
+            client,
+            {
+                "current_request": {"source": "actual_user_message", "text": "Review progress"},
+                "delegation": None,
+            },
+        )
+    )
+    assert result["text"] == "The stopped mandate remains stopped."
+    assert len(client.requests) == 3
+
+
+@pytest.mark.parametrize("thinking,output_limit", [("none", 8192), ("high", 32768)])
+def test_native_multiple_calls_preserve_reasoning_and_call_outputs(tools, thinking, output_limit):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    ctx = tools.begin("alice", study["id"])
+    agent = ResearchAgent(
+        tools, ctx, TaskRequirements(allowed_tools=["research.context", "research.memory"])
+    )
+    reasoning = {"type": "reasoning", "id": "reasoning-one", "encrypted_content": "opaque"}
+    calls = [
+        {"type": "function_call", "name": name, "arguments": "{}", "call_id": f"call-{i}"}
+        for i, name in enumerate(("research__context", "research__memory"))
+    ]
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(kwargs)
+            if len(self.requests) == 1:
+                return {"output": [reasoning, *calls]}, {}
+            return {"output": [message({"kind": "answer", "text": "Ready."})]}, {}
+
+    client = Client()
+    result = asyncio.run(
+        agent.run(
+            client,
+            {"current_request": {"source": "user_request", "text": "Read state"}},
+            thinking=thinking,
+        )
+    )
+    assert result["text"] == "Ready."
+    assert all(request["max_output_tokens"] == output_limit for request in client.requests)
+    chain = client.requests[1]["input"]
+    assert reasoning in chain
+    assert all(call in chain for call in calls)
+    outputs = [item for item in chain if item.get("type") == "function_call_output"]
+    assert [item["call_id"] for item in outputs] == ["call-0", "call-1"]
+    assert all(json.loads(item["output"])["status"] == "ok" for item in outputs)
+    assert all("raw" not in item for item in agent.records)
+
+
+def test_native_contracts_keep_host_fields_out_and_final_schema_has_no_tool_union(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(
+        tools,
+        tools.begin("alice", study["id"]),
+        TaskRequirements(allowed_tools=["workspace.plan.save"]),
+    )
+    functions, final, dispatch = agent.native_surface()
+    save = next(item for item in functions if item["name"] == "workspace__plan__save")
+    assert "operation_id" not in save["parameters"]["properties"]
+    assert dispatch[save["name"]] == {"kind": "tool", "name": "workspace.plan.save"}
+    assert final is None
+    names = {item["name"] for item in functions}
+    assert "finish" in names
+    assert "clarify" not in names
+    assert "answer" not in dispatch
+
+
+def test_saved_availability_read_exposes_original_codes_for_plan_correction(tools, monkeypatch):
+    from grammosaic.assistant.tasks import session
+    from grammosaic.research.objects import WorkspacePlan
+
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    ctx = tools.begin("alice", study["id"])
+    ctx.research["plans"] = [
+        WorkspacePlan(
+            id="plan",
+            version=1,
+            variables=[
+                {
+                    "id": "material-y",
+                    "measurement": {"id": "grambank:GB030", "sha256": "source"},
+                    "name": "GB030",
+                    "scope": {"kind": "language"},
+                }
+            ],
+            definition={"y_id": "grambank:GB030", "y_codes": {"0": 0, "1": 1}},
+            scope=None,
+            preparation_job_id="prepared",
+        ).model_dump(mode="json")
+    ]
+    materials = ctx.research["plans"][0]["variables"]
+    ctx.research["materials"] = materials
+    original = {
+        "tool": "data.availability",
+        "status": "ok",
+        "result_ref": "result:saved-codes",
+        "data": {
+            "value": {
+                "preparation_job_id": "prepared",
+                "value": {
+                    "variables": [
+                        {
+                            "variable_id": "grambank:GB030",
+                            "code_availability": {
+                                "GB030-0": {"usable": True},
+                                "GB030-1": {"usable": True},
+                            },
+                        }
+                    ]
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(session, "saved_evidence", lambda *args: original)
+    observed = tools.call(ctx, "evidence.result", {"result_ref": original["result_ref"]})
+    assert observed.status == "ok"
+    agent = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=["workspace.plan.save"]))
+
+    before = agent.native_surface()[0]
+    assert {"GB030-0", "GB030-1"} <= agent.source_codes(materials)["grambank:GB030"]
+    arguments = {
+        "variables": ["material-y"],
+        "definition": {
+            "y_id": "grambank:GB030",
+            "y_codes": [{"code_id": "GB030-0", "value": 0}],
+        },
+    }
+    assert agent.trusted_arguments("workspace.plan.save", arguments)["definition"]["y_codes"] == {
+        "GB030-0": 0
+    }
+    original["data"]["value"]["preparation_job_id"] = "other-preparation"
+    assert agent.source_codes(materials)["grambank:GB030"] == {"0", "1"}
+    assert agent.native_surface()[0] == before
+    with pytest.raises(ValueError, match="code"):
+        agent.trusted_arguments("workspace.plan.save", arguments)
+
+
+def test_issued_root_handle_reads_the_exact_pointer(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    ctx = tools.begin("alice", study["id"])
+    agent = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=["evidence.result"]))
+    ref = "result:" + "e" * 64
+    cells = [{"y": "GB059-0", "x": "EA030-1", "weight": 2.5}]
+    original = {
+        "tool": "exploration.read",
+        "status": "ok",
+        "result_ref": ref,
+        "data": {"value": {"descriptive": {"pair": {"cells": cells}}}},
+    }
+    ctx.results[ref] = original
+    agent.handles.register(original)
+    alias = agent.handles.encode(ref)
+    pointer = "#/data/value/descriptive/pair/cells"
+    arguments = agent.handles.decode({"result_ref": alias + pointer})
+    assert arguments == {"result_ref": ref + pointer}
+    result = tools.call(ctx, "evidence.result", arguments)
+    assert result.status == "ok"
+    assert result.data == {"value": cells}
+    for reference, error in (
+        ("E999" + pointer, "not_found"),
+        (alias + "#malformed", "invalid_reference"),
+        (alias + pointer + "/-1", "invalid_reference"),
+    ):
+        result = tools.call(ctx, "evidence.result", agent.handles.decode({"result_ref": reference}))
+        assert result.status == "error" and result.error.code == error
+    agent.handles.locations[alias + ".cells"] = ref + pointer
+    assert agent.handles.decode(alias + ".cells#/0") == alias + ".cells#/0"
+    history_ref = "result:" + "f" * 64
+    agent.handles.register_history({"result_ref": history_ref})
+    assert agent.handles.decode("H1" + pointer) == history_ref + pointer
+
+
+@pytest.mark.parametrize("reader", ["variables.read", "exploration.read", "evidence.result"])
+def test_plan_codes_use_exact_owned_measurements_across_readers(tools, monkeypatch, reader):
+    from grammosaic.assistant.tasks import session
+    from grammosaic.data.variables.catalog import card_sha256
+
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    ctx = tools.begin("alice", study["id"])
+    y_id, x_id = "grambank:GB059", "dplace:EA030"
+    items, variables, materials = [], [], []
+    for identity, code_id in ((y_id, "GB059-0"), (x_id, "EA030-1")):
+        codes = [{"ID": code_id, "Name": "1"}]
+        source = {"id": identity, "codes": codes}
+        measurement = {"id": identity, "sha256": card_sha256(source)}
+        definition = {
+            "id": identity,
+            "value_domain": {"categories": [{"code": code_id, "label": "1"}]},
+        }
+        items.append({"measurement": measurement, "definition": definition})
+        variables.append(
+            {
+                "variable_id": identity,
+                "measurement": definition,
+                "source_measurement": measurement,
+            }
+        )
+        materials.append({"id": "material:" + identity, "measurement": measurement})
+    ctx.research["materials"] = materials
+    ref = "result:" + "c" * 64
+    exploration = {
+        "tool": "exploration.read",
+        "status": "ok",
+        "result_ref": ref,
+        "data": {"value": {"version": "source-exploration-v1", "variables": variables}},
+    }
+    if reader == "variables.read":
+        ctx.results[ref] = {
+            "tool": reader,
+            "status": "ok",
+            "result_ref": ref,
+            "data": {"items": items},
+        }
+    elif reader == "exploration.read":
+        ctx.results[ref] = exploration
+    else:
+        nested_ref = "result:" + "d" * 64
+        nested = {
+            "tool": "evidence.result",
+            "status": "ok",
+            "result_ref": nested_ref,
+            "input": {"result_ref": ref + "#/data/value/variables"},
+            "data": {"value": variables},
+        }
+        owned = {ref: exploration, nested_ref: nested}
+
+        def saved(service, owner, research_id, reference):
+            assert service is tools.service and owner == "alice" and research_id == study["id"]
+            return owned[reference]
+
+        monkeypatch.setattr(session, "saved_evidence", saved)
+        receipt = tools.call(ctx, "evidence.result", {"result_ref": nested_ref + "#/data/value/0"})
+        assert receipt.status == "ok"
+        assert ref not in ctx.results
+
+    agent = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=["workspace.plan.save"]))
+    args = {
+        "variables": [m["id"] for m in materials],
+        "definition": {
+            "y_id": y_id,
+            "y_codes": [{"code_id": "GB059-0", "value": 0}],
+            "terms": [{"variable_id": x_id, "code_ids": ["EA030-1"]}],
+        },
+    }
+    assert agent.trusted_arguments("workspace.plan.save", args)["definition"]["y_codes"] == {
+        "GB059-0": 0
+    }
+    wrong_role = deepcopy(args)
+    wrong_role["definition"]["y_codes"][0]["code_id"] = "EA030-1"
+    with pytest.raises(ValueError, match="original source code"):
+        agent.trusted_arguments("workspace.plan.save", wrong_role)
+    ctx.research["exclusions"] = [{"kind": "material", "id": materials[0]["id"]}]
+    with pytest.raises(ValueError, match="original source code"):
+        agent.trusted_arguments("workspace.plan.save", args)
+    ctx.research["exclusions"] = []
+    ctx.research["materials"] = deepcopy(materials)
+    ctx.research["materials"][0]["measurement"]["sha256"] = "changed"
+    with pytest.raises(ValueError, match="original source code"):
+        agent.trusted_arguments("workspace.plan.save", args)
+
+
+@pytest.mark.parametrize(
+    "reader", ["workspace.transform.read", "exploration.read", "data.wide_measurement"]
+)
+def test_transformed_codes_belong_only_to_the_saved_product(tools, monkeypatch, reader):
+    from grammosaic.data.variables.catalog import card_sha256
+    from grammosaic.research.transforms import product_sha256
+
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    ctx = tools.begin("alice", study["id"])
+    source = {"id": "grambank:GB059", "codes": [{"ID": "GB059-0"}]}
+    identity = "derived:example"
+    definition = {
+        "id": identity,
+        "name": "Derived measurement",
+        "object_kind": "language",
+        "value_domain": {"categories": [{"code": "event", "label": "Event"}]},
+    }
+    product = {"variable_id": identity, "definition": definition}
+    material = {
+        "id": "transformed",
+        "measurement": {"id": identity, "sha256": product_sha256(product)},
+    }
+    original = {"id": "source", "measurement": {"id": source["id"], "sha256": card_sha256(source)}}
+    ctx.research["products"] = [{"measurement": material["measurement"]}]
+    value = (
+        product
+        if reader == "workspace.transform.read"
+        else {
+            "version": "source-exploration-v1",
+            "variables": [
+                {
+                    "variable_id": identity,
+                    "measurement": definition,
+                    "source_measurement": material["measurement"],
+                }
+            ],
+        }
+    )
+    if reader == "data.wide_measurement":
+        value = {"preparation_job_id": "actual-preparation", "value": {"variable": definition}}
+        ctx.research["plans"] = [
+            {
+                "variables": [material],
+                "definition": {"y_id": None, "terms": []},
+                "preparation_job_id": "actual-preparation",
+            }
+        ]
+    ctx.results["read"] = {
+        "tool": reader,
+        "status": "ok",
+        "input": {},
+        "result_ref": "read",
+        "data": {"value": value},
+    }
+    monkeypatch.setattr(
+        tools.service, "transform", lambda *args: SimpleNamespace(model_dump=lambda **kw: product)
+    )
+    agent = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=["workspace.plan.save"]))
+    assert agent.source_codes([original, material]) == {
+        source["id"]: set(),
+        identity: {"event"},
+    }
+    if reader == "data.wide_measurement":
+        ctx.results["read"]["data"]["value"]["preparation_job_id"] = "another-preparation"
+        assert agent.source_codes([original, material])[identity] == set()
+
+
+def test_batch_failure_returns_skipped_outputs_before_repair(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(
+        tools,
+        tools.begin("alice", study["id"]),
+        TaskRequirements(allowed_tools=["research.context"]),
+    )
+    applied = []
+    original_apply = agent.apply
+
+    def fail_call(decision):
+        if decision.step.kind == "tool":
+            applied.append(decision.step.name)
+            raise ValueError("Missing current evidence")
+        return original_apply(decision)
+
+    agent.apply = fail_call
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(kwargs)
+            if len(self.requests) == 1:
+                return {
+                    "output": [
+                        {
+                            "type": "function_call",
+                            "name": "research__context",
+                            "arguments": "{}",
+                            "call_id": identity,
+                        }
+                        for identity in ("failed", "skipped")
+                    ]
+                }, {}
+            return {"output": [message({"kind": "answer", "text": "Evidence is missing."})]}, {}
+
+    client = Client()
+    asyncio.run(agent.run(client, {}))
+    assert applied == ["research.context"]
+    outputs = [
+        item for item in client.requests[1]["input"] if item.get("type") == "function_call_output"
+    ]
+    assert [(item["call_id"], json.loads(item["output"])["status"]) for item in outputs] == [
+        ("failed", "invalid_parameters"),
+        ("skipped", "not_executed"),
+    ]
+
+
+def test_save_then_read_refreshes_state_and_preserves_frozen_request(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    from grammosaic.assistant.tasks.store import StartTask, TaskStore
+
+    store = TaskStore(tools.service, tools.config)
+    row = store.command(
+        "alice",
+        study["id"],
+        "start",
+        StartTask(
+            operation_id=str(uuid4()), expected_version=study["version"], question="Save draft"
+        ),
+    )
+    ctx = tools.begin("alice", study["id"])
+    assert store.write(row["id"], row["generation"], "running", {}, status="running")
+    ctx.task_id, ctx.task_generation = row["id"], row["generation"]
+    evidence = tools.call(ctx, "research.memory", {})
+    assert store.write(
+        row["id"],
+        row["generation"],
+        "tool_completed",
+        {},
+        artifact=evidence.model_dump(mode="json"),
+    )
+    agent = ResearchAgent(
+        tools, ctx, TaskRequirements(allowed_tools=["workspace.plan.save", "research.context"])
+    )
+    frame = {
+        "current_request": {"source": "host_continuation", "text": "Complete saved work"},
+        "delegated_request": {"text": "Save the draft", "user_message_event_id": 42},
+        "references": [{"kind": "plan", "id": "original-plan", "version": 1}],
+        "research_state": {"plans": []},
+    }
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(kwargs)
+            if len(self.requests) == 1:
+                return {
+                    "output": [
+                        {
+                            "type": "function_call",
+                            "name": name,
+                            "arguments": json.dumps(arguments),
+                            "call_id": identity,
+                        }
+                        for name, arguments, identity in (
+                            (
+                                "workspace__plan__save",
+                                {
+                                    "title": "Draft",
+                                    "reason": "Original request",
+                                    "evidence_refs": [agent.handles.encode(evidence.result_ref)],
+                                },
+                                "save",
+                            ),
+                            ("research__context", {}, "read"),
+                        )
+                    ]
+                }, {}
+            return {"output": [message({"kind": "answer", "text": "Saved."})]}, {}
+
+    client = Client()
+    asyncio.run(agent.run(client, frame))
+    chain = client.requests[1]["input"]
+    outputs = [
+        json.loads(item["output"]) for item in chain if item.get("type") == "function_call_output"
+    ]
+    assert all(item["status"] == "ok" for item in outputs), [
+        (x.get("status"), x.get("error")) for x in outputs
+    ]
+    saved = outputs[0]["data"]["value"]
+    assert saved["title"] == "Draft"
+    assert outputs[1]["data"]["research"]["plans"][0]["id"] == saved["id"]
+    assert any(plan["id"] == saved["id"] for plan in ctx.research["plans"])
+    state = current_frame(chain)
+    assert state["research_state"]["plans"][0]["id"] == saved["id"]
+    assert evidence.result_ref not in json.dumps(state["research_state"])
+    reader = state["research_state"]["plans"][0]["choice_reasons_read"]
+    restored = tools.call(ctx, reader["tool"], reader["arguments"])
+    assert restored.status == "ok"
+    assert evidence.result_ref in json.dumps(restored.data["value"]["choice_reasons"])
+    assert state["references"] == frame["references"]
+    assert state["delegated_request"]["user_message_event_id"] == 42
+    assert state["delegated_request"]["text"] == "Save the draft"
+    assert {"role": "user", "content": "Save the draft"} not in chain
+    feedback = next(item for item in chain if "Complete saved work" in item.get("content", ""))
+    assert feedback["role"] == "developer"
+    assert frame["research_state"]["plans"] == []
+
+
+def test_returned_tool_error_is_preserved_and_later_batch_calls_are_skipped(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(
+        tools,
+        tools.begin("alice", study["id"]),
+        TaskRequirements(allowed_tools=["research.context"]),
+    )
+    original_apply = agent.apply
+    applied = []
+    error = {
+        "status": "error",
+        "tool": "research.context",
+        "error": {
+            "code": "not_found",
+            "message": "Current object unavailable",
+            "user_message": "Unavailable",
+        },
+    }
+
+    def return_error(decision):
+        if decision.step.kind == "tool":
+            applied.append(decision.step.name)
+            return error
+        return original_apply(decision)
+
+    agent.apply = return_error
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(kwargs)
+            if len(self.requests) == 1:
+                return {
+                    "output": [
+                        {
+                            "type": "function_call",
+                            "name": "research__context",
+                            "arguments": "{}",
+                            "call_id": identity,
+                        }
+                        for identity in ("failed", "skipped")
+                    ]
+                }, {}
+            return {
+                "output": [message({"kind": "answer", "text": "Current object unavailable."})]
+            }, {}
+
+    client = Client()
+    asyncio.run(agent.run(client, {}))
+    assert applied == ["research.context"]
+    outputs = [
+        item for item in client.requests[1]["input"] if item.get("type") == "function_call_output"
+    ]
+    assert outputs[0]["call_id"] == "failed"
+    assert json.loads(outputs[0]["output"]) == error
+    assert outputs[1]["call_id"] == "skipped"
+    assert json.loads(outputs[1]["output"])["status"] == "not_executed"
+
+
+def test_finish_is_terminal_and_does_not_execute_later_calls(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(
+        tools,
+        tools.begin("alice", study["id"]),
+        TaskRequirements(allowed_tools=["research.context"]),
+    )
+    response = {
+        "output": [
+            message({"text": "Tool narration from a mixed batch."}),
+            {
+                "type": "function_call",
+                "name": "finish",
+                "arguments": json.dumps(
+                    {"disposition": "deliver", "text": "Research report.", "report": None}
+                ),
+                "call_id": "terminal",
+            },
+            {
+                "type": "function_call",
+                "name": "research__context",
+                "arguments": "{}",
+                "call_id": "later",
+            },
+        ]
+    }
+    applied = []
+    original = agent.apply
+
+    def apply(decision):
+        applied.append(decision.step.kind)
+        return original(decision)
+
+    agent.apply = apply
+    result = asyncio.run(agent.run(None, {}, saved=[response]))
+    assert applied == ["finish"]
+    assert result["text"] == "Research report."
+    assert result["delivery"]["status"] == "complete"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "has_message", "expected"),
+    [
+        ({"text": "null", "report": None}, True, "共同样本有 584 种语言。"),
+        ({"text": None}, True, "共同样本有 584 种语言。"),
+        ({}, True, "共同样本有 584 种语言。"),
+        ({"text": " "}, True, "共同样本有 584 种语言。"),
+        ({"text": "Structured reply."}, True, "共同样本有 584 种语言。"),
+        ({"text": "null", "report": {"text": "Report reply."}}, True, "共同样本有 584 种语言。"),
+        ({"text": "Structured reply."}, False, "Structured reply."),
+        ({"text": "null"}, False, None),
+    ],
+)
+def test_terminal_finish_preserves_the_public_answer(
+    tools, arguments, has_message, expected
+):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]))
+    output = [
+        {**message({"text": "Private reasoning"}), "type": "reasoning"},
+        {**message({"text": "Tool narration"}), "phase": "commentary"},
+        {**message({"text": "Quoted input"}), "role": "user"},
+    ]
+    if has_message:
+        output.append(message({"text": "共同样本有 584 种语言。"}))
+    output.append(
+        {
+            "type": "function_call",
+            "name": "finish",
+            "arguments": json.dumps({"disposition": "answer", **arguments}),
+            "call_id": "terminal",
+        }
+    )
+    result = asyncio.run(agent.run(None, {}, saved=[{"output": output}]))
+    assert result["disposition"] == "answer"
+    assert result["text"] == expected
+    assert result["delivery"]["status"] == ("complete" if expected else "partial")
+
+
+def test_tools_are_discovered_without_skill_loading_and_scope_errors_return_feedback(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(
+        tools,
+        tools.begin("alice", study["id"]),
+        TaskRequirements(allowed_tools=[], discoverable_tools=["research.context"]),
+    )
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(kwargs)
+            names = {tool["name"] for tool in kwargs["tools"]}
+            index = len(self.requests)
+            if index == 1:
+                assert "research__context" not in names
+                arguments = {"names": ["workspace.plan.start"]}
+                name = "tools"
+            elif index == 2:
+                outputs = [
+                    item for item in kwargs["input"] if item.get("type") == "function_call_output"
+                ]
+                assert "outside host task scope" in outputs[-1]["output"]
+                arguments = {"names": ["research.context"]}
+                name = "tools"
+            elif index == 3:
+                assert "research__context" in names
+                arguments = {}
+                name = "research__context"
+            else:
+                return {"output": [message({"text": "Read."})]}, {}
+            return {
+                "output": [
+                    {
+                        "type": "function_call",
+                        "name": name,
+                        "arguments": json.dumps(arguments),
+                        "call_id": str(index),
+                    }
+                ]
+            }, {}
+
+    client = Client()
+    result = asyncio.run(agent.run(client, {"current_request": {"text": "Read state"}}))
+    assert result["text"] == "Read."
+    assert not agent.active_skills
+    assert "variables.card" not in tools.tools
+    first = client.requests[0]
+    assert "research.context" in str(first["input"])
+
+
+@pytest.mark.parametrize(
+    "native_name,discoverable",
+    [
+        ("analysis__result", ["analysis.result"]),
+        ("analysis__result", []),
+        ("invented__reader", ["analysis.result"]),
+    ],
+)
+def test_unknown_native_tool_offers_discovery_only_for_permitted_registry_name(
+    tools, native_name, discoverable
+):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(
+        tools,
+        tools.begin("alice", study["id"]),
+        TaskRequirements(allowed_tools=[], discoverable_tools=discoverable),
+    )
+    can_open = native_name == "analysis__result" and "analysis.result" in discoverable
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(kwargs)
+            turn = len(self.requests)
+            names = {tool["name"] for tool in kwargs["tools"]}
+            if turn == 1:
+                assert "analysis__result" not in names
+                name, arguments = native_name, {}
+            elif turn == 2:
+                outputs = [
+                    item for item in kwargs["input"] if item.get("type") == "function_call_output"
+                ]
+                feedback = json.loads(outputs[-1]["output"])
+                assert feedback["status"] == "unknown_tool"
+                hint = 'tools({"names": ["analysis.result"]})'
+                assert (hint in feedback["diagnostic"]) is can_open
+                assert "analysis__result" not in names  # Feedback never opens the tool itself.
+                if not can_open:
+                    return {"output": [message({"text": "Unavailable reader."})]}, {}
+                name, arguments = "tools", {"names": ["analysis.result"]}
+            else:
+                assert "analysis__result" in names
+                return {"output": [message({"text": "Reader discovered."})]}, {}
+            return {
+                "output": [
+                    {
+                        "type": "function_call",
+                        "name": name,
+                        "arguments": json.dumps(arguments),
+                        "call_id": str(turn),
+                    }
+                ]
+            }, {}
+
+    result = asyncio.run(agent.run(Client(), {"current_request": {"text": "Read saved result"}}))
+    assert result["text"] == ("Reader discovered." if can_open else "Unavailable reader.")
+    assert ("analysis.result" in agent.requirements.allowed_tools) is can_open
+    assert not agent.ctx.results  # No analysis reader was executed.
+
+
+def test_provider_web_items_and_annotations_survive_local_function_roundtrip(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(
+        tools,
+        tools.begin("alice", study["id"]),
+        TaskRequirements(allowed_tools=["research.context"]),
+    )
+    web = {
+        "type": "web_search_call",
+        "id": "web-1",
+        "kind": "deepseek_read_url",
+        "page": {"url": "https://example.org", "text": "opaque source"},
+        "signature": "opaque-signature",
+        "action": {"url": "https://example.org"},
+        "status": "completed",
+        "error": None,
+    }
+    annotated = {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+            {
+                "type": "output_text",
+                "text": "Source read.",
+                "annotations": [
+                    {"type": "url_citation", "url": "https://example.org", "title": "Source"}
+                ],
+            }
+        ],
+    }
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(deepcopy(kwargs))
+            if len(self.requests) == 1:
+                return {
+                    "output": [
+                        web,
+                        annotated,
+                        {
+                            "type": "function_call",
+                            "name": "research__context",
+                            "arguments": "{}",
+                            "call_id": "local-1",
+                        },
+                    ]
+                }, {}
+            return {"output": [message({"text": "Done."})]}, {}
+
+    client = Client()
+    asyncio.run(agent.run(client, {}))
+    chain = client.requests[1]["input"]
+    assert web in chain and annotated in chain
+    replies = [item for item in chain if item.get("type") == "function_call_output"]
+    assert [item["call_id"] for item in replies] == ["local-1"]
+
+
+@pytest.mark.parametrize("repair", [True, False])
+def test_web_only_response_requires_repair_and_repeated_empty_response_is_bounded(tools, repair):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]))
+    web = {
+        "type": "web_search_call",
+        "id": "web-only",
+        "kind": "deepseek_read_url",
+        "signature": "unchanged",
+        "status": "completed",
+        "page": {"text": "source"},
+    }
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(deepcopy(kwargs))
+            if len(self.requests) == 2 and repair:
+                return {"output": [message({"text": "Source supports this answer."})]}, {}
+            assert len(self.requests) <= 2
+            return {"output": [web]}, {}
+
+    client = Client()
+    if repair:
+        result = asyncio.run(agent.run(client, {}))
+        assert result["text"] == "Source supports this answer."
+    else:
+        with pytest.raises(RuntimeError, match="no_progress"):
+            asyncio.run(agent.run(client, {}))
+    assert len(client.requests) == 2
+    chain = client.requests[1]["input"]
+    assert web in chain
+    assert not any(item.get("type") == "function_call_output" for item in chain)
+    feedback = [
+        json.loads(item["content"])
+        for item in chain
+        if item.get("role") == "developer" and "invalid_parameters" in item["content"]
+    ]
+    assert feedback[-1]["status"] == "invalid_parameters"

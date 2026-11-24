@@ -1,0 +1,86 @@
+.reference-reading {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  padding: 20px;
+}
+.reference-reading p {
+  line-height: 1.65;
+  margin: 0;
+}
+.reference-reading pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reference-reading details {
+  margin: 8px 0;
+}
+.reference-reading dl > div {
+  display: flex;
+  gap: 16px;
+}
+.reference-reading h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.reference-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: baseline;
+  padding-block: 10px;
+  border-block: 1px solid var(--color-border);
+}
+.reference-member-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+}
+.reference-member-summary::before {
+  content: "▸";
+}
+details[open] > .reference-member-summary::before {
+  content: "▾";
+}
+.reference-member-summary > span:first-child {
+  flex: 1 0 100px;
+}
+.reference-member-summary small {
+  flex: 1 1 180px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reference-member-status {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--color-page);
+}
+.reference-member-pages {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.reference-reading-report {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+}
+
+.modal-body:has(> .reference-reading-report) {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}

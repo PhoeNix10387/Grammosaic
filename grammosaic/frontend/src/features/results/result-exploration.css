@@ -1,0 +1,742 @@
+.result-explorer-controls {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.result-explorer-controls label {
+  display: grid;
+  gap: 6px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.result-explorer-controls select {
+  min-height: 44px;
+  width: 100%;
+}
+.result-explorer-note {
+  color: var(--color-text-secondary);
+}
+.result-explorer-current {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 16px;
+  margin: 12px 0;
+}
+.result-explorer h3,
+.result-explorer button,
+.result-explorer td {
+  overflow-wrap: anywhere;
+}
+.result-explorer-values {
+  display: flex;
+  gap: 24px;
+  flex-wrap: wrap;
+  margin: 8px 0 16px;
+}
+.result-explorer-values dt {
+  color: var(--color-text-secondary);
+}
+.result-explorer-values dd {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.result-explorer details {
+  margin: 12px 0;
+}
+.result-explorer summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+.result-explorer-scroll {
+  max-height: 400px;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.result-explorer table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.result-explorer th,
+.result-explorer td {
+  text-align: left;
+  padding: 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+.result-explorer thead th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
+}
+.category-probabilities {
+  margin-block: 1rem;
+  container: category-probabilities / inline-size;
+}
+.category-probability-table {
+  width: 100%;
+}
+.category-probability-table td:last-child {
+  width: 65%;
+  min-width: 8rem;
+}
+.category-probability-table svg {
+  width: 100%;
+  height: 1.5rem;
+  fill: currentColor;
+}
+.probability-axis {
+  stroke: var(--color-plot-grid);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.probability-interval {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.category-probability-table circle,
+.probability-difference circle {
+  fill: currentColor;
+}
+.category-probabilities select {
+  max-width: 100%;
+  margin: 0.5rem;
+}
+
+.continuous-probabilities {
+  margin-block: 1rem;
+}
+.continuous-probability-chart {
+  max-width: 50rem;
+  fill: var(--color-plot-ink);
+}
+.continuous-probability-band {
+  fill: var(--color-data-primary);
+  opacity: 0.12;
+}
+.continuous-probability-line {
+  fill: none;
+  stroke: var(--color-data-primary);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+/* One natural-height result document. The relationship panel owns scrolling. */
+.relationship-result,
+.result-reading-body,
+.result-explorer,
+.result-identity {
+  margin-bottom: 12px;
+}
+.result-identity-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin-top: 8px;
+}
+.result-identity-meta p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+.result-command-actions,
+.result-command-actions > label,
+.result-reading-actions,
+.result-sample-reading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.result-command-actions,
+.result-sample-reading {
+  flex-wrap: wrap;
+}
+.result-command-actions {
+  width: 100%;
+  gap: 6px 12px;
+}
+.result-command-actions > .result-reading-actions {
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+}
+.result-single-variable {
+  min-width: 0;
+  flex: 1 1 12rem;
+  overflow-wrap: anywhere;
+}
+.result-reading-actions {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.result-sample-reading {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  gap: 0 10px;
+  white-space: nowrap;
+}
+.relationship-panel .result-command-actions > label,
+.result-command-actions > label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-small);
+  margin: 0;
+}
+.result-command-actions select {
+  min-height: 30px;
+  max-width: min(100%, 16rem);
+  padding: 4px 8px;
+  font-size: var(--text-small);
+  text-overflow: ellipsis;
+}
+button.result-reading-action {
+  min-height: 32px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+button.result-reading-action:hover {
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.result-reading-body,
+.result-reading-body > .result-explorer {
+  display: block;
+  height: auto;
+  overflow: visible;
+}
+.result-reading-body[hidden] {
+  display: none;
+}
+.result-reading-body .result-explorer-controls {
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.result-reading-body .result-explorer-controls label {
+  flex: 1 1 180px;
+  gap: 4px;
+}
+.result-reading-body .result-explorer-controls select {
+  min-height: 32px;
+}
+.result-reading-body .continuous-probabilities {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(15rem, 30%);
+  align-items: start;
+  gap: 14px 16px;
+  overflow: visible;
+  margin: 0 0 16px;
+}
+.category-probability-condition {
+  grid-column: 1 / -1;
+  margin: 0 0 12px;
+  color: var(--color-text-secondary);
+  font-size: 0.85rem;
+}
+.text-button.probability-reading-action {
+  min-height: 24px;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  color: var(--color-text-secondary);
+  font-size: inherit;
+}
+.text-button.probability-reading-action:hover:not(:disabled) {
+  background: transparent;
+  color: var(--color-primary-hover);
+}
+:is(.category-probability-condition, .result-plot-heading)
+  .probability-reading-action {
+  margin-inline-start: 0.5em;
+}
+.category-reading-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.result-plot-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 4px;
+}
+.result-plot-heading h3,
+.category-reading-heading h3,
+.category-current-comparison h3,
+.continuous-difference-card h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--color-plot-ink);
+}
+.result-plot-heading p {
+  margin: 2px 0 0;
+  color: var(--color-plot-muted);
+  font-size: var(--text-small);
+}
+.category-probability-plot,
+.category-current-comparison,
+.continuous-curve-plot,
+.continuous-difference-card {
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius-panel);
+  background: var(--color-plot-surface);
+  color: var(--color-plot-ink);
+  padding: 18px 20px;
+}
+.category-probability-plot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.result-reading-body .category-probability-table {
+  width: 100%;
+  table-layout: fixed;
+}
+.result-reading-body .category-probability-table th,
+.result-reading-body .category-probability-table td {
+  padding: 10px 8px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--color-plot-grid);
+}
+.result-reading-body .category-probability-table th:first-child {
+  width: 34%;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+.result-reading-body .category-probability-table td:nth-child(2) {
+  width: 46%;
+}
+.result-reading-body .category-probability-table thead th:nth-child(2) {
+  width: 46%;
+}
+.result-reading-body .category-probability-table thead th:last-child {
+  width: 20%;
+}
+.result-reading-body .category-probability-table td.probability-value {
+  width: 20%;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.result-reading-body .category-probability-table svg {
+  height: 28px;
+}
+.probability-point-button {
+  width: 100%;
+  display: block;
+  border: 0;
+  padding: 0 6px;
+  background: transparent;
+  color: var(--color-plot-ink);
+}
+.result-reading-body .probability-selected {
+  background: var(--color-plot-subtle);
+  outline: 1px solid var(--color-plot-ink);
+  outline-offset: -1px;
+}
+.result-reading-body .probability-reference {
+  outline: 1px dashed var(--color-plot-reference);
+  outline-offset: -1px;
+}
+.probability-role {
+  display: block;
+  color: var(--color-plot-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.probability-scale {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--color-plot-muted);
+}
+.probability-cap {
+  stroke: currentColor;
+  stroke-width: 0.6;
+}
+.probability-point-button:hover {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-plot-reference);
+}
+.continuous-grid-point {
+  fill: var(--color-data-primary);
+  stroke: var(--color-plot-surface);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.probability-quantile-guide {
+  stroke: var(--color-plot-reference);
+  stroke-width: 1;
+  stroke-dasharray: 3 5;
+  vector-effect: non-scaling-stroke;
+}
+.continuous-quantile-span {
+  fill: none;
+  stroke: var(--color-plot-reference);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.category-current-comparison,
+.continuous-difference-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border: 1px solid var(--color-border);
+  background: var(--color-plot-surface);
+}
+.category-current-comparison {
+  padding: 18px;
+}
+.continuous-observation-support {
+  border-top: 1px solid var(--color-plot-grid);
+  padding-top: 10px;
+  font-size: 13px;
+}
+.continuous-observation-support p {
+  margin: 0 0 6px;
+}
+.continuous-observation-support details {
+  margin: 0;
+}
+.continuous-observation-support .result-diagnostic-table {
+  max-height: 18rem;
+  overflow: auto;
+}
+.result-reading-body .category-current-comparison .result-explorer-controls {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.result-reading-body
+  .category-current-comparison
+  .result-explorer-controls
+  label {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+}
+.category-current-comparison select {
+  width: 100%;
+  margin: 0;
+}
+.probability-difference {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-plot-grid);
+  border-radius: 12px;
+  background: var(--color-plot-subtle);
+}
+.probability-difference-endpoints {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr);
+  align-items: stretch;
+  padding: 12px;
+  border-bottom: 1px solid var(--color-plot-grid);
+  background: var(--color-plot-surface);
+}
+.category-reverse-direction {
+  align-self: flex-start;
+  white-space: normal;
+}
+.probability-difference-endpoints > .category-reverse-direction {
+  grid-column: 1 / -1;
+  justify-self: end;
+  margin-top: 4px;
+}
+.probability-difference-endpoints > dl {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 6px;
+}
+.probability-difference-endpoints dd {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.probability-difference-endpoints dt,
+.probability-difference-caption {
+  color: var(--color-plot-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.probability-difference-endpoints > span {
+  display: grid;
+  place-items: center;
+  color: var(--color-plot-muted);
+  font-size: 20px;
+}
+.probability-difference-endpoints dd span {
+  font-size: 13px;
+}
+.probability-difference-estimate {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 18px 12px 12px;
+}
+.probability-difference-chart {
+  padding: 0 20px 12px;
+}
+.probability-difference-chart svg {
+  display: block;
+  width: 100%;
+  height: 32px;
+}
+.probability-difference-chart .probability-interval {
+  stroke-width: 2;
+}
+.probability-difference-chart .probability-cap {
+  stroke-width: 1;
+}
+.probability-difference-ticks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  color: var(--color-plot-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.probability-difference-ticks span:nth-child(2) {
+  text-align: center;
+}
+.probability-difference-ticks span:last-child {
+  text-align: end;
+}
+.probability-zero {
+  stroke: var(--color-plot-reference);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+  vector-effect: non-scaling-stroke;
+}
+.probability-difference-estimate > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.probability-difference-value {
+  font-size: 38px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--color-plot-ink);
+}
+.probability-difference-unit,
+.probability-difference-interval {
+  color: var(--color-plot-muted);
+  font-size: 13px;
+}
+.probability-difference-unit {
+  white-space: nowrap;
+}
+.probability-difference-interval {
+  margin: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--color-plot-grid);
+  text-align: center;
+  background: var(--color-plot-surface);
+  line-height: 1.6;
+}
+.probability-difference-interval > span:first-child {
+  color: var(--color-plot-ink);
+  font-variant-numeric: tabular-nums;
+}
+.probability-support-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--color-plot-grid);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.probability-support-table caption {
+  padding: 0 0 8px;
+  text-align: start;
+  color: var(--color-plot-ink);
+  font-weight: 600;
+}
+.probability-support-table :is(th, td) {
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--color-plot-grid);
+  text-align: end;
+}
+.probability-support-table th {
+  color: var(--color-plot-muted);
+  font-weight: 400;
+}
+.probability-support-table td {
+  color: var(--color-plot-ink);
+  font-weight: 600;
+}
+.result-explorer .probability-support-table thead :is(th, td) {
+  position: static;
+  background: var(--color-plot-subtle);
+}
+.probability-support-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.probability-support-table th[scope="row"] {
+  text-align: start;
+}
+.continuous-curve-plot .continuous-probability-chart {
+  width: 100%;
+  height: auto;
+  max-height: none;
+  display: block;
+  margin-inline: auto;
+}
+.continuous-probability-axis-caption {
+  margin: 0;
+  color: var(--color-plot-muted);
+  font-size: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.result-explorer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  border-top: 1px solid var(--color-border);
+  padding-top: 8px;
+}
+.result-explorer-footer .research-element {
+  min-width: 0;
+  max-width: 70%;
+}
+.result-explorer-footer .research-element-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.result-low-frequency-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.result-low-frequency-actions button {
+  min-width: 32px;
+  height: 32px;
+  padding: 4px 7px;
+  font-size: 13px;
+}
+.result-explorer-controls:empty {
+  display: none;
+}
+.result-quality-warning {
+  color: var(--color-primary);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+.result-page-reading {
+  padding: 4px 0;
+}
+.result-page-reading > .research-visual-card {
+  margin: 0;
+}
+.result-page-reading > button {
+  margin-bottom: 12px;
+}
+.result-diagnostics {
+  line-height: 1.5;
+}
+.result-diagnostic-table {
+  overflow-x: auto;
+}
+.result-diagnostic-table table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.result-diagnostic-table th,
+.result-diagnostic-table td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--color-border);
+}
+.result-diagnostic-table td {
+  font-variant-numeric: tabular-nums;
+}
+.result-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.result-saved-association {
+  padding: 12px 4px;
+}
+.result-saved-association h3 {
+  margin: 0 0 12px;
+  font-size: var(--text-title);
+}
+.result-association-value {
+  color: var(--color-primary);
+  font-size: 26px;
+  font-variant-numeric: tabular-nums;
+}
+.result-model-performance {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.result-model-performance summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+.result-model-performance summary span {
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+}
+.modal .result-explorer-scroll {
+  max-height: none;
+  overflow: visible;
+}
+.modal .result-explorer-current {
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+@container result-reading (max-width: 650px) {
+  .result-reading-body .category-probabilities,
+  .result-reading-body .continuous-probabilities {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Neutral plotting surface keeps scientific colors independent of the shell. */
+.category-probability-table svg {
+  background: transparent;
+}
+.continuous-probability-chart {
+  background: var(--color-plot-surface);
+}
+
+.probability-point-button:focus-visible {
+  outline: 2px solid var(--color-plot-ink);
+  outline-offset: 2px;
+}

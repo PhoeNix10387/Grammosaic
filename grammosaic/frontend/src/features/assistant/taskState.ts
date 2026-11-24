@@ -1,0 +1,48 @@
+import type { components } from "../../shared/api/generated";
+
+export type TaskDetail = components["schemas"]["TaskOut"];
+export type Task = components["schemas"]["TaskSummary"] | TaskDetail;
+export type Event = components["schemas"]["TaskEvent"];
+export type Source = components["schemas"]["SourceReference"];
+export const activeTask = (t: Task) =>
+  ["queued", "running", "waiting_for_input", "stopping"].includes(t.status);
+export const labels: Record<Task["status"], string> = {
+  queued: "排队中",
+  running: "正在处理当前讨论",
+  waiting_for_input: "等待补充",
+  stopping: "正在停止",
+  stopped: "已停止",
+  interrupted: "已中断",
+  succeeded: "本次回答已完成",
+  failed: "未完成",
+  stale: "输入版本已变化",
+};
+
+/** Final branch decisions take precedence; an empty answer does not erase saved discovery progress. */
+export function candidateGroupsForTask(task?: Task) {
+  if (task?.result?.candidate_groups?.length)
+    return task.result.candidate_groups;
+  return (task?.partial_candidate_groups ?? []).map((group) => ({
+    ...group,
+    status: group.status === "available" ? ("partial" as const) : group.status,
+  }));
+}
+
+/** Only actual interpretation work with an identified subject can mark a reader pending. */
+export type InterpretationTarget = Pick<components["schemas"]["RecordTarget"], "kind" | "id" | "artifact_name">;
+
+export function pendingInterpretations(task: Task | undefined, events: Event[]): InterpretationTarget[] {
+  if (task?.status !== "running") return [];
+  const current = events.filter(event => event.generation === task.generation);
+  const expected = current.find(event => event.kind === "interpretation_started")?.data.result_ids;
+  const results: InterpretationTarget[] = Array.isArray(expected)
+    ? expected.filter((id): id is string => typeof id === "string").map(id => ({kind: "result", id}))
+    : [];
+  const save = current.filter(event => event.data.tool === "research.record.save" &&
+    (event.kind === "tool_started" || event.kind === "tool_completed")).at(-1);
+  if (save?.kind !== "tool_started") return results;
+  const args = save.data.arguments as {record_type?: string; targets?: InterpretationTarget[]} | undefined;
+  if (args?.record_type === "finding" && Array.isArray(args.targets))
+    results.push(...args.targets.filter(target => target && ["code", "result", "visualization"].includes(target.kind)));
+  return results;
+}

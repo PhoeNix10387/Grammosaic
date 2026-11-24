@@ -1,0 +1,258 @@
+"""Product research assistance contracts; no executable model plan or host identity input."""
+
+from typing import Literal
+
+from pydantic import Field, JsonValue, field_validator, model_validator
+from research_literature.catalog.curation import CATEGORIES
+
+from grammosaic.app.research.contracts import (
+    Measurement,
+    Model,
+)
+from grammosaic.research import claims as research_claims
+from grammosaic.research.objects import MethodReadiness
+
+
+class Empty(Model):
+    pass
+
+
+class Query(Model):
+    query: str = Field(min_length=1)
+    limit: int = Field(default=10, ge=1, le=100)
+
+
+class LiteratureScope(Model):
+    categories: list[str] | None = Field(
+        default=None,
+        description=(
+            "Match any listed category; intersect with work_ids when supplied. "
+            "Null includes all categories, including unclassified works; [] matches none. "
+            "Category IDs: " + ", ".join(sorted(CATEGORIES))
+        ),
+    )
+    work_ids: list[str] | None = Field(
+        default=None,
+        description=(
+            "Restrict to these catalogue work IDs. Null means unrestricted; [] matches none."
+        ),
+    )
+
+    @field_validator("categories")
+    @classmethod
+    def known_categories(cls, values):
+        if values is not None and set(values) - CATEGORIES:
+            raise ValueError("Unknown literature category; use a category ID from the tool schema")
+        return values
+
+
+class CatalogueQuery(LiteratureScope):
+    query: str = ""
+    priority: Literal["P1", "P2", "P3", "U"] | None = None
+
+
+class LiteratureQuery(LiteratureScope):
+    query: str = Field(min_length=1)
+    limit: int = Field(default=10, ge=1, le=100)
+    prefer_p1: bool = Field(
+        default=True,
+        description=(
+            "Search P1 quality-priority works first, then fill remaining places from the same "
+            "scope across all priorities. Set false for supplementary retrieval ranked only by "
+            "relevance; leave categories and work_ids null to search the whole library."
+        ),
+    )
+
+
+class SemanticQuery(Query):
+    keywords: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Source terms for BM25 recall. Null requests vector-only recall; "
+        "the semantic query is never implicitly used as a keyword query.",
+    )
+    rerank_query: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Original complete research concept and qualifiers for final reranking. "
+        "Null uses the semantic query.",
+    )
+    rerank: bool = True
+
+
+class CardInput(Model):
+    measurement: Measurement
+
+
+class DocumentInput(Model):
+    document_id: str
+
+
+class ContentsInput(DocumentInput):
+    view: Literal["overview", "units"] = "overview"
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=40, ge=1, le=100)
+
+
+class ReadInput(Model):
+    document_id: str | None = None
+    identity: str | None = None
+    source_ref: str | None = Field(
+        default=None,
+        description="Saved literature evidence reference, including native web sources.",
+    )
+    kind: Literal["units", "chunks"] = "chunks"
+    adjacent: bool = True
+
+    @model_validator(mode="after")
+    def reading_location(self):
+        if self.source_ref:
+            if self.document_id is not None or self.identity is not None:
+                raise ValueError("Use source_ref or document_id and identity")
+        elif not self.document_id or not self.identity:
+            raise ValueError("An installed source read requires document_id and identity")
+        return self
+
+
+class QuoteInput(DocumentInput):
+    unit_id: str
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    text_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class MeasurementAssessment(Model):
+    concept: str
+    unit: str
+    measurement: Measurement
+    mapping: Literal["direct", "narrower", "broader", "proxy", "unresolved"]
+    definition_differences: list[research_claims.Claim]
+    limitations: list[str]
+    proposed_measurements: list[Measurement]
+
+
+class LiteratureSynthesis(Model):
+    question: str
+    claims: list[research_claims.Claim]
+    disagreements: list[research_claims.Claim]
+    gaps: list[str]
+    search_queries: list[str]
+    suggested_queries: list[str] = Field(default_factory=list)
+
+
+class ObjectOutput(Model):
+    """Source-native fields are opaque JSON; they are not invented scientific schemas."""
+
+    value: dict[str, JsonValue]
+
+
+class PlanOutput(ObjectOutput):
+    analysis: dict[str, JsonValue] | None
+    method_readiness: MethodReadiness
+    reading: dict[str, JsonValue]
+    method: dict[str, JsonValue]
+
+
+class ResearchOutput(ObjectOutput):
+    reading: dict[str, JsonValue]
+
+
+class WorkspaceOutput(ResearchOutput):
+    analyses: list[dict[str, JsonValue]]
+    relationship_plans: list[dict[str, JsonValue]]
+    reports: list[dict[str, JsonValue]]
+    visualizations: list[dict[str, JsonValue]] = Field(default_factory=list)
+
+
+class EvidenceOutput(Model):
+    """An exact JSON fragment may be an object, list, scalar or null."""
+
+    value: JsonValue
+
+
+class ListOutput(Model):
+    items: list[dict[str, JsonValue]]
+
+
+class ToolError(Model):
+    code: Literal[
+        "not_found",
+        "page_unavailable",
+        "invalid_input",
+        "invalid_reference",
+        "invalid_authorization",
+        "conflict",
+        "stale_version",
+        "no_progress",
+        "cancelled",
+        "service_unavailable",
+        "unknown_tool",
+        "insufficient_evidence",
+        "review_pending",
+        "internal_error",
+    ]
+    message: str
+
+    user_message: str = ""
+
+    @model_validator(mode="after")
+    def localize(self):
+        """Stable Chinese presentation; message remains an internal diagnostic."""
+        self.user_message = {
+            "not_found": "未找到该对象。",
+            "page_unavailable": "该链接未能取得网页，可尝试其他来源。",
+            "invalid_input": "输入不符合工具要求，请检查后重试。",
+            "invalid_reference": "证据引用无效，请重新读取来源。",
+            "invalid_authorization": "当前请求未授权此操作。",
+            "conflict": "当前条件不满足此操作，请检查实际对象和状态。",
+            "stale_version": "研究或证据版本已变化，请重新检查。",
+            "no_progress": "本次工具调用重复，未产生新进展；请按该调用的实际返回继续当前请求。",
+            "cancelled": "操作已取消。",
+            "service_unavailable": "所需服务暂不可用。",
+            "unknown_tool": "该工具不可用。",
+            "insufficient_evidence": "现有证据不足以回答该问题。",
+            "review_pending": "科学审阅仍在进行，或有意见待助手处理。",
+            "internal_error": "操作未完成，请稍后重试。",
+        }[self.code]
+        return self
+
+
+class ToolResult(Model):
+    input: dict[str, JsonValue] = Field(default_factory=dict)
+    tool: str
+    status: Literal["ok", "no_matches", "error"]
+    research_id: str
+    evidence: str | None
+    resource_versions: dict[str, str] = Field(default_factory=dict)
+    result_ref: str | None = None
+    data: dict[str, JsonValue] | None = None
+    error: ToolError | None = None
+
+
+class ResultInput(Model):
+    result_ref: str = Field(
+        description="Previously issued tool-evidence result_ref, optionally with a #/ JSON "
+        "pointer. Not an application saved-result handle or scientific content result ID. "
+        "For an unread fitted result, first call analysis.result with result_id, "
+        "then use its returned result_ref.",
+    )
+
+
+class FactExplanation(Model):
+    fact_refs: list[str] = Field(min_length=1)
+    explanation: str = Field(min_length=1)
+
+
+class ResultInterpretation(Model):
+    fact_refs: list[str] = Field(default_factory=list)
+    caveats: list[FactExplanation] = Field(default_factory=list)
+    result_ref: str
+    contrast_names: list[str]
+    claims: list[research_claims.Claim] = Field(min_length=1)
+    limitations: list[str]
+
+
+class PlanReview(Model):
+    plan_ref: str
+    claims: list[research_claims.Claim] = Field(min_length=1)
+    unresolved: list[str]

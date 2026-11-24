@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "grammosaic"
+version = "0.1.0"
+description = "Collaborative workspace for language research"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "research-data>=0.2,<0.3",
+  "research-literature>=0.1,<0.2",
+  "research-methods>=0.1,<0.2",
+  "fastapi>=0.135,<1",
+  "uvicorn>=0.41,<1",
+  "pycldf>=1.43,<2",
+  "PyYAML>=6,<7",
+  "openai>=3.6,<4",
+  "jsonschema>=4.23,<5",
+  "PyMuPDF>=1.24,<2",
+  "openpyxl>=3.1,<4",
+  "numpy>=2.3,<3",
+  "scipy>=1.18.1,<2",
+  "starlette>=1.6,<2",
+  "markdown-it-py>=3,<5",
+  "beautifulsoup4>=4,<5",
+  "pydantic>=2.13,<3",
+  "pydantic-settings>=2.15,<3",
+  "sqlalchemy>=2.0,<2.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "httpx>=0.28,<0.29",
+  "pytest>=9.1,<10",
+  "ruff>=0.16,<0.17",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["grammosaic"]
+
+[tool.uv.sources]
+research-data = { path = "../research-data", editable = true }
+research-literature = { path = "../research-literature", editable = true }
+research-methods = { path = "../research-methods", editable = true }
+
+[tool.pytest.ini_options]
+addopts = "-q"
+pythonpath = ["."]
+testpaths = ["tests"]
+cache_dir = "runtime/cache/pytest"
+
+[tool.ruff]
+cache-dir = "runtime/cache/ruff"
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

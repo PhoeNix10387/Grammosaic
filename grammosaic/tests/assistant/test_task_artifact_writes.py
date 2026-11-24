@@ -1,0 +1,242 @@
+"""Large tool reads must not rewrite the task's frozen research snapshot."""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import event, select
+
+from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
+from grammosaic.assistant.tasks import store as store_module
+from grammosaic.assistant.tasks.store import TaskStore
+from tests.fixtures.assistant.tools import begin
+from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
+
+
+def test_artifact_only_updates_task_when_literature_source_changes(tools):
+    ctx = begin(tools)
+    store = TaskStore(tools.service, tools.config)
+    task_id = str(uuid4())
+    frozen = {"input": {"synthetic_large_snapshot": "x" * 2_000_000}}
+    with store.database.session() as session:
+        session.add(
+            TaskRow(
+                id=task_id,
+                research_id=ctx.research_id,
+                kind="assistant",
+                status="running",
+                version=1,
+                generation=1,
+                payload=frozen,
+            )
+        )
+        session.commit()
+
+    task_updates, task_reads = [], []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.startswith("UPDATE workspace_tasks "):
+            task_updates.append(statement)
+        if statement.startswith("SELECT ") and "\nFROM workspace_tasks \n" in statement:
+            task_reads.append(statement)
+
+    event.listen(store.database.engine, "before_cursor_execute", capture)
+    try:
+        predictive = {
+            "tool": "analysis.predictive",
+            "status": "ok",
+            "result_ref": "predictive:1",
+            "data": {"value": {"synthetic_large_result": "y" * 2_000_000}},
+        }
+        assert store.write(task_id, 1, "tool_completed", {}, artifact=predictive)
+        assert task_updates == []
+        assert len(task_reads) == 1 and "JSON_EXTRACT" in task_reads[0]
+        with store.database.session() as session:
+            assert session.get(TaskRow, task_id).payload == frozen
+            assert session.get(ArtifactRow, (task_id, "predictive:1")).payload == predictive
+            assert session.scalar(select(EventRow).where(EventRow.task_id == task_id)) is not None
+
+        literature = {
+            "tool": "literature.read",
+            "status": "ok",
+            "result_ref": "source:1",
+            "resource_versions": {"literature": "synthetic-release"},
+            "data": {
+                "value": {
+                    "source": {"work_id": "work", "document_id": "doc", "file_sha256": "sha"},
+                    "content": {"id": "section", "page": 2, "title": "Synthetic source"},
+                }
+            },
+        }
+        assert store.write(task_id, 1, "tool_completed", {}, artifact=literature)
+        assert len(task_updates) == 1
+        assert store.write(task_id, 1, "tool_completed", {}, artifact=literature)
+        assert len(task_updates) == 1
+        literature["data"]["value"]["content"]["page"] = 3
+        assert store.write(task_id, 1, "tool_completed", {}, artifact=literature)
+        assert len(task_updates) == 2
+        with store.database.session() as session:
+            sources = session.get(TaskRow, task_id).payload["partial_sources"]
+            assert len(sources) == 1 and sources[0]["page"] == 3
+    finally:
+        event.remove(store.database.engine, "before_cursor_execute", capture)
+
+
+def test_frozen_requirements_still_refresh_progress_after_deferred_task_load(tools):
+    ctx = begin(tools)
+    store = TaskStore(tools.service, tools.config)
+    task_id = str(uuid4())
+    with store.database.session() as session:
+        session.add(
+            TaskRow(
+                id=task_id,
+                research_id=ctx.research_id,
+                kind="assistant",
+                status="running",
+                version=1,
+                generation=1,
+                payload={"partial_delivery": {"items": [{"id": "keep:original"}]}},
+            )
+        )
+        session.commit()
+    assert store.write(task_id, 1, "requirements", {"plan_ids": []})
+    artifact = {
+        "tool": "analysis.predictive",
+        "status": "ok",
+        "result_ref": "predictive:1",
+        "data": {"value": {"status": "not_performed", "kind": "posterior"}},
+    }
+    assert store.write(task_id, 1, "tool_completed", {}, artifact=artifact)
+    with store.database.session() as session:
+        payload = session.get(TaskRow, task_id).payload
+        assert payload["frozen_review_requirements"] == {"plan_ids": []}
+        items = payload["partial_delivery"]["items"]
+        assert items[0] == {"id": "keep:original"}
+        assert items[1]["state"] == "missing"
+        assert items[1]["evidence_refs"] == ["predictive:1"]
+
+
+@pytest.mark.parametrize("change", [None, "stop", "generation"])
+def test_encoding_does_not_hold_writer_lock_and_late_artifact_is_discarded(
+    tools, monkeypatch, change
+):
+    ctx = begin(tools)
+    store = TaskStore(tools.service, tools.config)
+    task_id = str(uuid4())
+    with store.database.session() as session:
+        session.add(
+            TaskRow(
+                id=task_id,
+                research_id=ctx.research_id,
+                kind="assistant",
+                status="running",
+                version=1,
+                generation=1,
+                payload={},
+            )
+        )
+        session.commit()
+    artifact = {
+        "tool": "analysis.predictive",
+        "status": "ok",
+        "result_ref": "predictive:1",
+        "data": {"value": {"unicode": "语言", "values": [None, True, 1.25, "x" * 1_000_000]}},
+    }
+    encoding, release = Event(), Event()
+    original_dumps = store_module.json.dumps
+
+    def encode(value, *args, **kwargs):
+        if value is artifact:
+            encoding.set()
+            assert release.wait(10), "Test did not release artifact encoding"
+        return original_dumps(value, *args, **kwargs)
+
+    monkeypatch.setattr(store_module.json, "dumps", encode)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        large = pool.submit(store.write, task_id, 1, "large_completed", {}, artifact=artifact)
+        try:
+            assert encoding.wait(10)
+            # This commit must finish while the first writer is still encoding.
+            small = pool.submit(store.write, task_id, 1, "small_completed", {})
+            assert small.result(timeout=3)
+            if change is not None:
+                with store.database.session() as session:
+                    row = session.get(TaskRow, task_id)
+                    if change == "stop":
+                        row.status = "stopped"
+                    else:
+                        row.generation += 1
+                    session.commit()
+        finally:
+            release.set()
+        assert large.result(timeout=10) is (change is None)
+
+    with store.database.session() as session:
+        saved = session.get(ArtifactRow, (task_id, "predictive:1"))
+        events = [
+            row.payload["kind"]
+            for row in session.scalars(
+                select(EventRow).where(EventRow.task_id == task_id).order_by(EventRow.id)
+            )
+        ]
+        if change is None:
+            assert saved.payload == artifact
+            assert events == ["small_completed", "large_completed"]
+        else:
+            assert saved is None
+            assert events == ["small_completed"]
+
+
+def test_task_list_projects_public_fields_without_decoding_internal_transcript(tools):
+    from grammosaic.assistant.tasks.store import StartTask, task_output
+
+    ctx = begin(tools)
+    store = TaskStore(tools.service, tools.config)
+    research = tools.service.get(ctx.owner, ctx.research_id)
+    task = store.command(
+        ctx.owner, ctx.research_id, 'start',
+        StartTask(operation_id=uuid4().hex, expected_version=research['version'], question='Read'),
+    )
+    with store.database.session() as session:
+        row = session.get(TaskRow, task['id'])
+        row.payload = {
+            **row.payload,
+            'internal_transcript': ['not for the task catalogue' * 10000],
+            'memory': None,
+            'background_delivery': False,
+        }
+        sample_payload = row.payload.copy()
+        expected = task_output(row)
+        session.commit()
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, context, _many):
+        if statement.startswith('SELECT') and 'FROM workspace_tasks' in statement:
+            projected = context.compiled.statement.selected_columns
+            assert not any(c.shares_lineage(TaskRow.__table__.c.payload) for c in projected)
+            statements.append(statement)
+
+    event.listen(store.database.engine, 'before_cursor_execute', capture)
+    try:
+        listed = store.list(ctx.owner, ctx.research_id)
+        assert len(listed) == 1
+        assert listed[0]["id"] == expected["id"]
+        assert listed[0]["question"] == expected["question"]
+        assert "input" not in listed[0] and "memory" not in listed[0]
+        assert "not for the task catalogue" not in str(listed)
+        single = len(statements)
+        assert single > 0
+        with store.database.session() as session:
+            for _ in range(4):
+                session.add(TaskRow(
+                    id=uuid4().hex, research_id=ctx.research_id, kind="assistant",
+                    status=task["status"], version=1, generation=1, payload=sample_payload,
+                ))
+            session.commit()
+        statements.clear()
+        assert len(store.list(ctx.owner, ctx.research_id)) == 5
+        assert len(statements) == single
+    finally:
+        event.remove(store.database.engine, 'before_cursor_execute', capture)
+    assert store.get(ctx.owner, ctx.research_id, task["id"]) == expected

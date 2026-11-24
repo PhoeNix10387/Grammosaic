@@ -1,0 +1,137 @@
+"""Authenticated binary uploads, original downloads and explicit content previews."""
+
+import tempfile
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import Depends, Query, Request
+from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
+
+from grammosaic.errors import InvalidInputError
+from grammosaic.research import files
+
+
+def install_routes(app, research, user):
+    CurrentUser = Annotated[object, Depends(user)]
+    base = "/api/researches/{research_id}/files"
+
+    @app.post(
+        base,
+        response_model=files.ResearchFile,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+                },
+            }
+        },
+    )
+    async def upload(
+        research_id: str,
+        request: Request,
+        current: CurrentUser,
+        filename: str,
+        purpose: Literal["data", "literature"],
+        operation_id: str,
+    ):
+        files.validate_upload(filename, purpose, operation_id)
+        await run_in_threadpool(research.get, current.id, research_id)
+        staging = research.config.runtime_root / "uploads" / ".incoming"
+        staging.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=staging, delete=False) as temporary:
+            path = Path(temporary.name)
+            try:
+                size = 0
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > files.MAX_FILE_SIZE:
+                        raise InvalidInputError("文件不能超过50 MiB。")
+                    await run_in_threadpool(temporary.write, chunk)
+                temporary.flush()
+                return await run_in_threadpool(
+                    files.save_upload,
+                    research,
+                    current.id,
+                    research_id,
+                    path,
+                    filename,
+                    purpose,
+                    operation_id,
+                )
+            finally:
+                path.unlink(missing_ok=True)
+
+    @app.get(base, response_model=list[files.ResearchFile])
+    def listing(research_id: str, current: CurrentUser):
+        return files.list_files(research, current.id, research_id)
+
+    @app.get(base + "/{file_id}", response_model=files.ResearchFile)
+    def detail(research_id: str, file_id: str, current: CurrentUser):
+        return files.read_file(research, current.id, research_id, file_id)
+
+    @app.get(base + "/{file_id}/content", response_model=files.FileContent)
+    def content(
+        research_id: str,
+        file_id: str,
+        current: CurrentUser,
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=30, ge=1, le=200),
+        page: int = Query(default=1, ge=1),
+        sheet: str | None = None,
+    ):
+        return files.read_content(
+            research, current.id, research_id, file_id, offset, limit, page, sheet
+        )
+
+    @app.get(base + "/{file_id}/prepared")
+    def prepared(
+        research_id: str,
+        file_id: str,
+        current: CurrentUser,
+        view: Literal["status", "contents", "search", "passage"] = "status",
+        query: str | None = Query(default=None, min_length=1, max_length=500),
+        passage_id: str | None = Query(default=None, min_length=1, max_length=80),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=30, ge=1, le=200),
+    ):
+        if (view == "search") != (query is not None):
+            raise InvalidInputError("请仅在搜索视图中提供搜索词。")
+        if (view == "passage") != (passage_id is not None):
+            raise InvalidInputError("请仅在段落视图中提供段落标识。")
+        return files.prepared_file(
+            research, current.id, research_id, file_id, view, query=query,
+            passage_id=passage_id, offset=offset, limit=limit,
+        )
+
+    @app.get(base + "/{file_id}/original")
+    def original(research_id: str, file_id: str, current: CurrentUser):
+        item, path = files.original_file(research, current.id, research_id, file_id)
+        if item["media_type"] != "application/pdf":
+            raise InvalidInputError("仅支持在浏览器中打开 PDF 原文件。")
+        return FileResponse(
+            path,
+            media_type="application/pdf",
+            filename=item["filename"],
+            content_disposition_type="inline",
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+            },
+        )
+
+    @app.get(base + "/{file_id}/download")
+    def download(research_id: str, file_id: str, current: CurrentUser):
+        item, path = files.original_file(research, current.id, research_id, file_id)
+        return FileResponse(
+            path,
+            media_type=item["media_type"],
+            filename=item["filename"],
+            content_disposition_type="attachment",
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox; default-src 'none'",
+            },
+        )

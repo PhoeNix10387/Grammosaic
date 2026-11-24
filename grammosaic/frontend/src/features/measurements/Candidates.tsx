@@ -1,0 +1,940 @@
+import { bagMaterials } from "../../shared/materials";
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type CSSProperties,
+} from "react";
+import { candidateGroupsForTask, type Task } from "../assistant/taskState";
+import type { components } from "../../shared/api/generated";
+import type { ResearchObjectReference } from "../../shared/api/workspace";
+import type { CardRef } from "../../shared/contracts";
+import type { Study } from "../../shared/study";
+import { Card, type DefinitionSource } from "./VariableDefinition";
+import { MarkdownReading } from "../../shared/MarkdownReading";
+import { Icon } from "../../shared/Icon";
+
+type Measurement = { id: string; sha256: string };
+const measurementKey = (value: Measurement) =>
+  JSON.stringify([value.id, value.sha256]);
+type Candidate = components["schemas"]["Candidate"];
+type CandidateGroup = components["schemas"]["CandidateGroup"];
+const groupCandidates = (group: CandidateGroup) => [
+  ...group.candidates,
+  ...(group.adjacent_candidates ?? []),
+];
+const mergeCandidates = (
+  previous: Candidate[] = [],
+  next: Candidate[] = [],
+) => [
+  ...new Map(
+    [...previous, ...next].map((item) => [item.measurement.id, item]),
+  ).values(),
+];
+const branchKey = ({ id, concept }: CandidateGroup["branch"]) =>
+  JSON.stringify([id, concept]);
+const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
+const paragraphs = (value: string) =>
+  value
+    .replace(/^#{1,6}[^\r\n]*(?:\r?\n|$)/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .split(/\n\s*\n/)
+    .map((paragraph) => paragraph.replace(/\s+/g, " ").trim());
+const candidateExcerpt = (candidate: Candidate) => {
+  const card = candidate.card;
+  const parameter = card?.parameter;
+  const context = card?.context;
+  const labels = [candidate.name, candidate.measurement.id].map((label) =>
+    label
+      .trim()
+      .replace(/[.!?。！？]+$/, "")
+      .toLowerCase(),
+  );
+  const sources = [
+    candidate.measurement_definition?.definition,
+    card?.description,
+    card?.definition,
+    parameter && typeof parameter === "object" && "Description" in parameter
+      ? parameter.Description
+      : undefined,
+    parameter && typeof parameter === "object" && "description" in parameter
+      ? parameter.description
+      : undefined,
+    candidate.definition,
+    context && typeof context === "object" && "chapter_text" in context
+      ? context.chapter_text
+      : undefined,
+    candidate.source_summary,
+  ];
+  for (const source of sources) {
+    if (typeof source !== "string") continue;
+    for (const paragraph of paragraphs(source)) {
+      for (const { segment } of sentences.segment(paragraph)) {
+        const sentence = segment.trim();
+        if (
+          sentence &&
+          !labels.includes(sentence.replace(/[.!?。！？]+$/, "").toLowerCase())
+        )
+          return sentence;
+      }
+    }
+  }
+};
+
+export function Candidates({
+  study,
+  task,
+  requestedGroup,
+  tasks = [],
+  cards = [],
+  openSource,
+  sourcePreview,
+  closeSource,
+  assess,
+  save,
+  retry,
+  onDiscussionReference,
+}: {
+  study: Study;
+  onDiscussionReference?: (reference: ResearchObjectReference | null) => void;
+  task?: Task;
+  /** A new request object explicitly returns to this saved group's beginning. */
+  requestedGroup?: { id: string };
+  tasks?: Task[];
+  cards?: CardRef[];
+  openSource?: (source: DefinitionSource) => void;
+  sourcePreview?: ReactNode;
+  closeSource?: () => void;
+  assess?: (measurement: Measurement, concept: string) => Promise<unknown>;
+  save?: (measurements: Measurement[]) => Promise<void>;
+  retry?: (description: string, supplement: boolean) => Promise<void>;
+}) {
+  const draft = study.context.candidates;
+  const { groups, groupIds } = useMemo(() => {
+    const saved = new Map<string, CandidateGroup>();
+    const groupIds = new Map<string, string>();
+    const batchIndex = tasks.findIndex((value) => value.id === task?.id);
+    const earlierTasks = batchIndex < 0 ? tasks : tasks.slice(0, batchIndex);
+    for (const search of [...earlierTasks, ...(task ? [task] : [])]) {
+      for (const group of candidateGroupsForTask(search)) {
+        // Search branches can reuse local IDs for different concepts.
+        const key = branchKey(group.branch);
+        const id =
+          groupIds.get(key) ??
+          (saved.has(group.branch.id)
+            ? `${search.id}:${group.branch.id}`
+            : group.branch.id);
+        groupIds.set(key, id);
+        const previous = saved.get(id);
+        const candidates = mergeCandidates(
+          previous?.candidates,
+          group.candidates,
+        );
+        const direct = new Set(candidates.map((item) => item.measurement.id));
+        saved.set(id, {
+          ...group,
+          branch: { ...group.branch, id },
+          candidates,
+          adjacent_candidates: mergeCandidates(
+            previous?.adjacent_candidates,
+            group.adjacent_candidates,
+          ).filter((item) => !direct.has(item.measurement.id)),
+        });
+      }
+    }
+    return { groups: [...saved.values()], groupIds };
+  }, [tasks, task]);
+  const [selected, setSelected] = useState(draft?.selected ?? []);
+  const [supplement, setSupplement] = useState(false);
+  const supplementId = useId();
+  const excerptId = useId();
+  const supplementButton = useRef<HTMLButtonElement>(null);
+  const wasSupplementOpen = useRef(false);
+  const [description, setDescription] = useState("");
+  const [listWidth, setListWidth] = useState(270);
+  const browser = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; width: number } | null>(null);
+  const [concept, setConcept] = useState(draft?.group_id ?? "");
+  const [active, setActive] = useState(
+    draft?.active ? measurementKey(draft.active) : "",
+  );
+  const [detail, setDetail] = useState(draft?.detail ?? false);
+  const [page, setPage] = useState(draft?.page ?? 0);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+  const [added, setAdded] = useState<Measurement[]>([]);
+  const list = useRef<HTMLDivElement>(null);
+  const previewButton = useRef<HTMLButtonElement | null>(null);
+  const readingPanel = useRef<HTMLElement>(null);
+  const assessmentSourceTrigger = useRef<HTMLButtonElement | null>(null);
+  const wasShowingSource = useRef(false);
+  const focusTarget = useRef<HTMLElement | "reading" | null>(null);
+  const positions = useRef(new Map<string, number>());
+  const readingPositions = useRef(new Map<string, number>());
+  const appliedGroup = useRef<typeof requestedGroup>(undefined);
+  const [readingRequest, setReadingRequest] = useState(0);
+  const excluded = study.server.exclusions
+    .filter((item) => item.kind === "measurement")
+    .map((item) => item.id);
+  const draftRef = useRef(draft);
+  useLayoutEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+  const patch = (value: Partial<NonNullable<typeof draft>>) => {
+    if (!draftRef.current) return;
+    const next = { ...draftRef.current, ...value };
+    draftRef.current = next;
+    study.updateContext({ candidates: next });
+  };
+  useLayoutEffect(() => {
+    positions.current.clear();
+    readingPositions.current.clear();
+    setConcept(draft?.group_id ?? "");
+    setSelected(draft?.selected ?? []);
+    setPage(draft?.page ?? 0);
+    setActive(draft?.active ? measurementKey(draft.active) : "");
+    setDetail(draft?.detail ?? false);
+  }, [draft?.task_id]);
+  useLayoutEffect(() => {
+    if (!requestedGroup || appliedGroup.current === requestedGroup) return;
+    const source = candidateGroupsForTask(task).find(
+      (value) => value.branch.id === requestedGroup.id,
+    );
+    const id = source
+      ? groupIds.get(branchKey(source.branch))
+      : requestedGroup.id;
+    const requested = groups.find((value) => value.branch.id === id);
+    if (!requested) return;
+    appliedGroup.current = requestedGroup;
+    positions.current.set(`${requested.branch.id}::0`, 0);
+    for (const candidate of groupCandidates(requested))
+      readingPositions.current.delete(measurementKey(candidate.measurement));
+    setConcept(requested.branch.id);
+    setPage(0);
+    setActive("");
+    setDetail(false);
+    setReadingRequest((value) => value + 1);
+    patch({
+      group_id: requested.branch.id,
+      page: 0,
+      active: null,
+      detail: false,
+      scroll: 0,
+      reading_scroll: 0,
+    });
+    closeSource?.();
+  }, [requestedGroup, groups, groupIds, task]);
+  const group = concept
+    ? groups.find((value) => value.branch.id === concept)
+    : groups[0];
+  const candidates = useMemo(
+    () =>
+      new Map(
+        groups
+          .flatMap(groupCandidates)
+          .map((candidate) => [candidate.measurement.id, candidate]),
+      ),
+    [groups],
+  );
+  const unique = group ? groupCandidates(group) : [];
+  const pages = Math.max(1, Math.ceil(unique.length / 10));
+  const currentPage = Math.min(page, pages - 1);
+  const shown = unique.slice(currentPage * 10, currentPage * 10 + 10);
+  const current = detail
+    ? shown.find(
+        (candidate) => measurementKey(candidate.measurement) === active,
+      )
+    : undefined;
+  const currentId = current?.measurement.id;
+  const currentIdentity = current ? measurementKey(current.measurement) : "";
+  const showingSource = !!current && !!sourcePreview;
+  useLayoutEffect(() => {
+    if (!showingSource && wasShowingSource.current) {
+      assessmentSourceTrigger.current?.focus({ preventScroll: true });
+      assessmentSourceTrigger.current = null;
+    }
+    wasShowingSource.current = showingSource;
+  }, [showingSource]);
+  useLayoutEffect(() => {
+    if (!supplement && wasSupplementOpen.current)
+      supplementButton.current?.focus({ preventScroll: true });
+    wasSupplementOpen.current = supplement;
+  }, [supplement]);
+  useLayoutEffect(() => {
+    if (focusTarget.current === "reading")
+      readingPanel.current?.focus({ preventScroll: true });
+    else focusTarget.current?.focus({ preventScroll: true });
+    focusTarget.current = null;
+  }, [currentIdentity]);
+  const listIdentity = `${group?.branch.id}::${currentPage}`;
+  const listPosition = (identity: string) =>
+    positions.current.get(identity) ??
+    (!draft?.query &&
+    identity ===
+      `${draft?.group_id || groups[0]?.branch.id}::${draft?.page ?? 0}`
+      ? (draft?.scroll ?? 0)
+      : 0);
+  const readingPosition = (identity: string) =>
+    readingPositions.current.get(identity) ??
+    (draft?.active && measurementKey(draft.active) === identity
+      ? (draft.reading_scroll ?? 0)
+      : 0);
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = listPosition(listIdentity);
+  }, [listIdentity, readingRequest, draft?.task_id]);
+  useEffect(() => {
+    // A successful write can finish before its refreshed study is rendered.
+    // Once acknowledged, the shared bag remains authoritative for later removals.
+    const unacknowledged = added.filter(
+      (measurement) =>
+        !bagMaterials(study.server).some(
+          (item) =>
+            item.measurement.id === measurement.id &&
+            item.measurement.sha256 === measurement.sha256,
+        ),
+    );
+    if (unacknowledged.length !== added.length) setAdded(unacknowledged);
+  }, [bagMaterials(study.server), added]);
+  const bag = [
+    ...new Map(
+      [
+        ...bagMaterials(study.server).map((item) => item.measurement),
+        ...added,
+      ].map((measurement) => [measurement.id, measurement]),
+    ).values(),
+  ];
+  const inBag = (candidate: Candidate) =>
+    bag.some(
+      (measurement) =>
+        measurement.id === candidate.measurement.id &&
+        measurement.sha256 === candidate.measurement.sha256,
+    );
+  const pending = selected
+    .filter((id) => !excluded.includes(id))
+    .map((id) => candidates.get(id)?.measurement)
+    .filter(
+      (measurement): measurement is Measurement =>
+        !!measurement &&
+        !bag.some(
+          (item) =>
+            item.id === measurement.id && item.sha256 === measurement.sha256,
+        ),
+    );
+  const toggle = (id: string) => {
+    const next = selected.includes(id)
+      ? selected.filter((value) => value !== id)
+      : [...selected, id];
+    setSelected(next);
+    patch({ selected: next });
+  };
+  const submit = async () => {
+    if (!save || !pending.length || busy) return;
+    setBusy("save");
+    setError("");
+    const submitted = pending;
+    const submittedTask = draftRef.current?.task_id;
+    try {
+      await save([
+        ...new Map(
+          [...bag, ...submitted].map((measurement) => [
+            measurement.id,
+            measurement,
+          ]),
+        ).values(),
+      ]);
+      if (draftRef.current?.task_id === submittedTask) {
+        const submittedIds = new Set(submitted.map((value) => value.id));
+        const next = (draftRef.current?.selected ?? selected).filter(
+          (id) => !submittedIds.has(id),
+        );
+        setSelected(next);
+        patch({ selected: next });
+      }
+      setAdded((values) => [
+        ...new Map(
+          [...values, ...submitted].map((measurement) => [
+            measurement.id,
+            measurement,
+          ]),
+        ).values(),
+      ]);
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+  const ask = async () => {
+    if (!assess || !current || busy) return;
+    setBusy(current.measurement.id);
+    setError("");
+    try {
+      await assess(
+        current.measurement,
+        group?.branch.id === "current-measurements"
+          ? study.draft.question
+          : (group?.branch.concept ?? study.draft.question),
+      );
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+  const turnPage = (nextPage: number) => {
+    setPage(nextPage);
+    setActive("");
+    setDetail(false);
+    closeSource?.();
+    patch({
+      page: nextPage,
+      detail: false,
+      active: null,
+      reading_scroll: 0,
+      scroll: listPosition(`${group?.branch.id}::${nextPage}`),
+    });
+  };
+  const assessmentConcept =
+    group?.branch.id === "current-measurements"
+      ? study.draft.question
+      : group?.branch.concept;
+  useLayoutEffect(() => {
+    onDiscussionReference?.(
+      current && !sourcePreview
+        ? {
+            kind: "variable",
+            measurement: current.measurement,
+            concept: assessmentConcept,
+          }
+        : null,
+    );
+  }, [
+    currentIdentity,
+    assessmentConcept,
+    !!sourcePreview,
+    onDiscussionReference,
+  ]);
+  const assessment =
+    current &&
+    [...tasks]
+      .reverse()
+      .find((value) =>
+        value.references.some(
+          (reference) =>
+            reference.request.kind === "variable" &&
+            reference.request.measurement.id === current.measurement.id &&
+            reference.request.measurement.sha256 ===
+              current.measurement.sha256 &&
+            reference.request.concept === assessmentConcept,
+        ),
+      );
+  const outdated =
+    !!task &&
+    ("input" in task ? task.input.question : task.input_question) !==
+      study.draft.question;
+  const finding = task?.status === "queued" || task?.status === "running";
+  const firstSearch = groups.length === 0 && !finding;
+  const status =
+    group?.status === "available"
+      ? "直接候选已核查"
+      : task?.status === "failed"
+        ? "查找未完成"
+        : finding
+          ? unique.length
+            ? "查找中 · 已返回部分候选"
+            : "查找中"
+          : group?.status === "unavailable"
+            ? "候选暂不可用"
+            : group?.status === "partial"
+              ? "部分候选已返回"
+              : outdated
+                ? "较早的候选"
+                : "";
+  const reference: CardRef | undefined =
+    current &&
+    (cards.find(
+      (card) =>
+        card.id === current.measurement.id &&
+        card.sha256 === current.measurement.sha256,
+    ) ?? {
+      ...current.measurement,
+      name: current.name,
+      database: current.database,
+      description: current.definition,
+      path: "",
+    });
+  return (
+    <section className="candidate-workspace">
+      <header className="candidate-toolbar">
+        {groups.length > 0 && (
+          <nav className="candidate-concepts" aria-label="研究概念">
+            {groups.map((value) => (
+              <button
+                type="button"
+                key={value.branch.id}
+                title={value.branch.concept}
+                aria-pressed={group?.branch.id === value.branch.id}
+                onClick={() => {
+                  const groupId = value.branch.id;
+                  setConcept(groupId);
+                  setPage(0);
+                  setActive("");
+                  setDetail(false);
+                  patch({
+                    group_id: groupId,
+                    page: 0,
+                    active: null,
+                    detail: false,
+                    reading_scroll: 0,
+                    scroll: listPosition(`${groupId}::0`),
+                  });
+                  closeSource?.();
+                }}
+              >
+                <strong>{value.branch.concept}</strong>
+                <small>{groupCandidates(value).length} 项</small>
+              </button>
+            ))}
+          </nav>
+        )}
+        {(status || error) && (
+          <span
+            className="candidate-status"
+            role={error || status === "查找未完成" ? "alert" : "status"}
+          >
+            {error || status}
+          </span>
+        )}
+        {retry && !firstSearch && (
+          <button
+            type="button"
+            className="text-button candidate-supplement-trigger"
+            ref={supplementButton}
+            disabled={!!busy}
+            onClick={() => setSupplement(!supplement)}
+            aria-expanded={supplement}
+            aria-controls={supplement ? supplementId : undefined}
+          >
+            补充寻找
+          </button>
+        )}
+      </header>
+      {(firstSearch || supplement) && retry && (
+        <form
+          className="candidate-supplement"
+          id={supplementId}
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (!description.trim() || busy) return;
+            setBusy("search");
+            setError("");
+            try {
+              await retry(description.trim(), !firstSearch);
+              setSupplement(false);
+              setDescription("");
+            } catch (cause) {
+              setError((cause as Error).message);
+            } finally {
+              setBusy("");
+            }
+          }}
+        >
+          <label htmlFor={`${supplementId}-description`}>
+            {firstSearch ? "想查找什么变量？" : "描述希望补充寻找的变量或研究概念"}
+          </label>
+          <textarea
+            id={`${supplementId}-description`}
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            autoFocus={supplement}
+          />
+          <button
+            className="primary"
+            disabled={!description.trim() || !!busy}
+            type="submit"
+          >
+            {busy === "search" ? "正在提交…" : "请助手寻找"}
+          </button>
+          {!firstSearch && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy === "search"}
+              onClick={() => setSupplement(false)}
+            >
+              取消
+            </button>
+          )}
+        </form>
+      )}
+      <div
+        ref={browser}
+        style={{ "--candidate-list-width": `${listWidth}px` } as CSSProperties}
+        className={`candidate-browser${current ? " candidate-show-detail" : ""}`}
+      >
+        <section className="candidate-list-panel" aria-label="候选列表">
+          <div className="candidate-list-heading">
+            <strong>{group?.branch.concept || "候选变量"}</strong>
+            <span>{unique.length} 项</span>
+          </div>
+          <div
+            className="candidate-list"
+            ref={list}
+            onScroll={(event) => {
+              positions.current.set(
+                listIdentity,
+                event.currentTarget.scrollTop,
+              );
+              patch({
+                group_id: group?.branch.id,
+                scroll: event.currentTarget.scrollTop,
+              });
+            }}
+          >
+            {!unique.length && (
+              <p className="candidate-empty">
+                {!group && concept && groups.length
+                  ? "原候选分组当前不可读，请选择研究概念。"
+                  : finding
+                    ? "等待候选返回…"
+                    : "暂无可审阅的候选。"}
+              </p>
+            )}
+            {shown.map((candidate, index) => {
+              const definition = candidateExcerpt(candidate);
+              const definitionId = `${excerptId}-${index}`;
+              const adjacent = group?.adjacent_candidates?.includes(candidate);
+              const startsLane = index === 0 || adjacent !== group?.adjacent_candidates?.includes(shown[index - 1]);
+              return (
+                <Fragment key={candidate.measurement.id}>
+                {startsLane && Boolean(group?.adjacent_candidates?.length) && (
+                  <h3 className="candidate-lane">{adjacent ? "其他检索线索" : "候选测量"}</h3>
+                )}
+                <article
+                  className={`candidate-row${currentId === candidate.measurement.id ? " candidate-current" : ""}`}
+                >
+                  <input
+                    type="checkbox"
+                    aria-label={`选择 ${candidate.name}`}
+                    checked={
+                      !excluded.includes(candidate.measurement.id) &&
+                      (selected.includes(candidate.measurement.id) ||
+                        inBag(candidate))
+                    }
+                    disabled={
+                      excluded.includes(candidate.measurement.id) ||
+                      inBag(candidate)
+                    }
+                    onChange={() => toggle(candidate.measurement.id)}
+                  />
+                  <button
+                    className="candidate-preview-button"
+                    aria-label={`预览 ${candidate.name}`}
+                    aria-describedby={definition ? definitionId : undefined}
+                    aria-current={
+                      currentId === candidate.measurement.id
+                        ? "true"
+                        : undefined
+                    }
+                    ref={
+                      currentId === candidate.measurement.id
+                        ? previewButton
+                        : undefined
+                    }
+                    onClick={() => {
+                      if (currentId !== candidate.measurement.id)
+                        focusTarget.current = "reading";
+                      const identity = measurementKey(candidate.measurement);
+                      setActive(identity);
+                      setDetail(true);
+                      patch({
+                        group_id: group?.branch.id,
+                        active: candidate.measurement,
+                        detail: true,
+                        reading_scroll: readingPosition(identity),
+                      });
+                      closeSource?.();
+                    }}
+                  >
+                    <strong>{candidate.name}</strong>
+                    {definition && (
+                      <span
+                        id={definitionId}
+                        className="candidate-excerpt"
+                        title={definition}
+                      >
+                        {definition}
+                      </span>
+                    )}
+                    <small className="candidate-row-meta">
+                      <span>{candidate.database}</span>
+                      <code>{candidate.measurement.id.split(":").pop()}</code>
+                      {inBag(candidate) && (
+                        <span className="candidate-saved">已加入材料架</span>
+                      )}
+                    </small>
+                  </button>
+                  {excluded.includes(candidate.measurement.id) && (
+                    <small className="candidate-excluded">
+                      已排除；可在源定义中主动重新加入材料架
+                    </small>
+                  )}
+                </article>
+                </Fragment>
+              );
+            })}
+          </div>
+          {pages > 1 && <nav className="candidate-pagination" aria-label="候选分页">
+            <button
+              className="text-button"
+              disabled={!currentPage}
+              onClick={() => turnPage(currentPage - 1)}
+            >
+              上一页
+            </button>
+            <span>
+              {currentPage + 1} / {pages}
+            </span>
+            <button
+              className="text-button"
+              disabled={currentPage + 1 >= pages}
+              onClick={() => turnPage(currentPage + 1)}
+            >
+              下一页
+            </button>
+          </nav>}
+        </section>
+        <div
+          className="candidate-splitter"
+          hidden={!current}
+          role="separator"
+          aria-label="调整候选列表宽度"
+          aria-orientation="vertical"
+          tabIndex={0}
+          aria-valuemin={220}
+          aria-valuemax={520}
+          aria-valuenow={Math.round(listWidth)}
+          onPointerDown={(event) => {
+            drag.current = { x: event.clientX, width: listWidth };
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={(event) => {
+            if (drag.current)
+              setListWidth(
+                Math.max(
+                  220,
+                  Math.min(
+                    520,
+                    (browser.current?.clientWidth || 900) - 280,
+                    drag.current.width + event.clientX - drag.current.x,
+                  ),
+                ),
+              );
+          }}
+          onPointerUp={() => {
+            drag.current = null;
+          }}
+          onPointerCancel={() => {
+            drag.current = null;
+          }}
+          onKeyDown={(event) => {
+            if (
+              ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
+            ) {
+              event.preventDefault();
+              setListWidth((width) =>
+                event.key === "Home"
+                  ? 220
+                  : event.key === "End"
+                    ? 520
+                    : Math.max(
+                        220,
+                        Math.min(
+                          520,
+                          width + (event.key === "ArrowRight" ? 20 : -20),
+                        ),
+                      ),
+              );
+            }
+          }}
+        />
+        <section
+          className="candidate-preview"
+          aria-label="当前定义预览"
+          tabIndex={-1}
+          hidden={!current}
+          ref={readingPanel}
+        >
+          <button
+            className="text-button candidate-list-back"
+            onClick={() => {
+              focusTarget.current = previewButton.current;
+              setDetail(false);
+              setActive("");
+              patch({ detail: false, active: null });
+              closeSource?.();
+            }}
+          >
+            返回候选列表
+          </button>
+          {current && reference && (
+            <Card
+              key={`${currentIdentity}:${readingRequest}`}
+              reference={reference}
+              initialValue={current.card}
+              definitionOverview={{
+                recordUnit:
+                  current.unit && current.unit !== "Source unit not specified"
+                    ? current.unit
+                    : undefined,
+              }}
+              position={readingPosition(currentIdentity)}
+              savePosition={(value) => {
+                readingPositions.current.set(currentIdentity, value);
+                patch({
+                  group_id: group?.branch.id,
+                  page: currentPage,
+                  active: current.measurement,
+                  reading_scroll: value,
+                });
+              }}
+              openSource={
+                openSource &&
+                ((source) => {
+                  assessmentSourceTrigger.current = null;
+                  openSource(source);
+                })
+              }
+              sourcePreview={sourcePreview}
+              closeSource={closeSource}
+              assessmentAction={
+                assess && (
+                  <button
+                    className="primary"
+                    disabled={!!busy}
+                    onClick={() => void ask()}
+                  >
+                    {busy === current.measurement.id
+                      ? "正在提交评估…"
+                      : "请助手评估概念对应"}
+                  </button>
+                )
+              }
+              assessmentContent={
+                (assessment && (
+                  <div className="candidate-assessment" aria-live="polite">
+                    <strong>
+                      概念对应评估 ·{" "}
+                      {assessment.status === "succeeded"
+                        ? "已完成"
+                        : assessment.status === "failed"
+                          ? "未完成"
+                          : "进行中"}
+                    </strong>
+                    {assessment.result?.text && (
+                      <MarkdownReading
+                        text={assessment.result.text}
+                        formatNumbers
+                      />
+                    )}
+                    {(assessment.result?.measurements ?? []).map(
+                      (value, index) => (
+                        <MarkdownReading
+                          key={index}
+                          formatNumbers
+                          text={[value.mapping, ...value.limitations]
+                            .filter(Boolean)
+                            .join("\n\n")}
+                        />
+                      ),
+                    )}
+                    {assessment.error && <p role="alert">{assessment.error}</p>}
+                    {!!assessment.result?.sources?.length && (
+                      <ul className="variable-source-links">
+                        {assessment.result.sources.map((value) => (
+                          <li key={value.result_ref}>
+                            {openSource ? (
+                              <button
+                                className="definition-source-link"
+                                onClick={(event) => {
+                                  assessmentSourceTrigger.current =
+                                    event.currentTarget;
+                                  openSource(value);
+                                }}
+                              >
+                                {value.title || value.work_id} · p. {value.page}
+                              </button>
+                            ) : (
+                              `${value.title || value.work_id} · p. ${value.page}`
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )) ||
+                (assess ? (
+                  <p>尚未评估此变量与当前研究概念的对应。</p>
+                ) : undefined)
+              }
+              relatedContent={
+                current &&
+                ((current.source_summary.trim() &&
+                  current.source_summary.trim() !== current.name.trim()) ||
+                  !/^(grambank|wals|dplace):/.test(current.measurement.id)) && (
+                  <div className="candidate-context">
+                    {current.source_summary.trim() &&
+                      current.source_summary.trim() !== current.name.trim() && (
+                        <section aria-label="候选记录">
+                          <strong>发现摘要</strong>
+                          <MarkdownReading text={current.source_summary} />
+                        </section>
+                      )}
+                    {!/^(grambank|wals|dplace):/.test(
+                      current.measurement.id,
+                    ) && <p>当前准备不支持此来源</p>}
+                  </div>
+                )
+              }
+            />
+          )}
+        </section>
+      </div>
+      <footer className="candidate-decision">
+        <div className="candidate-submit">
+          <span className="candidate-count">已勾选 {pending.length} 项</span>
+          <button
+            className="primary"
+            disabled={!save || !pending.length || !!busy}
+            onClick={() => void submit()}
+          >
+            {busy === "save" ? "正在加入…" : `加入材料架（${pending.length}）`}
+          </button>
+        </div>
+        <ul className="candidate-selection-tags" aria-label="待加入变量">
+          {pending.map((measurement) => {
+            const name = candidates.get(measurement.id)?.name ?? measurement.id;
+            return (
+              <li key={measurement.id}>
+                <button
+                  className="candidate-selection-tag"
+                  aria-label={`取消选择 ${name}`}
+                  title={name}
+                  onClick={() => toggle(measurement.id)}
+                >
+                  <span>{name}</span>
+                  <Icon name="close" size={16} />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </footer>
+    </section>
+  );
+}

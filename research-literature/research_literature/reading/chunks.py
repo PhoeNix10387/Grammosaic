@@ -1,0 +1,152 @@
+"""Read-only located chunks and neighboring source context; no production imports."""
+
+import json
+import sqlite3
+
+from research_literature.reading.overview import overview
+from research_literature.reading.text import budget, digest
+
+
+class ChunkReader:
+    def __init__(self, path):
+        self.path = path.resolve()
+        self.db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+
+    def close(self):
+        self.db.close()
+
+    def overview(self, *, offset=0, limit=40):
+        return overview(self.path, offset=offset, limit=limit)
+
+    def get(self, table, identity):
+        if table not in {"units", "chunks", "documents"}:
+            raise ValueError("Unknown object")
+        row = self.db.execute(f"SELECT payload FROM {table} WHERE id=?", (identity,)).fetchone()
+        if row is None:
+            raise KeyError(identity)
+        return json.loads(row[0])
+
+    def quote(self, unit_id, start, end, text_sha256):
+        unit = self.get("units", unit_id)
+        if text_sha256 != unit["text_sha256"] or digest(unit["text"]) != text_sha256:
+            raise ValueError("Source text checksum mismatch")
+        if not 0 <= start < end <= len(unit["text"]):
+            raise ValueError("Invalid quotation offsets")
+        fragments = [
+            {
+                "content_path": segment["path"],
+                "start": max(start, segment["start"]) - segment["start"],
+                "end": min(end, segment["end"]) - segment["start"],
+                "text": unit["text"][max(start, segment["start"]) : min(end, segment["end"])],
+            }
+            for segment in unit["segments"]
+            if max(start, segment["start"]) < min(end, segment["end"])
+        ]
+        result = {
+            "fragments": fragments,
+            "continuous_source": len(fragments) == 1
+            and fragments[0]["text"] == unit["text"][start:end],
+            "text": unit["text"][start:end],
+            "document_id": unit["document_id"],
+            "representation_sha256": unit["representation_sha256"],
+            "file_sha256": unit["file_sha256"],
+            "unit_id": unit_id,
+            "start": start,
+            "end": end,
+            "page": unit["page"],
+            "bbox": unit["bbox"],
+            "anchor": unit["anchor"],
+            "precision": "block",
+            "limitations": unit["limitations"],
+        }
+        if unit.get("chapter"):
+            result["chapter"] = unit["chapter"]
+            result["location_kind"] = "chapter"
+            # HTML books have chapter/block anchors, not physical PDF pages.
+            result.pop("page")
+        return result
+
+    def unit_context(self, unit_id):
+        row = self.db.execute("SELECT rowid,payload FROM units WHERE id=?", (unit_id,)).fetchone()
+        if row is None:
+            raise KeyError(unit_id)
+        position, payload = row
+        neighbors = []
+        for comparison, direction in (("<", "DESC"), (">", "ASC")):
+            neighbor = self.db.execute(
+                f"SELECT payload FROM units WHERE rowid {comparison} ? "
+                f"ORDER BY rowid {direction} LIMIT 1",
+                (position,),
+            ).fetchone()
+            if neighbor is not None:
+                neighbors.append(json.loads(neighbor[0]))
+        return {
+            "hit": json.loads(payload),
+            "adjacent_blocks": neighbors,
+            "related_units": [],
+            "relationship": "neighboring_source_units_not_verified_semantic_link",
+        }
+
+    def contents(self, *, offset=0, limit=40):
+        """Read a bounded page in persisted source order, decoding only its units.
+
+        Shards insert units in document order; IDs are hashes and carry no order.
+        Explicit rowid ordering also avoids depending on SQLite's chosen index.
+        """
+        if not isinstance(offset, int) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
+        if not isinstance(limit, int) or limit <= 0:
+            raise ValueError("limit must be a positive integer")
+        total = self.db.execute("SELECT count(*) FROM units").fetchone()[0]
+        units = [
+            json.loads(row[0])
+            for row in self.db.execute(
+                "SELECT payload FROM units ORDER BY rowid LIMIT ? OFFSET ?", (limit, offset)
+            )
+        ]
+        return {
+            "total": total,
+            "offset": offset,
+            "units": units,
+            "next_offset": offset + limit if offset + limit < total else None,
+        }
+
+    def context(self, chunk_id, *, adjacent=False, max_extra_budget=1400):
+        chunk = self.get("chunks", chunk_id)
+        if chunk["policy"] != "prose-only-v4":
+            raise ValueError("Unsupported current source chunk policy")
+        neighbors, deferred, objects, deferred_objects = [], [], [], []
+        for link in chunk["related"]:
+            unit = self.get("units", link["unit_id"])
+            if sum(budget(u["text"]) for u in objects) + budget(unit["text"]) <= 700:
+                objects.append(unit)
+            else:
+                deferred_objects.append(unit["id"])
+        for direction in ("previous_id", "next_id") if adjacent else ():
+            identity = chunk[direction]
+            while identity:
+                other = self.get("chunks", identity)
+                if other["section"] != chunk["section"]:
+                    break
+                if other["role"] in {"note", "context"}:
+                    identity = other[direction]
+                    continue
+                if other["role"] == "body":
+                    if (
+                        sum(c["budget_units"] for c in neighbors) + other["budget_units"]
+                        <= max_extra_budget
+                    ):
+                        neighbors.append(other)
+                    else:
+                        deferred.append(other["id"])
+                break
+        return {
+            "hit": chunk,
+            "reading_span": None,
+            "chunks": [chunk],
+            "related_units": objects,
+            "deferred_context_ids": deferred_objects,
+            "adjacent_blocks": neighbors,
+            "deferred_neighbor_ids": deferred,
+            "relationship": "same_local_section_not_verified_semantic_link",
+        }
