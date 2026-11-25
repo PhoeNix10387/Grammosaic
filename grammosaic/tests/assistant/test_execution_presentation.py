@@ -145,6 +145,8 @@ def test_execution_receipt_leaves_full_data_readable_without_replaying_it():
                 "resolved_files": [
                     {
                         "name": "source",
+                        "layout": {"columns": ["language"]},
+                        "read_examples": ["source.head()"],
                         "rows": 3,
                         "path": "/work/files/source",
                         "provenance": {"definition": "Original measurement"},
@@ -161,7 +163,10 @@ def test_execution_receipt_leaves_full_data_readable_without_replaying_it():
         assert value[field] == original["data"]["value"][field]
     assert value["input_names"] == ["data"]
     refs = [x["arguments"]["result_ref"] for x in shown["detail_reads"].values()]
-    refs += [value["resolved_files"][0]["provenance_read"]]
+    file = value["resolved_files"][0]
+    assert "layout" not in file and "read_examples" not in file
+    assert resolve({original["result_ref"]: original}, file["file_read"]) == before["data"]["value"]["resolved_files"][0]
+    refs += [file["provenance_read"], file["file_read"]]
     for ref in refs:
         read = resolve({original["result_ref"]: original}, ref)
         assert (

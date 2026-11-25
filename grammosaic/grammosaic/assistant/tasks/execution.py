@@ -189,7 +189,6 @@ class DurableTools(ResearchTools):
             "analysis.result": "读取分析结果",
             "analysis.predictive": "查看预测检查",
             "analysis.predictive.retry": "重新执行预测检查",
-            "analysis.ess.calculate": "计算近似有效样本量",
             "analysis.model_comparison": "比较模型结果",
             "workspace.plan.save": "保存分析设置",
             "workspace.plan.prepare": "准备分析资料",

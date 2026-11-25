@@ -1,0 +1,153 @@
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from research_methods.models import bayesian_regression as br
+
+
+@pytest.mark.skipif(not shutil.which("Rscript"), reason="requires R-INLA")
+def test_three_likelihoods_with_shared_dependence(tmp_path):
+    rng = np.random.default_rng(492)
+    subjects = [f"L{i:02}" for i in range(60)]
+    nodes = [dict(node_id="root", parent_id=None, branch_length=0)]
+    nodes += [dict(node_id=g, parent_id="root", branch_length=1) for g in ("A", "B")]
+    leaves, rows, points, outcomes = [], [], {}, [dict() for _ in range(3)]
+    for i, key in enumerate(subjects):
+        nodes.append(dict(node_id=key, parent_id="AB"[i % 2], branch_length=2))
+        leaves.append(dict(reference_id=key, node_id=key))
+        base = rng.normal()
+        for j in range(1 + (i % 2)):
+            soc = f"S{j}"
+            rows.append(
+                dict(language_object_key=key, society_object_key=soc, values={"x": base + j})
+            )
+            points[key, soc] = [float(rng.uniform(-70, 70)), float(rng.uniform(-180, 180))]
+        value = base + rng.normal(scale=0.7)
+        for table, y in zip(
+            outcomes,
+            (
+                "yes" if value > 0 else "no",
+                value,
+                ("low", "middle", "high")[int(value > -0.5) + int(value > 0.5)],
+            ),
+            strict=True,
+        ):
+            table[key] = y
+    for table in outcomes:
+        table[subjects[-1]] = None
+    prior = br.GaussianPrior(center=0, sd=1)
+    common = dict(
+        rows=rows,
+        terms=[
+            br.ContinuousTerm(
+                kind="continuous", variable_id="x", unit="u", scale=br.WeightedSD(), prior=prior
+            )
+        ],
+        intercept_prior=prior,
+        bm_hyper={"prec": {"initial": 0, "fixed": True}},
+        phylogeny=dict(nodes=nodes, leaves=leaves, group_references=[], independent_references=[]),
+        language_references={k: k for k in subjects},
+        spatial=dict(
+            mesh_globe=1,
+            range_km=2000,
+            range_probability=0.5,
+            sigma=1,
+            sigma_probability=0.1,
+            point_role="society",
+        ),
+        coordinates=points,
+    )
+    paths = []
+    for i, decl in enumerate(
+        (
+            br.BernoulliLogit(variable_id="binary", codes={"yes": 1, "no": 0}),
+            br.GaussianIdentity(variable_id="length", unit="mm"),
+            br.OrdinalLogit(variable_id="stage", levels=["low", "middle", "high"]),
+        )
+    ):
+        rows.reverse()
+        path = br.freeze_regression_input(
+            tmp_path / f"{decl.family}.json", outcome=decl, outcomes=outcomes[i], **common
+        )
+        d = json.loads(path.read_text())
+        assert d["excluded_missing_outcome"] == [subjects[-1]]
+        assert d["design"]["language_keys"] == subjects[:-1] == d["bm"]["row_references"]
+        assert len(d["weights"]) == 88
+        assert d["weights"][:3] == [1, 0.5, 0.5]
+        assert ("alpha" in d["design"]["columns"]) == (decl.family != "ordinal")
+        x = np.asarray(d["design"]["matrix"])[:, -1]
+        assert d["design"]["language_matrix"][1][-1] == pytest.approx((x[1] + x[2]) / 2)
+        assert d["y"][1] == (
+            int(outcomes[i]["L01"] == "yes")
+            if i == 0
+            else outcomes[i]["L01"]
+            if i == 1
+            else decl.levels.index(outcomes[i]["L01"]) + 1
+        )
+        if paths:
+            first = json.loads(paths[0].read_text())
+            for field in ("bm", "spatial", "weights", "contribution_keys"):
+                assert first[field] == d[field]
+            np.testing.assert_allclose(
+                np.array(first["design"]["language_matrix"])[:, -1],
+                np.array(d["design"]["language_matrix"])[:, -1],
+            )
+        paths.append(path)
+    package = Path(br.__file__).parent
+    subprocess.run(
+        [
+            "Rscript",
+            "--vanilla",
+            Path(__file__).with_suffix(".R"),
+            package.parents[1] / "dependence" / "components.R",
+            package / "regression_input.R",
+            *paths,
+        ],
+        check=True,
+    )
+    with pytest.raises(FileExistsError):
+        br.freeze_regression_input(path, outcome=decl, outcomes=outcomes[-1], **common)
+
+
+def test_threshold_only_and_language_coordinates(tmp_path):
+    keys = ["L1", "L2", "L3"]
+    rows = [
+        dict(language_object_key=k, society_object_key=s, values={})
+        for k in keys
+        for s in ("a", "b")
+    ]
+    common = dict(
+        outcome=br.OrdinalLogit(variable_id="stage", levels=["young", "old"]),
+        outcomes=dict(L1="old", L2="young", L3=None),
+        rows=rows,
+        terms=[],
+    )
+    path = br.freeze_regression_input(tmp_path / "null.json", **common)
+    data = json.loads(path.read_text())
+    assert data["design"]["columns"] == []
+    assert data["design"]["language_matrix"] == [[], []]
+    assert data["source_outcomes"] == ["old", "young"]
+    assert data["y"] == [2, 1]
+    pts = {"L2": (42, 73), "L1": (31, 62)}
+    spath = br.freeze_regression_input(
+        tmp_path / "points.json",
+        **common,
+        coordinates=pts,
+        spatial=dict(
+            mesh_globe=1,
+            range_km=2000,
+            range_probability=0.5,
+            sigma=1,
+            sigma_probability=0.1,
+            point_role="language",
+        ),
+    )
+    assert json.loads(spath.read_text())["spatial"]["points"] == [[31, 62]] * 2 + [[42, 73]] * 2
+    common["outcomes"]["L1"] = "unknown"
+    with pytest.raises(ValueError, match="Undeclared source code"):
+        br.freeze_regression_input(tmp_path / "invalid.json", **common)
+    assert not (tmp_path / "invalid.json").exists()

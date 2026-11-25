@@ -29,6 +29,11 @@ class ConnectionQuery(Model):
     glottocode: str | None = None
     glottolog_iso639_3: str | None = None
     iso639_3: str | None = None
+    classification_view: Literal["position", "topology", "attributes"] | None = Field(
+        default=None,
+        description="Position lists the node and its immediate children. Topology returns "
+        "all connected nodes and edges. Attributes returns the complete public node record.",
+    )
     include_subtree: bool = False
     usable_only: bool = False
     measurement_ids: list[str] | None = Field(
@@ -84,6 +89,13 @@ class ConnectionQuery(Model):
             raise ValueError("source_id, name and ISO fields apply to objects only")
         if self.glottocode is not None and self.kind not in {"objects", "classification"}:
             raise ValueError("Use kind=objects or kind=classification to look up a glottocode")
+        if self.classification_view is not None:
+            if self.kind != "classification":
+                raise ValueError("classification_view applies only to classification")
+            if self.classification_view != "position" and not self.glottocode:
+                raise ValueError("Select a glottocode for topology or node attributes")
+            if self.include_subtree and self.classification_view != "topology":
+                raise ValueError("include_subtree selects topology")
         if self.include_subtree and (self.kind != "classification" or not self.glottocode):
             raise ValueError("include_subtree requires classification and an explicit glottocode")
         if self.kind == "object_features" and (
@@ -193,10 +205,16 @@ def read_connections(service, query):
                     )
                 ]
         elif query.kind == "classification":
-            if query.include_subtree:
+            if query.classification_view == "attributes":
+                node = connections.classification_attributes(query.glottocode)
+                return {"kind": query.kind, "value": _classification_node(node)}
+            if query.include_subtree or query.classification_view == "topology":
                 # Explicit subtree reading retains the real edges and ancestors.
                 subtree = connections.classification_subtree(query.glottocode)
-                subtree["nodes"] = [_classification_node(row) for row in subtree["nodes"]]
+                subtree["nodes"] = [
+                    {key: row[key] for key in ("glottocode", "name", "level", "parent_id")}
+                    for row in subtree["nodes"]
+                ]
                 return {
                     "kind": query.kind,
                     "value": subtree,

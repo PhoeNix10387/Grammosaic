@@ -24,7 +24,6 @@ import { formatNumber } from "../../shared/formatNumber";
 import { AdditiveResultExplorer } from "./AdditiveResultExplorer";
 import { PredictiveChecks } from "./PredictiveChecks";
 import { ModelPerformance } from "./ModelPerformance";
-import { LocalESSControl } from "./LocalESSControl";
 
 export function additiveContrastLabel(
   input: AdditiveInputValue,
@@ -335,12 +334,7 @@ export function RelationshipResult({
   onRunPrior?: () => void;
   predictiveProgress?: components["schemas"]["RunPredictiveProgress"] | null;
 } & ReadingContinuityProps) {
-  const [updatedESS, setUpdatedESS] = useState<OwnedResult>();
-  const value =
-    updatedESS?.id === result.id &&
-    updatedESS.value.result_id === result.value.result_id
-      ? { ...result.value, ess: updatedESS.value.ess }
-      : result.value;
+  const value = result.value;
   const input = value.input;
   const originalFocus = focus ?? {
     analysis_contract: input.contract,
@@ -778,15 +772,6 @@ export function RelationshipResult({
             </section>
           )}
           <ResultDiagnostics value={value} onSource={openLocation} />
-          {!input.specification.family_heterogeneity &&
-            !input.specification.family_decomposition && (
-              <LocalESSControl
-                key={result.id}
-                research={research}
-                result={{ ...result, value }}
-                onRead={setUpdatedESS}
-              />
-            )}
         </Modal>
       )}
       {detail && detail !== "method" && (

@@ -2,6 +2,7 @@ from copy import deepcopy
 
 import pytest
 
+from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.workflows.tool_feedback import compact
 
 
@@ -97,8 +98,14 @@ def test_projection_preserves_distinct_adopted_meanings_and_scientific_counts(to
         else [view["left"]["columns"][0], view["right"]["columns"][0]]
     )
     for source, shown in zip((left, right), columns, strict=True):
-        for field in ("column_id", "adoption", "scope", "coverage", "source_code_counts"):
+        for field in ("column_id", "adoption", "scope", "coverage"):
             assert shown[field] == source[field]
+        if tool == "exploration.read":
+            assert "source_code_counts" not in shown
+            ref = shown["source_code_counts_read"]["arguments"]["result_ref"]
+            assert resolve({original["result_ref"]: original}, ref) == source["source_code_counts"]
+        else:
+            assert shown["source_code_counts"] == source["source_code_counts"]
         assert (
             shown["measurement"]["value_domain"]["categories"][0]["label"] == "Mixed or unresolved"
         )

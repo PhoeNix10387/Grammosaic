@@ -3,6 +3,31 @@
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 
 
+def literature_units_view(result):
+    page = result["data"]["value"]
+    units = page["units"]
+    shared = {}
+    for key in ("work_id", "document_id", "file_sha256", "representation_sha256"):
+        if units and key in units[0] and all(key in row and row[key] == units[0][key] for row in units):
+            shared[key] = units[0][key]
+    projected = []
+    for unit in units:
+        deferred = {"bbox", "block_index", "block_ordinal"}
+        if unit.get("text"):
+            deferred.update(("raw", "segments"))
+        projected.append({k: v for k, v in unit.items() if k not in shared and k not in deferred})
+    return {
+        **result,
+        "data": {**result["data"], "value": {
+            **page, "units": projected, "shared_unit_metadata": shared,
+            "full_units_ref": result["result_ref"] + "#/data/value/units",
+        }},
+        "reading_note": "All requested units retain their saved text and order. Shared "
+        "metadata applies to every unit. Append /INDEX to full_units_ref for its "
+        "complete extraction record, including raw content and segments.",
+    }
+
+
 def source_block(value, *, metadata_only=False):
     """Retain original location/precision; retrieval renderings are not quotations."""
     omitted = {"search_text", "semantic_text", "rerank_text"}

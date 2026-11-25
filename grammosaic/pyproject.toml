@@ -21,6 +21,11 @@ dependencies = [
   "openpyxl>=3.1,<4",
   "numpy>=2.3,<3",
   "scipy>=1.18.1,<2",
+  "statsmodels>=0.15,<1",
+  "pymc>=6.4,<7",
+  "arviz>=1.1,<2",
+  # Older Numba wheels import NumPy APIs removed in the maintained environment.
+  "numba>=0.67,<1",
   "starlette>=1.6,<2",
   "markdown-it-py>=3,<5",
   "beautifulsoup4>=4,<5",

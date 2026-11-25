@@ -546,3 +546,20 @@ def test_frozen_read_identity_is_stable_across_workspace_edit_but_bound_to_origi
     assert first.status == second.status == changed.status == "ok"
     assert first.result_ref == second.result_ref != changed.result_ref
     assert later.results[first.result_ref]["data"]["value"]["input_id"] == "original-input"
+
+
+def test_reading_a_reader_reuses_its_original_fragment_and_identity(tools):
+    ctx = begin(tools)
+    root = "result:source"
+    ctx.results[root] = {
+        "tool": "variables.read", "result_ref": root, "status": "ok",
+        "data": {"items": ["unaltered", "another"]},
+    }
+    ref = root + "#/data/items/0"
+    first = tools.call(ctx, "evidence.result", {"result_ref": ref})
+    assert first.status == "ok"
+    reread = tools.call(ctx, "evidence.result", {"result_ref": first.result_ref})
+    assert reread.status == "ok"
+    assert reread.input == {"result_ref": ref}
+    assert reread.data == {"value": "unaltered"}
+    assert reread.result_ref == first.result_ref

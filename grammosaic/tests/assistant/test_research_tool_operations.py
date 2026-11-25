@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from grammosaic.assistant.tasks.autoresearch import permitted
-from grammosaic.assistant.tools.handlers.analysis import AnalysisTools, PredictiveRetry, StartESS
+from grammosaic.assistant.tools.handlers.analysis import AnalysisTools, PredictiveRetry
 from grammosaic.assistant.tools.handlers.workspace import (
     ReportProgress,
     ReportRead,
@@ -106,28 +106,6 @@ def test_predictive_retry_passes_original_and_user_excerpt_to_owned_service():
     }
 
 
-def test_ess_calculation_passes_actual_generation_and_request_to_owned_service():
-    reader = AnalysisTools()
-    calculate = Mock(return_value={"id": "original-run", "generation": 4})
-    reader.service = NS(relationships=NS(start_ess=calculate))
-    reader.check = Mock()
-    reader.analysis_ess_calculate(
-        context(),
-        StartESS(
-            operation_id="ess-operation",
-            expected_generation=4,
-            job_id="original-run",
-            excerpt="compute local ESS",
-        ),
-    )
-    assert calculate.call_args.args[:3] == ("owner", "research", "original-run")
-    assert calculate.call_args.args[3].expected_generation == 4
-    assert calculate.call_args.kwargs == {
-        "task_context": {"task_id": "task", "generation": 3},
-        "authorization_excerpt": "compute local ESS",
-    }
-
-
 def test_report_writing_and_reading_are_available_in_ordinary_tasks(tools):
     allowed = permitted(tools.tools, None)
     assert {
@@ -162,7 +140,6 @@ def test_explicit_tool_discovery_exposes_readers_and_bound_retry_without_skill_p
             "workspace.report.progress",
             "workspace.report.read",
             "analysis.predictive.retry",
-            "analysis.ess.calculate",
         ]
     )
     functions, _, _ = agent.native_surface()
@@ -193,12 +170,7 @@ def test_explicit_tool_discovery_exposes_readers_and_bound_retry_without_skill_p
     assert "enum" not in retry["parameters"]["properties"]["job_id"]
     assert retry["parameters"]["properties"]["kind"]["enum"] == ["prior", "posterior"]
     assert "expected_generation" not in retry["parameters"]["properties"]
-    ess = next(value for value in functions if value["name"] == "analysis__ess__calculate")
-    assert "expected_generation" not in ess["parameters"]["properties"]
-    assert "operation_id" not in ess["parameters"]["properties"]
-    bound_ess = agent.trusted_arguments("analysis.ess.calculate", {"job_id": "original-run"})
-    assert bound_ess["expected_generation"] == 4
-    assert "operation_id" in bound_ess
+    assert "analysis.ess.calculate" not in tools.tools
     arguments = agent.trusted_arguments(
         "analysis.predictive.retry",
         {"job_id": "original-run", "kind": "prior", "excerpt": "retry prior check"},

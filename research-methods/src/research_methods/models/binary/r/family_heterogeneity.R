@@ -3,32 +3,11 @@ family_design <- function(prepared) {
   config <- prepared$metadata$specification$family_heterogeneity
   if(is.null(config)) return(NULL)
   data <- prepared$data
-  if(anyNA(data$family_root) || any(!nzchar(data$family_root))) stop("Family identity missing")
-  families <- sort(unique(data$family_root))
-  F <- length(families)
-  Z <- Matrix::sparseMatrix(i=seq_len(nrow(data)),j=match(data$family_root,families),x=1,
-    dims=c(nrow(data),F))
   term <- if(is.null(config$coefficient)) NULL else Filter(function(t)
     t$variable_id==config$coefficient$focal_variable_id,prepared$metadata$terms)[[1]]
-  if(is.null(term)) return(list(config=config,families=families,
-    Z=if(is.null(config$intercept_prior)) NULL else Z,D=NULL,H=NULL,term=NULL,codes=NULL))
-  if(term$kind=="continuous") {
-    parameter <- term$parameter
-    col <- match(parameter,unlist(prepared$metadata$design$columns))
-    X <- matrix(as.numeric(prepared$design[,col]),ncol=1)
-    H <- matrix(1,1,1)
-    codes <- NULL
-  } else {
-    codes <- vapply(term$index_variable_mapping,function(m) m$code_id,character(1))
-    cols <- match(vapply(term$index_variable_mapping,function(m) m$parameter,character(1)),
-      unlist(prepared$metadata$design$columns))
-    X <- as.matrix(prepared$design[,cols,drop=FALSE])
-    H <- stats::contr.helmert(length(codes))
-    H <- sweep(H,2,sqrt(colSums(H^2)),"/")/sqrt(2)
-  }
-  D <- do.call(cbind,lapply(seq_len(F),function(f) (X %*% H)*as.numeric(Z[,f])))
-  list(config=config,families=families,Z=if(is.null(config$intercept_prior)) NULL else Z,D=Matrix::Matrix(D,sparse=TRUE),H=H,
-    term=term,codes=codes)
+  basis <- family_predictor_basis(data$family_root, prepared$design, prepared$metadata$design$columns,
+                                  term, intercept=!is.null(config$intercept_prior))
+  c(list(config=config),basis)
 }
 family_stack <- function(prepared) {
   d <- family_design(prepared)

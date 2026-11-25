@@ -20,14 +20,33 @@ def _apply_field_updates(frame, update):
         frame[field] = [entries[tuple(key)] for key in delta.get("order", entries)]
 
 
+def expand_receipt_fields(update, receipts):
+    directory = update.get("directory_updates", {}).get("saved_evidence", {})
+    for entry in directory.get("upsert", []):
+        if entry.pop("input_from_receipt", False):
+            entry["input"] = receipts[entry["result_ref"]]["input"]
+    memory = update.get("memory_update", {})
+    for fields in (*memory.get("upsert", []),
+                   *(delta["replace"] for delta in memory.get("entry_updates", {}).values())):
+        if source := fields.pop("wording_from_receipt", None):
+            record = receipts[source["ref"]]["data"]["value"]
+            fields.update({key: record[key] for key in source["fields"]})
+
+
 def current_frame(messages):
     """Read the turn opening and apply the model-visible current-state updates."""
     frame = json.loads(messages[1]["content"])
+    receipts = {}
     for message in messages[2:]:
+        if message.get("type") == "function_call_output":
+            result = json.loads(message["output"])
+            if isinstance(result, dict) and result.get("result_ref"):
+                receipts[result["result_ref"]] = result
         if message.get("role") != "developer":
             continue
         update = json.loads(message["content"])
         if update.get("source") == "research_context_update":
+            expand_receipt_fields(update, receipts)
             _apply_field_updates(frame, update)
             for field, delta in update.get("object_updates", {}).items():
                 _apply_field_updates(frame[field], delta)

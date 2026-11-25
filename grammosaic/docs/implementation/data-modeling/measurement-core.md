@@ -33,7 +33,7 @@ HTTP `/api/measurements/{identifier}`、助手 `variables.read` 和材料采用�
 
 HTTP `POST /api/researches/{id}/data-connections/read` 与助手 `data.connections` 使用同一个 `ConnectionQuery` 和返回值。目录、配对和对象明细分页，具体分类子树或数值参照按明确 ID 读取。公共分类响应不传本地 source_path，源库内容不变。范围选项目录也从这套 Glottolog／Area 读取，前端与助手保持同一结构；范围执行与完整材料探索已在第三批接通。
 
-查语言或社会时，`objects` 可按来源 ID、名称、Glottocode、Glottolog 直录 ISO 或各来源 ISO 候选精确匹配。零命中只适用于返回的查询条件。Glottolog 分类默认列出起点或指定节点的直接分支及后代数，显式传入 `include_subtree=true` 可读取完整树。`object_features` 接受一个来源对象，默认分页返回有记录的测量。传入该来源的公开 `measurement_ids` 后，按请求顺序返回各测量的原始记录、默认语义和可用情况。无观测时观测列表为空，原值未知时仍保留记录，同一测量有多条观测时各记录均带原始行定位。例如 D-PLACE 的一个汉代社会对象可关联上古汉语，其民族志测量属于该社会对象。
+查语言或社会时，`objects` 可按来源 ID、名称、Glottocode、Glottolog 直录 ISO 或各来源 ISO 候选精确匹配。零命中只适用于返回的查询条件。Glottolog 分类默认列出起点或指定节点的直接分支及后代数，`classification_view=topology`（亦接受 `include_subtree=true`）返回全部节点的标识、名称、层级、父键，以及全部边和祖先。按 Glottocode 传入 `classification_view=attributes` 可读取指定节点的完整公开属性，含来源文本和来源行号。`object_features` 接受一个来源对象，默认分页返回有记录的测量。传入该来源的公开 `measurement_ids` 后，按请求顺序返回各测量的原始记录、默认语义和可用情况。无观测时观测列表为空，原值未知时仍保留记录，同一测量有多条观测时各记录均带原始行定位。例如 D-PLACE 的一个汉代社会对象可关联上古汉语，其民族志测量属于该社会对象。
 
 开放代码 matching 导出两端总体、全部决定、候选和未配语言；attributes 读取规范 object_id（参数仍名 object_keys）；phylogeny 按 reference_ids 导出完整原根路径、补枝和独立组效应。冻结 model_input／posterior 文件保持原绑定。新资料就绪状态列出七社会集，模型输入仍标记 not_prepared；正式准备和 BM 已在第四批接入；公共资源就绪并不代表已为某项研究生成输入。
 

@@ -480,3 +480,15 @@ def test_write_index_keeps_readback_and_failed_arguments():
     assert resolve(d.ctx.results, entry["input_read"]) == value["input"]
     value["status"] = "error"
     assert d.evidence_index()[0]["input"] == value["input"]
+
+
+def test_reasoning_with_blank_public_message_is_retryable():
+    from grammosaic.platform.deepseek import DeepSeekResponseError
+
+    response = {"output": [
+        {"type": "reasoning", "content": [{"type": "output_text", "text": "internal"}]},
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " "}]},
+    ]}
+    with pytest.raises(DeepSeekResponseError) as error:
+        asyncio.run(driver().run(SimpleNamespace(), {}, saved=[response]))
+    assert error.value.code == "provider_empty_response"

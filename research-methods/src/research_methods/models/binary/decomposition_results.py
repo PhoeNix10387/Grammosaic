@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from research_methods.models.binary.family_decomposition import (
+from research_methods.models.bayesian_regression.family_decomposition import (
     identified_direction,
     orthogonal_to_null_space,
 )

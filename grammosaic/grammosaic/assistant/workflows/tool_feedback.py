@@ -5,6 +5,7 @@ from grammosaic.assistant.workflows.literature_feedback import (
     literature_catalogue_view,
     literature_reading,
     literature_search_view,
+    literature_units_view,
     source_block,
     source_context,
 )
@@ -1809,7 +1810,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         if "resolved_files" in view:
             view["resolved_files"] = [
                 {
-                    **{k: v for k, v in item.items() if k != "provenance"},
+                    **{k: v for k, v in item.items() if k not in {"provenance", "layout", "read_examples"}},
                     **(
                         {
                             "source_table": {
@@ -1821,6 +1822,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                         if item.get("kind") == "source_table"
                         else {}
                     ),
+                    "file_read": result["result_ref"] + f"#/data/value/resolved_files/{i}",
                     "provenance_read": result["result_ref"]
                     + f"#/data/value/resolved_files/{i}/provenance",
                 }
@@ -1895,6 +1897,16 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 _exploration_variable(variable, base + f"/variables/{i}")
                 for i, variable in enumerate(value["variables"])
             ]
+        if len(view.get("variables", [])) > 1:
+            for column in view["variables"]:
+                column.pop("source_code_counts", None)
+            for index, distribution in enumerate(descriptive.get("variables", [])):
+                for field in ("categories", "histogram"):
+                    if distribution.get(field):
+                        distribution.pop(field)
+                        distribution[field + "_read"] = evidence_read(
+                            base + f"/descriptive/variables/{index}/{field}"
+                        )
         if "cells" in (descriptive.get("pair") or {}):
             pointer = "/descriptive/pair/cells"
             details[pointer] = {
@@ -1964,7 +1976,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             "Column summaries retain category labels, effective category rules and interpretation "
             "statements and limitations; later adopted rules replace earlier declarations for "
             "the same code; actual value validity is reported in counts and reasons. "
-            "Full definitions, provenance and detailed interpretations remain "
+            "Joint readings link to marginal frequencies and histograms. Full definitions and interpretations remain "
             "at each column's detail reads; column_read retrieves the exact original column. "
             "Use column_id to distinguish readings and original object keys to count samples. "
             "pair.cells retains category numerators "
@@ -1993,6 +2005,15 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             "classification or positions.",
         }
     if name == "evidence.result":
+        from grammosaic.app.evidence.references import original_read
+
+        requested = (result.get("input") or {}).get("result_ref", "")
+        canonical, selected = original_read(requested, value)
+        if canonical != requested:
+            return compact(
+                {**result, "input": {"result_ref": canonical}, "data": {"value": selected}},
+                candidate_read=candidate_read, result_lookup=result_lookup,
+            )
         if isinstance(value, dict) and value.get("tool") in {"literature.contents", "web.fetch"} and value.get("result_ref"):
             index = _saved_passage_index(value)
             if index is not None:
@@ -2360,6 +2381,8 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 "value": transform_comparison_view(value, result["result_ref"] + "#/data/value"),
             },
         }
+    if name == "literature.contents" and isinstance(value.get("units"), list):
+        return literature_units_view(result)
     if name == "literature.catalogue":
         return {**result, "data": literature_catalogue_view(result)}
     if name in {"literature.keyword", "literature.hybrid"}:

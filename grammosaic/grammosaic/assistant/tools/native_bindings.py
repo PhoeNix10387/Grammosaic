@@ -79,7 +79,7 @@ class NativeBindings:
                     "Use the material ID to choose between multiple adopted readings."
                 ),
             }
-        if name in {"analysis.stop_job", "analysis.predictive.retry", "analysis.ess.calculate"}:
+        if name in {"analysis.stop_job", "analysis.predictive.retry"}:
             schema["properties"].pop("expected_generation", None)
             schema["required"] = [
                 f for f in schema.get("required", []) if f != "expected_generation"
@@ -164,7 +164,7 @@ class NativeBindings:
                     update["value"] = self.material_values(update["value"])
             if target["kind"] == "plan":
                 target["updates"] = self.plan_updates(target["plan_id"], updates)
-        if name in {"analysis.stop_job", "analysis.predictive.retry", "analysis.ess.calculate"}:
+        if name in {"analysis.stop_job", "analysis.predictive.retry"}:
             job = self.read_jobs().get(args.get("job_id"))
             if job is None or "expected_generation" in args:
                 raise ValueError(
@@ -176,12 +176,6 @@ class NativeBindings:
                 or not can_start_predictive(args.get("kind"), (job.get("predictive") or {}).get(args.get("kind")))
             ):
                 raise ValueError("Select an uncomputed prior check or an original failed or stopped predictive check")
-            if name == "analysis.ess.calculate" and (
-                job.get("kind") != "run"
-                or job.get("status") in {"queued", "running"}
-                or not job.get("result_handle")
-            ):
-                raise ValueError("Select an ended original run with a saved fit")
         if (
             self.tools.tools[name].effect in {"research_action", "workspace_write"}
             and "operation_id" in self.tools.tools[name].input.model_fields

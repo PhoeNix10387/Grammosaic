@@ -359,10 +359,10 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             {"kind": "finish"},
             "Return the internal assignment to the coordinator in report.worker_output."
             if self.ctx.worker_scope is not None else
-            "Finish the requested segment with the reply in finish.text. When the answer turns on a "
+            "Finish the requested segment with the reply in finish.text. After a correction, report only quantities supported by the adopted output or its executed settings. When the answer turns on a "
             "pattern the reader would otherwise have to reconstruct by comparing rows, surface its saved "
             "workbench figure or create one from the evidence (chart.save for an existing CSV). "
-            "Give a single requested count directly; show records for item-by-item inspection. "
+            "Use a table when the reader needs to compare distinct items. Give a single requested count directly. "
             "Use the requested level of detail. A reply based on "
             "existing judgments or an activity-organization update does not require a new "
             "research record. Keep organization explanations in the reply and activity "
@@ -1060,6 +1060,23 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         decision = ValueError(
                             "Native web response has no visible answer or local function call. "
                             "Use the returned web evidence to answer or invoke an available tool."
+                        )
+                    elif not text and all(
+                        item.get("type") == "reasoning"
+                        or (
+                            item.get("type") == "message"
+                            and all(
+                                part.get("type") == "output_text"
+                                and not part.get("text", "").strip()
+                                for part in item.get("content", [])
+                            )
+                        )
+                        for item in output
+                    ):
+                        raise DeepSeekResponseError(
+                            "Completed response contains no public answer or function call",
+                            code="provider_empty_response",
+                            metrics=metrics,
                         )
                     else:
                         decision = Decision(step=AnswerStep(kind="answer", text=text))

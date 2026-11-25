@@ -131,7 +131,7 @@ def test_nested_evidence_projects_receipts_and_preserves_errors(tool):
     )
     outer = receipt("evidence.result", nested, reference="outer", input={"result_ref": "nested"})
     saved = deepcopy(outer)
-    projected = compact(outer)["data"]["value"]["data"]["value"]
+    projected = compact(outer)["data"]["value"]
     assert projected == compact(original)
     assert outer == saved
     error = {
@@ -195,7 +195,7 @@ def test_evidence_parent_rereads_keep_overview_and_detail_pointers_exact(tool):
     root_view = compact(root, result_lookup=stored.__getitem__)["data"]["value"]
     assert root_view == compact(original)
     nested = compact(reread(root["result_ref"], "nested"), result_lookup=stored.__getitem__)
-    assert nested["data"]["value"]["data"]["value"] == root_view
+    assert nested["data"]["value"] == root_view
     nested_parent = compact(
         reread(root["result_ref"] + "#/data/value"), result_lookup=stored.__getitem__
     )

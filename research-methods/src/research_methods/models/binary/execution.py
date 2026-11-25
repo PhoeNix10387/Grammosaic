@@ -18,6 +18,8 @@ from scipy.sparse import csr_matrix
 
 from research_methods import execution as storage
 
+from ..bayesian_regression.frozen_input import BernoulliLogit, freeze_language_outcome
+
 CONTRACT = "wide-additive-binary-relationship-v3"
 INPUT_VERSION = "wide-relationship-numeric-input-v3"
 RESULT_VERSION = "wide-relationship-result-v3"
@@ -132,6 +134,19 @@ def freeze_files(
         design=design,
         backend=backend,
     )
+    if "y_codes" in specification and "y_id" in specification:
+        declaration = BernoulliLogit(
+            variable_id=specification["y_id"], codes=specification["y_codes"]
+        )
+        source_codes = {value: code for code, value in declaration.codes.items()}
+        by_language = {}
+        for row in rows:
+            key, raw = row["language_object_key"], source_codes[row["y"]]
+            if by_language.setdefault(key, raw) != raw:
+                raise ValueError("Conflicting outcomes across contributions for the same language")
+        meta["language_outcome"] = freeze_language_outcome(
+            declaration, by_language, design["language_keys"]
+        )
     meta.setdefault("planned_contrasts", [])
     meta.setdefault("bindings", {})
     meta.setdefault(

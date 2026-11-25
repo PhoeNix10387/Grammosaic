@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from research_literature.errors import LiteratureUnavailableError
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
+from grammosaic.app.evidence.references import original_read
 from grammosaic.app.preparations.review import FrozenAccessError
 from grammosaic.app.research.contracts import ResearchOut
 from grammosaic.assistant.tools import contracts as c
@@ -382,6 +383,11 @@ class ResearchTools(
                 return reused
             key = digest([name, parsed.model_dump()])
             raw = tool.handler(ctx, parsed)
+            identity_input = parsed.model_dump(mode="json")
+            if name == "evidence.result":
+                reference, value = original_read(parsed.result_ref, raw["value"])
+                base["input"] = identity_input = {"result_ref": reference}
+                raw = {"value": value}
             data = public(tool.output.model_validate(raw).model_dump(mode="json"))
             if tool.effect == "research_action" and (
                 data["value"].get("continuation_task_id")
@@ -404,7 +410,7 @@ class ResearchTools(
             identity = (
                 [base] if name in FROZEN_IDENTITY_READS else [ctx.research_id, ctx.research, name]
             )
-            ref = "result:" + digest([*identity, parsed.model_dump(mode="json"), data])
+            ref = "result:" + digest([*identity, identity_input, data])
             scope = self.source_action_scope(research) if name in REUSABLE_READS else None
             if (
                 track_action

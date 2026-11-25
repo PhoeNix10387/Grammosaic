@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from research_methods.models.binary.family_decomposition import identified_direction
+from research_methods.models.bayesian_regression.family_decomposition import identified_direction
 from research_methods.models.binary.posterior import (
     normalized_category_basis,
     read_shared_posterior,

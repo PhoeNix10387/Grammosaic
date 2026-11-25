@@ -40,3 +40,33 @@ spherical_spde <- function(row_keys, latitude, longitude, mesh_globe, range_km,
   list(mesh=mesh, spde=spde, A=project_spherical_points(mesh, latitude, longitude),
        row_keys=row_keys, point_role=point_role)
 }
+
+
+# Independent deviations on the linear predictor. Rows follow the input design matrix.
+family_predictor_basis <- function(family_root, design, columns, term=NULL, intercept=TRUE) {
+  if(length(family_root) != nrow(design)) stop("Expected one family per design row")
+  if(anyNA(family_root) || any(!nzchar(family_root))) stop("Family identity missing")
+  families <- sort(unique(family_root))
+  F <- length(families)
+  Z <- Matrix::sparseMatrix(i=seq_along(family_root),j=match(family_root,families),x=1,
+    dims=c(length(family_root),F))
+  if(is.null(term)) return(list(families=families,
+    Z=if(intercept) Z else NULL,D=NULL,H=NULL,term=NULL,codes=NULL))
+  if(term$kind=="continuous") {
+    parameter <- term$parameter
+    col <- match(parameter,unlist(columns))
+    X <- matrix(as.numeric(design[,col]),ncol=1)
+    H <- matrix(1,1,1)
+    codes <- NULL
+  } else {
+    codes <- vapply(term$index_variable_mapping,function(m) m$code_id,character(1))
+    cols <- match(vapply(term$index_variable_mapping,function(m) m$parameter,character(1)),
+      unlist(columns))
+    X <- as.matrix(design[,cols,drop=FALSE])
+    H <- stats::contr.helmert(length(codes))
+    H <- sweep(H,2,sqrt(colSums(H^2)),"/")/sqrt(2)
+  }
+  D <- do.call(cbind,lapply(seq_len(F),function(f) (X %*% H)*as.numeric(Z[,f])))
+  list(families=families,Z=if(intercept) Z else NULL,D=Matrix::Matrix(D,sparse=TRUE),H=H,
+    term=term,codes=codes)
+}

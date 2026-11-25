@@ -5,7 +5,8 @@ import pytest
 from pydantic import ValidationError
 
 from grammosaic.modeling.methods.additive_contracts import FamilyDecomposition, Specification
-from research_methods.models.binary.family_decomposition import decompose_design
+from research_methods.models.bayesian_regression.family_decomposition import decompose_design
+from research_methods.models.bayesian_regression import FamilyDecomposition as PredictorDecomposition
 from tests.fixtures.modeling.additive import fixture
 
 
@@ -20,9 +21,9 @@ def build(kind, values):
     matrix = [np.ones(5), *np.array(values).T]
     means, sds = [0.0] * len(columns), [1.0] * len(columns)
     blocks, contrasts = [], [dict(variable_id="x")]
-    prior = dict(center=0, sd=2) if continuous else dict(pairwise_log_odds_sd=2)
+    prior = dict(center=0, sd=2) if continuous else dict(pairwise_sd=2)
     meta = decompose_design(
-        FamilyDecomposition(focal_variable_id="x", between_prior=prior),
+        PredictorDecomposition(focal_variable_id="x", between_prior=prior),
         included,
         weights,
         columns,

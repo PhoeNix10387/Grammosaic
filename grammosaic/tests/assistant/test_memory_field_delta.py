@@ -174,3 +174,55 @@ def test_expert_selection_type_change_replaces_instead_of_appending_empty():
         type(current_frame(messages)["pending_expert_inputs"]["messages"][0]["selected_code"])
         is int
     )
+
+
+def test_segment_refers_only_to_visible_identical_observations_and_reopens_in_full():
+    summary = "Expert corrected the unit to societies sharing a language. " * 3
+    state = {"research_memory": {"entries": []}}
+    prompt = SessionPrompt(state, [], registry())
+    prompt.messages("guide", [], [])
+    query = {"query": "social complexity and case morphology"}
+    record = {"id": "r", "summary": summary, "status": "active"}
+    prompt.append_output("search", {"result_ref": "E1", "tool": "literature.keyword",
+                                    "status": "ok", "input": query})
+    prompt.append_output("save", {"result_ref": "E2", "tool": "research.record.save",
+                                  "status": "ok", "data": {"value": record}})
+    directory = [{"result_ref": "E1", "tool": "literature.keyword", "status": "ok", "input": query}]
+    state["research_memory"]["entries"] = [{**record, "supersedes": "older"}]
+    messages = prompt.messages("guide", [], directory)
+    update = json.loads(messages[-1]["content"])
+    assert update["directory_updates"]["saved_evidence"]["upsert"][0]["input_from_receipt"]
+    assert update["memory_update"]["upsert"][0]["wording_from_receipt"]["fields"] == ["summary"]
+    assert update["memory_update"]["upsert"][0]["supersedes"] == "older"
+    fresh = SessionPrompt(state, [], registry()).messages("guide", [], directory)
+    assert current_frame(fresh) == current_frame(messages)
+    state["research_memory"]["entries"][0]["summary"] = "Later expert correction"
+    more = prompt.messages("guide", [], directory)
+    assert json.loads(more[-1]["content"])["memory_update"]["entry_updates"]["r"]["replace"] == {
+        "summary": "Later expert correction"
+    }
+
+    boundary = len(prompt.exchanges)
+    prompt.extend([{"type": "function_call", "call_id": "done", "name": "finish"}])
+    prompt.append_output("done", {"disposition": "continue"})
+    prompt.handoff(boundary, [], "test-task", 1)
+    reopened = prompt.messages("guide", [], directory)
+    opening = json.loads(reopened[1]["content"])
+    assert opening["research_memory"]["entries"] == state["research_memory"]["entries"]
+    assert opening["saved_evidence"] == directory
+    assert all(m.get("call_id") not in {"save", "search"} for m in reopened)
+
+
+def test_directory_keeps_normalized_inputs_and_distinct_search_identities():
+    state = {"research_memory": {"entries": []}}
+    prompt = SessionPrompt(state, [], registry())
+    prompt.messages("guide", [], [])
+    observations = [("E1", "ok", {"code": True}), ("E2", "error", {"code": 1})]
+    for ref, status, query in observations:
+        prompt.append_output(ref, {"result_ref": ref, "tool": "lookup", "status": status, "input": query})
+    entries = [
+        {"result_ref": ref, "tool": "lookup", "status": status, "input": {"code": 1}}
+        for ref, status in (("E1", "ok"), ("E2", "error"), ("E3", "ok"))
+    ]
+    messages = prompt.messages("guide", [], entries)
+    assert json.loads(messages[-1]["content"])["directory_updates"]["saved_evidence"]["upsert"] == entries

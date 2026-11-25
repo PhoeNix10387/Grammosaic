@@ -297,3 +297,21 @@ def test_whole_saved_reading_points_to_exact_text_and_preserves_full_read(web):
         assert section["pages"] == [20, 21]
         located = saved_library_unit(original, ref)
         assert located["content"]["text"] == text and located["reading"]["location"]["page"] == 21
+
+
+def test_unit_list_retains_all_text_and_distinguishes_shared_from_mixed_metadata():
+    from grammosaic.app.evidence.references import resolve
+    units = [
+        {"id": "a", "work_id": "work", "document_id": "doc", "file_sha256": "v1",
+         "page": 2, "text": "Claim.", "raw": {"body": "Claim."}},
+        {"id": "b", "work_id": "work", "document_id": "doc", "file_sha256": "v2",
+         "page": 3, "text": "Qualification.", "limitations": ["uncertain"]},
+    ]
+    original = {"tool": "literature.contents", "status": "ok", "result_ref": "E7",
+                "data": {"value": {"units": units, "total": 9, "offset": 2, "next_offset": 4}}}
+    page = compact(original)["data"]["value"]
+    assert page["shared_unit_metadata"] == {"document_id": "doc", "work_id": "work"}
+    assert page["next_offset"] == 4
+    assert page["units"] == [{k: v for k, v in unit.items()
+                              if k not in {"work_id", "document_id", "raw"}} for unit in units]
+    assert resolve({"E7": original}, page["full_units_ref"]) == units

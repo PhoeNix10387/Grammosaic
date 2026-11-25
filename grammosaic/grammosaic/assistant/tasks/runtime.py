@@ -386,6 +386,8 @@ class AssistantRuntime:
                     if code == "provider_access_denied"
                     else "模型服务凭据无效。请联系管理员更新凭据后继续，研究内容已保留。"
                     if code == "provider_authentication"
+                    else "助手未返回可读答复，可重试。"
+                    if code == "provider_empty_response"
                     else "数据概述未完成；已取得的准备资料仍可查看。"
                     if row.get("preparation_overview")
                     else (

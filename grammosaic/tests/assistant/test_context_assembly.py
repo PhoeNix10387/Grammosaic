@@ -51,7 +51,7 @@ def test_completion_scope_keeps_task_delivery_distinct_from_scientific_closure(r
     guidance = frame["completion_scope"]
     assert "without closure_review" in guidance
     assert "Do not correct an earlier scientific closure" in guidance
-    assert "changes still require applicable scientific review" in guidance
+    assert "correct the affected judgments and reassess scientific closure when warranted" in guidance
     assert "When substantive review treatment changes" in guidance
     assert "do not create a reason merely to record delivery" in guidance
 

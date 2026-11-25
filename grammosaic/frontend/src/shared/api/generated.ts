@@ -4466,6 +4466,11 @@ export interface components {
             /** Iso639 3 */
             iso639_3?: string | null;
             /**
+             * Classification View
+             * @description Position lists the node and its immediate children. Topology returns all connected nodes and edges. Attributes returns the complete public node record.
+             */
+            classification_view?: ("position" | "topology" | "attributes") | null;
+            /**
              * Include Subtree
              * @default false
              */

@@ -14909,6 +14909,23 @@
             ],
             "title": "Iso639 3"
           },
+          "classification_view": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "position",
+                  "topology",
+                  "attributes"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Classification View",
+            "description": "Position lists the node and its immediate children. Topology returns all connected nodes and edges. Attributes returns the complete public node record."
+          },
           "include_subtree": {
             "type": "boolean",
             "title": "Include Subtree",

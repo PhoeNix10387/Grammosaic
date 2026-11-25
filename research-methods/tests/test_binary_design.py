@@ -372,3 +372,47 @@ def test_language_predictor_has_same_aggregation_without_application_identity(mi
     np.testing.assert_allclose(np.asarray(preview.design["language_matrix"])[:, 1], [-1, 1])
     assert len(preview.design["language_matrix"]) == 2
     assert len(preview.design["matrix"]) == (6 if mixed else 2)
+
+
+def test_binary_preview_and_outcome_free_design_share_columns_and_constraints():
+    from research_methods.models.bayesian_regression import (
+        CenteredIndexPrior,
+        FamilyDecomposition,
+        IndexTerm,
+        build_predictors,
+    )
+
+    kinds = ["nominal", "continuous"]
+    req = request(kinds)
+    observations = rows(kinds)
+    roots = {row.language_object_key: row.language_object_key for row in observations}
+    binary = construct_preview(
+        req,
+        observations,
+        family_roots=roots,
+        decomposition={"focal_variable_id": "X1", "between_prior": {"pairwise_log_odds_sd": 2}},
+    )
+    assert binary.status == "candidate"
+    category, continuous = req.terms
+    term = IndexTerm(
+        **category.model_dump(exclude={"prior"}), prior=CenteredIndexPrior(pairwise_sd=1)
+    )
+    predictors = build_predictors(
+        [term, continuous],
+        [
+            {k: row[k] for k in ("language_object_key", "society_object_key", "values")}
+            for row in binary.contributions
+        ],
+        intercept_prior=req.intercept_prior,
+        family_roots=roots,
+        decomposition=FamilyDecomposition(
+            focal_variable_id="X1", between_prior=CenteredIndexPrior(pairwise_sd=2)
+        ),
+    )
+    assert predictors["issues"] == []
+    assert predictors["weights"] == [row["weight"] for row in binary.contributions]
+    assert predictors["design"] == {
+        key: value
+        for key, value in binary.design.items()
+        if key not in {"fixed_part_prior_predictive", "prior_predictive_scope"}
+    }

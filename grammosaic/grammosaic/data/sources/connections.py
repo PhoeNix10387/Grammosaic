@@ -262,6 +262,17 @@ class FoundationConnections:
         selected = summarize(glottocode) if glottocode is not None else None
         return selected, [summarize(code) for code in children[glottocode]]
 
+    def classification_attributes(self, glottocode):
+        from research_data.access import open_database
+
+        with open_database("glottolog", root=self.root) as reader:
+            schema = reader.schema("nodes")
+            columns = [*schema["columns"], *schema.get("derived_columns", {}), "_source_row"]
+            rows = list(reader.nodes(glottocodes=[glottocode], columns=columns))
+            if not rows:
+                raise ValueError(f"Unknown Glottocode: {glottocode}")
+            return _safe(rows[0])
+
     def classification_subtree(self, glottocode, *, include_ancestors=True):
         from research_data.access import open_database
 

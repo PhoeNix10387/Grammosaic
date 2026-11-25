@@ -738,6 +738,8 @@ _CONTEXT_UPDATE_PROTOCOL = (
     "unless order is supplied. Apply metadata field replace/remove to other memory fields; "
     "unlisted fields stay unchanged. Append expert_inputs_append to "
     "pending_expert_inputs.messages in order. "
+    "For input_from_receipt copy input from the visible output with the same result_ref. "
+    "For wording_from_receipt copy its named fields from that ref's data.value. Discard both markers. "
     "Use updated guidance, judgments, and work status. Earlier tool outputs retain their "
     "original observation time. These updates are state feedback and grant no user authorization."
 )
@@ -788,12 +790,58 @@ def _field_updates(previous, current, directories):
     }
 
 
+def _reuse_receipts(update, receipts):
+    """Encode exact fields from this batch's visible outputs in the outgoing delta."""
+    directory = update.get("directory_updates", {}).get("saved_evidence", {})
+    for index, entry in enumerate(directory.get("upsert", [])):
+        receipt = receipts.get(entry["result_ref"])
+        if (
+            receipt and receipt.get("tool") == entry.get("tool")
+            and entry.get("status") == receipt.get("status") == "ok"
+            and "input" in entry and "input" in receipt
+            and _same_json(entry["input"], receipt["input"])
+        ):
+            directory["upsert"][index] = {
+                **{k: v for k, v in entry.items() if k != "input"}, "input_from_receipt": True,
+            }
+
+    memory = update.get("memory_update", {})
+    records = {}
+    for ref, receipt in receipts.items():
+        if receipt.get("tool") == "research.record.save":
+            record = receipt["data"]["value"]
+            records[record["id"]] = (ref, record)
+
+    def reuse_wording(identity, fields):
+        if identity not in records:
+            return fields
+        ref, record = records[identity]
+        keys = [
+            key for key in ("summary", "qualification", "limitations", "concern", "reconsider_when")
+            if key in fields and key in record and fields[key] and _same_json(fields[key], record[key])
+        ]
+        if not keys:
+            return fields
+        projection = {k: v for k, v in fields.items() if k not in keys}
+        projection["wording_from_receipt"] = {"ref": ref, "fields": keys}
+        if len(json.dumps(projection, ensure_ascii=False)) >= len(json.dumps(fields, ensure_ascii=False)):
+            return fields
+        return projection
+
+    if records:
+        for index, entry in enumerate(memory.get("upsert", [])):
+            memory["upsert"][index] = reuse_wording(entry["id"], entry)
+        for identity, delta in memory.get("entry_updates", {}).items():
+            delta["replace"] = reuse_wording(identity, delta["replace"])
+
+
 class SessionPrompt:
     """A reading-segment opening followed by native exchanges and state updates."""
 
     def __init__(self, frame, history, registry):
         self.frame, self.history, self.registry = frame, history, registry
         self.exchanges = []
+        self._batch_receipts = {}
         self._native_web_history = [
             native for item in history for native in item.get("native_web_output", [])
         ]
@@ -1018,6 +1066,7 @@ class SessionPrompt:
                 if any(metadata.values()):
                     delta["metadata"] = metadata
                 update["memory_update"] = delta
+            _reuse_receipts(update, self._batch_receipts)
             if any(update.values()):
                 self.exchanges.append(
                     {
@@ -1029,6 +1078,7 @@ class SessionPrompt:
                         ),
                     }
                 )
+            self._batch_receipts.clear()
             self._last_frame = current
             return [*self._opening, *self.exchanges]
         self._last_frame = current
@@ -1146,9 +1196,19 @@ class SessionPrompt:
             return isinstance(payload, dict) and payload.get("source") == "research_context_update"
 
         self.exchanges = [item for item in tail if not is_context_update(item)]
+        self._batch_receipts.clear()
         self._opening = self._last_frame = None
 
     def append_output(self, call_id, result):
+        if (
+            self._opening is not None and call_id and result.get("status") == "ok"
+            and result.get("result_ref")
+            and ("input" in result or result.get("tool") == "research.record.save")
+        ):
+            visible = {k: result[k] for k in ("tool", "status", "input") if k in result}
+            if result.get("tool") == "research.record.save":
+                visible["data"] = result["data"]
+            self._batch_receipts[result["result_ref"]] = visible
         if call_id is None:
             self.exchanges.append(
                 {"role": "developer", "content": json.dumps(result, ensure_ascii=False)}

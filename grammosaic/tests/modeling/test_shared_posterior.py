@@ -197,6 +197,7 @@ language_prepared <- function(...) list(data=data.frame(language_object_key=c("a
 authorization <- list(input_id="synthetic-input")
 runtime <- list(r="synthetic")
 source(file.path(args[[2]],"loo.R"))
+source(file.path(args[[2]],"../../../dependence/components.R"))
 source(file.path(args[[2]],"family_heterogeneity.R"))
 backend <- list(category_blocks=list(),fixed=list())
 """

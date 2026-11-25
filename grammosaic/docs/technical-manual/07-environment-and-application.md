@@ -39,7 +39,9 @@ Python 声明见 [pyproject.toml](../../pyproject.toml)，前端声明见 [packa
 
 关系模型的 PSIS-LOO 依赖 R 包 `loo`；当前维护环境安装版本为 2.10.1，随结果记录实际版本。它安装在现用 Grammosaic Conda 环境的 R library，运行时不自动下载包。
 
-自由代码使用同一维护环境，方法不受内置工具目录限定。2026-11-07 的安装检查确认 NumPy、pandas 和 scikit-learn 可找到，matplotlib 和 statsmodels 未安装。执行器返回实际 stderr；缺包时可采用科学上适合的已安装实现，或报告所需依赖。安装新包属于明确环境变更，缺包不自动要求改用 INLA 模型。安装状态会变化，使用具体包前以实际环境为准。
+自由代码使用维护环境中的 Python 和 R。2026-11-25 在实际隔离执行器中检查：Python 可导入 NumPy、SciPy、pandas、scikit-learn 和 research_methods，现已验证 statsmodels 公式回归、PyMC 采样和 ArviZ 后验诊断。R 可加载 stats、MASS、Matrix、survival、INLA、loo 和 posterior，未能加载 nlme、mgcv、lme4、ordinal、mice、ape、brms 或 ggplot2。小型合成样本上的 R 基础回归、MASS 稳健回归及 INLA Gaussian 拟合均成功。该清单描述此安装的能力；其他部署及后续版本应以执行器实测为准。
+
+Python 维护环境采用 statsmodels 0.15.0、PyMC 6.4.0、ArviZ 1.3.0 和 Numba 0.68.0。使用全新隔离临时目录中的 48 条合成观测核对公式回归、双链 NUTS、R-hat、有效样本量和逐观测后验预测。新安装须使用与 NumPy 兼容的 Numba，单纯验证 import 无法覆盖采样路径。原生交互图仍从工作台数表生成。
 
 ### 15.2 使用维护中的开发环境
 

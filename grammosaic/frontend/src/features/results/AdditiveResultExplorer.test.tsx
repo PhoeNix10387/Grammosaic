@@ -56,7 +56,7 @@ it("keeps comparison selection and ESS without duplicate value or definition ent
   expect(
     screen.queryByRole("button", { name: /全部数值|X 原定义/ }),
   ).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "OR 对比与近似 ESS" }));
+  fireEvent.click(screen.getByRole("button", { name: "优势比对比" }));
   expect(screen.getByText("OR 中位数")).toBeTruthy();
 });
 it("preserves draggable identities and technical interpretation for the selected contrast", () => {
@@ -65,7 +65,7 @@ it("preserves draggable identities and technical interpretation for the selected
     target: { value: "z" },
   });
   expect(drag("当前原结果与对比").contrast_index).toBe(2);
-  fireEvent.click(screen.getByRole("button", { name: "OR 对比与近似 ESS" }));
+  fireEvent.click(screen.getByRole("button", { name: "优势比对比" }));
   expect(screen.getByText(/原单位增量；参照值 100 km/)).toBeTruthy();
   expect(
     screen.queryByRole("button", { name: /原估计来源|ESS 来源/ }),
@@ -77,7 +77,7 @@ it("does not borrow a saved contrast for an unestimated X", () => {
     target: { value: "empty" },
   });
   expect(screen.queryByText("当前原结果与对比")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "OR 对比与近似 ESS" }));
+  fireEvent.click(screen.getByRole("button", { name: "优势比对比" }));
   expect(screen.getByText(/不补算/)).toBeTruthy();
 });
 it("switches result readings exclusively while retaining original event and selected reference", () => {

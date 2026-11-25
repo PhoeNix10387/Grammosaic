@@ -1050,3 +1050,24 @@ def test_web_only_response_requires_repair_and_repeated_empty_response_is_bounde
         if item.get("role") == "developer" and "invalid_parameters" in item["content"]
     ]
     assert feedback[-1]["status"] == "invalid_parameters"
+
+
+@pytest.mark.parametrize("source", ["actual_user_message", "host_continuation"])
+def test_empty_response_after_successful_read_on_later_turn(tools, source):
+    from grammosaic.platform.deepseek import DeepSeekResponseError
+
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]),
+                          TaskRequirements(allowed_tools=["research.context"]))
+    saved = [
+        {"output": [{"type": "function_call", "name": "research__context",
+                     "arguments": "{}", "call_id": "context-read"}]},
+        {"output": [{"type": "message", "role": "assistant",
+                     "content": [{"type": "output_text", "text": ""}]}]},
+    ]
+    frame = {"current_request": {"source": source, "text": "Continue from the earlier reply."}}
+    with pytest.raises(DeepSeekResponseError) as error:
+        asyncio.run(agent.run(None, frame, saved=saved))
+    assert error.value.code == "provider_empty_response"
+    assert any(r.get("tool") == "research.context" and r.get("status") == "ok"
+               for r in agent.ctx.results.values())

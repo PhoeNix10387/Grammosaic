@@ -447,6 +447,11 @@ def _sandbox(root, language, timeout_seconds=120):
             if resource.is_dir():
                 args += ["--setenv", variable, str(resource)]
         args += ["--setenv", "RESEARCH_METHODS_R", str(methods_package / "dependence/components.R")]
+        args += [
+            "--setenv", "RESEARCH_REGRESSION_R",
+            str(methods_package / "models/bayesian_regression/regression_input.R"),
+        ]
+        args += ["--setenv", "WORKBENCH_REGRESSION_R", str(package / "research/regression_view.R")]
         args += ["--setenv", "RESEARCH_VALIDATION_R", str(methods_package / "validation.R")]
     args += [
         "--proc",

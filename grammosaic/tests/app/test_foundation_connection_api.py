@@ -87,6 +87,17 @@ def test_http_and_assistant_read_same_saved_connections(foundation_app):
         {"kind": "classification", "glottocode": "nama1264", "include_subtree": True}
     )
     subtree = classification["value"]
+    assert subtree == read({
+        "kind": "classification", "classification_view": "topology", "glottocode": "nama1264",
+    })["value"]
+    original = connection.classification_subtree("nama1264")
+    assert subtree["edges"] == original["edges"]
+    selected = next(row for row in original["nodes"] if row["glottocode"] == "nama1264")
+    attributes = read({
+        "kind": "classification", "classification_view": "attributes", "glottocode": "nama1264",
+    })["value"]
+    assert attributes == {k: v for k, v in selected.items() if k != "source_path"}
+    assert all("sections" not in row for row in subtree["nodes"])
     assert subtree["selected_root_id"] == "nama1264"
     assert any(row["glottocode"] == "nama1264" for row in subtree["nodes"])
     assert all("source_path" not in row for row in subtree["nodes"])

@@ -8,7 +8,7 @@ from pydantic import AliasChoices, Field, StrictInt, ValidationError
 
 from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.tools.types import ToolFailure
-from grammosaic.errors import InvalidInputError
+from grammosaic.errors import GrammosaicError, InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.code import CodeCommand, CodeScienceChoices, ReplaceArtifact
 from grammosaic.research.code_inputs import CodeFileInput
@@ -76,7 +76,32 @@ class CodeMeasurementSave(CodeRead):
     shelf_item: ExistingShelfItem | None = None
 
 
+class AdoptCodeArtifact(ReplaceArtifact):
+    json_fields: list[str] | None = Field(
+        default=None, min_length=1,
+        description="For a replacement JSON summary, select the top-level fields needed "
+        "in the finding or final answer. Their saved values return with the adoption.",
+    )
+
+
+def read_json_fields(path, names):
+    try:
+        with path.open() as stream:
+            body = json.load(stream)
+    except ValueError as error:
+        raise InvalidInputError("Select fields from a JSON object.") from error
+    if not isinstance(body, dict):
+        raise InvalidInputError("Select fields from a JSON object.")
+    return {
+        "fields": {name: body[name] for name in names if name in body},
+        "missing_fields": [name for name in names if name not in body],
+    }
+
+
 class CodeTableRead(CodeArtifactRead):
+    json_fields: list[str] | None = Field(
+        default=None, min_length=1, description="Read named top-level fields of a JSON object."
+    )
     mark_query: str | None = Field(
         default=None,
         description="Native chart only. Match selectable marks by label or ID (case-insensitive substring); empty string lists all. Returns plotted values and original mark IDs.",
@@ -244,6 +269,10 @@ class CodeTools:
         if replacement is not None:
             value["superseded_by"] = replacement.model_dump(mode="json")
             value["adopted_read"] = replacement.read()
+        if args.json_fields is not None:
+            if any(item is not None for item in (args.mark_query, args.row_indices, args.selection_ids)):
+                raise InvalidInputError("Choose a single artifact selection.")
+            return {"value": {**value, **read_json_fields(path, args.json_fields)}}
         if args.mark_query is not None:
             if reference.row_indices is not None or reference.selection_ids is not None:
                 raise InvalidInputError("Choose mark_query, selection_ids or row_indices for this read")
@@ -304,7 +333,7 @@ class CodeTools:
             )
         }
 
-    def code_artifact_replace(self, ctx, args: ReplaceArtifact):
+    def code_artifact_replace(self, ctx, args: AdoptCodeArtifact):
         from grammosaic.research.code import replace_artifact
 
         if ctx.worker_scope is not None:
@@ -315,10 +344,24 @@ class CodeTools:
             self.service,
             ctx.owner,
             ctx.research_id,
-            args,
+            ReplaceArtifact.model_validate(args.model_dump(exclude={"json_fields"})),
             task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
         )
-        return {"value": result}
+        receipt = {**result, "delivery_guidance": (
+            "Base quantities in findings and replies on the adopted output. Earlier stdout, "
+            "notes and the replacement reason are not a reading of its values. "
+            "Verify settings in the executed run if needed; omit unsupported details."
+        )}
+        if args.json_fields:
+            target = result["adopted_read"]["arguments"]
+            try:
+                receipt["adopted_values"] = self.code_artifact_read(
+                    ctx, CodeTableRead(**target, json_fields=args.json_fields)
+                )["value"]
+            except (GrammosaicError, OSError) as error:
+                # Adoption is already committed even if its optional read fails.
+                receipt["read_issue"] = str(error)
+        return {"value": receipt}
 
     def code_measurements(self, ctx, args):
         from grammosaic.research.code_measurements import list_measurements

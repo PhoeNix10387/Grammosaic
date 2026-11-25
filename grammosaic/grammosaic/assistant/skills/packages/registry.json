@@ -42,11 +42,11 @@
         "transforms": "Interpret recoding, derived scales, composite measures and reduction axes; reuse fitted parameters",
         "measurement-format": "Produce and save code-generated measurements using the actual file contract"
       },
-      "sha256": "8f3353598bcf9f768f0b97d0267d93feb7c9279df0fc22a6117d4f7d1a0b581c"
+      "sha256": "f3fbe2e54a3e34fd35fa4c7f8afc5e2d818523939b772308b72963613dec0c4b"
     },
     {
       "id": "analysis",
-      "version": "1.1.10",
+      "version": "1.1.14",
       "summary": "Choose analyses from the question, substantive knowledge and actual data; use specialist tools or open code",
       "files": [
         "SKILL.md",
@@ -80,7 +80,7 @@
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "0cb07f1afc71f3eeede3694fbc6aba28536bad2c7c51ddfc5531a4d73950d340"
+      "sha256": "973e3686ee5665b93908de5af28d4aec5ca71b2562e60705baacb9e64c0be3fc"
     },
     {
       "id": "workbench",

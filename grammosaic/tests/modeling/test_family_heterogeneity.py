@@ -72,6 +72,7 @@ def test_serialized_family_summary_matches_contract(tmp_path, kind):
     script = (
         r"""
     library(Matrix)
+    source("__BINARY_R__/../../../dependence/components.R")
     source("__BINARY_R__/family_heterogeneity.R")
     args <- commandArgs(TRUE)
     kind <- args[1]

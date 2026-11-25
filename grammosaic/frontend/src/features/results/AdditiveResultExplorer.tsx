@@ -237,11 +237,11 @@ export function AdditiveResultExplorer({
         <div className="result-low-frequency-actions">
           {!decomposed && (
             <button
-              aria-label="OR 对比与近似 ESS"
-              title="OR 对比与近似 ESS"
+              aria-label="优势比对比"
+              title="优势比对比"
               onClick={() => setWindow("technical")}
             >
-              OR / ESS
+              优势比
             </button>
           )}
         </div>
@@ -250,7 +250,7 @@ export function AdditiveResultExplorer({
         <Modal
           discussionReference={discussionReference}
           layout="reading"
-          title="OR 对比与近似 ESS"
+          title="优势比对比"
           close={() => setWindow(undefined)}
         >
           {current ? (

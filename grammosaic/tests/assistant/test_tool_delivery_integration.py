@@ -213,7 +213,6 @@ def test_discovery_metadata_does_not_change_native_functions_or_permissions():
         ("exploration.read", "without a model plan"),
         ("analysis.input", "final sample formation"),
         ("data.wide_summary", "distinct from a final model sample"),
-        ("analysis.ess.calculate", "conditional local ESS"),
         ("inclusion.result", "distinct from the relationship model"),
     ],
 )

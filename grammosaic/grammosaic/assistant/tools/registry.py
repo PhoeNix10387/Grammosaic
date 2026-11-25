@@ -62,7 +62,8 @@ def register_tools(self, *, standalone_web=False):
         "Leave usable_only off to see absent measurements with empty observations, recorded missing "
         "values with their source rows, and multiple original observations together. "
         "Classification lists roots or, with a glottocode, direct children with descendant counts; "
-        "request include_subtree=true for the full native subtree and ancestors. "
+        "classification_view=topology returns all edges, named nodes and ancestors; use "
+        "classification_view=attributes with a glottocode for its full public node record. "
         "Matching returns the selection rule and a named saved example with its actual reason; "
         "filter object_ids for a particular decision. "
         "Variable IDs identify measurements; "
@@ -506,9 +507,9 @@ def register_tools(self, *, standalone_web=False):
             "Declare the adopted replacement for an exact saved code artifact.",
             "Use checked saved run IDs and names for both original and replacement, "
             "and state why the replacement corrects or supersedes the original. "
-            "The original remains exactly readable. The directory and new reports "
+            "For a JSON summary include json_fields to receive the actual adopted values used in delivery. The original remains exactly readable. The directory and new reports "
             "use the adopted artifact. Coordinator only.",
-            code.ReplaceArtifact,
+            code.AdoptCodeArtifact,
             self.code_artifact_replace,
             "workspace_write",
         ),
@@ -1454,29 +1455,11 @@ def register_tools(self, *, standalone_web=False):
         PredictiveRetry,
         ResultEvidence,
         ResultReading,
-        StartESS,
         family_evidence,
         plan_evidence,
         result_evidence,
     )
 
-    self.tools["analysis.ess.calculate"] = Tool(
-        "analysis.ess.calculate",
-        "Calculate the optional conditional local ESS on an original successful fit, on demand. "
-        "Read analysis.job first; the host supplies the current generation. It reuses the "
-        "saved model and never refits. This is contrast-specific information under an explicit "
-        "independent reference, not MCMC ESS or a universal effective language count. "
-        "Unsupported family models remain explicitly unsupported. Read completion through "
-        "analysis.job and the original analysis.result.",
-        StartESS,
-        c.ObjectOutput,
-        self.analysis_ess_calculate,
-        "research_action",
-        discovery_summary=(
-            "Calculate contrast-specific conditional local ESS from a successful saved fit "
-            "without refitting."
-        ),
-    )
     self.tools["analysis.predictive.retry"] = Tool(
         "analysis.predictive.retry",
         "Run an optional prior check by explicit request, or retry a failed/stopped check on the original successful run. "
@@ -1754,7 +1737,8 @@ def register_tools(self, *, standalone_web=False):
     self.tools["evidence.result"] = Tool(
         "evidence.result",
         "Expand an exact owned saved evidence location, including a definition, "
-        "code list or text and selected derived comparison; no recomputation",
+        "code list or text and selected derived comparison. Reading a previous reader receipt "
+        "returns its original selection. Follow a passage or full_read_ref for exact saved text.",
         c.ResultInput,
         c.EvidenceOutput,
         self.result,

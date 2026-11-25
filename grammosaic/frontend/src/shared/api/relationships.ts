@@ -27,17 +27,6 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal) {
 }
 
 export const relationshipApi = {
-  startESS: (
-    research: string,
-    job: string,
-    command: components["schemas"]["StartLocalESS"],
-    signal?: AbortSignal,
-  ) =>
-    post<RelationshipJob>(
-      `${root(research)}/jobs/${encodeURIComponent(job)}/ess`,
-      command,
-      signal,
-    ),
   compare: (
     research: string,
     body: components["schemas"]["ModelComparisonRequest"],

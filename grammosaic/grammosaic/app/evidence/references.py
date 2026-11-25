@@ -139,6 +139,24 @@ def saved_literature_context(service, owner, research_id, reference):
         return artifact, value
 
 
+def original_read(reference, value):
+    """Collapse whole reads of successful, identified reader receipts after authorization.
+
+    A pointer selects an exact fragment, even when its contents resemble a receipt.
+    The embedded snapshot is sufficient; resolving a broader source is unnecessary.
+    """
+    while (
+        "#" not in reference
+        and isinstance(value, dict)
+        and value.get("tool") == "evidence.result"
+        and value.get("result_ref") == reference
+        and value.get("status") == "ok"
+    ):
+        reference = value["input"]["result_ref"]
+        value = value["data"]["value"]
+    return reference, value
+
+
 def resolve(results, reference):
     root, _, pointer = reference.partition("#")
     if pointer and not pointer.startswith("/"):

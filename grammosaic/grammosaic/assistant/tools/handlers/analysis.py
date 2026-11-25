@@ -12,7 +12,6 @@ from grammosaic.app.relationships.contracts import (
     OwnedPredictiveReview,
     PlanOut,
     RetryPredictiveCheck,
-    StartLocalESS,
 )
 from grammosaic.app.research.contracts.analysis import RelationshipFocus
 from grammosaic.assistant.relationship_versions import (
@@ -28,11 +27,6 @@ from grammosaic.modeling.methods.relationship_types import ArtifactLocation
 class PredictiveRetry(RetryPredictiveCheck):
     job_id: str = Field(min_length=1)
     kind: Literal["prior", "posterior"]
-    excerpt: str | None = Field(default=None, min_length=1)
-
-
-class StartESS(StartLocalESS):
-    job_id: str = Field(min_length=1)
     excerpt: str | None = Field(default=None, min_length=1)
 
 
@@ -213,20 +207,6 @@ class PredictiveOutput(Model):
 
 
 class AnalysisTools:
-    def analysis_ess_calculate(self, ctx, args: StartESS):
-        self.check(ctx)
-        command = StartLocalESS.model_validate(args.model_dump(exclude={"job_id", "excerpt"}))
-        return {
-            "value": self.service.relationships.start_ess(
-                ctx.owner,
-                ctx.research_id,
-                args.job_id,
-                command,
-                task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
-                authorization_excerpt=args.excerpt,
-            )
-        }
-
     def analysis_predictive_retry(self, ctx, args: PredictiveRetry):
         self.check(ctx)
         command = RetryPredictiveCheck.model_validate(

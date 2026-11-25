@@ -12,7 +12,7 @@ from grammosaic.app.report_narrative import (
 from grammosaic.app.reports import generate_report, publish_saved_report, read_report
 from grammosaic.app.storage import CodeRunRow, TaskRow
 from grammosaic.assistant.tools.dispatcher import ResearchTools
-from grammosaic.assistant.tools.handlers.code import CodeRead, CodeTableRead
+from grammosaic.assistant.tools.handlers.code import CodeRunRead, CodeTableRead
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.code import CodeArtifact, CodeRun
 from tests.fixtures.workspace import clients as clients  # noqa: F401
@@ -111,13 +111,14 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
         task_context=task_context,
     )
 
-    def replace(original, replacement, operation, *, session=ctx):
+    def replace(original, replacement, operation, *, session=ctx, fields=None):
         return tools.call(
             session,
             "code.artifact.replace",
             {
                 "operation_id": "replace-" + operation,
                 "original": {"run_id": original, "name": name},
+                **({"json_fields": fields} if fields else {}),
                 "replacement": {
                     "run_id": replacement,
                     "name": name,
@@ -137,13 +138,18 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
     saved = replace("archive", "adopted", "diagnostics")
     assert saved.status == "ok", saved.error
     assert replace("archive", "adopted", "diagnostics").data == saved.data
+    selected = replace("archive", "adopted", "readvalues", fields=["difference", "replications"])
+    assert selected.status == "ok", selected.error
+    verified = selected.data["value"]["adopted_values"]
+    assert verified["run_id"] == "adopted" and verified["fields"] == {"difference": -0.22}
+    assert verified["missing_fields"] == ["replications"]
     assert replace("adopted", "archive", "cycle").error.code == "conflict"
 
     directory = {item["id"]: item for item in tools.code_list(ctx, None)["items"]}
     adopted = {"tool": "code.artifact", "arguments": {"run_id": "adopted", "name": name}}
     assert directory["archive"]["artifacts"][0]["adopted_read"] == adopted
     assert "superseded_by" not in directory["adopted"]["artifacts"][0]
-    archive = tools.code_read(ctx, CodeRead(run_id="archive"))["value"]
+    archive = tools.code_read(ctx, CodeRunRead(run_id="archive"))["value"]
     assert archive["artifacts"][0]["adopted_read"] == adopted
     old = tools.code_artifact_read(ctx, CodeTableRead(run_id="archive", name=name))
     new = tools.code_artifact_read(ctx, CodeTableRead(run_id="adopted", name=name))
