@@ -41,6 +41,6 @@ export function materialExploration(ids: string[]): ExplorationReference {
   return {
     kind: "exploration",
     query: { variables: [...new Set(ids)], offset: 0, limit: 100 },
-    reading: { view: "distribution" },
+    reading: { view: "map" },
   };
 }

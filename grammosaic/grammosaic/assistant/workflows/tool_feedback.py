@@ -1,5 +1,6 @@
 """Loss-explicit model-facing views; full authoritative results stay addressable by result_ref."""
 
+from grammosaic.app.evidence.references import original_evidence_location
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 from grammosaic.assistant.workflows.literature_feedback import (
     literature_catalogue_view,
@@ -296,6 +297,9 @@ def _candidate_definition_summaries(items, items_ref, *, directory=False):
         summaries.append({
             "measurement": item["measurement"],
             "definition": shown,
+            **({"source_directory_read": {
+                "tool": "variables.source", "arguments": {"ids": [item["measurement"]["id"]]}
+            }} if not shown.get("definition") else {}),
             "interpretations": [
                 {k: v for k, v in reading.items() if k not in {"evidence", "measurement", "research_id"}}
                 for reading in item.get("interpretations", [])
@@ -336,40 +340,6 @@ def candidate_card_view(item, reference, *, card_reference=None):
         "Use the chapter_read/text_read with evidence.result when needed. Do not infer "
         "exceptions, coverage or author claims from an unexpanded chapter.",
     }
-
-
-def _original_evidence_location(result, results):
-    """Follow only the loaded receipt envelopes and their original JSON pointers."""
-    reference = result["result_ref"]
-    visited = set()
-    while result is not None and result.get("tool") == "evidence.result":
-        root, _, pointer = reference.partition("#")
-        if root in visited or (
-            pointer not in {"", "/data", "/data/value"} and not pointer.startswith("/data/value/")
-        ):
-            break
-        upstream = (result.get("input") or {}).get("result_ref")
-        if not isinstance(upstream, str) or not upstream:
-            break
-        embedded = (result.get("data") or {}).get("value")
-        visited.add(root)
-        reference = upstream
-        if pointer.startswith("/data/value/"):
-            reference += ("" if "#" in upstream else "#") + pointer[len("/data/value") :]
-        result = results.get(reference.partition("#")[0])
-        if (
-            result is None
-            and "#" not in upstream
-            and isinstance(embedded, dict)
-            and embedded.get("result_ref") == upstream
-            and isinstance(embedded.get("tool"), str)
-            and "status" in embedded
-            and isinstance(embedded.get("data"), dict)
-        ):
-            # Whole-receipt reads already carry their source envelope. Fragments
-            # cannot establish an absent parent receipt's identity or read scope.
-            result = embedded
-    return result, reference
 
 
 def _exploration_evidence_reading(result):
@@ -570,7 +540,7 @@ def evidence_reading(result, results, *, supplied_matching=None):
     """Describe the scope of saved evidence without changing or reopening the receipt."""
     if result.get("status") != "ok":
         return {}
-    original, reference = _original_evidence_location(result, results)
+    original, reference = original_evidence_location(result, results.get)
     root, _, pointer = reference.partition("#")
     name = (original or {}).get("tool")
     location = {"original_ref": reference} if reference != result["result_ref"] else {}
@@ -1614,6 +1584,35 @@ def segment_evidence_index(index, supplied):
     return output
 
 
+def _chart_member_overview(selection, root):
+    if not selection:
+        return selection
+    items = []
+    for i, item in enumerate(selection["items"]):
+        sources = []
+        for j, source in enumerate(item["sources"]):
+            if not source.get("sample_members"):
+                sources.append(source)
+                continue
+            pointer = f"{root}/items/{i}/sources/{j}"
+            table = source["selection"]
+            columns = table["columns"]
+            language = columns.index("glottocode")
+            codes = {row[language].strip() for row in table["rows"]}
+            sources.append({
+                "sample_members": True,
+                **fields(source, "member_group"),
+                **fields(source["reference"], "run_id", "artifact_name"),
+                "records": len(table["rows"]),
+                "distinct_identified_languages": len(codes - {""}),
+                "columns": columns,
+                "exact_reference": evidence_read(pointer + "/reference"),
+                "records_read": evidence_read(pointer + "/selection"),
+            })
+        items.append({**item, "sources": sources})
+    return {**selection, "items": items}
+
+
 def compact(result, *, candidate_read=False, result_lookup=None):
     name, data = result["tool"], result["data"]
     # Rejected reads carry public issues rather than the successful reader shape.
@@ -1646,6 +1645,11 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 for i, block in enumerate(passages) if block.startswith("#")
             ]
         return {**result, "data": {"value": overview}}
+    if name == "code.artifact" and (data.get("value") or {}).get("visual_selection"):
+        value = data["value"]
+        return {**result, "data": {**data, "value": {**value, "visual_selection":
+            _chart_member_overview(value["visual_selection"], result["result_ref"] + "#/data/value/visual_selection")
+        }}}
     if name == "analysis.measurement":
         return {
             **result,
@@ -1754,6 +1758,9 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             **{key: item for key, item in result.items() if key != "input"},
             "data": {**data, "value": view},
             "projection": "saved_record_receipt" if name.endswith("save") else "record_text",
+            **({"citation_update": "Retire earlier current-claim citations to the superseded record. "
+                                   "Use record_read for this revision when citing the updated finding."}
+               if name.endswith("save") and value.get("supersedes") else {}),
             **({"detail_reads": details} if details else {}),
             "record_read": {
                 "tool": "research.record.read",
@@ -1807,6 +1814,9 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 view["input_names"] = list(original)
             elif field == "input_manifest" and "input_names" not in view:
                 view["input_names"] = [item["name"] for item in original]
+        if name == "code.execute" and (result.get("input") or {}).get("code"):
+            details["code"] = evidence_read(result["result_ref"] + "#/input/code")
+        base = result["result_ref"] + "#/data/value"
         if "resolved_files" in view:
             view["resolved_files"] = [
                 {
@@ -1822,9 +1832,12 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                         if item.get("kind") == "source_table"
                         else {}
                     ),
-                    "file_read": result["result_ref"] + f"#/data/value/resolved_files/{i}",
-                    "provenance_read": result["result_ref"]
-                    + f"#/data/value/resolved_files/{i}/provenance",
+                    **({"layout_read": evidence_read(base + f"/resolved_files/{i}/layout")}
+                       if "layout" in item else {}),
+                    **({"mount_again": {"kind": "run_input", "name": item["name"], "run_id": value["id"]}}
+                       if value.get("id") and item.get("name") and item.get("sha256") else {}),
+                    "file_read": evidence_read(base + f"/resolved_files/{i}"),
+                    "provenance_read": evidence_read(base + f"/resolved_files/{i}/provenance"),
                 }
                 for i, item in enumerate(value["resolved_files"])
             ]
@@ -1832,11 +1845,25 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             **{key: item for key, item in result.items() if key != "input"},
             "data": {**data, "value": view},
             "projection": "code_execution_receipt",
+            **(
+                {"run_read": {"tool": "code.read", "arguments": {"run_id": value["id"]}}}
+                if value.get("id") and "status" in value else {}
+            ),
+            **(
+                {"artifact_reads": [
+                    {
+                        "tool": "code.artifact",
+                        "arguments": {"run_id": value["id"], "name": item["name"]},
+                    }
+                    for item in value["artifacts"]
+                ]}
+                if value.get("id") and value.get("artifacts") else {}
+            ),
             **({"figure_from_table": "Use chart.save with this run and saved CSV when the researcher needs to see a comparison or distribution. A lookup table alone needs no figure."}
                if name == "code.execute" and view.get("status") == "succeeded"
                and any(str(item.get("name", "")).lower().endswith(".csv") for item in view.get("artifacts", []))
                and not any(item.get("view") for item in view.get("artifacts", [])) else {}),
-            **({"input_read": result["result_ref"] + "#/input"} if "input" in result else {}),
+            **({"input_read": evidence_read(result["result_ref"] + "#/input")} if "input" in result else {}),
             "detail_reads": details,
             "reading_note": "Status, errors and output files are visible; stdout and input "
             "bodies remain saved and are not expanded here. Execution receipts do not echo "
@@ -2300,7 +2327,9 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                     "kind": "code",
                     "request": value["request"],
                     "selection": value.get("selection"),
-                    "visual_selection": value.get("visual_selection"),
+                    "visual_selection": _chart_member_overview(
+                        value.get("visual_selection"), result["result_ref"] + "#/data/value/visual_selection"
+                    ),
                     "execution": {key: run[key] for key in ("id", "title", "status", "artifacts")},
                 }
             },
@@ -2395,7 +2424,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             "data": {
                 **data,
                 "items": _candidate_definition_summaries(data["items"], result["result_ref"] + "#/data/items"),
-                "reading_note": "Source readings are candidate meanings. Use evidence.result on definition_ref for exact provenance and bindings.",
+                "reading_note": "Use definition_ref for the original field and provenance. When field prose is absent, source_directory_read locates linked source sections. Verify coding scope there before interpreting examples or exclusions.",
             },
         }
     if (

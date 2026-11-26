@@ -261,4 +261,4 @@
 .finding-locator:has([aria-pressed="true"]) {
   background: var(--color-surface-soft);
 }
-.finding-locator:has([aria-pressed="true"]) > button { color: var(--color-text); }
+.finding-locator:has([aria-pressed="true"]) > button { color: var(--color-primary); }

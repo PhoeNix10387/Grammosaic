@@ -6,7 +6,7 @@ Start from the current question and actual clarifications. Use one query group p
 
 When the requested concept and available operational definitions remain substantively different, use relevant expert guidance or targeted conceptual reading to understand that difference. A source may change the search formulation or the proposed measurement; keep that reason explicit without treating a published association as evidence that it holds in this sample. Proceed directly when the available definitions already settle the match.
 
-For ambiguous codes, check the original coding procedure and keep substantive comparison categories, special codes and unavailable values distinct. A normalized missing count cannot recover the frequency of a special raw code.
+When a source example contrasts constructions, check which construction the original coding procedure actually includes before generalizing from that example. For ambiguous codes, check the original coding procedure and keep substantive comparison categories, special codes and unavailable values distinct. A normalized missing count cannot recover the frequency of a special raw code.
 
 `publish_candidates` presents selections using the returned candidate and group numbers. A direct match requires definitional support. Explain the gap for adjacent concepts. An empty candidate group is valid. “Not found in this search” differs from “absent from the database”; do not guess coverage, missingness rankings, or significance. Distinguish constructs, operational definitions, observation units, and coding direction. Approximate indicators from different sources are not automatically combinable.
 

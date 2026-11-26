@@ -93,7 +93,7 @@ export function ResearchResults({
       ),
     );
   const [codeReference, setCodeReference] =
-    useState<ResearchObjectReference | null>(null);
+    useState<{scope: string; reference: ResearchObjectReference | null}>();
   const [domainReference, setDomainReference] =
     useState<ResearchObjectReference | null>(null);
   const [objects, setObjects] = useState<ObjectSelection[]>([]);
@@ -214,10 +214,8 @@ export function ResearchResults({
   }, [requestedReading]);
   const visibleReference =
     selected === "code"
-      ? codeReference?.kind === "code" &&
-        codeReference.run_id === code.reading?.run_id &&
-        codeReference.artifact_name === code.reading?.artifact_name
-        ? codeReference
+      ? codeReference?.scope === selectionScope
+        ? codeReference.reference
         : null
       : selected === "domain"
         ? domainReference?.kind === "visualization" &&
@@ -371,6 +369,9 @@ export function ResearchResults({
             <MarkdownReading text={takeaway} formatNumbers={formatNumbers} />
           </div>
         ) : <MarkdownReading text={takeaway} formatNumbers={formatNumbers} />}
+        {item.key_comparisons?.map((comparison, index) => (
+          <p key={index}>{comparison.caption}</p>
+        ))}
         <div className="research-finding-meta">
           {item.status === "needs_review" ? (
             <span className="research-finding-pending">待核实</span>
@@ -552,7 +553,7 @@ export function ResearchResults({
                   : undefined
               }
               onObjects={setObjects}
-              onReference={setCodeReference}
+              onReference={reference => setCodeReference({scope: selectionScope, reference})}
             />
           </div>
           {!!(domainViews.length || domainReading) && (

@@ -85,11 +85,33 @@ class EvidenceTools:
         try:
             return resolve({root: artifact}, ref)
         except (KeyError, IndexError, ValueError, TypeError) as error:
+            # Point at an existing payload location; never widen a reviewer's scoped grant.
+            hint = ""
+            if not (scope and scope.get("review")):
+                pointer = ref.partition("#")[2]
+                # Readers expose either a single value or a collection; write receipts can
+                # retain an authored field only in the original input. Look for the same
+                # suffix at the actual envelope boundaries, not inside unrelated objects.
+                prefix = next((p for p in ("/data/value/", "/data/", "/input/") if pointer.startswith(p)), None)
+                if prefix:
+                    suffix = pointer[len(prefix):]
+                    candidates = []
+                    for base in ("/data/value/", "/data/", "/input/"):
+                        if base == prefix:
+                            continue
+                        candidate = root + "#" + base + suffix
+                        try:
+                            resolve({root: artifact}, candidate)
+                        except (KeyError, IndexError, ValueError, TypeError):
+                            continue
+                        candidates.append(candidate)
+                    if len(candidates) == 1:
+                        hint = f" Exact location: {candidates[0]}."
             raise ToolFailure(
                 "invalid_reference",
                 "Original tool evidence exists, but the requested JSON pointer is unavailable. "
                 "Read its parent or root, or use an exact pointer returned by the reader; "
-                "do not guess a replacement path.",
+                "do not guess a replacement path." + hint,
             ) from error
 
     def result(self, ctx, a):

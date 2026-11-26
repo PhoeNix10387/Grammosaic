@@ -10,7 +10,7 @@ from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import GrammosaicError, InvalidInputError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.code import CodeCommand, CodeScienceChoices, ReplaceArtifact
+from grammosaic.research.code import CodeCommand, CodeScienceChoices, ReplaceArtifact, SYNC_TIMEOUT_SECONDS
 from grammosaic.research.code_inputs import CodeFileInput
 from grammosaic.research.objects import CodeReference
 from grammosaic.research.operation_basis import OperationBasis
@@ -39,13 +39,18 @@ class CodeExecute(Model):
     code: str = Field(min_length=1)
     inputs: list[InlineCodeInput] = Field(default_factory=list)
     input_refs: list[EvidenceCodeInput] = Field(default_factory=list)
-    files: list[CodeFileInput] = Field(default_factory=list)
+    files: list[CodeFileInput] = Field(
+        default_factory=list,
+        description="Each execution has a fresh filesystem. Mount every needed file here. "
+        "Reuse an exact previous mount with kind=run_input, its run_id and original name.",
+    )
     science_choices: CodeScienceChoices | None = Field(
         default=None,
         description="Declare consequential choices for substantive calculations. Reuse the same "
         "declaration when the science is unchanged. Null means undeclared, not verified.",
     )
-    timeout_seconds: int = Field(default=30, ge=1, le=3600)
+    timeout_seconds: int = Field(default=30, ge=1, le=3600,
+        description="Wall time; requests above the synchronous limit run in the background.")
     background: bool = False
 
 
@@ -166,7 +171,7 @@ class CodeTools:
                 files=args.files,
                 science_choices=args.science_choices,
                 timeout_seconds=args.timeout_seconds,
-                background=args.background,
+                background=args.background or args.timeout_seconds > SYNC_TIMEOUT_SECONDS,
             )
         except ValidationError as error:
             raise ToolFailure(

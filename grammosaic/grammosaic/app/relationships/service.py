@@ -1531,6 +1531,13 @@ class RelationshipService:
             read_family_comparison, binding, input_id, content_result_id, request=request
         )
 
+    def distribution(self, owner, research_id, identity, input_id):
+        from grammosaic.research.sample_distribution import input_distribution
+
+        _, binding, _ = self._input_binding(owner, research_id, identity, input_id)
+        return self._read(input_distribution, self._path(binding["directory"]), input_id,
+                          self.config.research_data_root)
+
     def contributions(self, owner, research_id, identity, command):
         _, binding, _ = self._input_binding(owner, research_id, identity, command.input_id)
         return self._read(

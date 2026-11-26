@@ -135,3 +135,30 @@ def test_missing_rendered_body_does_not_use_draft_as_a_substitute():
     value = compact(receipt)["data"]["value"]
     assert "body" not in value and "narrative" not in value
     assert value["body_read"]["arguments"] == {"report_id": "r", "reading": "body"}
+
+
+def test_report_readback_supplies_rendered_source_links(monkeypatch):
+    html = '''
+        <p><a href="#report-source-1">Source 1</a></p>
+        <section id="research-sources"><ol>
+        <li id="report-source-1"><a href="https://wals.info/chapter/86">Genitive chapter</a>
+          <a class="citation-return" href="#citation-1">Return</a></li>
+        <li id="report-source-2">A retained citation without an external link</li>
+        </ol></section>
+        <p><a href="https://example.org/other">Unrelated link</a></p>
+    '''
+    saved = {"id": "report", "html": html}
+    monkeypatch.setattr(
+        "grammosaic.app.reports.read_report_preview",
+        Mock(return_value=SimpleNamespace(model_dump=lambda **_: dict(saved))),
+    )
+    host = WorkspaceTools()
+    host.service = object()
+    ctx = SimpleNamespace(owner="owner", research_id="research", worker_scope=None)
+    for reading in ("body", "details", "figures"):
+        value = host.workspace_report_read(ctx, ReportRead(report_id="report", reading=reading))
+        assert [(entry["anchor"], entry["urls"]) for entry in value["value"]["source_links"]] == [
+            ("report-source-1", ["https://wals.info/chapter/86"]),
+            ("report-source-2", []),
+        ]
+        assert value["value"]["source_links"][0]["text"] == "Genitive chapter"

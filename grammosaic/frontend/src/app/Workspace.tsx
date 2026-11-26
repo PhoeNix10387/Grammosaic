@@ -288,7 +288,7 @@ export function Workspace({
     const page = existing
       ? {
           ...existing,
-          reference: restoreSelection ? reference : existing.reference,
+          reference: restoreSelection ? reference : { ...existing.reference, reading: reference.reading },
         }
       : {
           id: `exploration:${operationId()}`,
@@ -544,7 +544,7 @@ export function Workspace({
   const { arrival, latestTurn } = useTurnDelivery(
     study.server.id, assistance.tasks,
   );
-  const history = useHistoryWindow(study.server.id, arrival);
+  const history = useHistoryWindow(study.server.id, arrival, reportOpen);
 
   const discussionTask = currentConversationTask(
     assistance.tasks,
@@ -665,7 +665,11 @@ export function Workspace({
   const openPathTarget = (target: PathTarget) => {
     history.close();
     pauseFollowing();
-    if (target.kind === "job") {
+    if (target.kind === "analysis") {
+      const analysis = study.server.analyses?.find(item => item.id === target.id);
+      if (analysis) openAnalysis(analysis, { analysis_section: "results" });
+      else setCommandError("这项分析已无法打开。");
+    } else if (target.kind === "job") {
       run(async () => {
         const job =
           relationships.jobs.find((item) => item.id === target.id) ??
@@ -1197,6 +1201,19 @@ export function Workspace({
       else navigateDisplay({ center: currentAnalysis ? "analysis" : "overview" });
     }
   }, [context.center, context.preparation?.id]);
+  function readingTitle(analysis: ResearchAnalysis) {
+    const reading = readingForOpen(analysis);
+    const chart = reading.code_reading;
+    if (!chart?.artifact_name || reading.results_view !== "code" ||
+        reading.analysis_section !== "results" || analysis.question ||
+        analysis.workspace_plan_ids.length || analysis.relationship_plan_ids.length)
+      return analysis.title;
+    // Older implicit analyses inherited the title of their first code run.
+    const first = codeRuns.runs.find((run) => run.id === analysis.code_run_ids[0]);
+    if (first?.title !== analysis.title) return analysis.title;
+    const run = codeRuns.runs.find((item) => item.id === chart.run_id);
+    return run?.artifacts?.find((item) => item.name === chart.artifact_name)?.view?.title || analysis.title;
+  }
   const navigationItems: WorkPage[] = [
     ...openCoverageIds.map(id => ({ id: "coverage:" + id, title: "共同样本", tooltip: assistance.tasks.find(t => t.id === id)?.question, group: "materials" as const })),
     ...numberedExplorations(explorationPages).map((page) => ({
@@ -1227,11 +1244,16 @@ export function Workspace({
           },
         ]
       : []),
-    ...openAnalyses.map((page) => ({
-      ...page,
-      group: "analyses" as const,
-      type: "分析",
-    })),
+    ...openAnalyses.map((page) => {
+      const title = readingTitle(page);
+      return {
+        ...page,
+        title,
+        tooltip: title !== page.title ? page.title : undefined,
+        group: "analyses" as const,
+        type: "分析",
+      };
+    }),
     ...(savedStandalone
       ? [
           {
@@ -1976,6 +1998,7 @@ export function Workspace({
                   <AnalysisWorkspace
                     key={analysis.id}
                     analysis={analysis}
+                    readingTitle={readingTitle(analysis)}
                     study={scopedStudy}
                     active={active}
                     onReference={(reference) =>

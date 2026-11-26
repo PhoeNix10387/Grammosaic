@@ -298,7 +298,11 @@ it("transposes a wide asymmetric joint matrix and swaps displayed conditional pr
   expect(firstRow.querySelector("td")?.getAttribute("title")).toContain(
     "行条件比例 80%；列条件比例 20%",
   );
-  expect(firstRow.querySelectorAll("td")[1].textContent).toBe("—");
+  for (const [mode, expected] of [["row", "80%"], ["column", "20%"], ["joint", "4.762%"]]) {
+    fireEvent.change(screen.getByLabelText("比例分母"), {target: {value: mode}});
+    expect(firstRow.querySelector("td")?.textContent).toBe(expected);
+    expect(firstRow.querySelectorAll("td")[1].textContent).toBe("—");
+  }
   expect(screen.getByTitle("社会变量完整名称").textContent).toContain("行 ↓");
   expect(screen.getByTitle("语言变量完整名称").textContent).toContain("列 →");
   fireEvent.click(screen.getByRole("button", { name: "联合与条件比例数值" }));
@@ -647,5 +651,6 @@ it("retains ordinal source order and shows invalid records only in the excluded 
     ),
   ).toEqual([`z · ${longLabel}`, "a · Second"]);
   expect(bars.textContent).not.toContain("40%");
+  expect(bars.textContent).not.toContain("累计");
   expect(screen.queryByLabelText("分布读法")).toBeNull();
 });

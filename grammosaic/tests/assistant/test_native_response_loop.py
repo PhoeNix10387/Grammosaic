@@ -278,6 +278,62 @@ def test_native_multiple_calls_preserve_reasoning_and_call_outputs(tools, thinki
     assert all("raw" not in item for item in agent.records)
 
 
+def test_unchanged_operation_state_keeps_later_evidence_read_in_batch(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    ctx = tools.begin("alice", study["id"])
+    ctx.task_id, ctx.task_generation = str(uuid4()), 1
+    state = {"questions": [], "choices": [], "receipts": [], "applicable": False}
+    tools.service.actions = SimpleNamespace(
+        state=lambda *_: state, pending_questions=lambda *_, **__: []
+    )
+    initial = tools.call(ctx, "research.actions", {}, track_action=False)
+    assert initial.status == "ok"
+    agent = ResearchAgent(
+        tools, ctx, TaskRequirements(allowed_tools=["research.actions", "research.context"])
+    )
+
+    def call(name, call_id, arguments="{}"):
+        return {
+            "type": "function_call",
+            "name": name,
+            "arguments": arguments,
+            "call_id": call_id,
+        }
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(kwargs)
+            batch = len(self.requests)
+            if batch == 1:
+                return {"output": [call("research__actions", "initial")]}, {}
+            if batch == 2:
+                return {
+                    "output": [
+                        call("research__actions", "unchanged", '{"operation_id": null}'),
+                        call("research__context", "evidence"),
+                    ]
+                }, {}
+            if batch == 3:
+                state["applicable"] = True
+                return {"output": [call("research__actions", "changed")]}, {}
+            assert batch == 4
+            return {"output": [message({"text": "Reviewed."})]}, {}
+
+    client = Client()
+    assert asyncio.run(agent.run(client, {}))["text"] == "Reviewed."
+    outputs = {
+        item["call_id"]: json.loads(item["output"])
+        for item in client.requests[-1]["input"]
+        if item.get("type") == "function_call_output"
+    }
+    assert outputs["unchanged"]["earlier_call_id"] == "initial"
+    assert outputs["evidence"]["status"] == "ok"
+    assert outputs["changed"]["data"]["value"]["applicable"] is True
+    assert outputs["changed"]["result_ref"] != outputs["initial"]["result_ref"]
+
+
 def test_native_contracts_keep_host_fields_out_and_final_schema_has_no_tool_union(tools):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     agent = ResearchAgent(

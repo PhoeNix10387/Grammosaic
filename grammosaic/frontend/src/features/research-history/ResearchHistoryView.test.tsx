@@ -129,6 +129,10 @@ beforeEach(() => {
     .mockImplementation(async (_research, options) =>
       response(options?.limit === 1 ? [] : [user, chart, currentRecord]),
     );
+  vi.spyOn(workspaceApi, "activityWork").mockImplementation(async (research, signal) => {
+    const fixture = await workspaceApi.history(research, { limit: 1 }, signal);
+    return { activities: fixture.activities, items: [] };
+  });
   original = vi.spyOn(workspaceApi, "historySource").mockResolvedValue({
     event_id: 42,
     task_id: "original-task",
@@ -235,11 +239,18 @@ it("opens each named artifact and the exact result referenced by a finding", asy
 });
 
 it("opens with the immediate semantic groups, then reads judgments, discussion and real products locally", async () => {
+  vi.mocked(workspaceApi.activityWork).mockResolvedValue({ activities, items: [{activity_ids: ["reading"], title: chart.title, target: path.nodes[0].target!}] });
   render(<Harness />);
+  const toggle = await screen.findByRole("button", {name: "展开落实专业读法的分析与成果"});
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: chart.title }));
+  expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({target: path.nodes[0].target}));
+  fireEvent.click(toggle);
+  expect(screen.queryByRole("button", { name: chart.title })).toBeNull();
   await screen.findByRole("button", { name: /^核对测量/ });
   expect(screen.queryByRole("region", { name: "活动内容" })).toBeNull();
   expect(screen.queryByText(user.title)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /落实专业读法/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^落实专业读法/ }));
   const local = await screen.findByRole("region", { name: "活动内容" });
   await within(local).findByText("共同样本不能证明关联");
   expect(history).toHaveBeenCalledWith(
@@ -247,8 +258,7 @@ it("opens with the immediate semantic groups, then reads judgments, discussion a
     expect.objectContaining({ activity_id: "reading", limit: 50 }),
     expect.any(AbortSignal),
   );
-  fireEvent.click(within(local).getByRole("button", { name: /加工前后测量/ }));
-  expect(onOpen).toHaveBeenCalledWith(path.nodes[0]);
+  expect(within(local).queryByRole("button", { name: chart.title })).toBeNull();
   fireEvent.click(
     within(local).getByRole("button", { name: /共同样本不能证明关联/ }),
   );

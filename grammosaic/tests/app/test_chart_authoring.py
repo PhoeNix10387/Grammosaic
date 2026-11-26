@@ -148,6 +148,103 @@ def test_invalid_chart_values_and_conflicting_operation(saved_csv):
     assert read_view(service, owner, research, run.id, corrected.name).chart.x == "value"
 
 
+def test_chart_reuses_finding_comparison_with_original_count_sources(saved_csv):
+    from grammosaic.app.storage import ArtifactRow, TaskRow
+    from grammosaic.research.records import SaveResearchRecord, save
+
+    client, service, owner, research, run, _ = saved_csv
+    source = {"run_id": run.id, "artifact_name": "data.csv"}
+
+    def cell(row):
+        return {**source, "row_index": row, "column": "value"}
+
+    def rows(*conditions):
+        return {
+            **source, "where": [{"column": column, "value": value} for column, value in conditions]
+        }
+
+    row_comparison = {
+        "kind": "baseline_shift",
+        "scope": "Saved sample",
+        "outcome": "Category B",
+        "focal": {
+            "label": "Group g2",
+            "numerator": rows(("category", "B"), ("group", "g2")),
+            "denominator": rows(("group", "g2")),
+        },
+        "reference": {
+            "label": "All saved records",
+            "numerator": rows(("category", "B")),
+            "denominator": rows(),
+        },
+    }
+    count_comparison = {
+        "kind": "proportion",
+        "scope": "Saved sample",
+        "outcome": "Category B count",
+        "focal": {
+            "label": "All saved counts",
+            "numerator": [cell(0)],
+            "denominator": [cell(0), cell(1)],
+        },
+    }
+    with service.database.session() as session:
+        session.add(TaskRow(
+            id="comparison-task", research_id=research, kind="assistant",
+            status="succeeded", version=1, generation=1, payload={},
+        ))
+        session.flush()
+        session.add(ArtifactRow(
+            task_id="comparison-task", ref="result:comparison",
+            payload={
+                "research_id": research, "tool": "code.read", "status": "ok",
+                "data": {"value": {"id": run.id, "research_id": research}},
+            },
+        ))
+        session.commit()
+    finding = save(service, owner, research, SaveResearchRecord(
+        operation_id="save-key-comparison",
+        record_type="finding",
+        title="Observed conditional shift",
+        summary="Category B occurs in group g1.",
+        content="The baseline comes from both groups.",
+        basis="program_fact",
+        targets=[{"kind": "code", "id": run.id, "artifact_name": "data.csv"}],
+        evidence_refs=["result:comparison"],
+        key_comparisons=[row_comparison, count_comparison],
+    ))
+    baseline, proportion = finding.key_comparisons
+    assert baseline.difference == -0.5
+    assert baseline.focal.numerator_count == 0
+    assert baseline.reference.denominator_count == 2
+    assert proportion.focal.rate == 0.4
+    assert proportion.focal.denominator[1].row_index == 1
+    root = f"/api/researches/{research}/code-runs/{run.id}"
+    projected = client.get(root + "/findings").json()
+    assert projected[0]["key_comparisons"][0] == baseline.model_dump(mode="json")
+
+    chart = save_chart(
+        service, owner, research, run.id,
+        command(comparison_refs=[{"record_id": finding.id, "comparison_index": 0}]),
+    )
+    view = read_view(service, owner, research, run.id, chart.name)
+    assert view.resolved_key_comparisons == [baseline]
+    assert baseline.caption == (
+        "Saved sample · Category B · Group g2 0/1 (0.0%) "
+        "− All saved records 1/2 (50.0%) = -50.0 pp"
+    )
+    assert baseline.caption in render_view_svg(view)
+    assert "resolved_key_comparisons" not in view.original_manifest()
+    assert view.original_manifest()["comparison_refs"][0]["record_id"] == finding.id
+
+    row_comparison["focal"]["numerator"] = rows(("category", "B"))
+    with pytest.raises(InvalidInputError, match="outside the denominator"):
+        save_chart(
+            service, owner, research, run.id,
+            command(operation_id="bad-comparison", key_comparisons=[row_comparison]),
+        )
+
+
 def test_assistant_chart_save_preserves_original_category_identity(saved_csv):
     from types import SimpleNamespace
 
@@ -175,6 +272,47 @@ def test_assistant_chart_save_preserves_original_category_identity(saved_csv):
     assert view.chart.color_namespace == "catalog:variable"
     assert view.chart.group_keys == {"g2": "原编码"}
 
+
+
+def test_native_chart_null_defaults_use_saved_csv_without_a_color_namespace(saved_csv):
+    from types import SimpleNamespace
+
+    from grammosaic.assistant.tools.handlers.charts import ChartSave, ChartTools
+    from grammosaic.assistant.tools.native_schema import function_parameters
+
+    _, service, owner, research, run, _ = saved_csv
+    chart = {
+        "kind": "bar", "source": {"artifact_name": "data.csv"}, "x": "category",
+        "y": "value", "group": "group",
+    }
+    args = {
+        "operation_id": "nullable-options", "run_id": run.id, "title": "Named categories",
+        "chart": chart,
+    }
+    explicit = {
+        **args,
+        **dict.fromkeys(("description", "primary", "selections", "key_comparisons", "comparison_refs")),
+        "chart": {
+            **chart,
+            **dict.fromkeys((
+                "category_order", "category_labels", "group_order", "group_labels",
+                "group_keys", "color_namespace", "show_legend",
+            )),
+        },
+    }
+    parsed = ChartSave.model_validate(explicit, strict=True)
+    assert parsed == ChartSave.model_validate(args, strict=True)
+    schema = function_parameters(ChartSave.model_json_schema())
+    namespace = schema["$defs"]["ChartSettings"]["properties"]["color_namespace"]
+    assert {"type": "null"} in namespace["anyOf"]
+    with pytest.raises(ValueError, match="y"):
+        ChartSave.model_validate({**args, "chart": {**chart, "y": None}}, strict=True)
+    ctx = SimpleNamespace(task_id=None, owner=owner, research_id=research)
+    result = ChartTools.chart_save(SimpleNamespace(service=service), ctx, parsed)["value"]
+    view = read_view(service, owner, research, run.id, result["artifact"]["name"])
+    assert view.chart.color_namespace == ""
+    assert view.chart.show_legend is True
+    assert view.rows == [["B", "2", "g1"], ["A", "3", "g2"]]
 
 def test_rejected_task_cannot_publish_chart(saved_csv, monkeypatch):
     _, service, owner, research, run, _ = saved_csv
@@ -344,6 +482,7 @@ def test_static_chart_wraps_categories_in_readable_horizontal_rows(count, label)
     "values,edges",
     [
         (["0.2", "0.6"], (0, 0.6)),
+        (["39.9", "84.1"], (0, 80)),
         (["-0.4", "0.2"], (-0.4, 0.2)),
         (["-0.4", "-0.2"], (-0.4, 0)),
     ],
@@ -593,3 +732,33 @@ def test_static_chart_colors_follow_raw_identity_across_order_and_filter(kind, m
         assert point.get("fill") == expected
         legend = root.findall(f'.//{{*}}g[@data-role="legend-mark"]/{{*}}{mark}')
         assert legend[(order or ["one", "two"]).index("two")].get("fill") == expected
+
+
+def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv):
+    from grammosaic.research.code_views import read_visual_selection
+    from grammosaic.assistant.workflows.tool_feedback import compact
+
+    _, service, owner, research, run, _ = saved_csv
+    raw = b"glottocode,trait\naaaa1234,x\nbbbb1234,y\naaaa1234,x\n"
+    name = "subjects.csv"
+    (_root(service, run.id) / "work" / "outputs" / name).write_bytes(raw)
+    artifact = CodeArtifact(name=name, media_type="text/csv", size=len(raw),
+                            sha256=hashlib.sha256(raw).hexdigest(), url="/members")
+    with service.database.session() as session:
+        row = session.get(CodeRunRow, run.id)
+        row.payload = {**row.payload, "artifacts": [*row.payload["artifacts"], artifact.model_dump(mode="json")]}
+        session.commit()
+    spec = command()
+    spec.selections[0].sources.append(type(spec.selections[0].sources[0])(
+        artifact_name=name, row_indices=[0, 2], sample_members=True, member_group="trait x",
+    ))
+    saved = save_chart(service, owner, research, run.id, spec)
+    raw = read_visual_selection(service, owner, research, run.id, saved.name, ["row-0"]).model_dump(mode="json")
+    receipt = {"tool": "code.artifact", "result_ref": "result:original", "data": {"value": {"visual_selection": raw}}}
+    plotted, members = compact(receipt)["data"]["value"]["visual_selection"]["items"][0]["sources"]
+    assert plotted["selection"]["rows"] == [["B", "2", "g1"]]
+    assert (members["member_group"], members["records"], members["distinct_identified_languages"]) == ("trait x", 2, 1)
+    assert "rows" not in members
+    assert members["records_read"]["arguments"]["result_ref"].endswith("/visual_selection/items/0/sources/1/selection")
+    assert raw["items"][0]["sources"][1]["selection"]["row_indices"] == [0, 2]
+    assert raw["items"][0]["sources"][1]["selection"]["rows"] == [["aaaa1234", "x"], ["aaaa1234", "x"]]

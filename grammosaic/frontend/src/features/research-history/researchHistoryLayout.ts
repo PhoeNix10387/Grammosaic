@@ -11,6 +11,7 @@ import type { activityGraph } from "./researchHistoryProjection";
 export function layoutActivityGraph(
   graph: ReturnType<typeof activityGraph>,
   previous: ReadonlyMap<string, PathPosition> = new Map(),
+  workRows: ReadonlyMap<string, number> = new Map(),
 ) {
   const ordering = new Map(
     [...graph.orderingEdges, ...graph.hierarchyEdges].map((edge) => [
@@ -27,10 +28,11 @@ export function layoutActivityGraph(
         ? cardLines(node.summary, 12) * 12 * 1.6 + 8
         : 0;
       const control = graph.childrenOf.has(node.id) ? 28 : 0;
+      const work = workRows.has(node.id) ? 28 + workRows.get(node.id)! * 44 : 0;
       return {
         width: pathNodeWidth,
         // Match the card's padding and border and allow for wrapping at word boundaries.
-        height: Math.ceil(28 + title + question + control + 2),
+        height: Math.ceil(28 + title + question + control + work + 2),
       };
     },
   });

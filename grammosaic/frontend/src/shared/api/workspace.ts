@@ -46,6 +46,8 @@ const root = (research: string) =>
 const post = <T>(path: string, body: unknown) =>
   request<T>(path, { method: "POST", body: JSON.stringify(body) });
 export const workspaceApi = {
+  activityWork: (research: string, signal?: AbortSignal) =>
+    request<S["ActivityWorkCatalog"]>(`${root(research)}/history/work`, { signal }),
   history: (research: string, query: HistoryQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     Object.entries(query).forEach(([key, value]) => {

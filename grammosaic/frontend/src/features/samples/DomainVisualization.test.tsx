@@ -84,6 +84,8 @@ const value = {
     descriptive: {
       basis: "language_equal_paired",
       variables: [],
+      missing_pattern_unit: "fixed_link_or_unlinked_original",
+      missing_patterns: [{ reasons: { X: "unknown" }, units: 1 }],
       sample_sites: [
         {
           language_key: "L1",
@@ -155,14 +157,15 @@ it("uses authoritative missing reasons and restores original reading and members
   );
   expect(screen.getByText("1 个原社会")).toBeTruthy();
   fireEvent.click(screen.getByText("unknown pattern"));
-  expect(dragged("1 种原语言 · 1 个原社会")?.references[0]).toMatchObject({
+  expect(dragged("所选缺失组合 · 1 条候选记录")?.references[0]).toMatchObject({
     reading: "missing",
     object_keys: ["L2", "S2"],
+    missing_pattern: { X: "unknown" },
   });
   fireEvent.click(screen.getByText("地图与谱系"));
   expect(screen.getByText("tree node:L2")).toBeTruthy();
   fireEvent.click(screen.getByText("清除选择"));
-  expect(screen.queryByText("1 种原语言 · 1 个原社会")).toBeNull();
+  expect(screen.queryByText("所选缺失组合 · 1 条候选记录")).toBeNull();
   expect(dragged("原范围")?.references[0]).toEqual({
     kind: "visualization",
     visualization_id: "v",

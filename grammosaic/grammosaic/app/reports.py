@@ -1,13 +1,14 @@
 """Saved progress reports from research records and original numerical readers."""
 
+import re
 from datetime import UTC, datetime
-from html import escape
+from html import escape, unescape
 from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import Depends
 from markdown_it import MarkdownIt
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, field_validator
 from sqlalchemy import JSON, and_, func, or_, select
 from sqlalchemy import text as sql_text
 
@@ -21,6 +22,7 @@ from grammosaic.app.report_narrative import (
     ReportEvidence,
     method_summary,
     render_narrative,
+    report_source_issues,
 )
 from grammosaic.app.storage import (
     ReceiptRecord,
@@ -115,6 +117,7 @@ class ReportMaterials(BaseModel):
 class ProgressReport(ReportSummary):
     html: str
     materials: ReportMaterials
+    _checked_caption_changes: dict | None = PrivateAttr(default=None)
 
 
 class ReportPreview(ReportSummary):
@@ -918,6 +921,8 @@ def collect_materials(
 
 
 def review_reason_text(reason):
+    if reason.startswith("Awaiting upstream judgment check: "):
+        return "这项解释取决于一条正在核对的研究判断。"
     if reason.startswith("Changed basis requires judgment check: "):
         return "原判断所依赖的依据发生变化，尚待核对其影响。"
     if reason.startswith("Judgment check pending for record "):
@@ -1461,6 +1466,19 @@ def _check_report_artifacts(researches, owner, research_id, materials, session):
         raise InvalidInputError(str(error)) from error
 
 
+def _check_report_sources(materials):
+    draft = ReportDraft.model_validate(materials.narrative)
+    issues = report_source_issues(draft, materials.evidence)
+    if issues:
+        locations = ", ".join(dict.fromkeys(issue["claim_path"] for issue in issues))
+        raise InvalidInputError(
+            f"Resolve the source citations at {locations} before publishing. "
+            "Read the saved draft and attach the exact saved reading in source_refs, "
+            "or revise the claim and its basis to reflect its actual support. "
+            "Save and review the corrected draft before publishing."
+        )
+
+
 def finalize_saved_report(
     researches, owner, research_id, report_id, *, delegation_id, task_context, closure_record_id
 ):
@@ -1493,6 +1511,7 @@ def finalize_saved_report(
                 "Final delivery requires an authored report saved for this mandate."
             )
         _require_latest_draft(session, row)
+        _check_report_sources(report.materials)
         _check_report_artifacts(researches, owner, research_id, report.materials, session)
         records = read_records(session, current)
         review = closure_record(records, closure_record_id, complete=True)
@@ -1598,6 +1617,7 @@ def publish_saved_report(researches, owner, research_id, report_id, *, task_cont
         if report.publication == "published":
             return report
         _require_latest_draft(session, row)
+        _check_report_sources(report.materials)
         _check_report_artifacts(researches, owner, research_id, report.materials, session)
         limitations = require_report_covered(session, current, report_id, task_context=task_context)
         row.payload = {
@@ -1608,6 +1628,65 @@ def publish_saved_report(researches, owner, research_id, report_id, *, task_cont
         report = ProgressReport.model_validate(row.payload)
         session.commit()
         return report
+
+
+def checked_caption_revision(session, task, report, revision):
+    """Reuse the author's actual body read only for a verified, local rendered delta."""
+    from grammosaic.assistant.tasks.reviewers import _report_body_read
+
+    base_id, before, after = revision
+    base = session.get(ReportRow, base_id)
+    if (
+        base is None
+        or base.research_id != report.research_id
+        or base.payload.get("source_task_id") != task.id
+        or base.payload.get("source_task_generation") != task.generation
+        or base.payload.get("request_id") != report.request_id
+        or base.payload.get("publication") != "draft"
+        or not before
+        or not after
+        or not _report_body_read(session, task.id, base_id)
+    ):
+        return None
+    original_evidence = (base.payload.get("materials") or {}).get("evidence", [])
+    if original_evidence != [item.model_dump(mode="json") for item in report.materials.evidence]:
+        return None
+    captions = rendered_caption_delta(
+        base.payload["html"], base.payload["created_at"],
+        report.html, report.created_at, before, after,
+    )
+    return {"base_report_id": base_id, **captions} if captions else None
+
+
+def rendered_caption_delta(original, original_date, revised, revised_date, before, after):
+    """Compare markup, allowing one caption, its matching alt text and the save time to change."""
+    previous, replacement = escape(before), escape(after)
+    captures = re.finditer(
+        r'<(?:figcaption|p class="figure-caption")>([^<]*)</(?:figcaption|p)>', original
+    )
+    candidates = [
+        (*match.span(1), match[1])
+        for match in captures
+        if match[1] == previous or match[1].startswith(previous + " ")
+    ]
+    if len(candidates) != 1:
+        return None
+    start, end, text = candidates[0]
+    updated = replacement + text[len(previous):]
+    expected = original[:start] + updated + original[end:]
+    expected = expected.replace(
+        '<p class="report-meta">' + escape(original_date) + "</p>",
+        '<p class="report-meta">' + escape(revised_date) + "</p>",
+        1,
+    )
+    if expected != revised:
+        label = '<img alt="' + text + '"'
+        if expected.count(label) != 1:
+            return None
+        expected = expected.replace(label, '<img alt="' + updated + '"', 1)
+    if expected != revised:
+        return None
+    return {"rendered_before": unescape(text), "rendered_after": unescape(updated)}
 
 
 def generate_report(
@@ -1624,6 +1703,7 @@ def generate_report(
     cited_record_ids: set[str] | None = None,
     narrative: ReportDraft | None = None,
     evidence: list[ReportEvidence] | None = None,
+    caption_revision: tuple[str, str, str] | None = None,
     complete: bool = False,
     closure_record_id: str | None = None,
     report_id: str | None = None,
@@ -1696,7 +1776,7 @@ def generate_report(
         plan_id,
         delegation_id=delegation_id,
         cited_bindings=cited_bindings,
-        cited_record_ids=cited_record_ids,
+        cited_record_ids=cited_record_ids | (narrative.comparison_record_ids() if narrative else set()),
         cited_only=bounded,
     )
     # Authored claims belong to this document. Scientific judgments enter shared
@@ -1713,11 +1793,12 @@ def generate_report(
             delivery_basis = _closure_delivery_basis(
                 current, read_records(session, current), review, delivery_plan_ids
             )
-    materials.narrative = narrative.model_dump(mode="json") if narrative is not None else None
     materials.evidence = evidence or []
     if narrative is not None:
         from grammosaic.app.code_reports import collect_artifacts
 
+        report_source_issues(narrative, materials.evidence, annotate=True)
+        materials.narrative = narrative.model_dump(mode="json")
         materials.code_artifacts = collect_artifacts(
             researches, owner, research_id, narrative, evidence=materials.evidence
         )
@@ -1787,6 +1868,10 @@ def generate_report(
         report.publication = "snapshot" if narrative is None else "draft"
         if narrative is not None and task is not None:
             report.request_id = _report_request(session, task)
+        if caption_revision is not None and task is not None and delegation_id is None:
+            report._checked_caption_changes = checked_caption_revision(
+                session, task, report, caption_revision
+            )
         selected_analysis_ids = {analysis.plan.id for analysis in materials.analyses}
         for binding in cited_bindings:
             if delegation_id is not None and binding.analysis_plan not in selected_analysis_ids:
@@ -1802,6 +1887,8 @@ def generate_report(
                     "source_task_id": task_context["task_id"] if task_context else None,
                     "source_task_generation": task_context["generation"] if task_context else None,
                     **({"closure_delivery_basis": delivery_basis} if delivery_basis else {}),
+                    **({"checked_caption_changes": report._checked_caption_changes}
+                       if report._checked_caption_changes else {}),
                 },
             )
         )

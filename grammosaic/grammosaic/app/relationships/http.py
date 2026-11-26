@@ -34,6 +34,7 @@ from grammosaic.modeling.methods.additive_contracts import (
 )
 from grammosaic.modeling.methods.model_comparison import ModelComparison
 from grammosaic.platform.contracts import Model
+from grammosaic.research.sample_distribution import SampleDistribution
 
 
 class ModelComparisonRead(Model):
@@ -146,6 +147,10 @@ def install_routes(app, service, user):
                 contrast_id=contrast_id,
             ),
         )
+
+    @app.get(base + "/inputs/{job_id}/distribution", response_model=SampleDistribution)
+    def distribution(research_id: str, job_id: str, input_id: str, current: CurrentUser):
+        return service.distribution(current.id, research_id, job_id, input_id)
 
     @app.post(
         base + "/inputs/{job_id}/contributions",

@@ -70,6 +70,7 @@ function CodeMethod({ run }: { run: CodeRunSummary }) {
 /** A reading page for actual work. All computation still uses the original services. */
 export function AnalysisWorkspace({
   analysis,
+  readingTitle,
   study,
   active,
   controller,
@@ -84,6 +85,7 @@ export function AnalysisWorkspace({
   onReference,
 }: {
   analysis: ResearchAnalysis;
+  readingTitle?: string;
   onReference?: (reference: ResearchObjectReference | null) => void;
   study: Study;
   active: boolean;
@@ -289,7 +291,7 @@ export function AnalysisWorkspace({
     >
       {section !== "results" && (
         <header className="analysis-local-navigation">
-          <h2 className="sr-only">{analysis.title}</h2>
+          <h2 className="sr-only">{readingTitle || analysis.title}</h2>
           {detailActions}
         </header>
       )}
@@ -344,9 +346,9 @@ export function AnalysisWorkspace({
           runs={runs}
           analysisId={analysis.id}
           visualizationIds={analysis.visualization_ids}
-          title={analysis.title}
+          title={readingTitle || analysis.title}
           titleInTab
-          question={analysis.question || analysis.title}
+          question={analysis.question || readingTitle || analysis.title}
           model={model}
           hasModelResults={!!related.plans.length}
           hasSavedFit={related.jobs.some((job) => !!(job.result_handle && job.content_result_id && job.input_id))}

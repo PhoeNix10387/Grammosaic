@@ -1,7 +1,7 @@
 {
   "categorical": ["#0369a1", "#c15d24", "#7660a8", "#217d73", "#b64870", "#8b772b", "#5472b4", "#a25f90", "#6c7e34", "#64848b", "#c3a019", "#263b79"],
-  "plot": {"text": "#28343b", "muted": "#505d65", "axis": "#879298", "grid": "#e4e8ea", "surface": "#ffffff", "selection": "#20282d", "subtle": "#f5f5f5", "estimate": "#236b66"},
-  "availability": {"usable": "#147d75", "unavailable": "#c48632", "unresolved": "#8995ac"},
+  "plot": {"text": "#28343b", "muted": "#505d65", "axis": "#879298", "grid": "#e4e8ea", "surface": "#ffffff", "selection": "#c47a18", "subtle": "#f5f5f5", "estimate": "#236b66"},
+  "availability": {"usable": "#147d75", "unavailable": "#d9dddf", "unresolved": "#687991", "unavailableInk": "#747d82"},
   "effect": {"negative": "#8aafc8", "zero": "#ffffff", "positive": "#d69986"},
   "predictive": {"observed": "#252b33", "predicted": "#25658f", "band50": "#bed7e8", "band95": "#e5eff6"},
   "sequential": {"hue": 170, "saturation": 38, "lightnessLow": 85, "lightnessHigh": 32}

@@ -518,10 +518,10 @@ it("explores scoped material IDs and leaves selection and definition opening ind
   const onExplore = vi.fn();
   view.rerender(<VariableBag {...props} onExplore={onExplore} />);
 
-  expect(screen.queryByRole("button", { name: "联合观察" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "探索共同分布" })).toBeNull();
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言现象" }));
-  const explore = screen.getByRole("button", { name: "查看此材料：语言现象" });
-  expect(explore.textContent).toBe("单项观察");
+  const explore = screen.getByRole("button", { name: "探索分布：语言现象" });
+  expect(explore.textContent).toBe("探索分布");
   fireEvent.click(explore);
   expect(onExplore).toHaveBeenLastCalledWith([first.id]);
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 另一谱系材料" }));
@@ -662,7 +662,7 @@ it("keeps exploration and removal in a bottom action bar including filtered sele
     list.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(within(footer).getByText("含 1 项未显示")).toBeTruthy();
-  fireEvent.click(within(footer).getByRole("button", { name: "联合观察" }));
+  fireEvent.click(within(footer).getByRole("button", { name: "探索共同分布" }));
   expect(onExplore).toHaveBeenCalledWith(["dplace:EA033", "wals:30A"]);
   fireEvent.click(
     within(footer).getByRole("button", { name: "移除所选（2）" }),

@@ -430,3 +430,38 @@ def test_user_prose_correction_keeps_actual_adoption_dependency(lab):
     ]
     change_interpretation(lab)
     assert read(lab.service, lab.owner, lab.research_id, replacement["id"]).pending_impacts
+
+
+def test_replacement_does_not_need_a_check_against_itself():
+    from grammosaic.research.judgment_impacts import project_impacts
+    from grammosaic.research.memory_contracts import MemoryEntry
+
+    def record(identity, **kwargs):
+        return MemoryEntry(id=identity, kind="evidence", text=identity, **kwargs)
+
+    old = record("original", status="superseded", superseded_by="revision")
+    subgroup = record("subgroup", related_record_ids=[old.id])
+    revised = record("revision", related_record_ids=[subgroup.id], supersedes=old.id)
+    downstream = record("summary", related_record_ids=[subgroup.id])
+    entries = [old, subgroup, revised, downstream]
+    project_impacts(entries, {})
+    assert revised.status == "needs_review"
+    assert revised.pending_impacts[0].check_record_id == subgroup.id
+    assert revised.review_reasons == [f"Awaiting upstream judgment check: {subgroup.id}"]
+    assert [item.trigger_record_id for item in subgroup.pending_impacts] == [revised.id]
+    assert [item.trigger_record_id for item in downstream.pending_impacts] == [revised.id]
+    project_impacts(entries, {subgroup.id: {revised.id: "retain"}})
+    assert all(item.status == "active" for item in [subgroup, revised, downstream])
+
+
+def test_explicit_null_reuses_dependency_without_transcribing_content_hash(lab):
+    previous = finding(lab)
+    correction = dict(
+        action="correct",
+        record_type="finding",
+        related_record_ids=previous.related_record_ids,
+    )
+    updated = record(lab, **correction, supersedes=previous.id, material_dependencies=None)
+    assert updated.material_dependencies == previous.material_dependencies
+    cleared = record(lab, **correction, supersedes=updated.id, material_dependencies=[])
+    assert cleared.material_dependencies == []

@@ -210,6 +210,11 @@ it("keeps the report button disabled through writing, independent review and rev
   expect(await screen.findByText("助手正在撰写报告…")).toBeTruthy();
   const button = screen.getByRole("button", { name: "生成报告" });
   expect(button).toHaveProperty("disabled", true);
+  view.rerender(panel([{ ...writing, products: [
+    { label: "正式报告", target: { kind: "report", id: "published" } },
+  ] }]));
+  expect(screen.getByText("报告已就绪，助手正在整理回复…")).toBeTruthy();
+  expect(button).toHaveProperty("disabled", true);
   view.rerender(panel([reviewed]));
   expect(screen.getByText("正在独立审阅报告…")).toBeTruthy();
   expect(button).toHaveProperty("disabled", true);

@@ -123,7 +123,7 @@ function HistoryView({
   onOpenSource,
   onDiscuss,
 }: Props) {
-  const [catalog, setCatalog] = useState<HistoryReading>();
+  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof workspaceApi.activityWork>>>();
   const [reading, setReading] = useState<HistoryReading>();
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -194,7 +194,7 @@ function HistoryView({
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    workspaceApi.history(research, { limit: 1 }, controller.signal).then(
+    workspaceApi.activityWork(research, controller.signal).then(
       (value) => {
         if (!controller.signal.aborted) setCatalog(value);
       },
@@ -284,9 +284,31 @@ function HistoryView({
         source.details?.has_concern === true ||
         sourceNode(source.ref, path)?.role === "finding"),
   );
+  const workByActivity = useMemo(() => {
+    const byActivity = new Map<string, PathNode[]>();
+    for (const item of catalog?.items ?? []) {
+      const saved = path?.nodes.find(node => node.target?.kind === item.target.kind && node.target.id === item.target.id);
+      const node: PathNode = {
+        id: JSON.stringify([item.target.kind, item.target.id, item.target.artifact_name]),
+        kind: "work", role: saved?.role ?? "analysis", status: saved?.status ?? "saved",
+        summary: "", title: item.target.kind === "job" ? saved?.title ?? item.title : item.title,
+        target: item.target,
+      };
+      for (const id of item.activity_ids) {
+        const entries = byActivity.get(id) ?? [];
+        if (!entries.some(entry => entry.id === node.id)) entries.push(node);
+        byActivity.set(id, entries);
+      }
+    }
+    return byActivity;
+  }, [catalog, path]);
   const products = sources.filter(
     (source) =>
       objects.has(source.ref.kind) &&
+      !(mode === "overview" && chosenActivity && workByActivity.get(chosenActivity.id)?.some(node => {
+        const target = productNode(source, path)?.target;
+        return target && node.target?.kind === target.kind && node.target.id === target.id;
+      })) &&
       !(
         source.ref.kind === "plan" && source.details?.plan_type === "numerical"
       ),
@@ -567,6 +589,8 @@ function HistoryView({
               <ActivityCanvas
                 research={research}
                 activities={activities}
+                workByActivity={workByActivity}
+                onOpenWork={onOpen}
                 selected={selection?.activity_id ?? arrival?.activity}
                 arrival={arrival}
                 onSelect={selectActivity}

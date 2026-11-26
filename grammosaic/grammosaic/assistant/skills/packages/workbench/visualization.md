@@ -1,6 +1,6 @@
 # Present materials and results around the research question
 
-Use this part when choosing or interpreting a view. Identify the difference the researcher needs to understand and the unit represented before choosing a chart; there is no required chart list for every turn. Global distributions, joint coverage and main differences suit an overview; expand individual observations and technical details as needed. Preserve real uncertainty, units and denominators. Do not present descriptive proportions as model probabilities in the same chart. Tables remain useful detail but cannot replace figures needed for an overall understanding.
+Use this part when choosing or interpreting a view. Identify the difference the researcher needs to understand and the unit represented before choosing a chart; there is no required chart list for every turn. Global distributions, joint coverage and main differences suit an overview; expand individual observations and technical details as needed. Use labels that preserve both entities in a relation and their reference point. Take shares, exclusions and denominators from the same saved calculation as the marks. Preserve real uncertainty and units. Do not present descriptive proportions as model probabilities in the same chart. Tables remain useful detail but cannot replace figures needed for an overall understanding.
 
 ## Existing domain views
 
@@ -35,8 +35,10 @@ with plt.rc_context(MATPLOTLIB_STYLE):
     # Draw the actual saved data and label its units.
 ```
 
-Use `category_color(raw_code, variable_id)` for material categories. Keep renamed native chart groups linked to their original category codes through `group_keys`. Use the semantic colors from `AVAILABILITY`, `EFFECT` and `PREDICTIVE` for their respective meanings, and `PLOT` for general marks and axes.
+Use `category_color(raw_code, variable_id)` for material categories. Keep renamed native chart groups linked to their original category codes through `group_keys`. For unavailable observations use the neutral availability fill, with unavailableInk for thin marks. Keep selections visible with an outline that preserves the underlying data color. A single series can use one color when axis labels identify its groups. Use the semantic colors from `AVAILABILITY`, `EFFECT` and `PREDICTIVE` for their respective meanings, and `PLOT` for general marks and axes.
 
 When a finding hinges on particular points or bars, bind the finding's code target to the original chart filename and the selection_ids that support the comparison. Use code.artifact with mark_query to read the displayed mark identities and plotted values when needed. Both sides of a local comparison matter; a whole-chart pattern can cite the chart alone.
 
 Keep chart-specific interpretation attached to the exact figure and preserve the adopted measurement and scope when suggesting a next step. When an adoption or a finding changes the course of research, link the actual table or figure to the relevant activity.
+
+For a central comparison computed from a saved count table, use code.artifact with row_indices to inspect the original CSV columns and zero-based rows for numerator and denominator. Save the finding with key_comparisons. Choose proportion for a single rate, baseline_shift for a focal group compared with the overall rate, or group_contrast for a focal group compared with another named group. Supply the counted outcome, the sample scope and the group labels, with numerator and denominator lists of exact {run_id, artifact_name, row_index, column} count cells. The saved comparison derives the numbers from those cells. Verify the chart marks agree with the scope and values before attaching its finding. If a revised sample changes the original displayed values, preserve the old chart's scope and use the replacement chart when explaining the revised comparison.

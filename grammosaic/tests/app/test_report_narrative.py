@@ -29,7 +29,9 @@ def test_claims_include_every_scientific_narrative_section_in_order():
         findings=[ReportFinding(title="Main finding", claim=finding)],
         limitations=[limit],
     )
-    assert list(draft.claims()) == [answer, introduction, process, finding, limit]
+    assert [item.model_dump(include=set(Claim.model_fields)) for item in draft.claims()] == [
+        item.model_dump() for item in (answer, introduction, process, finding, limit)
+    ]
     assert draft.findings[0].figures == []
 
 
@@ -390,10 +392,12 @@ def test_predictive_selection_uses_actual_saved_check_without_dummy_variable(mon
     from types import SimpleNamespace
 
     from grammosaic.app.report_narrative import render_narrative
+    from grammosaic.app.reports import rendered_caption_delta
 
     monkeypatch.setattr("grammosaic.app.report_narrative.observed_limits", lambda *args: "")
     selection = ReportFigure(
-        result_handle="result", kind="predictive", check_id="kind:spatial_disagreement"
+        result_handle="result", kind="predictive", check_id="kind:spatial_disagreement",
+        caption="Saved spatial check",
     )
     draft = ReportDraft(
         title="Study",
@@ -445,6 +449,24 @@ def test_predictive_selection_uses_actual_saved_check_without_dummy_variable(mon
     )
     assert "0–100 km" in html and "Saved weighted disagreement" in html
     assert "Unselected category" not in html and "[15, 30]" in html and "[10, 50]" in html
+    revised_caption = "Saved spatial check for 0–100 km"
+    draft.findings[0].figures[0].caption = revised_caption
+    revised = render_narrative(
+        materials,
+        {"result": {"id": "result"}},
+        "tomorrow",
+        "",
+        predictive_figures={"result": {"posterior": saved}},
+    )
+    caption_before = "Saved spatial check"
+    assert '<p class="figure-caption">Saved spatial check</p>' in html
+    assert rendered_caption_delta(
+        html, "today", revised, "tomorrow", caption_before, revised_caption
+    ) == {"rendered_before": caption_before, "rendered_after": revised_caption}
+    changed_support = revised.replace("Saved weighted disagreement", "Different support")
+    assert rendered_caption_delta(
+        html, "today", changed_support, "tomorrow", caption_before, revised_caption
+    ) is None
     saved["checks"][0].update(
         status="unavailable", statistic=None, unavailable_reason="No frozen coordinates"
     )
@@ -870,3 +892,35 @@ def test_only_targeted_citation_return_control_is_visible_by_default_css():
     assert ".citation-location:target+.citation-return{display:inline}" in NARRATIVE_STYLE
     assert "[id]:has(>.citation-location:target)" in NARRATIVE_STYLE
     assert 'id="report-result-1"' in html
+
+
+def test_frozen_comparisons_resolve_by_record_and_index_at_the_point_of_use():
+    from types import SimpleNamespace
+
+    from grammosaic.app.report_narrative import ReportContentError, render_narrative
+
+    record = SimpleNamespace(
+        id="finding",
+        status="active", action="note", concern=None,
+        key_comparisons=[
+            SimpleNamespace(caption="全样本 · 0/14 − 4/61"),
+            SimpleNamespace(caption="另一组 <后置> · 0/14 − 4/47"),
+        ],
+    )
+    draft = ReportDraft(
+        title="研究",
+        answer={
+            **claim("两组的差异需要结合样本解释。").model_dump(),
+            "comparison_refs": [{"record_id": "finding", "comparison_index": 1}],
+        },
+    )
+    materials = SimpleNamespace(
+        narrative=draft, evidence=[], analyses=[], code_artifacts=[], records=[record]
+    )
+    assert draft.comparison_record_ids() == {"finding"}
+    html = render_narrative(materials, {}, "today", "")
+    assert "另一组 &lt;后置&gt; · 0/14 − 4/47" in html
+    assert "4/61" not in html
+    record.key_comparisons.pop()
+    with pytest.raises(ReportContentError, match=r"finding\[1\]"):
+        render_narrative(materials, {}, "today", "")

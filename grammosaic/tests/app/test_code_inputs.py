@@ -238,8 +238,14 @@ def test_artifact_reuse_and_cross_research_rejection(clients):
     assert result.status == "succeeded", (result.error, result.stderr)
     assert result.resolved_files[0].sha256 == original.artifacts[0].sha256
     assert code.execute(service, owner, rid, request).id == result.id
+    frozen = {"kind": "run_input", "run_id": result.id, "name": "input.json"}
+    repeated = code.execute(service, owner, rid, command(request.code, files=[frozen]))
+    assert repeated.status == "succeeded", repeated.error
+    assert repeated.resolved_files == result.resolved_files
     other = create(a)["id"]
     rejected = code.execute(service, owner, other, command(files=request.files))
+    assert rejected.status == "failed" and "NotFoundError" in rejected.error
+    rejected = code.execute(service, owner, other, command(files=[frozen]))
     assert rejected.status == "failed" and "NotFoundError" in rejected.error
     path = config.runtime_root / "code-runs" / original.id / "work" / "outputs" / "data.bin"
     path.unlink()

@@ -227,6 +227,7 @@ export function ClassificationCrowns({
         const { id } = data;
         const item = model.languages.get(id)!;
         const name = item.name ?? id;
+        const outlined = activeLanguageId === id || (!allVisibleSelected && highlighted.has(id));
         const labelLength = Math.floor(r / 3);
         const state = coverage?.byLanguage.get(id) ?? "absent";
         const custom = languageColorSegments?.get(id);
@@ -250,10 +251,7 @@ export function ClassificationCrowns({
             data-state={coverage ? state : undefined}
             data-highlighted={highlighted.has(id) || activeLanguageId === id}
             data-muted={muted.has(data)}
-            data-outline={
-              activeLanguageId === id ||
-              (!allVisibleSelected && highlighted.has(id))
-            }
+            data-outline={outlined}
             transform={`translate(${x},${y})`}
             role="button"
             tabIndex={0}
@@ -280,7 +278,7 @@ export function ClassificationCrowns({
                 .join(" · ")}
             </title>
             {sectors(segments, r)}
-            <circle className="classification-crown-language-outline" r={r} />
+            <circle className="classification-crown-language-outline" pathLength={100} r={outlined ? r + 0.8 : r} />
             {focus && r >= 18 && (
               <text
                 className="classification-crown-record-label"

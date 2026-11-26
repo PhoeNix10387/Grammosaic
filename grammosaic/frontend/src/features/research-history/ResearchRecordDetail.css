@@ -1,5 +1,5 @@
 .research-record-detail {
-  --record-annotation-margin: var(--color-accent);
+  --record-annotation-margin: var(--color-decoration-line);
   --record-annotation-paper: var(--color-surface-soft);
   container-type: inline-size;
   color: var(--color-text);

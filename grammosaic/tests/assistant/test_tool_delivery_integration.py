@@ -7,19 +7,28 @@ import pytest
 from grammosaic.assistant.tools.registry import tool_catalogue
 from grammosaic.assistant.workflows.runner import Decision, Report
 from tests.fixtures.assistant.advice import driver
+from tests.fixtures.workspace import clients as clients  # noqa: F401
 
 
-def test_long_sync_request_returns_correctable_command_error():
-    from grammosaic.assistant.tools.handlers.code import CodeExecute, CodeTools
-    from grammosaic.assistant.tools.types import ToolFailure
+def test_long_assistant_request_queues_without_shortening_timeout(clients, monkeypatch):
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+    from tests.app.test_code_background import ManualExecutor
+    from tests.fixtures.workspace import create
 
-    with pytest.raises(ToolFailure) as failure:
-        CodeTools().code_execute(
-            SimpleNamespace(),
-            CodeExecute(title="Synthetic", language="python", code="print(1)", timeout_seconds=121),
-        )
-    assert failure.value.code == "invalid_input"
-    assert "background" in failure.value.message
+    client, _, config = clients
+    rid = create(client)["id"]
+    service = client.app.state.relationships.research
+    queue = ManualExecutor()
+    monkeypatch.setattr(service, "numerical_executor", queue)
+    tools = ResearchTools(service, config)
+    ctx = tools.begin(client.get("/api/auth/me").json()["id"], rid)
+    receipt = tools.call(ctx, "code.execute", {
+        "title": "Synthetic", "language": "python", "code": "print(1)", "timeout_seconds": 121,
+    })
+    assert receipt.status == "ok", receipt.error
+    run = receipt.data["value"]
+    assert (run["background"], run["timeout_seconds"], run["status"]) == (True, 121, "queued")
+    assert len(queue.jobs) == 1
 
 
 def saved_report(agent, results):

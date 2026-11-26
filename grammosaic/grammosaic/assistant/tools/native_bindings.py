@@ -12,7 +12,10 @@ from grammosaic.research.materials import excluded
 from grammosaic.research.transforms import product_sha256
 
 
-def opening_tools(permitted, references=(), *, saved_fit=False):
+CODE_READERS = {"code.list", "code.read", "code.artifact"}
+
+
+def opening_tools(permitted, references=(), *, saved_fit=False, saved_code=False):
     """Stable reading surface; full permitted contracts remain available through tools()."""
     names = {
         "workspace.read",
@@ -24,9 +27,13 @@ def opening_tools(permitted, references=(), *, saved_fit=False):
         "evidence.result",
         "analysis.job",
         "research.worker.read",
+        "research.actions",
+        "variables.read",
     }
     if saved_fit:
         names.add("analysis.result")
+    if saved_code:
+        names.update(CODE_READERS)
     readers = {
         "report": {"workspace.report.read"},
         "upload": {"research.files"},

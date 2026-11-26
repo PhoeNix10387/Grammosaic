@@ -41,7 +41,7 @@ def project_impacts(entries, dispositions, *, adoption_store=None, research_id=N
             not entry.review_reasons
             or any(
                 not reason.startswith(
-                    (_PREFIX, "Explicit supporting record ", "Judgment check pending ")
+                    (_PREFIX, "Explicit supporting record ", "Judgment check pending ", "Awaiting upstream judgment check: ")
                 )
                 for reason in entry.review_reasons
             )
@@ -74,6 +74,7 @@ def project_impacts(entries, dispositions, *, adoption_store=None, research_id=N
             for reason in entry.review_reasons
             if not reason.startswith(_PREFIX)
             and not reason.startswith("Explicit supporting record ")
+            and not reason.startswith("Awaiting upstream judgment check: ")
         ]
         if entry.status == "needs_review" and previous_reasons and not entry.review_reasons:
             entry.status = "active"
@@ -180,6 +181,7 @@ def project_impacts(entries, dispositions, *, adoption_store=None, research_id=N
                     current[trigger] = impact.model_copy(
                         update={
                             "dependency_record_id": dependency_id,
+                            "check_record_id": impact.check_record_id or dependency_id,
                             "reason": "Explicit supporting judgment requires this check.",
                         }
                     )
@@ -204,7 +206,9 @@ def project_impacts(entries, dispositions, *, adoption_store=None, research_id=N
             entry.status = "needs_review"
             entry.review_reasons.extend(
                 (
-                    f"Explicit supporting record {impact.trigger_record_id} "
+                    f"Awaiting upstream judgment check: {impact.check_record_id}"
+                    if impact.check_record_id and impact.trigger_record_id == entry.id
+                    else f"Explicit supporting record {impact.trigger_record_id} "
                     "is unavailable or needs review."
                     if impact.kind == "supporting_record"
                     and impact.trigger_record_id == impact.dependency_record_id

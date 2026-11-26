@@ -99,6 +99,7 @@ export function FloatingWorkHud({
   compactLabel,
   compactStatus,
   compactAttention,
+  needsAnswer,
   detailsId,
   details,
   onCloseDetails,
@@ -108,6 +109,7 @@ export function FloatingWorkHud({
   compactLabel: string;
   compactStatus: ReactNode;
   compactAttention: boolean;
+  needsAnswer?: boolean;
   detailsId: string;
   details?: ReactNode;
   onCloseDetails: (restoreFocus: boolean) => void;
@@ -260,6 +262,7 @@ export function FloatingWorkHud({
       className="research-work-status"
       aria-label="当前研究工作"
       data-state={state}
+      data-needs-answer={needsAnswer || undefined}
       data-collapsed={collapsed}
       data-dragging={preview !== undefined}
       style={style}

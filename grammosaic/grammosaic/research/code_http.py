@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import Depends
 from fastapi.responses import FileResponse
+from pydantic import NonNegativeInt
 
 from grammosaic.app.research.contracts import ResearchOut
 from grammosaic.research import code, code_measurements
@@ -15,6 +16,7 @@ from grammosaic.research.code_views import (
     save_chart,
 )
 from grammosaic.research.record_views import ResearchFinding
+from grammosaic.research.sample_distribution import SampleDistribution, table_distribution
 
 
 def install_routes(app, research, user):
@@ -43,11 +45,18 @@ def install_routes(app, research, user):
 
     @app.get(base + "/{run_id}/findings", response_model=list[ResearchFinding])
     def findings(
-        research_id: str, run_id: str, current: CurrentUser, artifact_name: str | None = None,
+        research_id: str,
+        run_id: str,
+        current: CurrentUser,
+        artifact_name: str | None = None,
         analysis_scope: bool = False,
     ):
         return read_findings(
-            research, current.id, research_id, run_id, artifact_name,
+            research,
+            current.id,
+            research_id,
+            run_id,
+            artifact_name,
             analysis_scope=analysis_scope,
         )
 
@@ -70,6 +79,20 @@ def install_routes(app, research, user):
         current: CurrentUser,
     ):
         return code_measurements.save(research, current.id, research_id, run_id, body.name)
+
+    @app.get(base + "/{run_id}/distribution/{name:path}", response_model=SampleDistribution)
+    def distribution(research_id: str, run_id: str, name: str, current: CurrentUser):
+        return table_distribution(research, current.id, research_id, run_id, name)
+
+    @app.post(base + "/{run_id}/distribution/{name:path}", response_model=SampleDistribution)
+    def selected_distribution(
+        research_id: str,
+        run_id: str,
+        name: str,
+        row_indices: list[NonNegativeInt],
+        current: CurrentUser,
+    ):
+        return table_distribution(research, current.id, research_id, run_id, name, row_indices)
 
     @app.get(base + "/{run_id}/files/{name:path}")
     def artifact(research_id: str, run_id: str, name: str, current: CurrentUser):

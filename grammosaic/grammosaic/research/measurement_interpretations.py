@@ -253,7 +253,11 @@ def exploration_inputs(session, research_id, payload, request):
 
         supplied = {item.id: item for item in request.input_materials}
         if not set(identities) <= supplied.keys():
-            raise InvalidInputError("Working preview requires the selected exact inputs")
+            raise InvalidInputError(
+                f"Missing working material IDs {sorted(set(identities) - supplied.keys())}; "
+                f"available working material IDs: {list(supplied)}. "
+                "For current shelf materials, omit input_materials and use their material IDs."
+            )
         from types import SimpleNamespace
 
         copies = {

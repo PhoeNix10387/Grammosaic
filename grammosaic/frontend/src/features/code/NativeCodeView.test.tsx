@@ -64,7 +64,7 @@ it("plots actual table rows and selects only explicitly bound source rows", asyn
   expect(screen.queryByRole("button", { name: "A · one: 0.25" })).toBeNull();
   fireEvent.click(mark);
   expect(bar.getAttribute("fill")).toBe(dataColor);
-  expect(bar.getAttribute("stroke")).not.toBe("none");
+  expect(mark.querySelector('[data-selection-outline="true"]')?.getAttribute("fill")).toBe("none");
   expect(onObjects).toHaveBeenCalledWith([
     { visualization_id: "domain", keys: ["society:2"] },
   ]);
@@ -559,7 +559,7 @@ it.each(["bar", "point_interval"] as const)(
     const ticks = [...chart.querySelectorAll('[data-role="x-tick"]')].map(
       (el) => Number(el.textContent),
     );
-    if (kind === "bar") expect([ticks[0], ticks.at(-1)]).toEqual([0, 0.26]);
+    if (kind === "bar") expect(ticks).toEqual([0, 0.05, 0.1, 0.15, 0.2, 0.25]);
     fireEvent.keyDown(
       screen.getByRole("button", { name: `${target} · two: 0.26` }),
       { key: "Enter" },
@@ -791,4 +791,33 @@ it("uses original category order, stable intra-category offsets and exact point 
   await waitFor(() => expect(onReference).toHaveBeenLastCalledWith({
     kind: "code", run_id: run.id, artifact_name: artifact.name, selection_ids: ["wals:b"],
   }));
+});
+
+it("opens an aggregate's saved population and carries only the requested subset to discussion", async () => {
+  const original = value.selections![0];
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value, selections: [{ ...original, sources: [...original.sources,
+      { run_id: "upstream", artifact_name: "members.csv", sample_members: true, member_group: "同侧", row_indices: [3] },
+      { run_id: "upstream", artifact_name: "members.csv", sample_members: true, member_group: "异侧", row_indices: [1, 5] },
+    ] }],
+  });
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    const records = JSON.parse(String(init?.body)).length;
+    return new Response(JSON.stringify({ records, unidentified_records: 0, points: [],
+      topology: { languages: [], language_count: records }, source_rows_by_language: {} }));
+  });
+  const onReference = vi.fn();
+  try {
+    render(<NativeCodeView run={run} artifact={artifact} onReference={onReference} />);
+    fireEvent.click(await screen.findByRole("button", {name: "A · two: 0.75"}));
+    fireEvent.click(screen.getByRole("button", {name: "探索选区分布"}));
+    await screen.findByText("3 种语言 · 3 条选中记录");
+    fireEvent.change(screen.getByRole("combobox", {name: "分布范围"}), {target: {value: "1"}});
+    await screen.findByText("2 种语言 · 2 条选中记录");
+    expect(fetch.mock.lastCall?.[0]).toContain("/upstream/distribution/members.csv");
+    expect(JSON.parse(String(fetch.mock.lastCall?.[1]?.body))).toEqual([1, 5]);
+    expect(onReference).toHaveBeenLastCalledWith({kind:"code", run_id:"upstream", artifact_name:"members.csv", row_indices:[1,5]});
+    fireEvent.click(screen.getByRole("button", {name:"← 返回图表"}));
+    expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({selection_ids:["original"]}));
+  } finally { fetch.mockRestore(); }
 });

@@ -265,7 +265,7 @@ it("preserves the input group and draft through failure, then shows the saved co
     document.querySelector(".material-processing-output > details"),
   ).toBeNull();
   expect(screen.queryByText("加工规则、参数与依据")).toBeNull();
-  expect(screen.queryByRole("button", { name: "联合观察" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "探索共同分布" })).toBeNull();
   expect(workspaceApi.transformComparison).toHaveBeenCalledExactlyOnceWith(
     "research",
     result.measurement.id,

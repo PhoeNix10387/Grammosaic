@@ -139,6 +139,40 @@ def saved_literature_context(service, owner, research_id, reference):
         return artifact, value
 
 
+def original_evidence_location(result, lookup, reference=None):
+    """Follow only the loaded receipt envelopes and their original JSON pointers."""
+    reference = reference or result["result_ref"]
+    visited = set()
+    while result is not None and result.get("tool") == "evidence.result":
+        root, _, pointer = reference.partition("#")
+        if root in visited or (
+            pointer not in {"", "/data", "/data/value"} and not pointer.startswith("/data/value/")
+        ):
+            break
+        upstream = (result.get("input") or {}).get("result_ref")
+        if not isinstance(upstream, str) or not upstream:
+            break
+        embedded = (result.get("data") or {}).get("value")
+        visited.add(root)
+        reference = upstream
+        if pointer.startswith("/data/value/"):
+            reference += ("" if "#" in upstream else "#") + pointer[len("/data/value") :]
+        result = lookup(reference.partition("#")[0])
+        if (
+            result is None
+            and "#" not in upstream
+            and isinstance(embedded, dict)
+            and embedded.get("result_ref") == upstream
+            and isinstance(embedded.get("tool"), str)
+            and "status" in embedded
+            and isinstance(embedded.get("data"), dict)
+        ):
+            # Whole-receipt reads already carry their source envelope. Fragments
+            # cannot establish an absent parent receipt's identity or read scope.
+            result = embedded
+    return result, reference
+
+
 def original_read(reference, value):
     """Collapse whole reads of successful, identified reader receipts after authorization.
 

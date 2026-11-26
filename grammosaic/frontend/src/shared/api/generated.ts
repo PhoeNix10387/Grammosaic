@@ -636,6 +636,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/researches/{research_id}/relationships/inputs/{job_id}/distribution": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Distribution */
+        get: operations["distribution_api_researches__research_id__relationships_inputs__job_id__distribution_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/researches/{research_id}/relationships/inputs/{job_id}/contributions": {
         parameters: {
             query?: never;
@@ -1595,6 +1612,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/researches/{research_id}/code-runs/{run_id}/distribution/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Distribution */
+        get: operations["distribution_api_researches__research_id__code_runs__run_id__distribution__name__get"];
+        put?: never;
+        /** Selected Distribution */
+        post: operations["selected_distribution_api_researches__research_id__code_runs__run_id__distribution__name__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/researches/{research_id}/code-runs/{run_id}/files/{name}": {
         parameters: {
             query?: never;
@@ -1847,6 +1882,23 @@ export interface paths {
         put?: never;
         /** Save History Activity */
         post: operations["save_history_activity_api_researches__research_id__activities_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/researches/{research_id}/history/work": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Activity Work Catalog */
+        get: operations["activity_work_catalog_api_researches__research_id__history_work_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2809,6 +2861,21 @@ export interface components {
             /** Id */
             id: string;
         };
+        /** ActivityWorkCatalog */
+        ActivityWorkCatalog: {
+            /** Activities */
+            activities: components["schemas"]["Activity"][];
+            /** Items */
+            items: components["schemas"]["ActivityWorkItem"][];
+        };
+        /** ActivityWorkItem */
+        ActivityWorkItem: {
+            /** Title */
+            title: string;
+            target: components["schemas"]["PathTarget"];
+            /** Activity Ids */
+            activity_ids: string[];
+        };
         /** AddBagVariables */
         AddBagVariables: {
             /** Variables */
@@ -3764,7 +3831,7 @@ export interface components {
                 [key: string]: unknown;
             };
             /** Files */
-            files?: (components["schemas"]["MaterialsInput"] | components["schemas"]["ObservationsInput-Input"] | components["schemas"]["SourceTableInput"] | components["schemas"]["AttributesInput"] | components["schemas"]["MatchingInput"] | components["schemas"]["PhylogenyInput"] | components["schemas"]["PreparationInput-Input"] | components["schemas"]["ArtifactInput"] | components["schemas"]["UploadInput"] | components["schemas"]["ModelInput"] | components["schemas"]["PosteriorInput"])[];
+            files?: (components["schemas"]["MaterialsInput"] | components["schemas"]["ObservationsInput-Input"] | components["schemas"]["SourceTableInput"] | components["schemas"]["AttributesInput"] | components["schemas"]["MatchingInput"] | components["schemas"]["PhylogenyInput"] | components["schemas"]["PreparationInput-Input"] | components["schemas"]["ArtifactInput"] | components["schemas"]["FrozenRunInput"] | components["schemas"]["UploadInput"] | components["schemas"]["ModelInput"] | components["schemas"]["PosteriorInput"])[];
             /** Source Refs */
             source_refs?: {
                 [key: string]: unknown;
@@ -4011,7 +4078,7 @@ export interface components {
                 [key: string]: unknown;
             };
             /** Files */
-            files?: (components["schemas"]["MaterialsInput"] | components["schemas"]["ObservationsInput-Output"] | components["schemas"]["SourceTableInput"] | components["schemas"]["AttributesInput"] | components["schemas"]["MatchingInput"] | components["schemas"]["PhylogenyInput"] | components["schemas"]["grammosaic__research__code_inputs__PreparationInput"] | components["schemas"]["ArtifactInput"] | components["schemas"]["UploadInput"] | components["schemas"]["ModelInput"] | components["schemas"]["PosteriorInput"])[];
+            files?: (components["schemas"]["MaterialsInput"] | components["schemas"]["ObservationsInput-Output"] | components["schemas"]["SourceTableInput"] | components["schemas"]["AttributesInput"] | components["schemas"]["MatchingInput"] | components["schemas"]["PhylogenyInput"] | components["schemas"]["grammosaic__research__code_inputs__PreparationInput"] | components["schemas"]["ArtifactInput"] | components["schemas"]["FrozenRunInput"] | components["schemas"]["UploadInput"] | components["schemas"]["ModelInput"] | components["schemas"]["PosteriorInput"])[];
             /** Source Refs */
             source_refs?: {
                 [key: string]: unknown;
@@ -4272,6 +4339,54 @@ export interface components {
             left: components["schemas"]["ResearchExplorationQuery"];
             right: components["schemas"]["ResearchExplorationQuery"];
         };
+        /** ComparisonCell */
+        ComparisonCell: {
+            /** Run Id */
+            run_id: string;
+            /** Artifact Name */
+            artifact_name: string;
+            /**
+             * Row Index
+             * @description Zero-based data row, excluding the header.
+             */
+            row_index: number;
+            /**
+             * Column
+             * @description Exact saved CSV header.
+             */
+            column: string;
+        };
+        /** ComparisonCondition */
+        ComparisonCondition: {
+            /**
+             * Column
+             * @description Exact saved CSV header.
+             */
+            column: string;
+            /**
+             * Value
+             * @description Exact saved CSV value.
+             */
+            value: string;
+        };
+        /** ComparisonGroup */
+        ComparisonGroup: {
+            /**
+             * Label
+             * @description Name the group or population covered by this denominator.
+             */
+            label: string;
+            /**
+             * Numerator
+             * @description Saved count cells to sum, or matching rows to count.
+             */
+            numerator: components["schemas"]["ComparisonCell"][] | components["schemas"]["ComparisonRowCount"];
+            /**
+             * Denominator
+             * @description Saved count cells to sum, or matching rows to count.
+             */
+            denominator: components["schemas"]["ComparisonCell"][] | components["schemas"]["ComparisonRowCount"];
+        };
         /** ComparisonObservation */
         ComparisonObservation: {
             /** Observation Id */
@@ -4288,6 +4403,19 @@ export interface components {
             unit_usable: boolean | null;
             /** Transform Reason */
             transform_reason?: string | null;
+        };
+        /** ComparisonRef */
+        ComparisonRef: {
+            /**
+             * Record Id
+             * @description Exact saved finding record ID.
+             */
+            record_id: string;
+            /**
+             * Comparison Index
+             * @description Zero-based index in that finding's key_comparisons.
+             */
+            comparison_index: number;
         };
         /** ComparisonReference */
         ComparisonReference: {
@@ -4314,6 +4442,18 @@ export interface components {
             values: {
                 [key: string]: components["schemas"]["ComparisonValue"];
             };
+        };
+        /** ComparisonRowCount */
+        ComparisonRowCount: {
+            /** Run Id */
+            run_id: string;
+            /** Artifact Name */
+            artifact_name: string;
+            /**
+             * Where
+             * @description Count rows matching every exact equality. An empty list counts all data rows.
+             */
+            where?: components["schemas"]["ComparisonCondition"][];
         };
         /** ComparisonSnapshot */
         ComparisonSnapshot: {
@@ -4561,7 +4701,7 @@ export interface components {
             /** Sd */
             sd: number;
             /** Points */
-            points: components["schemas"]["DistributionPoint"][];
+            points: components["schemas"]["grammosaic__modeling__methods__additive_contracts__DistributionPoint"][];
             /**
              * Posterior Available
              * @constant
@@ -5717,19 +5857,6 @@ export interface components {
             /** Expected Trial Version */
             expected_trial_version: number;
         };
-        /** DistributionPoint */
-        DistributionPoint: {
-            /** Value */
-            value: number;
-            /** Contributions */
-            contributions: number;
-            /** Language Weight */
-            language_weight: number;
-            /** Cumulative Weight Fraction */
-            cumulative_weight_fraction: number;
-            /** Contribution Indices */
-            contribution_indices: number[];
-        };
         /** ELPDDifference */
         ELPDDifference: {
             /** Language Object Key */
@@ -6583,6 +6710,21 @@ export interface components {
             preparation_id?: string | null;
             /** Expected Generation */
             expected_generation: number;
+        };
+        /**
+         * FrozenRunInput
+         * @description Mount an exact previously resolved input under its original logical name.
+         */
+        FrozenRunInput: {
+            /** Name */
+            name: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "run_input";
+            /** Run Id */
+            run_id: string;
         };
         /** GaussianPrior */
         GaussianPrior: {
@@ -7637,6 +7779,11 @@ export interface components {
         };
         /** JudgmentImpact */
         JudgmentImpact: {
+            /**
+             * Check Record Id
+             * @description For an inherited impact, check this upstream finding against trigger_record_id. Its disposition also updates downstream readings.
+             */
+            check_record_id?: string | null;
             /** Trigger Record Id */
             trigger_record_id: string;
             /**
@@ -7682,6 +7829,27 @@ export interface components {
              * @description Existing finding kept alongside the reviewed finding for coexist. Revision and withdrawal instead use the enclosing record's supersedes.
              */
             resulting_record_id?: string | null;
+        };
+        /** KeyComparison */
+        KeyComparison: {
+            /**
+             * Kind
+             * @description A single proportion, a focal group versus the overall baseline, or a focal group versus another explicitly named reference group.
+             * @enum {string}
+             */
+            kind: "proportion" | "baseline_shift" | "group_contrast";
+            /**
+             * Outcome
+             * @description Outcome counted in the numerator.
+             */
+            outcome: string;
+            /**
+             * Scope
+             * @description Sample definition shared by the rates, including important restrictions.
+             */
+            scope: string;
+            reference?: components["schemas"]["ComparisonGroup"] | null;
+            focal: components["schemas"]["ComparisonGroup"];
         };
         /** LOOAvailability */
         LOOAvailability: {
@@ -8199,6 +8367,8 @@ export interface components {
             content?: string | null;
             /** Evidence Scope */
             evidence_scope?: string | null;
+            /** Key Comparisons */
+            key_comparisons?: components["schemas"]["ResolvedKeyComparison"][];
             /** Qualification */
             qualification?: string | null;
             /** Limitations */
@@ -9099,7 +9269,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "plan" | "code" | "visualization" | "material" | "report" | "task" | "job" | "preparation";
+            kind: "analysis" | "plan" | "code" | "visualization" | "material" | "report" | "task" | "job" | "preparation";
             /** Id */
             id: string;
             /** Artifact Name */
@@ -10784,9 +10954,15 @@ export interface components {
          * @description Select research materials; their saved scope determines the domain query.
          */
         ResearchExplorationQuery: {
-            /** Variables */
+            /**
+             * Variables
+             * @description Selected saved material IDs (material.id).
+             */
             variables: string[];
-            /** Input Materials */
+            /**
+             * Input Materials
+             * @description Only supply exact working copies to preview changed adoptions; omit for shelf materials.
+             */
             input_materials?: components["schemas"]["Material"][] | null;
             /** Society Collection Id */
             society_collection_id?: string | null;
@@ -10867,6 +11043,8 @@ export interface components {
             limitations?: string[];
             /** Evidence Scope */
             evidence_scope?: string | null;
+            /** Key Comparisons */
+            key_comparisons?: components["schemas"]["ResolvedKeyComparison"][];
             /** Research Question */
             research_question?: string | null;
             concern?: components["schemas"]["ScientificConcern"] | null;
@@ -11116,6 +11294,16 @@ export interface components {
             replaces?: components["schemas"]["ViewFile"] | null;
             /** Selections */
             selections?: components["schemas"]["ViewObject"][];
+            /**
+             * Key Comparisons
+             * @description Optional chart caption proportions or contrasts, computed from exact original CSV records. These may be in a supporting saved table.
+             */
+            key_comparisons?: components["schemas"]["KeyComparison"][];
+            /**
+             * Comparison Refs
+             * @description Reuse a comparison already computed for an exact saved finding.
+             */
+            comparison_refs?: components["schemas"]["ComparisonRef"][];
             /** Columns */
             columns: string[];
             /** Rows */
@@ -11134,6 +11322,60 @@ export interface components {
             derived_selections?: boolean | null;
             /** Generated Selection Ids */
             generated_selection_ids?: string[];
+            /** Resolved Key Comparisons */
+            resolved_key_comparisons?: components["schemas"]["ResolvedKeyComparison"][];
+        };
+        /** ResolvedComparisonGroup */
+        ResolvedComparisonGroup: {
+            /**
+             * Label
+             * @description Name the group or population covered by this denominator.
+             */
+            label: string;
+            /**
+             * Numerator
+             * @description Saved count cells to sum, or matching rows to count.
+             */
+            numerator: components["schemas"]["ComparisonCell"][] | components["schemas"]["ComparisonRowCount"];
+            /**
+             * Denominator
+             * @description Saved count cells to sum, or matching rows to count.
+             */
+            denominator: components["schemas"]["ComparisonCell"][] | components["schemas"]["ComparisonRowCount"];
+            /** Numerator Count */
+            numerator_count: number;
+            /** Denominator Count */
+            denominator_count: number;
+            /** Rate */
+            rate: number;
+        };
+        /** ResolvedKeyComparison */
+        ResolvedKeyComparison: {
+            /**
+             * Kind
+             * @description A single proportion, a focal group versus the overall baseline, or a focal group versus another explicitly named reference group.
+             * @enum {string}
+             */
+            kind: "proportion" | "baseline_shift" | "group_contrast";
+            /**
+             * Outcome
+             * @description Outcome counted in the numerator.
+             */
+            outcome: string;
+            /**
+             * Scope
+             * @description Sample definition shared by the rates, including important restrictions.
+             */
+            scope: string;
+            reference?: components["schemas"]["ResolvedComparisonGroup"] | null;
+            focal: components["schemas"]["ResolvedComparisonGroup"];
+            /**
+             * Difference
+             * @description Focal rate minus reference rate.
+             */
+            difference?: number | null;
+            /** Caption */
+            caption: string;
         };
         /** ResolvedScale */
         ResolvedScale: {
@@ -11421,6 +11663,20 @@ export interface components {
             /** Total Weight */
             total_weight: number;
         };
+        /** SampleDistribution */
+        SampleDistribution: {
+            /** Records */
+            records: number;
+            /** Unidentified Records */
+            unidentified_records: number;
+            /** Source Rows By Language */
+            source_rows_by_language?: {
+                [key: string]: number[];
+            } | null;
+            /** Points */
+            points: components["schemas"]["grammosaic__research__sample_distribution__DistributionPoint"][];
+            topology: components["schemas"]["ExplorationClassificationTopology"];
+        };
         /** SampleMatchingBinding */
         SampleMatchingBinding: {
             /**
@@ -11538,6 +11794,16 @@ export interface components {
             replaces?: components["schemas"]["ViewFile"] | null;
             /** Selections */
             selections?: components["schemas"]["ViewObject"][];
+            /**
+             * Key Comparisons
+             * @description Optional chart caption proportions or contrasts, computed from exact original CSV records. These may be in a supporting saved table.
+             */
+            key_comparisons?: components["schemas"]["KeyComparison"][];
+            /**
+             * Comparison Refs
+             * @description Reuse a comparison already computed for an exact saved finding.
+             */
+            comparison_refs?: components["schemas"]["ComparisonRef"][];
             /** Operation Id */
             operation_id: string;
         };
@@ -11639,6 +11905,11 @@ export interface components {
              */
             evidence_scope?: string | null;
             /**
+             * Key Comparisons
+             * @description Optional central proportions or contrasts in a finding, computed from exact saved CSV records. On correction, null retains comparisons if evidence and targets are unchanged. Rebind changed numerical claims; [] clears this field.
+             */
+            key_comparisons?: components["schemas"]["KeyComparison"][] | null;
+            /**
              * Qualification
              * @description Additional scope caveat. Omission on correction retains it; empty text clears it.
              * @default
@@ -11663,9 +11934,9 @@ export interface components {
             related_record_ids?: string[];
             /**
              * Material Dependencies
-             * @description Exact research-local adopted content used by this judgment, relevant aspects and scientific role. Targets imply no dependency. Omission on correction retains these dependencies; [] clears them.
+             * @description Exact research-local adopted content used by this judgment, relevant aspects and scientific role. On correction use null to retain original adoptions, including their exact digests. Supply [] to clear or a list to replace.
              */
-            material_dependencies?: components["schemas"]["MaterialDependency"][];
+            material_dependencies?: components["schemas"]["MaterialDependency"][] | null;
             /**
              * Challenges Record Ids
              * @description Exact existing records challenged by this evidence or opinion; distinct from supporting dependencies. An objection does not falsify its target or automatically falsify a replacement. Unresolved objections remain discoverable along correction history until explicitly checked. Omission on correction retains the challenge targets; explicit [] clears them.
@@ -13416,6 +13687,16 @@ export interface components {
         };
         /** ViewSource */
         ViewSource: {
+            /**
+             * Member Group
+             * @description Optional label for this subset of sample_members, e.g. the outcome category within a denominator.
+             */
+            member_group?: string | null;
+            /**
+             * Sample Members
+             * @description True when these exact CSV records identify the subjects represented by this mark, using a glottocode column. Supporting evidence alone does not establish membership.
+             */
+            sample_members?: boolean;
             /** Run Id */
             run_id?: string | null;
             /** Artifact Name */
@@ -13518,6 +13799,10 @@ export interface components {
         };
         /** VisualSourceSnapshot */
         VisualSourceSnapshot: {
+            /** Member Group */
+            member_group?: string | null;
+            /** Sample Members */
+            sample_members?: boolean;
             reference: components["schemas"]["CodeReference"];
             selection: components["schemas"]["CodeTableSelection"];
         };
@@ -13982,6 +14267,19 @@ export interface components {
             /** Archive Sha256 */
             archive_sha256?: string | null;
         };
+        /** DistributionPoint */
+        grammosaic__modeling__methods__additive_contracts__DistributionPoint: {
+            /** Value */
+            value: number;
+            /** Contributions */
+            contributions: number;
+            /** Language Weight */
+            language_weight: number;
+            /** Cumulative Weight Fraction */
+            cumulative_weight_fraction: number;
+            /** Contribution Indices */
+            contribution_indices: number[];
+        };
         /** PreparationInput */
         grammosaic__research__code_inputs__PreparationInput: {
             /** Name */
@@ -13994,6 +14292,21 @@ export interface components {
             /** Preparation Id */
             preparation_id: string;
             query?: components["schemas"]["WideQuery"];
+        };
+        /** DistributionPoint */
+        grammosaic__research__sample_distribution__DistributionPoint: {
+            /** Key */
+            key: string;
+            /** Language Id */
+            language_id: string;
+            /** Name */
+            name: string;
+            /** Longitude */
+            longitude: number;
+            /** Latitude */
+            latitude: number;
+            /** Society */
+            society: boolean;
         };
     };
     responses: never;
@@ -15349,6 +15662,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FamilyComparisonRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    distribution_api_researches__research_id__relationships_inputs__job_id__distribution_get: {
+        parameters: {
+            query: {
+                input_id: string;
+            };
+            header?: never;
+            path: {
+                research_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SampleDistribution"];
                 };
             };
             /** @description Validation Error */
@@ -17470,6 +17817,76 @@ export interface operations {
             };
         };
     };
+    distribution_api_researches__research_id__code_runs__run_id__distribution__name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                research_id: string;
+                run_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SampleDistribution"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    selected_distribution_api_researches__research_id__code_runs__run_id__distribution__name__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                research_id: string;
+                run_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": number[];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SampleDistribution"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     artifact_api_researches__research_id__code_runs__run_id__files__name__get: {
         parameters: {
             query?: never;
@@ -18066,6 +18483,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Activity"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activity_work_catalog_api_researches__research_id__history_work_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                research_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityWorkCatalog"];
                 };
             };
             /** @description Validation Error */

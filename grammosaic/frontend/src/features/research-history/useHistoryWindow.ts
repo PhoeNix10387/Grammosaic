@@ -4,7 +4,7 @@ import type { ActivityArrival, HistorySelection } from "./researchHistoryProject
 type TurnArrival = ActivityArrival & { taskId: string; generation: number; related: string[] };
 
 /** Preserve a selection when reopening the same turn; reveal each new delivery once. */
-export function useHistoryWindow(research: string, latest: TurnArrival | undefined) {
+export function useHistoryWindow(research: string, latest: TurnArrival | undefined, reportOpen: boolean) {
   const [isOpen, setOpen] = useState(false);
   const [selection, select] = useState<HistorySelection>();
   const [arrival, setArrival] = useState<TurnArrival>();
@@ -20,8 +20,8 @@ export function useHistoryWindow(research: string, latest: TurnArrival | undefin
     announced.current.add(latest.key);
     select(undefined);
     setArrival(latest);
-    setOpen(true);
-  }, [research, latest?.key]);
+    if (!reportOpen) setOpen(true);
+  }, [research, latest?.key, reportOpen]);
 
   return {
     isOpen, selection, select, arrival,

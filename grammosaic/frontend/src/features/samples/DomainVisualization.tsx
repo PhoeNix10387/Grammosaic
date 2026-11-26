@@ -14,7 +14,7 @@ import { dragSelectedMark, ResearchElement, requestResearchAttachment } from "..
 import { Modal } from "../../shared/Modal";
 import { CorrespondenceLens } from "./CorrespondenceLens";
 import { FrozenRecordMap, worldViewport } from "./FrozenRecordMap";
-import { spatialOverview } from "./spatialOverview";
+import { selectedCoverageSites, spatialOverview } from "./spatialOverview";
 import { ExplorationTopology } from "./ExplorationTopology";
 import { ExplorationDescription } from "./ExplorationDescription";
 import {
@@ -27,6 +27,7 @@ import {
   selectExplorationObjects,
   explorationCoverage,
   explorationPatternObjects,
+  missingPatternLabel,
   commonSpatialCoverage,
   selectionExcludedSite,
 } from "./explorationMap";
@@ -201,7 +202,7 @@ export function DomainVisualization({
       (view === "missing" || view === "sample") &&
       (next === "map" || next === "phylogeny" || next === "linked")
     )
-      setObservationMaterialId("__common__");
+      { setObservationMaterialId("__common__"); setUsableOnly(false); }
     setView(next);
   };
   const material = value.materials.find(
@@ -265,13 +266,13 @@ export function DomainVisualization({
       ?.column_name ??
     value.materials.find((m) => m.measurement.id === id)?.name ??
     id;
-  const selectionLabel = selectedCoverage
+  const selectionLabel = selectedPattern != null ? missingPatternLabel(data.descriptive, selectedPattern) : selectedCoverage
     ? `${data.descriptive.grouped_coverage?.find((d) => d.dimension === selectedCoverage.dimension)?.rows.find((r) => r.key === selectedCoverage.group_key)?.label ?? "所选组别"} · ${explorationCoverageColumnId(selectedCoverage) ? name(explorationCoverageColumnId(selectedCoverage)!) : "共同样本"}`
     : explorationSelectionLabel(selected, objects, selectionName, sites);
   const reference: VisualizationReference = {
     kind: "visualization",
     visualization_id: value.id,
-    ...(selectedPattern && Object.keys(selectedPattern).length ? {missing_pattern: selectedPattern} : {}),
+    ...(selectedPattern != null ? {missing_pattern: selectedPattern} : {}),
     ...(selectionLabel ? { selection_label: selectionLabel } : {}),
     reading: view,
     ...(observationMaterialId && {
@@ -287,8 +288,8 @@ export function DomainVisualization({
     });
   }, [referenceKey]);
   const spatialProjection = useMemo(
-    () => spatialOverview(data, variableId, "value", selected, usableOnly),
-    [data, variableId, selected, usableOnly],
+    () => spatialOverview(data, variableId, "value", selected, usableOnly, selectedCoverageSites(data, selectedPattern, selectedCoverage)),
+    [data, variableId, selected, usableOnly, selectedPattern, selectedCoverage],
   );
   const points = spatialProjection.points;
   const coverage = variableId
@@ -355,7 +356,7 @@ export function DomainVisualization({
       }}
     />
   );
-  const selectionBar = (!!selected.length || selectedCoverage) && (
+  const selectionBar = (!!selected.length || selectedCoverage || selectedPattern != null) && (
     <div className="domain-selection">
       <ResearchElement
         researchId={value.research_id}

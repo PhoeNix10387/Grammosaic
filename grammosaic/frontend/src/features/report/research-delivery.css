@@ -41,7 +41,7 @@
   right: 7px;
   width: 5px;
   height: 12px;
-  background: var(--color-accent);
+  background: var(--color-decoration-line);
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
 }
 .research-delivery header > button {

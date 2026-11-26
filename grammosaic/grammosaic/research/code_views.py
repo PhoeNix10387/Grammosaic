@@ -6,6 +6,13 @@ from pydantic import Field, StrictInt, ValidationError, model_validator
 
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.key_comparisons import (
+    ComparisonRef,
+    KeyComparison,
+    ResolvedKeyComparison,
+    read_key_comparison_refs,
+    resolve_key_comparisons,
+)
 from grammosaic.research.objects import CodeReference, CodeTableSelection
 
 
@@ -88,12 +95,16 @@ class ViewMembers(Model):
 
 
 class ViewSource(Model):
+    member_group: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="Optional label for this subset of sample_members, e.g. the outcome category within a denominator.")
+    sample_members: bool = Field(default_factory=bool, exclude_if=lambda value: not value, description="True when these exact CSV records identify the subjects represented by this mark, using a glottocode column. Supporting evidence alone does not establish membership.")
     run_id: str | None = None
     artifact_name: str = Field(min_length=1)
     row_indices: list[Annotated[StrictInt, Field(ge=0)]] = Field(min_length=1)
 
     @model_validator(mode="after")
     def records(self):
+        if self.member_group and not self.sample_members:
+            raise ValueError("member_group labels require sample_members=true")
         if not self.artifact_name.lower().endswith(".csv"):
             raise ValueError("View sources must name original CSV records")
         if len(set(self.row_indices)) != len(self.row_indices):
@@ -118,6 +129,17 @@ class ViewObject(Model):
 
 class CodeView(CodeViewSummary):
     selections: list[ViewObject] = Field(default_factory=list)
+    key_comparisons: list[KeyComparison] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="Optional chart caption proportions or contrasts, computed from exact original "
+        "CSV records. These may be in a supporting saved table.",
+    )
+    comparison_refs: list[ComparisonRef] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="Reuse a comparison already computed for an exact saved finding.",
+    )
 
     @model_validator(mode="after")
     def identities(self):
@@ -160,6 +182,10 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
     for field in ("x_scale", "x_jitter", "point_key"):
         if not request["chart"][field]:
             del request["chart"][field]
+    for selection in request["selections"]:
+        for binding in selection["sources"]:
+            if not binding.get("sample_members"):
+                binding.pop("sample_members", None)
     command_digest = hashlib.sha256(
         json.dumps(request, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
@@ -191,7 +217,9 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
                 f"/api/researches/{quote(research_id, safe='')}/code-runs/"
                 f"{quote(run_id, safe='')}/files/{name}"
             ),
-            view=CodeViewSummary.model_validate(view.model_dump(exclude={"selections"})),
+            view=CodeViewSummary.model_validate(
+                view.model_dump(exclude={"selections", "key_comparisons", "comparison_refs"})
+            ),
             origin="authored_view",
             created_at=now(),
         )
@@ -209,6 +237,8 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
 
 
 class VisualSourceSnapshot(Model):
+    member_group: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    sample_members: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
     reference: CodeReference
     selection: CodeTableSelection
 
@@ -282,10 +312,13 @@ def _read_sources(service, owner, research_id, run, objects, *, collecting=False
     from grammosaic.research.code import read_artifact, read_table_selection
 
     requests = {}
+    member_tables = set()
     for item in objects:
         for source in item.sources:
             key = (source.run_id or run.id, source.artifact_name)
             requests.setdefault(key, set()).update(source.row_indices)
+            if source.sample_members:
+                member_tables.add(key)
     tables = {}
     for (run_id, name), indices in requests.items():
         if collecting and run_id == run.id:
@@ -293,6 +326,8 @@ def _read_sources(service, owner, research_id, run, objects, *, collecting=False
         else:
             path, _ = read_artifact(service, owner, research_id, run_id, name)
         selection = read_table_selection(path, sorted(indices))
+        if (run_id, name) in member_tables and "glottocode" not in selection.columns:
+            raise InvalidInputError(f"Member table {name} requires a glottocode column. Use ordinary source records for other evidence.")
         tables[(run_id, name)] = (
             selection.columns,
             dict(zip(selection.row_indices, selection.rows, strict=True)),
@@ -311,6 +346,7 @@ class ResolvedCodeView(CodeView):
         default=None, description="True when all selections are generated from the chart CSV."
     )
     generated_selection_ids: list[str] = Field(default_factory=list)
+    resolved_key_comparisons: list[ResolvedKeyComparison] = Field(default_factory=list)
 
     def original_manifest(self):
         """Retain authored selections without persisting row-level UI projections."""
@@ -318,7 +354,7 @@ class ResolvedCodeView(CodeView):
         manifest = self.model_dump(
             mode="json",
             exclude={"columns", "rows", "row_indices", "x_offsets", "derived_selections",
-                     "generated_selection_ids", "selections"},
+                     "generated_selection_ids", "resolved_key_comparisons", "selections"},
         )
         manifest["selections"] = [
             item.model_dump(mode="json") for item in self.selections if item.id not in generated
@@ -340,7 +376,7 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False):
     import math
     from collections import Counter
 
-    from grammosaic.research.code import read_artifact
+    from grammosaic.research.code import read_artifact, read_table_selection
     from grammosaic.research.visualizations import read as read_visualization
 
     source = view.chart.source
@@ -369,6 +405,27 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False):
         )
     if not rows or any(len(row) != len(columns) for row in rows):
         raise InvalidInputError("Chart CSV must contain rectangular data records")
+
+    def read_comparison_table(run_id, name, indices):
+        if (run_id, name) == (source_run, source.artifact_name):
+            if indices is None:
+                indices = list(range(len(rows)))
+            if indices[-1] >= len(rows):
+                raise InvalidInputError(f"Comparison row is unavailable in {run_id}/{name}")
+            return CodeTableSelection(
+                columns=columns, row_indices=indices, rows=[rows[index] for index in indices]
+            )
+        comparison_path = (
+            _current_file(service, run, name)
+            if collecting and run_id == run.id
+            else read_artifact(service, owner, research_id, run_id, name)[0]
+        )
+        return read_table_selection(comparison_path, indices)
+
+    key_comparisons = resolve_key_comparisons(view.key_comparisons, read_comparison_table)
+    key_comparisons.extend(
+        read_key_comparison_refs(service, owner, research_id, view.comparison_refs)
+    )
     numeric = ["y", "lower", "upper"]
     if chart.kind in {"scatter", "line"} and not chart.category_scatter:
         numeric.append("x")
@@ -525,6 +582,7 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False):
             ),
             "derived_selections": bool(generated_ids) and not view.selections,
             "generated_selection_ids": generated_ids,
+            "resolved_key_comparisons": key_comparisons,
         }
     )
 
@@ -609,7 +667,9 @@ def attach_views(service, owner, research_id, run):
         except (InvalidInputError, NotFoundError, ConflictError) as error:
             artifact.view_error = str(error) or error.user_message
             continue
-        summary = CodeViewSummary(**view.model_dump(exclude={"selections"}))
+        summary = CodeViewSummary(
+            **view.model_dump(exclude={"selections", "key_comparisons", "comparison_refs"})
+        )
         summary.primary = summary.primary and not primary_assigned
         primary_assigned = primary_assigned or summary.primary
         artifact.view = summary
@@ -639,6 +699,8 @@ def read_visual_selection(service, owner, research_id, run_id, name, selection_i
             columns, rows = tables[(reference.run_id, reference.artifact_name)]
             sources.append(
                 VisualSourceSnapshot(
+                    member_group=source.member_group,
+                    sample_members=source.sample_members,
                     reference=reference,
                     selection=CodeTableSelection(
                         columns=columns,

@@ -8,7 +8,12 @@ from pydantic import Field, ValidationError
 from grammosaic.app.relationships.comparison import FixedObservationRead as FixedObservationRead
 from grammosaic.app.relationships.comparison import FreezeObservations as FreezeObservations
 from grammosaic.app.relationships.comparison import StartCommonSample
-from grammosaic.app.report_narrative import ReportContentError, ReportDraft, report_evidence
+from grammosaic.app.report_narrative import (
+    ReportContentError,
+    ReportDraft,
+    report_evidence,
+    report_source_issues,
+)
 from grammosaic.app.research.discussion_contracts import ResearchPathReference
 from grammosaic.assistant.tasks.context import (
     backend_research,
@@ -166,13 +171,48 @@ class DelegationStart(StartResearchDelegation):
     )
 
 
+class ReportTextEdit(Model):
+    before: str = Field(min_length=1, description="A unique literal excerpt of saved report prose.")
+    after: str = Field(description="Replacement prose; existing source and figure identities stay bound.")
+
+
+def edit_report_text(document, edits):
+    """Apply user-facing text edits to an owned authored draft, retaining all other fields."""
+    draft = ReportDraft.model_validate(document)
+    fields = [(draft, "title")]
+    for claim in draft.claims():
+        fields.extend([(claim, "text"), (claim, "qualification")])
+    for finding in draft.findings:
+        fields.append((finding, "title"))
+        fields.extend((item, "caption") for item in [
+            *finding.figures, *finding.artifacts, *finding.visualizations,
+        ])
+    caption_change = None
+    for edit in edits:
+        matches = [(obj, key, value) for obj, key in fields
+                   if edit.before in (value := getattr(obj, key))]
+        if len(matches) != 1 or matches[0][2].count(edit.before) != 1:
+            raise ToolFailure("invalid_input", "Each before excerpt must occur exactly once in authored prose.")
+        obj, key, value = matches[0]
+        replacement = value.replace(edit.before, edit.after, 1)
+        if not replacement and key in {"title", "text"}:
+            raise ToolFailure("invalid_input", "A report title or claim text must remain nonempty.")
+        setattr(obj, key, replacement)
+        if len(edits) == 1 and key == "caption":
+            caption_change = (value, replacement)
+    return draft, caption_change
+
+
 class ReportGenerate(Model):
     report: ReportDraft | None = None
+    text_edits: list[ReportTextEdit] | None = Field(default=None, min_length=1,
+        description="With report_id and complete=false, revise only these passages of the saved "
+        "author draft. Omit report. Preserves other text, figures and citations.")
     report_id: str | None = Field(
         default=None,
         min_length=1,
-        description="For complete=true, the exact saved report whose rendered body you checked. "
-        "Omit report prose: publication preserves this exact rendered document.",
+        description="Saved draft to revise with text_edits, or the exact checked report "
+        "to publish with complete=true.",
     )
     closure_record_id: str | None = Field(
         default=None,
@@ -390,7 +430,7 @@ class WorkspaceTools:
 
             value = reader_report(value)
         if args.reading in {"body", "details"}:
-            from grammosaic.assistant.workflows.report_reading import report_body
+            from grammosaic.assistant.workflows.report_reading import report_body, report_source_links
 
             html = value.pop("html", None)
             value.pop("narrative", None)
@@ -401,8 +441,9 @@ class WorkspaceTools:
                 value.pop("closure_record_id", None)
             if html is not None:
                 value["body"] = report_body(html, include_details=args.reading == "details")
+                value["source_links"] = report_source_links(html)
         elif args.reading == "figures":
-            from grammosaic.assistant.workflows.report_reading import report_figures
+            from grammosaic.assistant.workflows.report_reading import report_figures, report_source_links
 
             value = {
                 key: part
@@ -412,6 +453,7 @@ class WorkspaceTools:
             html = value.pop("html", None)
             if html is not None:
                 value["figures"] = report_figures(html)
+                value["source_links"] = report_source_links(html)
             value["reading_limits"] = (
                 "Saved figure text and figure-local numerical support; unrelated appendices "
                 "are excluded. Text cannot verify geometry, overlap or visual legibility. "
@@ -670,14 +712,18 @@ class WorkspaceTools:
             )
             artifact = self.saved_result(ctx, selected_root)
         if artifact["tool"].startswith("literature.") or artifact["tool"] in {
-            "code.artifact", "research.files", "web.search", "web.fetch",
+            "code.artifact", "variables.source", "research.files", "web.search", "web.fetch",
         }:
             projected = report_evidence(
                 source_reference,
                 artifact,
                 resolve({source_reference.partition("#")[0]: artifact}, source_reference),
             )
-            return projected.model_copy(update={"reference": reference})
+            if reference != source_reference:
+                return projected.model_copy(
+                    update={"reference": reference, "source_reference": source_reference}
+                )
+            return projected
         return report_evidence(reference, original, resolve(ctx.results, reference))
 
     def workspace_generate_report(self, ctx, args):
@@ -711,7 +757,7 @@ class WorkspaceTools:
         evidence = {}
         shared_records = None
         if args.complete:
-            if args.report is not None or args.report_id is None:
+            if args.report is not None or args.text_edits is not None or args.report_id is None:
                 raise ToolFailure(
                     "invalid_input",
                     "Save with complete=false, review the saved body, "
@@ -737,6 +783,24 @@ class WorkspaceTools:
                     "fulfilled_result_ids": report.materials.fulfilled_result_ids,
                 }
             }
+        caption_revision = None
+        if args.text_edits is not None:
+            from grammosaic.app.reports import read_report_preview
+
+            if args.report_id is None or args.report is not None:
+                raise ToolFailure(
+                    "invalid_input", "Supply report_id and text_edits without report prose."
+                )
+            base = read_report_preview(
+                self.service, ctx.owner, ctx.research_id, args.report_id,
+                discussion=True, include_html=False, include_drafts=True,
+            )
+            if base.narrative is None:
+                raise ToolFailure("invalid_input", "The selected report has no authored narrative.")
+            draft, caption_change = edit_report_text(base.narrative, args.text_edits)
+            if caption_change is not None:
+                caption_revision = (base.id, *caption_change)
+            args = args.model_copy(update={"report": draft, "report_id": None})
         if args.report is None or args.report_id is not None:
             raise ToolFailure(
                 "invalid_input", "Saving a report requires report prose and no report_id."
@@ -752,12 +816,14 @@ class WorkspaceTools:
                 references = list(dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs]))
                 if references:
                     self.references(ctx, references)
+                if claim.source_refs:
+                    self.references(ctx, claim.source_refs)
                 self.validate_claim(ctx, claim)
                 identity = claim.model_dump_json()
                 if identity in seen_claims:
                     continue
                 seen_claims.add(identity)
-                for reference in references:
+                for reference in dict.fromkeys([*references, *claim.source_refs]):
                     if reference not in evidence:
                         evidence[reference] = self._report_evidence(ctx, reference)
                 bindings = []
@@ -788,8 +854,16 @@ class WorkspaceTools:
                             or not isinstance(value, dict)
                             or value != record.model_dump(mode="json")
                         ):
+                            recovery = ""
+                            if record is not None:
+                                identity = record.superseded_by or record.id
+                                recovery = (
+                                    f" Cited record {record.id} is {record.status}. Use "
+                                    f"research.record.read(record_id='{identity}') and cite the "
+                                    "current content if it supports this claim."
+                                )
                             raise ToolFailure(
-                                "invalid_reference", "Original research record identity changed."
+                                "invalid_reference", "Original research record identity changed." + recovery
                             )
                         cited_record_ids.add(record.id)
                         for original in record.bindings:
@@ -888,17 +962,22 @@ class WorkspaceTools:
                 cited_record_ids=cited_record_ids,
                 narrative=args.report,
                 evidence=list(evidence.values()),
+                caption_revision=caption_revision,
                 complete=args.complete,
                 closure_record_id=args.closure_record_id,
             )
         except ReportContentError as error:
             raise ToolFailure("invalid_input", str(error)) from error
         summary = report.model_dump(mode="json", exclude={"html", "materials"})
+        source_issues = report_source_issues(args.report, evidence.values())
+        caption_changes = report._checked_caption_changes if caption_revision is not None else None
         return {
             "value": {
                 **summary,
                 "report_id": summary["id"],
                 "complete": args.complete,
+                **({"source_citation_issues": source_issues} if source_issues else {}),
+                **({"checked_caption_changes": caption_changes} if caption_changes else {}),
                 "fulfilled_result_ids": sorted(
                     {
                         binding.analysis_result

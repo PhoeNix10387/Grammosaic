@@ -40,6 +40,10 @@
   text-anchor: middle;
 }
 
+.member-map-area:is([aria-pressed="mixed"], [aria-pressed="true"]) .member-area-count {
+  fill: var(--color-primary);
+}
+
 .member-area-label {
   paint-order: stroke;
   stroke: var(--color-plot-surface);

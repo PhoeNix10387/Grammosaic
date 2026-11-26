@@ -6,6 +6,7 @@ from pydantic import Field
 
 from grammosaic.platform.contracts import Model
 from grammosaic.research.claims import Claim
+from grammosaic.research.key_comparisons import ResolvedKeyComparison
 from grammosaic.research.memory_contracts import (
     JudgmentCheck,
     JudgmentImpact,
@@ -44,6 +45,7 @@ class ResearchFinding(Model):
     code_targets: list[RecordTarget] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     evidence_scope: str | None = None
+    key_comparisons: list[ResolvedKeyComparison] = Field(default_factory=list)
     research_question: str | None = None
     concern: ScientificConcern | None = None
     reconsider_when: str | None = None
@@ -99,6 +101,7 @@ def project_findings(records, matches, target_kind):
                 id=entry.id,
                 summary=entry.summary or entry.content or entry.text,
                 evidence_scope=entry.evidence_scope,
+                key_comparisons=entry.key_comparisons,
                 source_task=entry.source_task or "",
                 created_at=entry.created_at or "",
                 claim=Claim(

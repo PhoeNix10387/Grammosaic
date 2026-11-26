@@ -91,6 +91,22 @@ def test_saved_root_with_wrong_pointer_can_recover_parent_object_and_scalar(tool
     )
 
 
+@pytest.mark.parametrize(("tool", "body", "location", "correct"), [
+    ("variables.read", {"data": {"items": [{"definition": {"name": "example"}}]}},
+     "/data/value/items/0/definition", "/data/items/0/definition"),
+    ("code.execute", {"data": {"value": {"id": "run"}}, "input": {"code": "print(1)"}},
+     "/data/value/code", "/input/code"),
+])
+def test_envelope_mismatch_points_to_exact_saved_detail(tools, tool, body, location, correct):
+    ctx = begin(tools)
+    root = "result:source"
+    ctx.results[root] = {"status": "ok", "tool": tool, "result_ref": root, **body}
+    rejected = tools.call(ctx, "evidence.result", {"result_ref": root + "#" + location})
+    assert rejected.error.code == "invalid_reference"
+    assert root + "#" + correct in rejected.error.message
+    assert tools.call(ctx, "evidence.result", {"result_ref": root + "#" + correct}).status == "ok"
+
+
 def test_missing_evidence_root_is_not_reported_as_a_pointer_error(tools):
     ctx = begin(tools)
     missing = tools.call(

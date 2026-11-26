@@ -33,6 +33,7 @@ export function ExplorationWorkspace({
 }) {
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [error, setError] = useState("");
+  const [groupReading, setGroupReading] = useState<ExplorationReference>();
   const ids = reference.query.variables;
   const available = bagMaterials(study.server);
   const pinned = reference.query.input_materials;
@@ -55,6 +56,7 @@ export function ExplorationWorkspace({
       return;
     }
     setError("");
+    setGroupReading(undefined);
     const sources = new Set(
       next.map((id) => materialFor(id)?.measurement.id.split(":")[0]),
     );
@@ -113,6 +115,7 @@ export function ExplorationWorkspace({
       }}
     >
       <header className="exploration-object-bar" aria-label="当前观察材料">
+        <span className="exploration-origin">{pinned ? "固定材料版本" : "研究材料"}</span>
         <div className="exploration-object-list">
           {ids.map((id) => (
             <span
@@ -206,12 +209,20 @@ export function ExplorationWorkspace({
         </div>
         <div ref={setToolbar} className="exploration-reading-toolbar" />
       </header>
-      {reference.query.sample_variables?.length && (
+      {(groupReading || !!reference.query.sample_variables?.length) && (
         <div className="exploration-sample-note">
-          共同样本：{reference.query.sample_variables.map(name).join("、")}
-          <button className="text-button" onClick={() => changeMaterials(ids)}>
-            改用当前观察材料的共同样本
-          </button>
+          {groupReading && <button className="text-button" onClick={() => {
+            onChange(groupReading);
+            setGroupReading(undefined);
+          }}>← 返回整组分布</button>}
+          {reference.query.sample_variables?.length ? <>
+            <span>共同样本：{reference.query.sample_variables.map(name).join("、")}</span>
+            <button className="text-button" onClick={() => onChange({
+              kind: "exploration",
+              query: { ...reference.query, sample_variables: null, offset: 0 },
+              reading: { view: "distribution" },
+            })}>改用当前观察材料的共同样本</button>
+          </> : <span>当前两项的共同样本</span>}
         </div>
       )}
       {error && <p role="alert">{error}</p>}
@@ -220,6 +231,10 @@ export function ExplorationWorkspace({
         cards={cards}
         reference={reference}
         onReferenceChange={onChange}
+        onPairReading={next => {
+          setGroupReading(reference);
+          onChange(next);
+        }}
         active={active}
         toolbarTarget={toolbar}
         openMaterials={openMaterials}

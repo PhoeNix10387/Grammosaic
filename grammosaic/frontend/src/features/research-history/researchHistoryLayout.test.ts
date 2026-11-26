@@ -170,3 +170,12 @@ it("routes reverse and parallel relations on distinct ports without changing the
     layout.paths,
   );
 });
+
+it("reserves space for expanded work while retaining every relationship", () => {
+  const graph = activityGraph(pluralityActivities);
+  const collapsed = layoutActivityGraph(graph, new Map(), new Map([["strategy", 0]]));
+  const expanded = layoutActivityGraph(graph, collapsed.positions, new Map([["strategy", 5]]));
+  expect(expanded.positions.get("strategy")!.height).toBeGreaterThan(collapsed.positions.get("strategy")!.height);
+  expectNoOverlap(expanded.positions);
+  expect([...expanded.paths.keys()].sort()).toEqual([...collapsed.paths.keys()].sort());
+});

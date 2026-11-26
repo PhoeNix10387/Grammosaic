@@ -44,7 +44,7 @@
   cursor: grabbing;
 }
 .classification-canvas:focus-visible {
-  outline: 2px solid var(--color-plot-ink);
+  outline: 2px solid var(--color-emphasis);
   outline-offset: -2px;
 }
 .classification-record-panel button[data-highlighted="true"] {
@@ -185,15 +185,18 @@
   fill: var(--color-plot-surface);
 }
 .classification-crown-group[data-outline="partial"] > circle {
-  stroke: var(--color-plot-ink);
-  stroke-dasharray: 2 2;
+  stroke: var(--color-emphasis);
+  stroke-dasharray: 2 3;
 }
 .classification-crown-group:hover > circle,
-.classification-crown-group:focus-visible > circle,
-.classification-crown-group[data-outline="full"] > circle {
-  stroke: var(--color-plot-ink);
+.classification-crown-group:focus-visible > circle {
+  stroke: var(--color-emphasis);
   stroke-dasharray: none;
   stroke-width: 2;
+}
+.classification-crown-group[data-outline="full"] > circle {
+  stroke: var(--color-emphasis);
+  stroke-width: 1;
 }
 .classification-crown-language-outline {
   fill: none;
@@ -207,8 +210,11 @@
 .classification-crown-language:hover .classification-crown-language-outline,
 .classification-crown-language:focus-visible
   .classification-crown-language-outline {
-  stroke: var(--color-plot-ink);
-  stroke-width: 1.5;
+  stroke: var(--color-emphasis);
+  stroke-width: 0.9;
+}
+.classification-crown-language[data-outline="true"]:not(:focus-visible):not(:hover) .classification-crown-language-outline {
+  stroke-dasharray: 65 35;
 }
 .classification-crowns > [data-muted="true"] {
   opacity: 0.35;
@@ -326,7 +332,7 @@
 }
 .classification-tree-node[data-highlighted="true"] .classification-node-dot,
 .classification-tree-node[data-highlighted="true"] .classification-clade {
-  stroke: var(--color-plot-ink);
+  stroke: var(--color-emphasis);
   stroke-width: 2;
 }
 .classification-tree-node[data-highlighted="true"] .classification-node-label {
@@ -349,7 +355,7 @@
 }
 .classification-measurement-outline {
   fill: none;
-  stroke: var(--color-plot-ink);
+  stroke: var(--color-emphasis);
   pointer-events: none;
   visibility: hidden;
 }

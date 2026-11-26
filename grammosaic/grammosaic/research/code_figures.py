@@ -1,6 +1,6 @@
 """Pure SVG rendering of the resolved original records used by the workbench."""
 
-from math import isfinite, ulp
+from math import ceil, floor, isfinite, log10, ulp
 from sys import float_info
 
 from grammosaic.research.code_views import ResolvedCodeView, ViewChart
@@ -60,6 +60,15 @@ def _svg_text(x, y, lines, *, anchor="start", size=13, color=PLOT["text"], role=
     )
 
 
+def _comparison_captions(view, bottom, width):
+    bits = []
+    for item in view.resolved_key_comparisons:
+        lines = _label_lines(item.caption, width - 48)
+        bits.append(_svg_text(24, bottom + 16, lines, size=12, role="key-comparison"))
+        bottom += len(lines) * 18 + 4
+    return bits, bottom
+
+
 def _axis_domain(values, *, zero_baseline=False):
     if not values:
         return 0.0, 1.0
@@ -92,11 +101,17 @@ def _axis_number(value):
 
 def _axis_ticks(domain, divisions=4):
     low, high = domain
-    values = list(
-        dict.fromkeys(
+    raw = high / divisions - low / divisions
+    unit = 10.0 ** floor(log10(raw)) if raw > 0 and isfinite(raw) else 0.0
+    step = min((n * unit for n in (1, 2, 2.5, 5, 10)), key=lambda v: abs(v - raw))
+    if step and max(abs(low / step), abs(high / step)) < 2**53:
+        values = [i * step for i in range(ceil(low / step - 1e-10), floor(high / step + 1e-10) + 1)]
+    else:
+        values = []
+    if not values:
+        values = list(dict.fromkeys(
             low * (1 - i / divisions) + high * (i / divisions) for i in range(divisions + 1)
-        )
-    )
+        ))
     positions = {}
     for value in values:
         label = _axis_number(value) if value else "0"
@@ -263,6 +278,8 @@ def _render_categorical_svg(view):
             )
         )
         cursor += 24
+    captions, cursor = _comparison_captions(view, cursor, 960)
+    bits.extend(captions)
     height = cursor + 16
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 {height}" '
@@ -339,6 +356,8 @@ def render_view_svg(view: ResolvedCodeView):
         legend_y
         + (sum(len(lines) * 18 + 8 for lines in legend_lines) if c.group and c.show_legend else 0),
     )
+    captions, caption_bottom = _comparison_captions(view, height, 740)
+    height = caption_bottom + (12 if captions else 0)
     bits = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 {height}" '
         'font-family="Arial, sans-serif" role="img">',
@@ -410,6 +429,7 @@ def render_view_svg(view: ResolvedCodeView):
     bits.extend(
         [
             _svg_text((left + right) / 2, xlabel_y, xlabel_lines, anchor="middle", role="x-axis"),
+            *captions,
             "</svg>",
         ]
     )

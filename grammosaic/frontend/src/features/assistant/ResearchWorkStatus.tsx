@@ -950,6 +950,7 @@ export function ResearchWorkStatus({
           {extraStatus.length > 0 && ` · ${extraStatus.join(" · ")}`}
         </>
       }
+      needsAnswer={waitingForExpert || pending.some((q) => q.blocking) || task?.result?.disposition === "wait_researcher"}
       compactAttention={compactAttention}
       detailsId={detailsId}
       onCloseDetails={closeDetails}

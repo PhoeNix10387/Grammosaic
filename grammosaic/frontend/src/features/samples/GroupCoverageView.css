@@ -118,15 +118,15 @@
 .group-coverage-sample-actions button[aria-pressed="true"],
 .group-coverage-detail button[aria-pressed="true"] {
   background: var(--color-plot-surface);
-  border-color: var(--color-plot-ink);
-  box-shadow: inset 0 0 0 1px var(--color-plot-ink);
+  border-color: var(--color-emphasis);
+  box-shadow: inset 0 0 0 1px var(--color-emphasis);
   font-weight: inherit;
 }
 .group-coverage-cell:focus-visible,
 .group-coverage-sample-bars button:focus-visible,
 .group-coverage-sample-actions button:focus-visible,
 .group-coverage-detail button:focus-visible {
-  outline: 2px dashed var(--color-plot-ink);
+  outline: 2px dashed var(--color-emphasis);
   outline-offset: 1px;
 }
 .group-coverage-cell-reading {

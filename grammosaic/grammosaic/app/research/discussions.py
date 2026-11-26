@@ -503,12 +503,21 @@ def selected_sample_sites(sites, object_keys):
 
 
 def missing_pattern_members(data, request):
-    pattern = next(
-        (p for p in data.descriptive.missing_patterns if p.reasons == request.missing_pattern), None
-    )
-    if pattern is None or request.coverage is not None:
+    from grammosaic.data.exploration.types import DescriptiveMissingPattern
+
+    if request.coverage is not None or request.missing_pattern is None:
         raise ConflictError("当前资料中无法定位这一缺失组合。")
-    sites = [site for site in data.descriptive.sample_sites if site.reasons == pattern.reasons]
+    if request.missing_pattern:
+        pattern = next(
+            (p for p in data.descriptive.missing_patterns if p.reasons == request.missing_pattern),
+            None,
+        )
+        if pattern is None:
+            raise ConflictError("当前资料中无法定位这一缺失组合。")
+        sites = [site for site in data.descriptive.sample_sites if site.reasons == pattern.reasons]
+    else:
+        sites = [site for site in data.descriptive.sample_sites if site.common_usable is True]
+        pattern = DescriptiveMissingPattern(reasons={}, units=data.descriptive.common_units)
     keys = {key for site in sites for key in site.object_keys}
     if request.object_keys is not None and set(request.object_keys) != keys:
         raise ConflictError("所选对象与缺失组合不一致，请重新选择。")
@@ -559,8 +568,9 @@ def coverage_members(data, request):
     if selection.status == "candidate":
         indices, count = row.candidate_site_indices, row.candidate_count
     elif selection.status == "not_common":
-        indices = sorted(set(cell.unavailable_site_indices + cell.unresolved_site_indices))
-        count = cell.unavailable_count + cell.unresolved_count
+        indices = sorted(set(cell.unavailable_site_indices + cell.unresolved_site_indices
+                             + cell.excluded_by_selection_site_indices))
+        count = cell.unavailable_count + cell.unresolved_count + cell.excluded_by_selection_count
     else:
         indices = getattr(cell, selection.status + "_site_indices")
         count = getattr(cell, selection.status + "_count")

@@ -194,9 +194,10 @@ export function productNode(
   path?: ResearchPath,
 ): PathNode | undefined {
   const existing = sourceNode(source.ref, path);
-  if (existing && source.ref.kind !== "plan") return existing;
+  if (existing && source.ref.kind !== "plan" && source.ref.kind !== "analysis") return existing;
   const kind = source.ref.kind;
   const target =
+    kind === "analysis" ||
     kind === "code" ||
     kind === "visualization" ||
     kind === "report" ||

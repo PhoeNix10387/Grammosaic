@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from grammosaic.app.evidence.references import resolve
-from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.assistant.workflows.runner import ResearchAgent
+from grammosaic.assistant.workflows.tool_feedback import compact
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -30,7 +30,8 @@ def test_failed_write_index_keeps_status_and_arguments_for_error_recovery():
     results = {item["result_ref"]: item for item in [failure, read]}
     before = deepcopy(results)
     agent = SimpleNamespace(
-        ctx=SimpleNamespace(results=results),
+        ctx=SimpleNamespace(results=results, worker_scope=None, research={}),
+        saved_source_entries={},
         tools=SimpleNamespace(
             tools={
                 "code.execute": SimpleNamespace(effect="write"),
@@ -94,6 +95,22 @@ def test_evidence_directory_offers_fresh_exploration_only_for_owned_permitted_ma
     assert "current_overview" not in entry
     assert entry["result_ref"] == "result:old"
 
+
+
+def test_code_execute_opens_only_permitted_companion_readers(tools):
+    from grammosaic.assistant.workflows.runner import TaskRequirements
+
+    agent = ResearchAgent(
+        tools,
+        begin(tools),
+        TaskRequirements(
+            allowed_tools=["code.execute"],
+            discoverable_tools=["code.read", "code.artifact"],
+        ),
+    )
+    _, _, dispatch = agent.native_surface()
+    assert {"code__execute", "code__read", "code__artifact"} <= dispatch.keys()
+    assert "code__list" not in dispatch and "chart__save" not in dispatch
 
 def test_memory_directory_keeps_retirement_and_correction_links():
     value = {
@@ -165,8 +182,15 @@ def test_execution_receipt_leaves_full_data_readable_without_replaying_it():
     refs = [x["arguments"]["result_ref"] for x in shown["detail_reads"].values()]
     file = value["resolved_files"][0]
     assert "layout" not in file and "read_examples" not in file
-    assert resolve({original["result_ref"]: original}, file["file_read"]) == before["data"]["value"]["resolved_files"][0]
-    refs += [file["provenance_read"], file["file_read"]]
+    for field, suffix in (
+        ("file_read", ""), ("provenance_read", "/provenance"), ("layout_read", "/layout")
+    ):
+        action = file[field]
+        assert action["tool"] == "evidence.result"
+        ref = original["result_ref"] + "#/data/value/resolved_files/0" + suffix
+        assert action["arguments"] == {"result_ref": ref}
+        refs.append(ref)
+    assert shown["run_read"] == {"tool": "code.read", "arguments": {"run_id": "run"}}
     for ref in refs:
         read = resolve({original["result_ref"]: original}, ref)
         assert (
@@ -186,6 +210,10 @@ def test_saved_input_manifest_is_readable_without_repeating_its_object_keys(name
     shown = compact(original)
     view = shown["data"]["value"]
     assert ("figure_from_table" in shown) == (name == "code.execute")
+    assert shown["artifact_reads"] == [{
+        "tool": "code.artifact",
+        "arguments": {"run_id": "original", "name": "coverage.pairing.csv"},
+    }]
     assert view["input_names"] == ["values"] and "input_manifest" not in view
     assert (view["id"], view["artifacts"], view["science_choices"]) == (
         run["id"], run["artifacts"], run["science_choices"]
@@ -338,7 +366,8 @@ def test_execute_and_root_reread_do_not_echo_script_or_inline_inputs(status, exi
     for field in ("id", "status", "stderr", "exit_code", "artifacts", "warnings"):
         assert shown["data"]["value"][field] == original["data"]["value"][field]
     evidence = {original["result_ref"]: original}
-    assert resolve(evidence, shown["input_read"]) == original["input"]
+    assert resolve(evidence, shown["input_read"]["arguments"]["result_ref"]) == original["input"]
+    assert resolve(evidence, shown["detail_reads"]["code"]["arguments"]["result_ref"]) == "print(data)"
     for field, detail in shown["detail_reads"].items():
         raw = resolve(evidence, detail["arguments"]["result_ref"])
         assert raw == original["data"]["value"][field]

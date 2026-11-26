@@ -369,7 +369,9 @@ class ResearchTools(
             validating_arguments = True
             parsed = tool.input.model_validate(arguments, strict=True)
             validating_arguments = False
-            if name in LITERATURE_SEARCHES:
+            if name in LITERATURE_SEARCHES or (
+                name == "research.actions" and parsed.operation_id is None
+            ):
                 base["input"] = parsed.model_dump()
             if name == "literature.read" and parsed.source_ref:
                 base["resource_versions"] = {}
@@ -407,9 +409,20 @@ class ResearchTools(
             self.check_source(name, arguments)
             # Frozen reads retain their original identity across unrelated workspace edits.
             # The saved envelope still identifies the research, arguments and resource versions.
-            identity = (
-                [base] if name in FROZEN_IDENTITY_READS else [ctx.research_id, ctx.research, name]
-            )
+            if name in FROZEN_IDENTITY_READS:
+                identity = [base]
+            elif name == "research.actions" and parsed.operation_id is None:
+                # Read live state every time. Its identity changes with the returned state,
+                # independently of unrelated edits to the workbench.
+                identity = [
+                    ctx.research_id,
+                    ctx.research["evidence"],
+                    ctx.task_id,
+                    ctx.task_generation,
+                    name,
+                ]
+            else:
+                identity = [ctx.research_id, ctx.research, name]
             ref = "result:" + digest([*identity, identity_input, data])
             scope = self.source_action_scope(research) if name in REUSABLE_READS else None
             if (

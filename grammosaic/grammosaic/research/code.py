@@ -54,6 +54,9 @@ class CodeScienceChoices(Model):
     )
 
 
+SYNC_TIMEOUT_SECONDS = 120
+
+
 class CodeCommand(Model):
     operation_basis: OperationBasis | None = None
     analysis_id: str | None = None
@@ -73,7 +76,7 @@ class CodeCommand(Model):
 
     @model_validator(mode="after")
     def unique_file_names(self):
-        if not self.background and self.timeout_seconds > 120:
+        if not self.background and self.timeout_seconds > SYNC_TIMEOUT_SECONDS:
             raise ValueError("Synchronous code execution is limited to 120 seconds; use background")
         if len({item.name for item in self.files}) != len(self.files):
             raise ValueError("Code input file names must be unique")
@@ -600,7 +603,12 @@ def execute(service, owner, research_id, command, task_context=None):
         )
         from grammosaic.research.analyses import register
 
-        register(record, "code_run_ids", run.id, command.analysis_id, title=command.title)
+        # A run title names an operation. An implicit analysis starts under
+        # its research topic until the author names the specific analysis.
+        register(
+            record, "code_run_ids", run.id, command.analysis_id,
+            title=record.payload.get("title") or "研究分析",
+        )
         session.add(
             CodeRunRow(
                 id=run.id,
@@ -967,7 +975,7 @@ def read_bound_assignment(service, run, name, society_id=None):
 
 
 def read_table_selection(path, row_indices):
-    """Read exact original CSV records, without guessing a scientific counting unit."""
+    """Read exact original CSV records, or all records if row_indices is None."""
     from grammosaic.research.objects import CodeTableSelection
 
     if path.suffix.lower() != ".csv":
@@ -976,12 +984,17 @@ def read_table_selection(path, row_indices):
         with path.open(encoding="utf-8-sig", newline="") as source:
             reader = csv.reader(source, strict=True)
             columns = next(reader, [])
-            selected = set(row_indices)
-            rows = {index: row or [""] for index, row in enumerate(reader) if index in selected}
+            selected = set(row_indices) if row_indices is not None else None
+            rows = {
+                index: row or [""] for index, row in enumerate(reader)
+                if selected is None or index in selected
+            }
     except (csv.Error, UnicodeError) as error:
         raise InvalidInputError(f"无法读取原 CSV 数表：{error}") from error
-    if set(rows) != selected:
+    if selected is not None and set(rows) != selected:
         raise ConflictError("所选记录不属于这份原数表，请重新选择。")
+    if row_indices is None:
+        row_indices = list(rows)
     return CodeTableSelection(
         columns=columns, row_indices=row_indices, rows=[rows[index] for index in row_indices]
     )

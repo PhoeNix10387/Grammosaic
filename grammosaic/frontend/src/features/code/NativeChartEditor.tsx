@@ -10,7 +10,8 @@ import { operationId } from "../../shared/api/client";
 
 type Definition = Omit<
   NativeView,
-  "columns" | "rows" | "row_indices" | "x_offsets" | "derived_selections" | "generated_selection_ids"
+  "columns" | "rows" | "row_indices" | "x_offsets" | "derived_selections" |
+  "generated_selection_ids" | "resolved_key_comparisons"
 >;
 
 /** Editing creates a new immutable view; original records and discussions stay intact. */

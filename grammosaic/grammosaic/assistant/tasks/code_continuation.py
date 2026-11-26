@@ -29,6 +29,33 @@ def install(runtime):
     service.code_completed = completed
 
 
+def completed_run_reads(session, research_id, continuation_id):
+    """Return the exact runs that caused this continuation, including earlier saved turns."""
+    runs = session.execute(
+        select(CodeRunRow.id, CodeRunRow.payload["status"].as_string())
+        .where(
+            CodeRunRow.research_id == research_id,
+            CodeRunRow.payload["continuation_task_id"].as_string() == continuation_id,
+        )
+        .order_by(CodeRunRow.payload["created_at"].as_string(), CodeRunRow.id)
+    )
+    return [
+        {
+            "run_id": run_id,
+            "status": status,
+            "read": {"tool": "code.read", "arguments": {"run_id": run_id}},
+        }
+        for run_id, status in runs
+    ]
+
+
+def open_completed_code_readers(driver, row, allowed):
+    if row.get("completed_code_runs"):
+        readers = {"code.read", "code.artifact", "code.list"} & set(allowed)
+        if readers:
+            driver.open_tools(readers)
+
+
 def _was_superseded(session, task):
     if task is None or task.status != "stopped":
         return False

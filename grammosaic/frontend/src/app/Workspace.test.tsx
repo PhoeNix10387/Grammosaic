@@ -944,7 +944,7 @@ function openShelfExploration() {
     name: "选择 变量一",
   });
   if (!checkbox.checked) fireEvent.click(checkbox);
-  fireEvent.click(screen.getByRole("button", { name: "查看此材料：变量一" }));
+  fireEvent.click(screen.getByRole("button", { name: "探索分布：变量一" }));
 }
 
 it("opens exact scoped materials without a plan, restores reading, and ignores a late update after closing", () => {
@@ -989,7 +989,7 @@ it("opens exact scoped materials without a plan, restores reading, and ignores a
     true,
   );
   fireEvent.click(shelf.getByRole("checkbox", { name: "选择 另一范围" }));
-  fireEvent.click(shelf.getByRole("button", { name: "联合观察" }));
+  fireEvent.click(shelf.getByRole("button", { name: "探索共同分布" }));
   expect(discussion()).toEqual(
     materialExploration([observedMaterial.id, second.id]),
   );
@@ -1003,7 +1003,7 @@ it("opens exact scoped materials without a plan, restores reading, and ignores a
   expect(discussion()).toMatchObject({
     query: { variables: [observedMaterial.id] },
     object_keys: ["language:abcd1234"],
-    reading: { view: "missing" },
+    reading: { view: "map" },
   });
   expect(state.savePlan).not.toHaveBeenCalled();
 });
@@ -1267,7 +1267,7 @@ it("opens distinct processing pages for exact observed inputs and restores a clo
           ...existingExploration.explorations,
           {
             id: "joint",
-            title: "联合观察",
+            title: "探索共同分布",
             reference: materialExploration(ids),
           },
         ],
@@ -2524,6 +2524,21 @@ it("opens an ungrouped first reply even with following off and keeps its origina
   fireEvent.click(dialog.getByRole("button", {name: "前往最新进展页面"}));
   expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({id: "first"});
   expect(screen.getByRole("button", {name: "跟随助手"}).getAttribute("aria-pressed")).toBe("false");
+});
+
+it("keeps an open report readable when its writing turn finishes and preserves the history highlight", async () => {
+  state.tasks = [{ id: "writing", research_id: "r", generation: 1, status: "running",
+    created_at: "2026-11-19T11:00:00Z", updated_at: "2026-11-19T11:00:00Z",
+    references: [], products: [], primary_activity_id: "report-activity" } as unknown as Task];
+  const view = render(<View />);
+  fireEvent.click(screen.getByRole("button", { name: "打开研究报告" }));
+  const report = await screen.findByRole("dialog", { name: "研究报告" });
+  state.tasks = [{ ...state.tasks[0], status: "succeeded" }];
+  view.rerender(<View />);
+  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  fireEvent.click(within(report).getByRole("button", { name: "关闭窗口" }));
+  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  expect(openHistory().getByLabelText("本轮推进").textContent).toBe("report-activity");
 });
 
 it("uses the automatically opened history action to open the current turn's exact report", async () => {

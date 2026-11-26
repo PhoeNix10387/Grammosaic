@@ -2,10 +2,11 @@
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, ValidationError
+from pydantic import AfterValidator, Field, TypeAdapter, ValidationError
 
 from grammosaic.app.evidence.references import resolve
 from grammosaic.app.research.contracts import Model
+from grammosaic.app.research.discussion_contracts import ResearchObjectReference
 from grammosaic.assistant.relationship_versions import contrast_names as original_contrast_names
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.handlers.analysis import FrozenInput
@@ -59,6 +60,9 @@ class Report(Model):
     worker_output: WorkerOutput | None = Field(
         default=None, description="Candidate findings for a bounded Worker task only"
     )
+
+
+_next_step_reference = TypeAdapter(ResearchObjectReference)
 
 
 class NextStepDraft(NextStepText):
@@ -511,49 +515,42 @@ class ResearchDelivery:
     def next_step_recommendation(self, draft):
         references = []
         for locator in draft.references:
-            if locator.startswith("attachment:"):
-                reference = next(
-                    (
-                        attachment["request"]
-                        for number, attachment in enumerate(self.ctx.references, 1)
-                        if locator == f"attachment:{number}"
-                    ),
-                    None,
-                )
-                if reference is None:
-                    raise ValueError("Select an actual current attachment for the recommendation")
-            else:
-                try:
-                    reference = self.tools.result(self.ctx, c.ResultInput(result_ref=locator))[
-                        "value"
-                    ]
-                except NotFoundError as error:
-                    raise ToolFailure(
-                        "invalid_reference", "Select an issued reference in this research"
-                    ) from error
-            # A definition handle names the original read item, not an arbitrary
-            # research object. Its host-issued measurement identity is sufficient
-            # to attach that exact immutable variable to the proposed next step.
-            root, _, pointer = locator.partition("#")
-            observed = self.ctx.results.get(root, {})
-            if (
-                not locator.startswith("attachment:")
-                and observed.get("tool") == "variables.read"
-                and pointer.startswith("/data/items/")
-                and pointer.removeprefix("/data/items/").isdigit()
-                and isinstance(reference, dict)
-                and "measurement" in reference
-            ):
-                reference = {"kind": "variable", "measurement": reference["measurement"]}
-            references.append(reference)
-        try:
-            return NextStepRecommendation(
-                **draft.model_dump(exclude={"references"}), references=references
-            ).model_dump(mode="json")
-        except ValidationError as error:
-            raise ValueError(
-                "A recommendation reference must point to an exact research object reference"
-            ) from error
+            try:
+                reference = self.next_step_reference(locator)
+                references.append(_next_step_reference.validate_python(reference))
+            except (NotFoundError, ValidationError):
+                continue
+            except ToolFailure as error:
+                if error.code not in {"invalid_reference", "not_found"}:
+                    raise
+                continue
+        return NextStepRecommendation(
+            **draft.model_dump(exclude={"references"}), references=references
+        ).model_dump(mode="json")
+
+    def next_step_reference(self, locator):
+        if locator.startswith("attachment:"):
+            return next(
+                (
+                    attachment["request"]
+                    for number, attachment in enumerate(self.ctx.references, 1)
+                    if locator == f"attachment:{number}"
+                ),
+                None,
+            )
+        reference = self.tools.result(self.ctx, c.ResultInput(result_ref=locator))["value"]
+        root, _, pointer = locator.partition("#")
+        observed = self.ctx.results.get(root, {})
+        # A host-issued definition handle selects its exact immutable measurement.
+        if (
+            observed.get("tool") == "variables.read"
+            and pointer.startswith("/data/items/")
+            and pointer.removeprefix("/data/items/").isdigit()
+            and isinstance(reference, dict)
+            and "measurement" in reference
+        ):
+            return {"kind": "variable", "measurement": reference["measurement"]}
+        return reference
 
     def finish_turn(self, report, disposition, next_steps=()):
         from grammosaic.assistant.workflows.contracts import DeliveryItem

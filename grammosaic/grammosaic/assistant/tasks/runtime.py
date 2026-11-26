@@ -16,6 +16,10 @@ from grammosaic.assistant.tasks.actions import (
     recover_actions,
     selection_request,
 )
+from grammosaic.assistant.tasks.code_continuation import (
+    completed_run_reads,
+    open_completed_code_readers,
+)
 from grammosaic.assistant.tasks.context import backend_research, worker_context
 from grammosaic.assistant.tasks.execution import DurableTools, Journal, LoggedClient
 from grammosaic.assistant.tasks.retrieval import Retrieval
@@ -331,6 +335,11 @@ class AssistantRuntime:
                 overview_target = payload.get("preparation_overview")
                 overview_group = payload.get("preparation_delivery_group")
                 comparison_group = payload.get("comparison_delivery")
+                continuation = payload["session_context"].get("continuation_from") or {}
+                if continuation.get("reason") == "background_work":
+                    row["completed_code_runs"] = completed_run_reads(
+                        session, research_id, row["id"]
+                    )
             # Direction and guidance are live shared content, alongside delegations.
             # Keep actual task inputs frozen; never rebind scientific results here.
             current = tools.service.get(owner, research_id)
@@ -514,7 +523,7 @@ class AssistantRuntime:
                                 ),
                             )
                         )
-            context = tools.call(ctx, "research.context", {})
+            context = tools.call(ctx, "research.context", {}, track_action=False)
             if context.status == "error":
                 raise ToolFailure(context.error.code, context.error.user_message)
             review_delivery = None
@@ -536,7 +545,7 @@ class AssistantRuntime:
                     text = current_turn_text(session, session.get(TaskRow, row["id"]))
             state = {}
             if getattr(tools.service, "actions", None) is not None:
-                actions = tools.call(ctx, "research.actions", {})
+                actions = tools.call(ctx, "research.actions", {}, track_action=False)
                 if actions.status != "ok":
                     raise ToolFailure(actions.error.code, actions.error.user_message)
                 state = actions.data["value"]
@@ -711,6 +720,16 @@ class AssistantRuntime:
                 with self.store.database.session() as session:
                     record = tools.service.owned(session, ctx.owner, ctx.research_id)
                     ctx.pending_fit = pending_fit_delivery(session, record)
+            saved_code = False
+            if "code.list" in allowed and not row.get("worker"):
+                from sqlalchemy import select
+
+                from grammosaic.app.storage import CodeRunRow
+
+                with self.store.database.session() as session:
+                    saved_code = session.scalar(
+                        select(CodeRunRow.id).where(CodeRunRow.research_id == ctx.research_id).limit(1)
+                    ) is not None
             requirements = TaskRequirements(
                 background_delivery=bool(
                     background_delivery or overview or review_delivery or report_resume
@@ -723,6 +742,7 @@ class AssistantRuntime:
                 allowed_tools=opening_tools(
                     allowed,
                     ctx.references,
+                    saved_code=saved_code,
                     saved_fit=bool(ctx.pending_fit)
                     or any(
                         (entry.get("result") or {}).get("result_handle")
@@ -741,6 +761,7 @@ class AssistantRuntime:
                 driver.open_tools(
                     ["workspace.report.read", "research.worker.read", "workspace.report.generate"]
                 )
+            open_completed_code_readers(driver, row, allowed)
             driver.review_delivery_id = review_delivery
             driver.records = Journal(emit)
             driver.emit = emit
@@ -790,6 +811,8 @@ class AssistantRuntime:
                     driver.activate(*selected)
                     activated.add(selected)
             frame = worker_context(ctx, row, text, request, state, reads)
+            if row.get("completed_code_runs"):
+                frame["completed_code_runs"] = row["completed_code_runs"]
             if comparison_group:
                 frame["comparison_delivery"] = {
                     **comparison_group,
@@ -803,7 +826,13 @@ class AssistantRuntime:
                     ),
                 }
             if not row.get("worker"):
+                from grammosaic.assistant.tasks.writing_sources import saved_source_entries
                 from grammosaic.research.code import pairing_directory
+
+                driver.saved_source_entries = saved_source_entries(
+                    tools.service, ctx.owner, ctx.research_id
+                )
+                driver.handles.register_history(list(driver.saved_source_entries.values()))
 
                 pairings = pairing_directory(tools.service, ctx.owner, ctx.research_id)
                 if pairings:
@@ -1004,6 +1033,7 @@ class AssistantRuntime:
             discoverable_tools=sorted(allowed),
         )
         driver = ResearchAgent(tools, ctx, requirements, skills=SkillRegistry())
+        open_completed_code_readers(driver, row, allowed)
         driver.records = Journal(emit)
         driver.emit = emit
         driver.on_skill_load = lambda value: emit(
@@ -1020,6 +1050,8 @@ class AssistantRuntime:
                 artifact=observed,
             )
         frame = bounded_worker_context(ctx, row, reads)
+        if row.get("completed_code_runs"):
+            frame["completed_code_runs"] = row["completed_code_runs"]
         result = await driver.run(
             logged,
             driver.handles.encode(frame),

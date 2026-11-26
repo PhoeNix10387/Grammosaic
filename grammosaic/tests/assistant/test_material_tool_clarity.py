@@ -68,7 +68,12 @@ def test_opening_surface_keeps_permissions_and_discovers_full_contracts():
     permitted = set(agent.tools.tools)
     opening = opening_tools(permitted)
     assert set(opening) <= permitted
-    assert {"workspace.read", "evidence.result", "research.history"} <= set(opening)
+    assert {
+        "workspace.read", "evidence.result", "research.history", "research.actions", "variables.read"
+    } <= set(opening)
+    code_readers = {"code.list", "code.read", "code.artifact"}
+    assert not code_readers & set(opening)
+    assert set(opening_tools(permitted, saved_code=True)) - set(opening) == code_readers
     assert not {"code.execute", "materials.transform", "research.record.save", "chart.save"} & set(
         opening
     )
@@ -79,6 +84,7 @@ def test_opening_surface_keeps_permissions_and_discovers_full_contracts():
     opened = {item["name"]: item for item in agent.native_surface()[0]}
     for name in ("code__execute", "materials__transform", "research__record__save", "chart__save"):
         assert name in opened and name not in initial
+    assert {name.replace(".", "__") for name in code_readers} <= opened.keys()
     assert initial["finish"] == opened["finish"]
     assert opening_tools({"evidence.result", "workspace.report.read"}, [{"kind": "report"}]) == [
         "evidence.result",

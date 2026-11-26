@@ -282,7 +282,7 @@ def test_actual_task_result_is_a_readable_assistant_delivery(tools):
     assert returned["data"]["text"] == original["data"]["text"]
 
 
-def test_failed_organization_does_not_claim_delivery_or_repeat_science(tools):
+def test_failed_optional_organization_preserves_answer_without_claiming_a_write(tools):
     ctx = begin(tools)
     actual_turn(tools, ctx)
     agent = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=["workspace.activity.update"]))
@@ -290,14 +290,9 @@ def test_failed_organization_does_not_claim_delivery_or_repeat_science(tools):
         finish(
             activity_update={"title": "核查", "sources": [{"kind": "material", "id": "missing"}]}
         ),
-        finish(),
     )
     result = asyncio.run(agent.run(client, {"memory_reader": "research.memory"}))
-    assert result["disposition"] == "answer" and len(client.requests) == 2
-    assert any(
-        item.get("type") == "function_call_output" and "not_found" in item.get("output", "")
-        for item in client.requests[1]["input"]
-    )
+    assert result["disposition"] == "answer" and len(client.requests) == 1
     assert history(tools.service, ctx.owner, ctx.research_id).activities == []
 
 
@@ -349,3 +344,28 @@ def test_background_can_organize_original_work_without_gain_in_execution_authori
         assert error.value.code == "invalid_authorization"
     finally:
         durable.close()
+
+
+def test_finish_commits_valid_activity_metadata_without_self_relation(tools):
+    from grammosaic.assistant.workflows.runner import Decision
+
+    ctx = begin(tools)
+    task = actual_turn(tools, ctx)
+    activity = update(
+        tools.service, ctx.owner, ctx.research_id, command(title="原活动"), task_context=task
+    )["activity"]
+    agent = ResearchAgent(tools, ctx)
+    result = agent.apply(Decision.model_validate({"step": {
+        "kind": "finish",
+        "disposition": "answer",
+        "text": "共同样本提供了对照。",
+        "activity_update": {
+            "id": activity["id"], "title": "共同样本对照",
+            "relations": [{
+                "target_id": activity["id"], "kind": "progression", "record_id": "unused",
+            }],
+        },
+    }}))
+    assert result["text"] == "共同样本提供了对照。"
+    summary = context_summary(tools.service, ctx.owner, ctx.research_id, ctx.task_id)
+    assert summary["activities"][0]["title"] == "共同样本对照"

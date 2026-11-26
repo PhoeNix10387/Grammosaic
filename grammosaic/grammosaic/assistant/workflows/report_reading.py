@@ -112,6 +112,51 @@ def report_body(html, *, include_details=False):
     )
 
 
+class _ReportSources(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.in_sources = False
+        self.in_return_link = False
+        self.entry = None
+        self.sources = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "section" and attrs.get("id") == "research-sources":
+            self.in_sources = True
+        if not self.in_sources:
+            return
+        if tag == "li" and attrs.get("id", "").startswith("report-source-"):
+            self.entry = {"anchor": attrs["id"], "text": [], "urls": []}
+        if tag == "a" and self.entry is not None:
+            self.in_return_link = "citation-return" in attrs.get("class", "").split()
+            href = attrs.get("href", "")
+            if href.startswith(("https://", "http://")) and href not in self.entry["urls"]:
+                self.entry["urls"].append(href)
+
+    def handle_data(self, data):
+        if self.entry is not None and not self.in_return_link:
+            self.entry["text"].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a":
+            self.in_return_link = False
+        if tag == "li" and self.entry is not None:
+            self.entry["text"] = " ".join("".join(self.entry["text"]).split())
+            self.sources.append(self.entry)
+            self.entry = None
+        if tag == "section":
+            self.in_sources = False
+
+
+def report_source_links(html):
+    """Read rendered bibliography entries and the external links they actually contain."""
+    parser = _ReportSources()
+    parser.feed(html)
+    parser.close()
+    return parser.sources
+
+
 class _FigureText(HTMLParser):
     """Extract saved figure language, never SVG geometry or embedded file bytes."""
 
@@ -230,6 +275,7 @@ def report_feedback(result, value):
     }
     if "html" in value:
         summary["body"] = report_body(value["html"])
+        summary["source_links"] = report_source_links(value["html"])
     summary["original_html"] = (
         {
             "tool": "evidence.result",
@@ -257,7 +303,8 @@ def report_feedback(result, value):
         }
     summary["reading_note"] = (
         "Body reads saved rendered prose, tables and captions; folded details retain their "
-        "summaries. Figures_read supplies displayed figure captions, accessible labels and "
+        "summaries. Source_links lists actual rendered bibliography entries and URLs. "
+        "Figures_read supplies displayed figure captions, accessible labels and "
         "figure-local numerical support without rendering code. Details_read expands saved "
         "text and reads saved "
         "research records where scope permits. Draft_read reads the original ReportDraft for "
@@ -266,4 +313,3 @@ def report_feedback(result, value):
         "If body_read is present, the rendered body has not yet been read."
     )
     return {**result, "data": {"value": summary}, "projection": "saved_report_overview"}
-

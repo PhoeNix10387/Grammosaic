@@ -39,7 +39,8 @@ PATH_ARTIFACT_QUERY = text(f"""
 
 class PathTarget(Model):
     kind: Literal[
-        "plan", "code", "visualization", "material", "report", "task", "job", "preparation"
+        "analysis", "plan", "code", "visualization", "material", "report", "task", "job",
+        "preparation",
     ]
     id: str
     artifact_name: str | None = None

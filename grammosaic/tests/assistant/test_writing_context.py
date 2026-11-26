@@ -25,8 +25,9 @@ def test_claim_qualification_retains_empty_and_substantive_string_contract():
             title="Saved finding", answer={**claim, "qualification": qualification}
         )
         assert report.answer.qualification == qualification
-        assert Claim.model_validate(report.answer.model_dump()).qualification == qualification
-    schema = strict_schema(ReportDraft.model_json_schema())["$defs"]["Claim"]
+        common = report.answer.model_dump(include=set(Claim.model_fields))
+        assert Claim.model_validate(common).qualification == qualification
+    schema = strict_schema(ReportDraft.model_json_schema())["$defs"]["ReportClaim"]
     assert "qualification" in schema["required"]
     assert schema["properties"]["qualification"]["type"] == "string"
     assert "minLength" not in schema["properties"]["qualification"]
@@ -246,3 +247,37 @@ def test_correction_delta_replaces_old_prose_and_preserves_guidance_review_and_h
         history = read_memory(session, research, MemoryRead(include_superseded=True))
     assert old.id not in {e.id for e in current.entries}
     assert next(e for e in history.entries if e.id == old.id) == historical
+
+
+def test_writing_index_only_names_the_search_passage_that_was_opened():
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+
+    def item(title, passage):
+        return {
+            "source": {"work_id": title.lower(), "title": title},
+            "context": {"hit": {"id": "exact-block", "source_text": passage}},
+        }
+
+    left, right = item("Left", "Unread original text"), item("Right", "Verified passage")
+    search = {
+        "tool": "literature.keyword", "status": "ok", "data": {"items": [left, right]}
+    }
+    metadata = {
+        "tool": "evidence.result",
+        "status": "ok",
+        "input": {"result_ref": "result:search#/data/items/0/context/hit/id"},
+        "data": {"value": "exact-block"},
+    }
+    ref = "result:search#/data/items/1/context"
+    opening = {
+        "tool": "evidence.result", "status": "ok", "input": {"result_ref": ref},
+        "data": {"value": right["context"]},
+    }
+    sources = source_entries(
+        {"result:search": search, "result:metadata": metadata, "result:opened": opening}
+    )
+    assert list(sources) == [ref]
+    assert sources[ref]["available_for_writing"] is True
+    assert sources[ref]["source"]["title"] == "Right"
+    assert sources[ref]["read"]["arguments"] == {"result_ref": ref}
+    assert "Verified passage" not in str(sources)

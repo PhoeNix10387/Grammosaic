@@ -28,6 +28,7 @@ from grammosaic.app.storage import (
     VisualizationRow,
 )
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.research.key_comparisons import KeyComparison, read_key_comparisons
 from grammosaic.research.memory_contracts import (
     ClosureReview,
     JudgmentCheck,
@@ -82,6 +83,12 @@ class SaveResearchRecord(Operation):
         description="What population, material version or comparison the cited evidence directly "
         "covers, when relevant to interpreting the finding.",
     )
+    key_comparisons: list[KeyComparison] | None = Field(
+        default=None,
+        description="Optional central proportions or contrasts in a finding, computed from exact "
+        "saved CSV records. On correction, null retains comparisons if evidence and targets are unchanged. "
+        "Rebind changed numerical claims; [] clears this field.",
+    )
     qualification: str = Field(
         default="",
         description="Additional scope caveat. Omission on correction retains it; "
@@ -104,11 +111,11 @@ class SaveResearchRecord(Operation):
         "Use supersedes alone for the historical record being corrected. "
         "Corrections must explicitly select their current supporting records.",
     )
-    material_dependencies: list[MaterialDependency] = Field(
+    material_dependencies: list[MaterialDependency] | None = Field(
         default_factory=list,
         description="Exact research-local adopted content used by this judgment, relevant "
-        "aspects and scientific role. Targets imply no dependency. Omission on correction "
-        "retains these dependencies; [] clears them.",
+        "aspects and scientific role. On correction use null to retain original adoptions, "
+        "including their exact digests. Supply [] to clear or a list to replace.",
     )
     challenges_record_ids: list[NonBlankText] = Field(
         default_factory=list,
@@ -157,6 +164,8 @@ class SaveResearchRecord(Operation):
 
     @model_validator(mode="after")
     def replacement(self):
+        if self.key_comparisons and (self.record_type != "finding" or self.action == "retire"):
+            raise ValueError("Key comparisons belong to live findings")
         if self.judgment_kind is not None and self.record_type != "finding":
             raise ValueError("judgment_kind classifies findings only")
         if (self.action != "note") != (self.supersedes is not None):
@@ -1143,6 +1152,10 @@ def _save_feedback(entries, item, feedback, previous=()):
                 "record_id": entry.id,
                 "status": entry.status,
                 "review_reasons": entry.review_reasons,
+                **({"upstream_checks": [
+                    {"record_id": impact.check_record_id, "trigger_record_id": impact.trigger_record_id}
+                    for impact in entry.pending_impacts if impact.check_record_id
+                ]} if any(impact.check_record_id for impact in entry.pending_impacts) else {}),
                 "dependencies": [
                     _dependency_status(by_id, identity) for identity in entry.related_record_ids
                 ],
@@ -1162,17 +1175,35 @@ def _save_feedback(entries, item, feedback, previous=()):
         )
 
 
-def _code_read_runs(evidence):
-    return {
-        identity
-        for artifact in evidence.values()
-        if artifact.get("status") == "ok"
-        and artifact.get("tool") in {"code.read", "code.execute", "code.artifact"}
-        if (identity := (
-            artifact.get("data", {}).get("value", {}).get("run_id")
-            or artifact.get("data", {}).get("value", {}).get("id")
-        ))
-    }
+def _code_read_runs(session, research_id, evidence, references):
+    """A selected part of a saved code response retains the originating run."""
+    from grammosaic.app.evidence.references import original_evidence_location
+
+    cache = dict(evidence)
+
+    def lookup(root):
+        if root not in cache:
+            cache[root] = session.scalar(
+                select(ArtifactRow.payload).join(TaskRow)
+                .where(TaskRow.research_id == research_id, ArtifactRow.ref == root).limit(1)
+            )
+        return cache[root]
+
+    runs = set()
+    for ref in references:
+        original, location = original_evidence_location(evidence[ref.partition("#")[0]], lookup, ref)
+        if not original or original.get("status") != "ok":
+            continue
+        if original.get("tool") not in {"code.read", "code.execute", "code.artifact"}:
+            continue
+        pointer = location.partition("#")[2]
+        if pointer not in {"", "/data", "/data/value"} and not pointer.startswith("/data/value/"):
+            continue
+        value = original["data"]["value"]
+        identity = value.get("run_id") or value.get("id")
+        if identity and value.get("status") not in {"failed", "cancelled", "queued", "running"}:
+            runs.add(identity)
+    return runs
 
 
 def _code_evidence_covers(session, research_id, target, read_runs):
@@ -1213,9 +1244,9 @@ def save(
         json.dumps(
             [
                 research_id,
-                command.model_dump(mode="json", exclude=(
-                    {"evidence_scope"} if "evidence_scope" not in command.model_fields_set else set()
-                )),
+                command.model_dump(mode="json", exclude={
+                    "evidence_scope", "key_comparisons"
+                } - command.model_fields_set),
                 sorted(command.model_fields_set.intersection(_PRESERVED_SCIENTIFIC_FIELDS)),
             ],
             sort_keys=True,
@@ -1345,6 +1376,8 @@ def save(
             else getattr(command, field)
             for field in _PRESERVED_SCIENTIFIC_FIELDS
         }
+        if command.material_dependencies is None:
+            scientific_fields["material_dependencies"] = prior.material_dependencies if prior else []
         if (prior and "evidence_scope" not in command.model_fields_set and command.evidence_refs
                 and set(command.evidence_refs) != set(prior.evidence_refs)):
             scientific_fields["evidence_scope"] = None
@@ -1369,6 +1402,18 @@ def save(
         if not effective_targets and review:
             effective_targets = by_id[review.reviewed_record_id].targets
         effective_refs = command.evidence_refs or (prior.evidence_refs if prior else [])
+        key_comparisons = read_key_comparisons(
+            service, owner, research_id, command.key_comparisons or []
+        )
+        if (
+            prior
+            and command.record_type == "finding"
+            and command.action == "correct"
+            and command.key_comparisons is None
+            and effective_targets == prior.targets
+            and set(effective_refs) == set(prior.evidence_refs)
+        ):
+            key_comparisons = prior.key_comparisons
         if (
             command.record_type == "finding"
             and scientific_fields["judgment_kind"] != "hypothesis"
@@ -1384,10 +1429,9 @@ def save(
             and scientific_fields["judgment_kind"] != "hypothesis"
             and command.action != "retire"
         ):
-            for target in effective_targets:
-                if target.kind != "code":
-                    continue
-                read_runs = _code_read_runs(evidence)
+            code_targets = [target for target in effective_targets if target.kind == "code"]
+            read_runs = _code_read_runs(session, research_id, evidence, effective_refs) if code_targets else set()
+            for target in code_targets:
                 if not _code_evidence_covers(session, research_id, target, read_runs):
                     if target.artifact_name:
                         reader = (
@@ -1429,8 +1473,11 @@ def save(
             if command.record_type == "finding"
             and scientific_fields["judgment_kind"] != "hypothesis"
             else "suggestion",
-            **command.model_dump(exclude={"operation_id", "targets", *scientific_fields}),
+            **command.model_dump(
+                exclude={"operation_id", "targets", "key_comparisons", *scientific_fields}
+            ),
             targets=effective_targets,
+            key_comparisons=key_comparisons,
             **scientific_fields,
             text=command.content,
             source_task=task.id if task else None,

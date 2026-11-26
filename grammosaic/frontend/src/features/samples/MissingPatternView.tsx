@@ -12,6 +12,42 @@ import "./MissingPatternView.css";
 
 type Summary = NonNullable<ExplorationResult["descriptive"]>;
 
+function reasonStatus(reason: string) {
+  const uncertain = [
+    "unknown",
+    "uncertain",
+    "mixed",
+    "undetermined",
+    "multiple_observations",
+    "multiple_original_observations",
+    "ambiguous_language_identity",
+  ].includes(reason);
+  const knownMissing = [
+    "missing",
+    "source_missing",
+    "no_observation",
+    "not_applicable",
+    "transform_undefined",
+    "null_value",
+    "empty_value",
+    "no_pair",
+    "no_fixed_pair",
+    "missing_society_code",
+    "no_eligible_candidate",
+    "coordinate_unresolved",
+    "fixed_language_outside_scope",
+    "fixed_society_outside_scope",
+    "matching_language_record_unavailable",
+  ].includes(reason);
+  return reason === "usable"
+      ? "usable"
+      : uncertain
+        ? "uncertain"
+        : knownMissing
+          ? "missing"
+          : "neutral";
+}
+
 function FrequencyBar({
   units,
   scale,
@@ -67,8 +103,9 @@ export function MissingPatternView({
     selection: GroupCoverageSelection,
   ) => void;
 }) {
+  const single = (value.sample_column_ids ?? value.sample_variables).length === 1;
   const [reading, setReading] = useState(
-    selectedCoverage ? "coverage" : "joint",
+    selectedCoverage ? "coverage" : single && selectedPattern == null ? "original" : "joint",
   );
   const [rowPage, setRowPage] = useState<number | null>(null);
   const [localColumn, setLocalColumn] = useState("");
@@ -103,6 +140,7 @@ export function MissingPatternView({
   const patternScale = patternUsesCandidateScale
     ? candidateScale
     : patterns[0]?.units;
+  const presentStatuses = new Set(patterns.flatMap(pattern => Object.values(pattern.reasons).map(reasonStatus)));
   const candidateUnit = unitLabel(value.candidate_unit);
   const patternUnit = unitLabel(value.missing_pattern_unit);
   const count = (n: number | null | undefined) =>
@@ -172,16 +210,18 @@ export function MissingPatternView({
       style={completenessColors}
     >
       <label className="missing-reading">
-        完整性读法{" "}
+        查看
         <select
           aria-label="完整性读法"
           value={reading}
           onChange={(e) => setReading(e.target.value)}
         >
-          <option value="joint">共同样本与缺失组合</option>
-          <option value="original">各变量原记录完整性</option>
+          <option value="joint">{single ? "有效与缺失原因" : "共同样本与缺失组合"}</option>
+          <option value="original">{single ? "原记录覆盖" : "各变量原记录覆盖"}</option>
+          {!!value.grouped_coverage?.some(group => group.rows.length) && <>
           <option value="coverage">语系／Area 覆盖</option>
-          <option value="sample">候选与共同样本</option>
+          <option value="sample">分组比较候选与共同样本</option>
+          </>}
         </select>
       </label>
       {reading === "coverage" || reading === "sample" ? (
@@ -198,7 +238,7 @@ export function MissingPatternView({
           <section className="missing-overview" aria-label="共同样本概览">
             <div>
               <div className="missing-overview-heading">
-                <h3>候选与共同有效</h3>
+                <h3>{single ? "原记录覆盖" : "候选与共同有效"}</h3>
                 <p>
                   计数单位 · <span>{candidateUnit}</span>
                 </p>
@@ -262,24 +302,24 @@ export function MissingPatternView({
                 </i>
                 有效
               </span>
-              <span>
+              {presentStatuses.has("missing") && <span>
                 <i className="missing-mark is-missing" aria-hidden="true">
                   ×
                 </i>
                 缺失／无配对
-              </span>
-              <span>
+              </span>}
+              {presentStatuses.has("uncertain") && <span>
                 <i className="missing-mark is-uncertain" aria-hidden="true">
                   ？
                 </i>
                 不确定／歧义
-              </span>
-              <span>
+              </span>}
+              {presentStatuses.has("neutral") && <span>
                 <i className="missing-mark is-neutral" aria-hidden="true">
                   ○
                 </i>
                 其他状态
-              </span>
+              </span>}
             </div>
           </div>
           {columns.length > 8 && (
@@ -327,9 +367,7 @@ export function MissingPatternView({
                       title={label(id)}
                       aria-label={label(id)}
                     >
-                      <span className="missing-column-index">
-                        {columns.indexOf(id) + 1}
-                      </span>
+
                       <span>{label(id)}</span>
                     </th>
                   ))}
@@ -367,40 +405,7 @@ export function MissingPatternView({
                       </th>
                       {visibleColumns.map((id) => {
                         const reason = row.reasons[id] ?? "usable";
-                        const uncertain = [
-                          "unknown",
-                          "uncertain",
-                          "mixed",
-                          "undetermined",
-                          "multiple_observations",
-                          "multiple_original_observations",
-                          "ambiguous_language_identity",
-                        ].includes(reason);
-                        const knownMissing = [
-                          "missing",
-                          "source_missing",
-                          "no_observation",
-                          "not_applicable",
-                          "transform_undefined",
-                          "null_value",
-                          "empty_value",
-                          "no_pair",
-                          "no_fixed_pair",
-                          "missing_society_code",
-                          "no_eligible_candidate",
-                          "coordinate_unresolved",
-                          "fixed_language_outside_scope",
-                          "fixed_society_outside_scope",
-                          "matching_language_record_unavailable",
-                        ].includes(reason);
-                        const status =
-                          reason === "usable"
-                            ? "usable"
-                            : uncertain
-                              ? "uncertain"
-                              : knownMissing
-                                ? "missing"
-                                : "neutral";
+                        const status = reasonStatus(reason);
                         return (
                           <td key={id} data-status={reason}>
                             <span
@@ -426,16 +431,18 @@ export function MissingPatternView({
                         );
                       })}
                       <td className="missing-frequency">
-                        <strong>{count(row.units)}</strong>
-                        {index !== 0 && (
-                          <FrequencyBar
-                            units={row.units}
-                            scale={patternScale}
-                          />
-                        )}
-                        {index === 0 && !sameUnit && (
-                          <small>{candidateUnit}</small>
-                        )}
+                        <div className="missing-frequency-content">
+                          <strong>{count(row.units)}</strong>
+                          {index !== 0 && (
+                            <FrequencyBar
+                              units={row.units}
+                              scale={patternScale}
+                            />
+                          )}
+                          {index === 0 && !sameUnit && (
+                            <small>{candidateUnit}</small>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

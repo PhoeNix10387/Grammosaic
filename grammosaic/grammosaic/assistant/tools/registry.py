@@ -410,7 +410,8 @@ def register_tools(self, *, standalone_web=False):
             "named files for independently scoped data. Its JSON contains original observations "
             "with object_key, raw value, availability and source. source_table takes a public "
             "source and table, with optional columns and record_ids; table=null gives the schema "
-            "directory. attributes takes source object IDs for current foundation geography and "
+            "directory. A table export keeps native fields under rows[].values; see its "
+            "layout.collections.rows.values_fields in /work/files.json. attributes takes source object IDs for current foundation geography and "
             "phylogeny; retained installations use their saved object_keys. phylogeny exports "
             "the saved EDGE subtree for explicit reference_ids, "
             "including grafted terminal branches "
@@ -438,7 +439,7 @@ def register_tools(self, *, standalone_web=False):
             "infer ownership from the currently open page, titles or recency. "
             "/work/files.json is a JSON list: in Python by_name = "
             "{f['name']: f for f in json.load(open('/work/files.json'))}. "
-            "Each file declares path, format, read_examples and provenance; "
+            "Each run starts with fresh mounts. To reuse an input unchanged, pass its run_input mount from the previous receipt. Each file declares path, format, layout, read_examples and provenance; "
             "use the declared format even when a path has no extension. No paging or full-table "
             "model read is needed. "
             "Materials remain original observation records, not an invented cross-source join. "
@@ -451,7 +452,7 @@ def register_tools(self, *, standalone_web=False):
             "Installed packages only; code has no direct network or credentials. "
             "For longer calculations set background=true and timeout_seconds up to 3600; "
             "the queued run is returned immediately and completion resumes the same work. "
-            "Synchronous execution permits up to 120 seconds. code.read reads actual status "
+            "Requested timeouts over 120 seconds automatically use background execution. code.read reads actual status "
             "and code.stop cancels the owned run. "
             "The receipt shows status, stderr, exit_code, environment and products; stdout and "
             "original input bodies have exact detail references. Use input_refs to inspect "
@@ -770,7 +771,9 @@ def register_tools(self, *, standalone_web=False):
         "cite observed evidence and select saved figures, never supply invented chart numbers. "
         "complete=false saves the requested document without opening autonomous research, "
         "or an interim report within an existing mandate; "
-        "After saving, check the rendered body against its evidence. complete=true uses "
+        "After saving, check the rendered body against its evidence. For local wording or caption "
+        "changes send report_id and text_edits instead of resending the report. Submit a new "
+        "narrative for changes to evidence or figure identities. complete=true uses "
         "report_id without report prose, plus closure_record_id naming its current "
         "scientific review "
         "and ends the mandate after pending work completes. Supported and evidence-limited "
@@ -1138,8 +1141,9 @@ def register_tools(self, *, standalone_web=False):
                 "Read current user choices, operation receipts and preparation or job state "
                 "without replaying operations."
             ),
-            "Read current linked user choices, operation receipts and preparation/job state; "
-            "operation_id recovers the original operation without replay",
+            "The operations and current_work context already carries current-task links and "
+            "background status. Read here when you need the full current state, a status "
+            "refresh, or the original receipt for a specific operation_id.",
             actions.ActionsInput,
             actions.ActionsOutput,
             self.actions,

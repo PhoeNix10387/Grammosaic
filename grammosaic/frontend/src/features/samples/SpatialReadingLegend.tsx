@@ -81,7 +81,7 @@ export function SpatialReadingLegend({
       <ul aria-label={availability ? "当前可用性颜色" : "当前取值颜色"}>
         {entries.map((item) => (
           <li key={item.key} title={item.label}>
-            <i aria-hidden="true" style={{ background: item.color }}>
+            <i aria-hidden="true" style={{ background: item.color, color: item.key === "unavailable" ? plotColors.text : undefined }}>
               {item.key === "unresolved"
                 ? "?"
                 : item.key === "unavailable"

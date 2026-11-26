@@ -223,3 +223,15 @@ def test_formal_preparation_rejects_ambiguous_readings_without_state_changes(
     assert [a["material_id"] for a in response.json()["input"]["execution_input"]["materials"]] == [
         m["id"] for m in f.selected
     ]
+
+
+def test_preview_resolves_only_unambiguous_supplied_material_copies(execution):
+    x = execution.selected[1]
+    source = x["measurement"]["id"]
+    q = ResearchExplorationQuery(variables=[source], sample_variables=[source], input_materials=[x])
+    assert q.variables == q.sample_variables == [x["id"]]
+    other = parallel(execution)
+    with pytest.raises(ValueError, match="intended material ID"):
+        ResearchExplorationQuery(variables=[source], input_materials=[x, other])
+    exact = ResearchExplorationQuery(variables=[other["id"]], input_materials=[x, other])
+    assert exact.variables == [other["id"]]

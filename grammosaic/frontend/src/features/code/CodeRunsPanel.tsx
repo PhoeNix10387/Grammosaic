@@ -125,12 +125,14 @@ export function SavedCodeArtifact({
   runId,
   rowIndices,
   onChartSaved,
+  onReference,
   figureNavigation,
   figureToolbar,
 }: {
   figureNavigation?: ReactNode;
   figureToolbar?: HTMLElement | null;
   onChartSaved?: (artifact: CodeArtifact) => Promise<void> | void;
+  onReference?: (reference: ResearchObjectReference | null) => void;
   artifact: CodeArtifact;
   researchId?: string;
   runId?: string;
@@ -242,6 +244,7 @@ export function SavedCodeArtifact({
           researchId={researchId}
           runId={runId}
           rowIndices={rowIndices}
+          onReference={onReference}
         />
       )}
     </>
@@ -519,6 +522,7 @@ export function CodeRunReading({
             figureNavigation={figureNavigation}
             figureToolbar={figureToolbar}
             artifact={requested}
+            onReference={onReference}
             researchId={run.research_id}
             runId={run.id}
             rowIndices={rowIndices}

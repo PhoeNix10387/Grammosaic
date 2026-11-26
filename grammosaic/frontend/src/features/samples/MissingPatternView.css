@@ -19,8 +19,8 @@
 .missing-overview {
   display: grid;
   gap: 10px 24px;
-  margin: 6px 0;
-  padding: 6px 9px;
+  margin: 8px 0 16px;
+  padding: 12px 16px;
   border: 1px solid var(--color-plot-grid);
   border-radius: 8px;
   background: var(--color-plot-surface);
@@ -47,7 +47,8 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) max-content;
   gap: 5px 12px;
-  margin: 6px 0 0;
+  max-width: 46rem;
+  margin: 8px 0 0;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
@@ -134,6 +135,8 @@
   --missing-combination-width: 82px;
   --missing-frequency-width: clamp(150px, 25cqw, 280px);
   overflow-x: auto;
+  border: 1px solid var(--color-plot-grid);
+  border-radius: 10px;
 }
 .missing-matrix-scroll table {
   width: 100%;
@@ -191,14 +194,14 @@
 }
 .missing-matrix-scroll tr[data-selected] > * {
   box-shadow:
-    inset 0 1px var(--color-plot-ink),
-    inset 0 -1px var(--color-plot-ink);
+    inset 0 1px var(--color-emphasis),
+    inset 0 -1px var(--color-emphasis);
 }
 .missing-matrix-scroll tr[data-selected] > :first-child {
-  border-left: 1px solid var(--color-plot-ink);
+  border-left: 1px solid var(--color-emphasis);
 }
 .missing-matrix-scroll tr[data-selected] > :last-child {
-  border-right: 1px solid var(--color-plot-ink);
+  border-right: 1px solid var(--color-emphasis);
 }
 .missing-matrix-scroll th button {
   padding: 3px 6px;
@@ -236,7 +239,7 @@
   color: var(--completeness-usable);
 }
 .missing-mark.is-missing {
-  color: var(--completeness-missing);
+  color: var(--completeness-missing-ink);
   font-weight: 700;
 }
 .missing-mark.is-uncertain {
@@ -249,7 +252,7 @@
 .missing-matrix-scroll:focus-visible,
 .missing-matrix-scroll th button:focus-visible,
 .missing-mark:focus-visible {
-  outline: 2px dashed var(--color-plot-ink);
+  outline: 2px dashed var(--color-emphasis);
   outline-offset: 1px;
 }
 .missing-frequency strong {
@@ -325,4 +328,25 @@
 .missing-cause-counts { margin: 6px 0 0; }
 .missing-cause-counts > div { display: flex; justify-content: space-between; gap: 1em; padding: 3px 0; }
 .missing-cause-counts dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+.missing-pattern-view .missing-reading {
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  margin: 0 0 8px;
+  background: transparent;
+}
 .missing-matrix-scroll tbody tr { cursor: pointer; }
+.missing-matrix-scroll tbody tr:hover > * { background: var(--color-plot-subtle); }
+.missing-matrix-scroll tbody tr[data-selected] > * { background: var(--color-plot-subtle); }
+.description-summary-row.is-missing:empty { display: none; }
+
+.missing-frequency-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 0 12px;
+}
+.missing-frequency-content strong { grid-column: 2; grid-row: 1; min-width: 4ch; }
+.missing-frequency-content .missing-frequency-track { grid-column: 1; grid-row: 1; margin: 0; }
+.missing-frequency-content small { grid-column: 1 / -1; }

@@ -1,10 +1,11 @@
-import { explorationColumnId } from "./explorationColumns";
+import { explorationColumnId, explorationCoverageColumnId } from "./explorationColumns";
 import type { VisualizationPlotData } from "../../shared/api/visualizations";
 import { formatNumber } from "../../shared/formatNumber";
 import { availabilityColors, plotColors } from "../../shared/scientificVisuals";
 import type { ClassificationColorSegment } from "./ClassificationCrowns";
 import {
   explorationJointPoints,
+  matchesPattern,
   selectionExcludedSite,
   explorationSiteKey,
   observationAvailability,
@@ -21,6 +22,26 @@ type Observation = VisualizationPlotData["observations"][number];
 type PointColor = Pick<RecordMapPoint, "state" | "stateLabel"> & {
   color: string;
 };
+
+export function selectedCoverageSites(
+  data: VisualizationPlotData,
+  pattern?: Record<string, string> | null,
+  coverage?: import("./GroupCoverageView").GroupCoverageSelection | null,
+) {
+  const sites = data.descriptive.sample_sites ?? [];
+  if (pattern != null) return new Set(sites.filter(site => matchesPattern(site, pattern)));
+  if (!coverage) return undefined;
+  const row = data.descriptive.grouped_coverage?.find(group => group.dimension === coverage.dimension)
+    ?.rows.find(item => item.key === coverage.group_key);
+  const cell = row?.cells.find(item => explorationCoverageColumnId(item) === explorationCoverageColumnId(coverage));
+  if (!row || !cell) return new Set<ExplorationSampleSite>();
+  const status = coverage.status;
+  const indices = status === "candidate" ? row.candidate_site_indices :
+    status === "not_common" ? [...cell.unavailable_site_indices, ...cell.unresolved_site_indices,
+                                  ...(cell.excluded_by_selection_site_indices ?? [])] :
+    cell[`${status}_site_indices`] ?? [];
+  return new Set(indices.map(index => sites[index]));
+}
 
 function fixedPairLanguage(site: ExplorationSampleSite) {
   const {
@@ -92,6 +113,7 @@ export function spatialOverview(
   mode: "value" | "availability",
   selectedObjects: string[],
   usableOnly = false,
+  exactSites?: Set<ExplorationSampleSite>,
 ) {
   const { descriptive, topology } = data;
   const paired = descriptive.basis === "language_equal_paired";
@@ -114,7 +136,7 @@ export function spatialOverview(
     data.variables.find((item) => explorationColumnId(item) === variableId)
       ?.unit === "original_society_record";
   const selected = new Set(selectedObjects);
-  const selectedSites = new Set(
+  const selectedSites = exactSites ?? new Set(
     selectedExplorationSites(sites, selectedObjects),
   );
   const pointObjects = new Map<string, string[]>();
@@ -238,7 +260,7 @@ export function spatialOverview(
   if (variableId === null) {
     points = explorationJointPoints(
       { basis: descriptive.basis, sample_sites: sites },
-      selectedObjects,
+      selectedObjects, selectedSites,
     ).map((point) => {
       const site = bySite.get(point.key)!;
       pointObjects.set(point.key, site.object_keys);

@@ -605,8 +605,9 @@
   background: var(--color-text-secondary);
   align-self: center;
 }
+.assistant-activity-dot[data-state="waiting_for_input"] { background: var(--color-attention); }
+.assistant-activity-dot[data-state="failed"] { background: var(--color-danger); }
 .assistant-activity-dot[data-active] {
-  background: var(--color-primary);
   animation: assistant-activity-pulse 1.8s ease-in-out infinite;
 }
 @keyframes assistant-activity-pulse {

@@ -25,7 +25,7 @@ from grammosaic.research.choices import (
 from grammosaic.research.data_connections import ConnectionQuery, read_connections
 from grammosaic.research.delegations import StartResearchDelegation, start_research
 from grammosaic.research.delivery import ReportDelivery
-from grammosaic.research.history_reading import HistoryReading
+from grammosaic.research.history_reading import ActivityWorkCatalog, HistoryReading, activity_work
 from grammosaic.research.material_scope import MaterialScopeOptions, research_scope_options
 from grammosaic.research.measurement_interpretations import (
     MeasurementReading,
@@ -177,6 +177,10 @@ def install_routes(app, research, user):
             limit=limit,
             ungrouped=ungrouped,
         )
+
+    @app.get(base + "/history/work", response_model=ActivityWorkCatalog)
+    def activity_work_catalog(research_id: str, current: CurrentUser):
+        return activity_work(research, current.id, research_id)
 
     @app.get(base + "/history", response_model=HistoryReading)
     def research_history(

@@ -503,3 +503,23 @@ def test_domain_findings_require_owned_actual_exact_target(findings, target_kind
         == 422
     )
     assert all(item["id"] != "domain-finding" for item in read(o))
+
+
+def test_stdout_receipt_keeps_exact_code_run_when_saved_as_evidence(findings):
+    from grammosaic.research.records import _code_read_runs
+
+    root = "result:excerpt"
+    excerpt = {
+        "status": "ok", "tool": "evidence.result", "result_ref": root,
+        "input": {"result_ref": "result:bound#/data/value/stdout"},
+        "data": {"value": "3 observed"},
+    }
+    with findings.service.database.session() as session:
+        original = session.get(ArtifactRow, ("finding-task", "result:bound"))
+        original.payload = {**original.payload, "data": {"value": {
+            "id": "current-run", "status": "succeeded", "stdout": "3 observed",
+        }}}
+        session.flush()
+        assert _code_read_runs(session, findings.research["id"], {root: excerpt}, [root]) == {"current-run"}
+        assert not _code_read_runs(session, findings.research["id"], {root: excerpt}, [root + "#/input"])
+        assert not _code_read_runs(session, "another-study", {root: excerpt}, [root])

@@ -499,14 +499,29 @@
 }
 .description-main.is-small-multiples {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+  align-items: stretch;
+  gap: 14px;
 }
 .description-main.is-small-multiples .description-plot-scroll {
   min-height: 180px !important;
 }
 .description-main.is-small-multiples .description-variable {
-  border-top: 1px solid var(--color-border);
+  min-width: 0;
+  background: var(--color-plot-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 14px;
+}
+.description-main.is-small-multiples .description-distribution {
+  padding: 0;
+  border: 0;
+}
+.description-main.is-small-multiples .description-basis {
+  border-bottom: 1px solid var(--color-plot-grid);
+  padding-bottom: 8px;
+  margin: 4px 0 8px;
+  font-variant-numeric: tabular-nums;
 }
 .description-main.is-small-multiples h3 {
   font-size: 13px;
@@ -535,3 +550,48 @@
   border-radius: 10px;
   background: var(--color-plot-surface);
 }
+
+.description-reading-layout {
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 4px 12px 0;
+}
+.description-heatmap { table-layout: fixed; }
+.description-heatmap th { overflow-wrap: anywhere; }
+.description-pair-controls label { display: inline-flex; align-items: center; gap: 4px; }
+.description-main.is-small-multiples h3 {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.description-main.is-small-multiples h3 button { flex-shrink: 0; }
+.distribution-group-label {
+  display: grid;
+  align-content: center;
+  height: 100%;
+  text-align: right;
+  color: var(--color-plot-ink);
+}
+.distribution-group-label span { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.distribution-group-label small { color: var(--color-plot-muted); }
+
+.description-main .description-plot-scroll .description-plot {
+  min-width: 0;
+  height: auto;
+}
+.distribution-unit {
+  display: block;
+  margin-block: 2px 6px;
+  text-align: center;
+  color: var(--color-plot-muted);
+  overflow-wrap: anywhere;
+}
+.description-main.is-small-multiples h3 { min-height: 2.6em; margin: 0; line-height: 1.35; overflow-wrap: anywhere; }
+.distribution-axis-label {
+  font: 12px/1.18 system-ui, sans-serif;
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: var(--color-plot-ink);
+}
+.description-main .description-plot { max-width: 920px; }

@@ -1,0 +1,36 @@
+.saved-sample {
+  min-width: 0;
+  width: 100%;
+}
+.saved-sample > header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.saved-sample-heading {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.saved-sample-heading h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.saved-sample-count {
+  margin: 6px 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+.saved-sample .spatial-workbench {
+  height: clamp(22rem, 60vh, 46rem);
+}
+.saved-sample-count {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  flex-wrap: wrap;
+}
+.saved-sample > header select {
+  max-width: min(24rem, 100%);
+  margin-inline-start: auto;
+}

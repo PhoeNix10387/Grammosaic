@@ -237,3 +237,41 @@ def test_time_pagination_activity_queries_and_study_ownership(clients):
     other_root = "/api/researches/" + other["id"]
     assert a.get(other_root + f"/history/messages/{user_id}").status_code == 404
     assert a.get(root + "/history", params={"activity_id": "foreign"}).status_code == 404
+
+
+def test_graph_work_opens_each_saved_figure_from_its_own_activity(clients):
+    from grammosaic.app.storage import CodeRunRow
+
+    a, other, _ = clients
+    study = create(a)
+    root = "/api/researches/" + study["id"]
+    activity = ok(a.post(root + "/activities", json=op(title="样本比较")))
+    task, _, _ = seed(a, study["id"], activity_id=activity["id"])
+    with a.app.state.relationships.research.database.session() as session:
+        session.add(
+            CodeRunRow(
+                id="figures",
+                research_id=study["id"],
+                operation_id=uuid4().hex,
+                payload={
+                    "status": "succeeded",
+                    "task_context": {"task_id": task},
+                    "title": "internal operation",
+                    "artifacts": [
+                        {"name": "observed.csv"},
+                        {"name": "one.view.json", "view": {"title": "样本分布"}},
+                        {"name": "two.view.json", "view": {"title": "组间差异"}},
+                    ],
+                },
+            )
+        )
+        session.commit()
+    catalog = ok(a.get(root + "/history/work"))
+    assert [
+        (item["title"], item["target"]["artifact_name"], item["activity_ids"])
+        for item in catalog["items"]
+    ] == [
+        ("样本分布", "one.view.json", [activity["id"]]),
+        ("组间差异", "two.view.json", [activity["id"]]),
+    ]
+    assert other.get(root + "/history/work").status_code in (403, 404)

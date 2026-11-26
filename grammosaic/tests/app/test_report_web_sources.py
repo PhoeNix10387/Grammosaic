@@ -10,6 +10,7 @@ from grammosaic.app.report_narrative import (
     literature_sources,
     render_narrative,
     report_evidence,
+    report_source_reading,
 )
 from grammosaic.research.claims import Claim
 
@@ -54,6 +55,7 @@ def test_web_receipt_descendants_retain_only_actual_bibliography(scope, pointer)
         resolved = resolved[token]
     reference = "web-receipt#" + pointer
     evidence = report_evidence(reference, artifact, resolved)
+    assert report_source_reading(evidence) == (scope != "citation_only")
     assert literature_sources([evidence]) == [
         ([reference], ["Typology overview", "https://example.org/typology"])
     ]

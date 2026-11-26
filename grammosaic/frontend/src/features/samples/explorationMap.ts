@@ -45,24 +45,26 @@ export function selectedExplorationSites(
   );
 }
 
-export function explorationPatternObjects(
-  sites: ExplorationSampleSite[],
-  reasons: Record<string, string>,
-) {
-  return [
-    ...new Set(
-      sites
-        .filter(
-          (site) =>
-            Object.keys(site.reasons ?? {}).length ===
-              Object.keys(reasons).length &&
-            Object.entries(reasons).every(
-              ([id, reason]) => site.reasons?.[id] === reason,
-            ),
-        )
-        .flatMap((site) => site.object_keys),
-    ),
-  ];
+export function matchesPattern(site: ExplorationSampleSite, reasons: Record<string, string>) {
+  const entries = Object.entries(reasons);
+  if (!entries.length) return site.common_usable === true;
+  return Object.keys(site.reasons ?? {}).length === entries.length &&
+    entries.every(([id, reason]) => site.reasons?.[id] === reason);
+}
+
+export function missingPatternLabel(data: ExplorationResult["descriptive"], pattern: Record<string, string>) {
+  const incomplete = Object.keys(pattern).length > 0;
+  const title = incomplete ? "所选缺失组合" : "共同有效样本";
+  const n = incomplete ? data.missing_patterns?.find(p =>
+    Object.keys(pattern).length === Object.keys(p.reasons).length &&
+    Object.entries(pattern).every(([id, reason]) => p.reasons[id] === reason)
+  )?.units : data.common_units;
+  const unit = incomplete ? data.missing_pattern_unit : data.candidate_unit;
+  return n == null ? title : `${title} · ${n} ${unit === "original_language" ? "种语言" : unit === "original_society" ? "条社会记录" : "条候选记录"}`;
+}
+
+export function explorationPatternObjects(sites: ExplorationSampleSite[], reasons: Record<string, string>) {
+  return [...new Set(sites.filter(site => matchesPattern(site, reasons)).flatMap(site => site.object_keys))];
 }
 
 /** Domain supplies complete, full-range joint labels and denominators; geometry
@@ -73,8 +75,9 @@ export function explorationJointPoints(
     sample_sites: ExplorationSampleSite[];
   },
   selectedObjects: string[],
+  exactSites?: Set<ExplorationSampleSite>,
 ): RecordMapPoint[] {
-  const selected = new Set(
+  const selected = exactSites ?? new Set(
     selectedExplorationSites(descriptive.sample_sites, selectedObjects),
   );
   const paired = descriptive.basis === "language_equal_paired";

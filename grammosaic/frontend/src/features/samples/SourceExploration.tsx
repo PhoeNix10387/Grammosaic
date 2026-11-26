@@ -1,3 +1,4 @@
+import { SpatialWorkbench } from "./SpatialWorkbench";
 import { explorationColumnId } from "./explorationColumns";
 import {
   MeasurementInterpretation,
@@ -18,14 +19,14 @@ import {
   type ResearchObjectReference,
   type ExplorationResult,
 } from "../../shared/api/workspace";
-import { dragSelectedMark, ResearchElement } from "../../shared/ResearchElement";
+import { dragSelectedMark, ResearchElement, requestResearchAttachment } from "../../shared/ResearchElement";
 import { useRelationshipRead } from "../analysis/useRelationships";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { FrozenRecordMap, worldViewport } from "./FrozenRecordMap";
 import { availabilityLabel } from "./wideMap";
 import { ExplorationDescription } from "./ExplorationDescription";
 import type { GroupCoverageSelection } from "./GroupCoverageView";
-import { spatialOverview } from "./spatialOverview";
+import { selectedCoverageSites, spatialOverview } from "./spatialOverview";
 import { ExplorationTopology } from "./ExplorationTopology";
 import { CorrespondenceLens } from "./CorrespondenceLens";
 import { SpatialReadingLegend } from "./SpatialReadingLegend";
@@ -36,6 +37,7 @@ import {
   explorationSelectionLabel,
   selectExplorationObjects,
   explorationPatternObjects,
+  missingPatternLabel,
   commonSpatialCoverage,
   type SelectionOperation,
 } from "./explorationMap";
@@ -71,6 +73,7 @@ export function SourceExploration({
   study,
   reference,
   onReferenceChange,
+  onPairReading,
   cards,
   toolbarTarget,
   initialMode = "distribution",
@@ -81,6 +84,7 @@ export function SourceExploration({
   study: Study;
   reference: ExplorationReference;
   onReferenceChange: (reference: ExplorationReference) => void;
+  onPairReading?: (next: ExplorationReference) => void;
   cards: CardRef[];
   toolbarTarget?: HTMLElement | null;
   initialMode?: "distribution" | "missing" | "map" | "table";
@@ -145,7 +149,6 @@ export function SourceExploration({
     setActive(undefined);
     setInspectedRow(null);
     setWindow(null);
-    setSelectedPattern(null);
     setInspectedLanguage(null);
     setMapSelectionMode(undefined);
   }, [focusIdentity]);
@@ -159,10 +162,7 @@ export function SourceExploration({
   const [active, setActive] = useState<string>();
   const selectedObjects = reference.object_keys ?? [];
   const selectedCoverage = reference.coverage;
-  const [selectedPattern, setSelectedPattern] = useState<Record<
-    string,
-    string
-  > | null>(null);
+  const selectedPattern = reference.missing_pattern;
   const [inspectedLanguage, setInspectedLanguage] = useState<string | null>(
     null,
   );
@@ -172,9 +172,6 @@ export function SourceExploration({
     "__common__";
   const [colorMode, setColorMode] = useState<"availability" | "value">(
     "availability",
-  );
-  const [scopeDimension, setScopeDimension] = useState<"language" | "area">(
-    "language",
   );
   const reading = reference.reading?.view ?? initialMode;
   const mode = reading === "phylogeny" ? "map" : reading;
@@ -186,13 +183,11 @@ export function SourceExploration({
   const [spatialView, setSpatialView] = useState<"map" | "tree" | "split">(
     "split",
   );
-  const [narrow, setNarrow] = useState(false);
   const [tableRows, setTableRows] = useState<number | null>(null);
   const container = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!container.current || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
-      setNarrow(entry.contentRect.width < 720);
       if (entry.contentRect.height > 0)
         setTableRows(
           Math.max(1, Math.floor((entry.contentRect.height - 205) / 40)),
@@ -248,14 +243,6 @@ export function SourceExploration({
       ? fullMap.value
       : read.value
     : undefined;
-  const layout =
-    overview && overview.topology.languages.length === 0
-      ? "map"
-      : reading === "phylogeny"
-        ? "tree"
-        : narrow && spatialView === "split"
-          ? "map"
-          : spatialView;
   const rawValueLabel = (row: ExplorationResult["observations"][number]) => {
     if (typeof row.raw_value === "object") return JSON.stringify(row.raw_value);
     if (
@@ -353,21 +340,17 @@ export function SourceExploration({
     setSpatialView(view);
     const next = view === "tree" ? "phylogeny" : "map";
     if (mode === "missing") {
+      setUsableOnly(false);
       publish({
         ...readingReference,
         reading: { view: next, variable_id: null },
       });
     } else if (next !== reading) setMode(next);
   };
-  const selectCommonSample = () => {
-    selectObjects(
-      (overview?.descriptive?.sample_sites ?? [])
-        .filter((site) => site.common_usable === true)
-        .flatMap((site) => site.object_keys),
-      "replace",
-    );
-    setSelectedPattern({});
-  };
+  const selectCommonSample = () => selectObjects(
+    explorationPatternObjects(overview?.descriptive?.sample_sites ?? [], {}),
+    "replace", undefined, undefined, undefined, "共同有效样本", {},
+  );
   const groupCoverage = displayedVariable === "__common__";
   const variableRows = mapRows.filter(
     (row) => explorationColumnId(row) === displayedVariable,
@@ -409,9 +392,6 @@ export function SourceExploration({
   const chosenLanguages = chosenObjects.filter(
     (row) => row.unit === "original_language_record",
   );
-  const chosenSocieties = chosenObjects.filter(
-    (row) => row.unit === "original_society_record",
-  );
   const linkedLanguageKeys = [
     ...new Set([
       ...chosenLanguages.map((item) => item.object_key),
@@ -425,19 +405,6 @@ export function SourceExploration({
         .map((site) => site.language_key!),
     ]),
   ];
-  const chosenAreas = [
-    ...new Set(
-      chosenSocieties.flatMap((row) =>
-        row.society_area ? [row.society_area] : [],
-      ),
-    ),
-  ];
-  const selectedDimension =
-    chosenLanguages.length && chosenSocieties.length
-      ? scopeDimension
-      : chosenSocieties.length
-        ? "area"
-        : "language";
   const selectObjects = (
     incoming: string[],
     operation: SelectionOperation,
@@ -454,7 +421,7 @@ export function SourceExploration({
       object_keys: next.length ? next : null,
       ...(pattern || readingReference.missing_pattern ? { missing_pattern: pattern ?? null } : {}),
       coverage: coverageSelection ?? null,
-      selection_label: coverageSelection
+      selection_label: pattern != null ? missingPatternLabel(overview!.descriptive, pattern) : coverageSelection
         ? `${overview?.descriptive?.grouped_coverage?.find((d) => d.dimension === coverageSelection.dimension)?.rows.find((r) => r.key === coverageSelection.group_key)?.label ?? "所选组别"} · ${(coverageSelection.column_id ?? coverageSelection.variable_id) ? name((coverageSelection.column_id ?? coverageSelection.variable_id)!) : "共同样本"}`
         : explorationSelectionLabel(
             next,
@@ -463,7 +430,6 @@ export function SourceExploration({
             overview?.descriptive?.sample_sites,
           ) ?? null,
     });
-    setSelectedPattern(null);
     const last =
       incoming.length === 1 && !root && next.includes(incoming[0])
         ? incoming[0]
@@ -486,9 +452,10 @@ export function SourceExploration({
             groupCoverage ? null : (displayedVariable ?? null),
             groupCoverage ? "availability" : colorMode,
             selectedObjects, usableOnly,
+            selectedCoverageSites(overview, selectedPattern, selectedCoverage),
           )
         : undefined,
-    [overview, groupCoverage, displayedVariable, colorMode, selectedObjects, usableOnly],
+    [overview, groupCoverage, displayedVariable, colorMode, selectedObjects, usableOnly, selectedPattern, selectedCoverage],
   );
   const points = spatialProjection?.points ?? [];
   const mapObjectKeys = (keys: string[]) => [
@@ -612,7 +579,7 @@ export function SourceExploration({
     </section>
   );
   const selectionBar = overview &&
-    (selectedObjects.length > 0 || selectedCoverage) && (
+    (selectedObjects.length > 0 || selectedCoverage || selectedPattern != null) && (
       <div
         className="exploration-selection-bar"
         role="toolbar"
@@ -633,26 +600,9 @@ export function SourceExploration({
                 ) ??
                 "所选原对象")
           }
-          detail="所选对象"
+          detail={selectedPattern == null ? "所选对象" : undefined}
           onOpen={() => setWindow("selected")}
         />
-        {chosenLanguages.length > 0 && chosenSocieties.length > 0 && (
-          <select
-            aria-label="筛选维度"
-            value={scopeDimension}
-            onChange={(event) =>
-              setScopeDimension(event.target.value as "language" | "area")
-            }
-          >
-            <option value="language">语言范围</option>
-            <option value="area">社会 Area</option>
-          </select>
-        )}
-        {selectedDimension === "area" && (
-          <span className="selected-area-names" title={chosenAreas.join("、")}>
-            Area · {chosenAreas.join("、") || "未知"}
-          </span>
-        )}
         <button
           className="icon-button"
           aria-label="清除对象高亮"
@@ -661,20 +611,14 @@ export function SourceExploration({
         >
           <Icon name="close" size={15} />
         </button>
-        {mode === "missing" && (
-          <div
-            className="exploration-spatial-links"
-            role="group"
-            aria-label="查看所选对象"
-          >
-            <button className="text-button" onClick={() => showSpatial("map")}>
-              在地图中查看
-            </button>
-            {overview.topology.languages.length > 0 && <button className="text-button" onClick={() => showSpatial("tree")}>
-              在谱系中查看
-            </button>}
-          </div>
-        )}
+        <div className="exploration-spatial-links">
+          {mode === "missing" && (usableOnly || points.length > 0 || overview.topology.languages.length > 0) && (
+            <button className="text-button" onClick={() => showSpatial("split")}>查看空间分布</button>
+          )}
+          <button className="text-button" onClick={() => requestResearchAttachment(study.server.id, readingReference)}>
+            讨论选区
+          </button>
+        </div>
         {fullReading &&
           fullMap.value &&
           overview.descriptive?.basis === "language_equal_paired" &&
@@ -705,7 +649,7 @@ export function SourceExploration({
           value={overview.descriptive}
           mode={mode}
           name={name}
-          selectedPattern={reference.missing_pattern ?? selectedPattern}
+          selectedPattern={selectedPattern ?? null}
           selectedObjects={selectedObjects}
           selectedCoverage={selectedCoverage}
           variableId={
@@ -730,7 +674,6 @@ export function SourceExploration({
               ),
               "replace", undefined, undefined, undefined, "所选缺失组合", reasons,
             );
-            setSelectedPattern(reasons);
           }}
           observationUnit={(id) =>
             overview.variables.find((item) => explorationColumnId(item) === id)
@@ -753,7 +696,7 @@ export function SourceExploration({
               setError("无法将分布变量对应到当前材料，请重新打开材料探索。");
               return;
             }
-            publish({
+            (onPairReading ?? publish)({
               kind: "exploration",
               query: {
                 ...materialQuery,
@@ -790,9 +733,10 @@ export function SourceExploration({
         </div>
       )}
       {map && overview && (
-        <div className={`exploration-spatial-views spatial-${layout}`}>
-          <div className="exploration-tree" hidden={layout === "map"}>
-            <div className="exploration-tree-content">
+        <SpatialWorkbench
+          view={reading === "phylogeny" ? "tree" : spatialView}
+          onView={showSpatial}
+          tree={overview.topology.languages.length > 0 && (
               <ExplorationTopology
                 topology={spatialProjection?.topology ?? overview.topology}
                 languageColorSegments={spatialProjection?.languageColorSegments}
@@ -838,10 +782,8 @@ export function SourceExploration({
                   )
                 }
               />
-            </div>
-          </div>
-          <div className="exploration-map" hidden={layout === "tree"}>
-            <FrozenRecordMap
+          )}
+          map={points.length > 0 && <FrozenRecordMap
               points={points}
               selectionMode={mapSelectionMode}
               areaUnitLabel={spatialProjection?.areaUnitLabel}
@@ -883,13 +825,12 @@ export function SourceExploration({
                   setWindow("selection");
                 }
               }}
-            />
-          </div>
-          <div className="spatial-canvas-overlay">
-            {selectionBar}
+            />}
+          selection={selectionBar}
+          controls={
             <div className="spatial-canvas-controls">
               <label className="spatial-usable-only" title="仅显示当前读法下可用的记录"><input type="checkbox" checked={usableOnly} onChange={event => setUsableOnly(event.target.checked)} />隐藏缺失值</label>
-              <select
+              {(groupAvailable || displayedColumns.length > 1) && <select
                 aria-label="地图着色变量"
                 title={displayedVariable ? name(displayedVariable) : undefined}
                 value={displayedVariable ?? ""}
@@ -913,7 +854,7 @@ export function SourceExploration({
                     {name(id)}
                   </option>
                 ))}
-              </select>
+              </select>}
               {!groupCoverage && (
                 <div className="view-segment" aria-label="地图与谱系着色">
                   <button
@@ -930,39 +871,16 @@ export function SourceExploration({
                   </button>
                 </div>
               )}
-              {overview.topology.languages.length > 0 && <div className="view-segment" aria-label="空间布局">
-                <button
-                  aria-pressed={layout === "map"}
-                  onClick={() => showSpatial("map")}
-                >
-                  地图
-                </button>
-                <button
-                  aria-pressed={layout === "tree"}
-                  onClick={() => showSpatial("tree")}
-                >
-                  谱系
-                </button>
-                {!narrow && (
-                  <button
-                    aria-pressed={layout === "split"}
-                    onClick={() => showSpatial("split")}
-                  >
-                    并列
-                  </button>
-                )}
-              </div>}
-            </div>
-            {overview.descriptive && (
+            </div>}
+          legend={overview.descriptive && (
               <SpatialReadingLegend
               usableOnly={usableOnly}
                 data={overview}
                 variableId={groupCoverage ? null : displayedVariable}
                 mode={groupCoverage ? "availability" : colorMode}
               />
-            )}
-          </div>
-        </div>
+          )}
+        />
       )}
       {mode === "table" && window !== "records" && records}
     </>

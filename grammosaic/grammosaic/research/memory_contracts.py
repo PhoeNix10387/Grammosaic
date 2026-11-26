@@ -6,6 +6,7 @@ from pydantic import Field, StringConstraints
 
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.platform.contracts import Model
+from grammosaic.research.key_comparisons import ResolvedKeyComparison
 from grammosaic.research.objects import ChoiceOrigin, Operation, RecordTarget
 
 NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -112,6 +113,7 @@ class MaterialDependency(Model):
 
 
 class JudgmentImpact(Model):
+    check_record_id: str | None = Field(default=None, description="For an inherited impact, check this upstream finding against trigger_record_id. Its disposition also updates downstream readings.")
     trigger_record_id: str
     kind: Literal["material_adoption", "supporting_record"]
     dependency_record_id: str | None = None
@@ -148,6 +150,7 @@ class MemoryEntry(Model):
     action: Literal["note", "correct", "retire"] | None = None
     content: str | None = None
     evidence_scope: NonBlankText | None = None
+    key_comparisons: list[ResolvedKeyComparison] = Field(default_factory=list)
     qualification: str | None = None
     limitations: list[str] = Field(default_factory=list)
     basis: (

@@ -444,7 +444,7 @@ it("defaults multi-variable map and tree to server-labelled common members", () 
   expect(
     screen
       .getByRole("group", { name: "当前图形的颜色图例" })
-      .closest(".exploration-spatial-views"),
+      .closest(".spatial-workbench"),
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "图例与样本条件" })).toBeNull();
   expect(treeRenderer).toHaveBeenLastCalledWith(
@@ -489,7 +489,11 @@ it("defaults multi-variable map and tree to server-labelled common members", () 
 });
 
 it("expands the same graph without remounting it and attaches the material-ID reading", () => {
-  setup();
+  reader.mockReturnValue({ value: {
+    ...result, descriptive: { ...result.descriptive, sample_sites: [{
+      language_key: "language:one", object_keys: ["language:one"], latitude: 10, longitude: 20,
+    }] },
+  }, pending: false, retry: vi.fn() });
   render(
     <Reader
       study={study()}
@@ -528,6 +532,8 @@ it("restores externally supplied selections and publishes distribution selection
       valid_units: 1,
       excluded_units: 0,
     })),
+    common_units: 1,
+    candidate_unit: "fixed_link_or_unlinked_original",
     sample_variables: measurementIds,
     missing_patterns: [],
     sample_sites: [
@@ -574,7 +580,8 @@ it("restores externally supplied selections and publishes distribution selection
     ...missingReference,
     object_keys: ["language:a", "society:b"],
     coverage: null,
-    selection_label: "1 种原语言 · 1 个原社会",
+    missing_pattern: {},
+    selection_label: "共同有效样本 · 1 条候选记录",
   });
   view.rerender(<SourceExploration {...props} reference={initial} />);
   fireEvent.change(screen.getByLabelText("分布读法"), {
@@ -656,7 +663,7 @@ it("pairs domain measurement axes using exact material IDs while retaining the g
 });
 
 it("opens missing selections as joint coverage without changing material scope", () => {
-  setup();
+  reader.mockReturnValue({value: { ...result, topology: { ...result.topology, languages: [{language_id: "language:a", object_key: "language:a"}] } }, pending: false});
   const onReferenceChange = vi.fn();
   const initial = {
     ...materialReference,
@@ -672,7 +679,7 @@ it("opens missing selections as joint coverage without changing material scope",
       onReferenceChange={onReferenceChange}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "在地图中查看" }));
+  fireEvent.click(screen.getByRole("button", { name: "查看空间分布" }));
   expect(onReferenceChange).toHaveBeenLastCalledWith({
     ...initial,
     reading: { view: "map", variable_id: null },

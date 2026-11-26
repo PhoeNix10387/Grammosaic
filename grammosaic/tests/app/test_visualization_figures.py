@@ -414,9 +414,13 @@ def test_measurement_map_keeps_category_labels_and_unavailable_points(value):
     strokes = [p.find(SVG + "circle").get("stroke") for p in map_points(root)]
     assert {
         category_color("Y1-0", material.measurement.id),
-        AVAILABILITY["unavailable"],
+        AVAILABILITY["unavailableInk"],
         AVAILABILITY["unresolved"],
     } <= set(strokes)
+    assert any(
+        circle.get("fill") == AVAILABILITY["unavailable"]
+        for point in map_points(root) for circle in point.findall(SVG + "circle")
+    )
     land = root.find(f".//{SVG}path[@data-basemap='land']")
     assert land.get("fill") == "#ededed"
     assert root.find(SVG + "rect").get("fill") == "#ffffff"

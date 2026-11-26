@@ -1,6 +1,6 @@
 import { explorationColumnId } from "./explorationColumns";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
-import { plotColors } from "../../shared/scientificVisuals";
+import { categoryColor, plotColors, sequentialColor } from "../../shared/scientificVisuals";
 import { sampleReason as reasonLabel } from "./sampleReasons";
 import { Children, isValidElement, useState, type ReactNode } from "react";
 import { Icon } from "../../shared/Icon";
@@ -121,6 +121,7 @@ export function Bars({
     label: string;
     value: number | null;
     detail?: string;
+    color?: string;
     unit?: string;
     onSelect?: () => void;
   }[];
@@ -171,7 +172,7 @@ export function Bars({
               <span title={row.label}>{row.label}</span>
               <div className="description-bar-track">
                 <span
-                  style={{ width: `${(100 * (row.value ?? 0)) / maximum}%` }}
+                  style={{ width: `${(100 * (row.value ?? 0)) / maximum}%`, backgroundColor: row.color }}
                 />
               </div>
               <strong>
@@ -216,9 +217,9 @@ function HorizontalAxis({
           </text>
         </g>
       ))}
-      <text x={320} y={y + 42} textAnchor="middle">
-        {label}
-      </text>
+      <foreignObject x={12} y={y + 24} width={568} height={42}>
+        <div className="distribution-axis-label" title={label}>{label}</div>
+      </foreignObject>
     </g>
   );
 }
@@ -231,6 +232,7 @@ function DistributionView({
   paired: boolean;
   unit?: string;
 }) {
+  const cumulative = value.categories?.some(category => category.cumulative_proportion != null);
   const bins = value.histogram ?? [];
   const low = bins.length ? Math.min(...bins.map((bin) => bin.lower)) : 0;
   const high = bins.length ? Math.max(...bins.map((bin) => bin.upper)) : 1;
@@ -245,7 +247,8 @@ function DistributionView({
           rows={value.categories.map((category) => ({
             label: `${category.code} · ${category.label}`,
             value: category.proportion,
-            detail: `${quantity} ${number(category.weight)}${value.kind === "ordinal" ? ` · 累计 ${proportion(category.cumulative_proportion)}` : ""}`,
+            color: categoryColor(category.code, explorationColumnId(value)),
+            detail: `${quantity} ${number(category.weight)}${category.cumulative_proportion != null ? ` · 累计 ${proportion(category.cumulative_proportion)}` : ""}`,
           }))}
         />
       )}
@@ -260,7 +263,7 @@ function DistributionView({
             <text x={90} y={18}>
               {quantity}
             </text>
-            {ticks(0, maximum).map((tick) => (
+            {(paired ? ticks(0, maximum) : [...new Set(ticks(0, maximum).map(Math.round))]).map((tick) => (
               <g className="description-axis" key={tick}>
                 <line
                   x1={90}
@@ -301,7 +304,7 @@ function DistributionView({
                     {number(value.numeric.q25)}—{number(value.numeric.q75)}
                   </title>
                   <text x={550} y={18} textAnchor="end">
-                    中位数 · 四分位范围
+                    中位数 {number(value.numeric.median)} · 中间 50% {number(value.numeric.q25)}—{number(value.numeric.q75)}
                   </text>
                   <line
                     x1={
@@ -333,9 +336,10 @@ function DistributionView({
               low={low}
               high={high}
               y={220}
-              label={unit ? `原测量值（${unit}）` : "原测量值"}
+              label={unit && unit.length < 36 ? `原测量值（${unit}）` : "原测量值"}
             />
           </svg>
+          {unit && unit.length >= 36 && <small className="distribution-unit">{unit}</small>}
         </div>
       )}
       {value.kind === "continuous" && !bins.length && (
@@ -362,7 +366,7 @@ function DistributionView({
                   <th>原码／类别</th>
                   <th>{quantity}</th>
                   <th>有效值比例</th>
-                  {value.kind === "ordinal" && <th>累计比例</th>}
+                  {cumulative && <th>累计比例</th>}
                 </tr>
               </thead>
               <tbody>
@@ -373,7 +377,7 @@ function DistributionView({
                     </th>
                     <td>{number(category.weight)}</td>
                     <td>{proportion(category.proportion)}</td>
-                    {value.kind === "ordinal" && (
+                    {cumulative && (
                       <td>{proportion(category.cumulative_proportion)}</td>
                     )}
                   </tr>
@@ -462,6 +466,7 @@ export function ExplorationDescription({
     selection: GroupCoverageSelection,
   ) => void;
 }) {
+  const [denominator, setDenominator] = useState("joint");
   const [matrixPage, setMatrixPage] = useState(0);
   const [columnPage, setColumnPage] = useState(0);
   const [groupPage, setGroupPage] = useState(0);
@@ -612,7 +617,7 @@ export function ExplorationDescription({
             ) : (
               <>
                 共同有效 <strong>{value.common_units}</strong>{" "}
-                {unitLabel(value.candidate_unit)}
+                {value.candidate_unit === "original_language" ? "种语言" : unitLabel(value.candidate_unit)}
               </>
             )}
           </span>
@@ -681,14 +686,17 @@ export function ExplorationDescription({
         )}
       </header>
       {firstAxis && value.variables.length > 2 && mode === "distribution" && (
-        <label className="description-pair-controls">
+        <div className="description-pair-controls">
+          <strong>{name(firstAxis)}</strong><span>选择要与它联看的变量</span>
+          <label>
           <input
             type="checkbox"
             checked={retainSample}
             onChange={(event) => setRetainSample(event.target.checked)}
           />
           保留本组共同样本
-        </label>
+          </label>
+        </div>
       )}
       {mode === "missing" && (
         <MissingPatternView
@@ -722,9 +730,14 @@ export function ExplorationDescription({
                       列 → · {name(columnVariable)}
                     </span>
                   </div>
-                  <p className="description-basis">
-                    联合比例 · 总有效权重为分母
-                  </p>
+                  <label className="description-reading-picker">
+                    比例分母
+                    <select value={denominator} onChange={event => setDenominator(event.target.value)}>
+                      <option value="joint">全部共同样本</option>
+                      <option value="row">每一行内</option>
+                      <option value="column">每一列内</option>
+                    </select>
+                  </label>
                   <PageControls
                     page={effectiveMatrixPage}
                     pages={matrixPages}
@@ -759,14 +772,17 @@ export function ExplorationDescription({
                                   ? cell.column === row && cell.row === column
                                   : cell.row === row && cell.column === column,
                               );
+                              const fraction = denominator === "joint" ? cell?.joint_proportion
+                                : (denominator === "row") !== transpose ? cell?.row_proportion : cell?.column_proportion;
                               return (
                                 <td
                                   key={column}
                                   style={{
                                     background:
-                                      cell?.joint_proportion != null
-                                        ? `rgba(46, 135, 104, ${0.08 + 0.72 * cell.joint_proportion})`
+                                      fraction != null
+                                        ? sequentialColor(fraction, 0, 1)
                                         : undefined,
+                                    color: fraction != null && fraction > 0.65 ? "white" : "var(--color-plot-ink)",
                                   }}
                                   title={
                                     cell
@@ -775,7 +791,7 @@ export function ExplorationDescription({
                                   }
                                 >
                                   {cell
-                                    ? proportion(cell.joint_proportion)
+                                    ? proportion(fraction)
                                     : "—"}
                                 </td>
                               );
@@ -823,7 +839,7 @@ export function ExplorationDescription({
                       className="description-plot"
                       role="img"
                       aria-label="分组箱线图"
-                      viewBox={`0 0 600 ${Math.max(110, visibleGroups.length * 45 + 70)}`}
+                      viewBox={`-130 0 715 ${Math.max(110, visibleGroups.length * 45 + 70)}`}
                     >
                       {visibleGroups.map((group, index) => {
                         const stats = group.distribution.numeric;
@@ -843,10 +859,14 @@ export function ExplorationDescription({
                           y = 25 + index * 45;
                         return (
                           <g key={group.category}>
-                            <text x={80} y={y + 4} textAnchor="end">
-                              {group.category} · n=
-                              {group.distribution.valid_units}
-                            </text>
+                            <foreignObject x={-125} y={y - 19} width={202} height={40}>
+                              <div className="distribution-group-label">
+                                <span title={label(pairColumns.find(id => id !== explorationColumnId(group.distribution)) ?? "", group.category)}>
+                                  {label(pairColumns.find(id => id !== explorationColumnId(group.distribution)) ?? "", group.category)}
+                                </span>
+                                <small>{paired ? "贡献记录" : "有效记录"} {group.distribution.valid_units}</small>
+                              </div>
+                            </foreignObject>
                             <line
                               className="description-whisker"
                               x1={x(stats.minimum)}
@@ -915,20 +935,6 @@ export function ExplorationDescription({
                     change={setGroupPage}
                     label="箱线图类别"
                   />
-                  <div className="description-category-key">
-                    {visibleGroups.map((group) => (
-                      <span key={group.category}>
-                        {group.category} ·{" "}
-                        {label(
-                          pairColumns.find(
-                            (id) =>
-                              id !== explorationColumnId(group.distribution),
-                          ) ?? "",
-                          group.category,
-                        )}
-                      </span>
-                    ))}
-                  </div>
                   <DetailWindow>
                     <summary>各组完整数值</summary>
                     {pair.groups?.map((group) => (
@@ -987,9 +993,9 @@ export function ExplorationDescription({
                             </text>
                           </g>
                         ))}
-                        <text x={90} y={18}>
-                          {axisLabel(pairColumns[1])}
-                        </text>
+                        <foreignObject x={12} y={0} width={568} height={30}>
+                          <div className="distribution-axis-label" title={axisLabel(pairColumns[1])}>{axisLabel(pairColumns[1])}</div>
+                        </foreignObject>
                         <g
                           aria-label="共同样本坐标边际"
                           className="description-rugs"
@@ -1196,7 +1202,7 @@ export function ExplorationDescription({
                 >
                   {value.variables.length > 1 && (
                     <h3>
-                      {name(explorationColumnId(item))} · 单变量分布
+                      {name(explorationColumnId(item))}
                       {value.variables.length > 2 && onPair && (
                         <button
                           className="text-button"
@@ -1226,7 +1232,7 @@ export function ExplorationDescription({
                   )}
                   {value.variables.length > 1 && !singleReading && (
                     <p className="description-basis">
-                      原记录等权分布 · 有效 {item.valid_units} /{" "}
+                      有效 {item.valid_units} /{" "}
                       {item.valid_units + item.excluded_units}{" "}
                       {recordUnit(explorationColumnId(item))}
                     </p>

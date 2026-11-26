@@ -1,3 +1,4 @@
+import { SavedSampleDistribution } from "../samples/SavedSampleDistribution";
 import { ScientificFields, ScientificTable } from "./ScientificTable";
 import { DecompositionResult } from "./DecompositionResult";
 import { FamilyComparisons } from "./FamilyComparisons";
@@ -334,6 +335,7 @@ export function RelationshipResult({
   onRunPrior?: () => void;
   predictiveProgress?: components["schemas"]["RunPredictiveProgress"] | null;
 } & ReadingContinuityProps) {
+  const [distributionId, setDistributionId] = useState<string>();
   const value = result.value;
   const input = value.input;
   const originalFocus = focus ?? {
@@ -554,6 +556,9 @@ export function RelationshipResult({
     !value.loo.result.reliable;
   const openLocation = (location: components["schemas"]["ArtifactLocation"]) =>
     setReading({ kind: "location", location });
+  if (distributionId === result.id) return <SavedSampleDistribution title={input.outcome.name}
+    origin="结果" back={() => setDistributionId(undefined)}
+    path={`/researches/${encodeURIComponent(research)}/relationships/inputs/${encodeURIComponent(result.input_job_id)}/distribution?input_id=${encodeURIComponent(input.input_id)}`} />;
   return (
     <section className="relationship-result" aria-label="冻结关系模型结果">
       <div className="result-identity">
@@ -567,6 +572,7 @@ export function RelationshipResult({
             {" · 对照："}
             {input.outcome.complement.label ?? input.outcome.complement.code_id}（Y=0）
           </p>
+          <button onClick={() => setDistributionId(result.id)}>探索分布</button>
           <button
             type="button"
             className="text-button result-reading-action result-sample-reading"

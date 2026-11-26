@@ -8,17 +8,18 @@
   --color-page: #f2efe9;
   --color-surface: #fffefb;
   --color-surface-soft: #f7f4ee;
-  --color-primary: #98543d;
-  --color-primary-hover: #7d422f;
-  --color-selected-surface: #f4e5da;
+  --color-emphasis: #c47a18;
+  --color-primary: #895317;
+  --color-primary-hover: #704410;
+  --color-selected-surface: #fbf1df;
   --color-text: #342f2a;
   --color-text-secondary: #71685f;
   --color-border: #ddd5ca;
-  --color-focus: #98543d;
+  --color-focus: var(--color-emphasis);
   --color-rail: #e9e2d8;
   --color-rail-text: #685b4e;
-  --color-danger: #ad303c;
-  --color-accent: #b38a50;
+  --color-danger: #a33e49;
+  --color-attention: #8a621f;
   --color-decoration-line: #cbbcaa;
   /* Scientific marks retain their previous encoding independently of the UI. */
   --color-data-primary: #236b66;

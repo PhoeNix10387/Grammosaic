@@ -166,6 +166,7 @@ def directory(entries, *, include_superseded_content=False):
         "superseded_by",
         "basis",
         "evidence_refs",
+        "key_comparisons",
         "evidence_scope",
         "qualification",
         "limitations",
@@ -202,6 +203,7 @@ def directory(entries, *, include_superseded_content=False):
                 "judgment_kind",
                 "research_question",
                 "basis",
+                "key_comparisons",
                 "qualification",
                 "evidence_scope",
                 "limitations",
@@ -218,6 +220,11 @@ def directory(entries, *, include_superseded_content=False):
                 item.pop(key, None)
         else:
             item["summary"] = value.get("summary") or value.get("content") or value.get("text", "")
+            if comparisons := item.get("key_comparisons"):
+                item["key_comparisons"] = [
+                    {"kind": comparison["kind"], "caption": comparison["caption"]}
+                    for comparison in comparisons
+                ]
         if item["reading_role"] == "closure":
             # A stopping assessment is not another scientific finding. Its full
             # answer remains available from the exact original record reader.

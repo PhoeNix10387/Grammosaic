@@ -690,12 +690,12 @@ export function VariableBag({
                         className="primary"
                         aria-label={
                           soleSelection
-                            ? `查看此材料：${soleSelection.name}`
+                            ? `探索分布：${soleSelection.name}`
                             : undefined
                         }
                         onClick={() => onExplore(selectedItems.map(identity))}
                       >
-                        {soleSelection ? "单项观察" : "联合观察"}
+                        {soleSelection ? "探索分布" : "探索共同分布"}
                       </button>
                     )}
                     <button
@@ -733,7 +733,7 @@ export function VariableBag({
                     rx="3"
                     transform="rotate(9 43 11)"
                     fill="var(--color-selected-surface)"
-                    stroke="var(--color-accent)"
+                    stroke="var(--color-decoration-line)"
                   />
                   <rect
                     x="25"
@@ -756,7 +756,7 @@ export function VariableBag({
                     stroke="var(--color-primary)"
                     strokeLinecap="round"
                   />
-                  <circle cx="60" cy="32" r="2.7" fill="var(--color-accent)" />
+                  <circle cx="60" cy="32" r="2.7" fill="var(--color-decoration-line)" />
                 </svg>
                 <p>暂无变量</p>
                 <button

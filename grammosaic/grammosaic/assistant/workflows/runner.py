@@ -196,6 +196,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         self.delivery = None
         self.active_skills = []
         self._native_order = []
+        self.saved_source_entries = {}
         from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 
         self.handles = EvidenceHandles()
@@ -491,9 +492,29 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     **reading,
                 }
             )
+        if self.ctx.worker_scope is None:
+            from grammosaic.assistant.tasks.writing_sources import source_entries
+
+            retained = {
+                (item["work_id"], item.get("document_id"))
+                for item in self.ctx.research.get("literature", [])
+            }
+            entries = {**self.saved_source_entries, **source_entries(self.ctx.results)}
+            for entry in index:
+                exact_read = entries.pop(entry["result_ref"], None)
+                if exact_read is not None:
+                    entry.update(exact_read)
+            index.extend(entries.values())
+            for entry in index:
+                if not entry.get("available_for_writing") or "source" not in entry:
+                    continue
+                source = entry["source"]
+                identity = (source.get("work_id"), source.get("document_id"))
+                if identity[0]:
+                    entry["retained_in_workspace"] = identity in retained
         return index
 
-    def apply(self, decision):
+    def apply(self, decision, *, mixed_state_read=False):
         self.tools.check(self.ctx)
         step = decision.step
         if isinstance(step, AnswerStep) and (
@@ -512,6 +533,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             result = self.validate_delivery(Report(text=step.text))
             return self.with_questions({**result, "status": "answered", "disposition": "answer"})
         if isinstance(step, CallStep):
+            args = step.arguments
             allowed = self.requirements.allowed_tools
             if allowed is not None and step.name not in allowed:
                 raise ValueError("Tool outside host task scope: " + step.name)
@@ -534,8 +556,22 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             + "; ".join(error["msg"] for error in exc.errors(include_input=False))
                         ) from exc
                     raise
+            draft_fallback = (
+                step.name == "workspace.report.generate"
+                and args.get("complete") is True
+                and args.get("report") is not None
+                and args.get("report_id") is None
+                and args.get("text_edits") is None
+            )
+            if draft_fallback:
+                # An inline document has no exact edition to publish. Save it privately
+                # with the same evidence and continue through the usual review gate.
+                args["complete"] = False
             result = self.tools.call(
-                self.ctx, step.name, args if step.name in self.tools.tools else step.arguments
+                self.ctx,
+                step.name,
+                args,
+                **({"track_action": False} if mixed_state_read else {}),
             )
             if step.name == "workspace.delegation.start" and result.status == "ok":
                 self.refresh_delegated_tools()
@@ -575,13 +611,20 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     "or explain the missing information.",
                 }
             receipt = self.compact_tool_result(result.model_dump())
+            if step.name == "workspace.report.generate":
+                receipt = {key: value for key, value in receipt.items() if key != "input"}
+                receipt = self.report_generation_feedback(receipt, args, draft_fallback)
             if receipt.get("figure_from_table") and "chart.save" in self.requirements.discoverable_tools:
                 self.open_tools(["chart.save"])
             return receipt
         if isinstance(step, ToolsStep):
-            return self.open_tools(step.names)
+            before = set(self.requirements.allowed_tools or ())
+            tools = self.open_tools(step.names)["available_tools"]
+            return {"opened_tools": sorted(set(tools or ()) - before)}
         if isinstance(step, SkillStep):
-            return self.activate(step.name, step.part)
+            receipt = self.activate(step.name, step.part)
+            receipt.pop("available_tools")
+            return receipt
         report = step.report or Report()
         if step.text is not None:
             report.text = step.text
@@ -602,12 +645,22 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 self.requirements.allowed_tools is not None and name not in permitted
             ):
                 raise ValueError("Activity organization is outside this task's scope")
-            update_result = self.tools.call(
-                self.ctx,
-                name,
-                self.trusted_arguments(name, step.activity_update.model_dump(mode="json")),
-            )
-            if update_result.status != "ok":
+            update = step.activity_update.model_dump(mode="json")
+            if step.disposition in {"answer", "deliver"} and report.text and update["id"]:
+                relations = update["relations"]
+                if relations is not None and any(r["target_id"] == update["id"] for r in relations):
+                    # A self-link cannot describe progression between activities. Preserve
+                    # existing relations if it was the only proposed replacement.
+                    update["relations"] = [
+                        relation for relation in relations if relation["target_id"] != update["id"]
+                    ] or None
+            update_result = self.tools.call(self.ctx, name, self.trusted_arguments(name, update))
+            if update_result.status != "ok" and not (
+                step.disposition in {"answer", "deliver"}
+                and report.text
+                and update_result.error
+                and update_result.error.code in {"invalid_input", "invalid_reference", "not_found"}
+            ):
                 return self.compact_tool_result(update_result.model_dump())
         pending = getattr(self.ctx, "pending_fit", None)
         if step.explained_pending_fit:
@@ -644,6 +697,50 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             self.ctx.explained_fit = pending
         return result
 
+    def report_generation_feedback(self, receipt, args, draft_fallback):
+        from grammosaic.assistant.tasks.reviewers import REPORT_BODY_REQUIRED
+
+        value = (receipt.get("data") or {}).get("value") or {}
+        report_id = value.get("report_id") or args.get("report_id")
+        error = receipt.get("error") or {}
+        saved_draft = value.get("publication") == "draft"
+        needs_body = (
+            error.get("code") == "review_pending"
+            and error.get("message") == REPORT_BODY_REQUIRED
+        )
+        if not saved_draft and not needs_body:
+            return receipt
+        body_read = {
+            "tool": "workspace.report.read",
+            "arguments": {"report_id": report_id, "reading": "body"},
+        }
+        if "workspace.report.read" in self.requirements.discoverable_tools:
+            self.open_tools(["workspace.report.read"])
+        publish = {
+            "tool": "workspace.report.generate",
+            "arguments": {
+                "report_id": report_id,
+                "complete": True,
+                "closure_record_id": args.get("closure_record_id"),
+            },
+        }
+        if saved_draft:
+            receipt = {**receipt, "publish_after_check": publish}
+            if draft_fallback:
+                receipt["publication_note"] = (
+                    "Saved the inline document as a private draft. Check this exact edition "
+                    "before asking to publish it."
+                )
+            if value.get("checked_caption_changes"):
+                return {
+                    **receipt,
+                    "publication_note": (
+                        "The prior body read covers unchanged content. Verify the returned "
+                        "rendered caption change against the saved evidence before publishing."
+                    ),
+                }
+        return {**receipt, "body_read": body_read}
+
     def compact_tool_result(self, result):
         if self.ctx.worker_scope and self.ctx.worker_scope.get("review"):
             return review_feedback(result)
@@ -656,14 +753,15 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
     def open_tools(self, names):
         """Expose registered schemas within the host's permitted scope, independent of skills."""
         from grammosaic.assistant.tasks.autoresearch import RESEARCH_ONLY
+        from grammosaic.assistant.tools.native_bindings import CODE_READERS
 
         permitted = set(self.requirements.discoverable_tools)
         permitted.update(self.requirements.allowed_tools or [])
         if self.requirements.allowed_tools is None:
             permitted.update(self.tools.tools)
         names = set(names)
-        if "code.execute" in names and "chart.save" in permitted:
-            names.add("chart.save")
+        if "code.execute" in names:
+            names.update((CODE_READERS | {"chart.save"}) & permitted)
         rejected = names - permitted
         if rejected:
             message = "Tool outside host task scope: " + ", ".join(sorted(rejected))
@@ -747,9 +845,10 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             set(self.requirements.discoverable_tools) | set(self.requirements.allowed_tools or []),
         )
         surface.frame["tool_discovery"] = (
-            "Call tools(names=[exact registered names]) to expose their argument schemas. "
-            "Skills supply knowledge only; "
-            "loading a skill does not open tools or authorize actions."
+            "Use exposed native functions directly. Batch any needed inactive tool names in "
+            "tools(names=[exact registered names]). Use guidance already in active_skills. "
+            "Load additional parts only for decisions that need their guidance. "
+            "Discovery and skill loading leave the original request scope in force."
         )
         replay = iter(saved) if saved is not None else None
         failures = set()
@@ -765,16 +864,19 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         if review_runtime is not None:
             from grammosaic.assistant.tasks import reviewers
 
+        from grammosaic.assistant.tasks.context import backend_research, model_research_state
+
+        def refresh_research():
+            current = self.tools.check(self.ctx)
+            if current is None:
+                current = self.tools.service.get(self.ctx.owner, self.ctx.research_id)
+            self.ctx.research = backend_research(current)
+
         while True:
             if self.before_reading_step is not None:
                 await self.before_reading_step()
-            self.tools.check(self.ctx)
+            refresh_research()
             background_notices = set()
-            from grammosaic.assistant.tasks.context import backend_research, model_research_state
-
-            self.ctx.research = backend_research(
-                self.tools.service.get(self.ctx.owner, self.ctx.research_id)
-            )
             if review_runtime is not None:
                 if review_baseline is None:
                     review_baseline = reviewers.snapshot(
@@ -1090,10 +1192,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 ) from exc
             stage_boundary = False
             for position, (decision, call_id) in enumerate(decisions):
-                self.tools.check(self.ctx)
-                self.ctx.research = backend_research(
-                    self.tools.service.get(self.ctx.owner, self.ctx.research_id)
-                )
+                refresh_research()
                 try:
                     if isinstance(decision, Exception):
                         raise decision
@@ -1165,7 +1264,26 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             self.tools, self.ctx, step.model_dump(exclude={"kind"}), self.emit
                         )
                     else:
-                        result = self.apply(decision)
+                        # A fresh general-state check can link back to an unchanged
+                        # receipt without preventing a later scoped evidence read.
+                        mixed_state_read = (
+                            isinstance(step, CallStep)
+                            and step.name == "research.actions"
+                            and step.arguments.get("operation_id") is None
+                            and any(
+                                isinstance(later, Decision)
+                                and isinstance(later.step, CallStep)
+                                and later.step.name in self.tools.tools
+                                and later.step.name != "research.actions"
+                                and self.tools.tools[later.step.name].effect == "read"
+                                for later, _ in decisions[position + 1 :]
+                            )
+                        )
+                        result = (
+                            self.apply(decision, mixed_state_read=True)
+                            if mixed_state_read
+                            else self.apply(decision)
+                        )
                 except ActionHandoff:
                     raise
                 except (ValidationError, ValueError, KeyError, ToolFailure) as exc:

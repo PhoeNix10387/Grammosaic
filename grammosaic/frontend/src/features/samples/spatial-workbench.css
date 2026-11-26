@@ -1,0 +1,61 @@
+.spatial-workbench {
+  display: flex;
+  flex-flow: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-plot-surface);
+}
+.spatial-workbench-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 6px 10px;
+  background: var(--color-surface-soft);
+  border-bottom: 1px solid var(--color-border);
+}
+.spatial-workbench-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+}
+.spatial-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.spatial-pane > :is(.member-map, .classification-forest) {
+  height: 100%;
+  width: 100%;
+}
+.spatial-workbench .spatial-separator {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+}
+.spatial-separator::before {
+  content: "";
+  position: absolute;
+  inset: 0 4px;
+  background: var(--color-border);
+}
+.spatial-separator::after {
+  content: "";
+  position: absolute;
+  inset: 50% 2px auto;
+  height: 36px;
+  transform: translateY(-50%);
+  border-radius: 4px;
+  background: var(--color-text-secondary);
+}
+.exploration-origin {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}

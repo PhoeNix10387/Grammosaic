@@ -1,3 +1,5 @@
+import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
+import type { ResearchObjectReference } from "../../shared/api/workspace";
 import { formatNumericText } from "../../shared/formatNumber";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -43,6 +45,7 @@ export function CodeArtifactPreview({
   researchId,
   runId,
   rowIndices,
+  onReference,
   locateSelection = false,
   pairingCounts,
 }: {
@@ -55,8 +58,10 @@ export function CodeArtifactPreview({
   runId?: string;
   rowIndices?: number[] | null;
   locateSelection?: boolean;
+  onReference?: (reference: ResearchObjectReference | null) => void;
 }) {
   const [selected, setSelected] = useState<number[]>(rowIndices ?? []);
+  const [distribution, setDistribution] = useState<{path: string; rows?: number[]}>();
   const [filter, setFilter] = useState("");
   const table = useRef<HTMLDivElement>(null);
   useEffect(() => setFilter(""), [url, name, runId]);
@@ -73,6 +78,10 @@ export function CodeArtifactPreview({
       inline: "nearest",
     });
   }, [locateSelection, selectionKey]);
+  useEffect(() => {
+    if (researchId && runId && mediaType === "text/csv" && !distribution && text != null)
+      onReference?.({kind: "code", run_id: runId, artifact_name: name, row_indices: selected.length ? selected : null});
+  }, [researchId, runId, name, text, mediaType, distribution, JSON.stringify(selected)]);
   if (mediaType === "text/html") return <p>HTML 文件可从原文件入口下载。</p>;
   if (mediaType.startsWith("image/"))
     return <img className="code-artifact-image" src={url} alt={name} />;
@@ -80,6 +89,10 @@ export function CodeArtifactPreview({
     try {
       const [columns = [], ...rows] = csvRows(text);
       const selectable = !!researchId && !!runId;
+      const path = researchId && runId && columns.includes("glottocode")
+        ? tableDistributionPath(researchId, runId, name) : null;
+      if (path && distribution?.path === path) return <SavedSampleDistribution
+        origin="数表" title={name} path={path} source={{researchId: researchId!, runId: runId!, name}} onReference={onReference} rows={distribution.rows} back={() => setDistribution(undefined)} />;
       const chosen = selected;
       const chosenRows = new Set(chosen);
       const wholeTable = { kind: "code", run_id: runId!, artifact_name: name } as const;
@@ -99,6 +112,7 @@ export function CodeArtifactPreview({
           </div>}
           {selectable && (
             <div className="code-table-selection" aria-label="数表对象选择">
+              {path && !invalidSelection && (!filter || chosen.length > 0) && <button onClick={() => setDistribution({path, rows: chosen.length ? [...chosen] : undefined})}>{chosen.length ? "探索选区分布" : "探索整表分布"}</button>}
               {!locateSelection && (
                 <ResearchElement
                   researchId={researchId!}

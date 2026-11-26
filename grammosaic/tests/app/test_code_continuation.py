@@ -2,12 +2,18 @@
 # ruff: noqa: F401,F811
 
 from concurrent.futures import Future
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from grammosaic.app.storage import CodeRunRow, ResearchRecord, TaskRow
-from grammosaic.assistant.tasks.code_continuation import after_turn, install
+from grammosaic.assistant.tasks.code_continuation import (
+    after_turn,
+    completed_run_reads,
+    install,
+    open_completed_code_readers,
+)
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.research.code import CodeRun, read_run
 from grammosaic.research.delegations import ResearchDelegation
@@ -115,6 +121,22 @@ def test_fast_completion_and_after_turn_deduplicate_and_keep_actual_request(cont
     assert read_run(service, owner, research["id"], identity).status == "failed"
     with service.database.session() as session:
         assert session.get(CodeRunRow, identity).payload["continuation_task_id"] == child["id"]
+        reads = completed_run_reads(session, research["id"], child["id"])
+        assert reads == [{
+            "run_id": identity,
+            "status": "failed",
+            "read": {"tool": "code.read", "arguments": {"run_id": identity}},
+        }]
+        assert completed_run_reads(session, research["id"], source["id"]) == []
+        assert completed_run_reads(session, "another-research", child["id"]) == []
+
+    opened = []
+    open_completed_code_readers(
+        SimpleNamespace(open_tools=opened.append),
+        {"completed_code_runs": reads},
+        {"code.read", "code.execute", "evidence.result"},
+    )
+    assert opened == [{"code.read"}]
 
 
 def test_each_ready_run_resumes_research_while_other_work_remains_pending(continuation):

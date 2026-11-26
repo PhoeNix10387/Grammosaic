@@ -39,7 +39,7 @@
   width: 44px;
   height: 44px;
   padding: 0;
-  border: 2px solid var(--color-primary);
+  border: 2px solid var(--work-hud-status-color);
   border-radius: 50%;
 }
 .research-work-status:is([data-state="failed"], [data-state="unknown"])[data-collapsed="true"] .research-work-line {
@@ -76,7 +76,7 @@
   height: 15px;
   border: 1px solid var(--color-surface);
   border-radius: 50%;
-  background: var(--color-danger);
+  background: var(--work-hud-status-color);
   color: var(--color-on-primary);
   font-size: 10px;
   font-weight: 700;
@@ -96,9 +96,6 @@
   position: absolute;
   top: 6px;
   right: 6px;
-}
-.research-work-status[data-state="running"] {
-  --work-hud-status-color: var(--color-primary);
 }
 .research-work-status[data-state="running"] .research-work-dot::after {
   position: absolute;
@@ -133,8 +130,8 @@
 .research-work-status[data-state="idle"] .research-work-dot {
   opacity: 0.65;
 }
-.research-work-status[data-state="waiting"] {
-  --work-hud-status-color: var(--color-accent);
+.research-work-status[data-needs-answer] {
+  --work-hud-status-color: var(--color-attention);
 }
 .research-work-status:is([data-state="failed"], [data-state="unknown"]) {
   --work-hud-status-color: var(--color-danger);

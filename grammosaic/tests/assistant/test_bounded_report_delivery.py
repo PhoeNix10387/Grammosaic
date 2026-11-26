@@ -42,6 +42,96 @@ def draft(reference):
     }
 
 
+def test_reports_require_the_exact_source_and_preserve_the_reviewed_edition(clients):
+    from grammosaic.assistant.tasks.execution import DurableTools
+
+    client, _, config = clients
+    tools, ctx, store = writing_task(client, config, create(client))
+    calculation = tools.call(ctx, "workspace.read", {}).result_ref
+    ctx.results["search"] = {
+        "tool": "literature.keyword",
+        "status": "ok",
+        "data": {"items": [{
+            "source": {"work_id": "dunn", "title": "Original study", "doi": "10.1038/nature09923"},
+            "context": {"hit": {"text": "Original passage.", "page": 1}},
+        }]},
+    }
+    ctx.results["chapter"] = {
+        "tool": "variables.source",
+        "status": "ok",
+        "data": {"items": [{"source_details": {
+            "section": {"document_id": "wals:document:chapter_texts:86:text", "text": "Definition"},
+        }}]},
+    }
+    report = {
+        "title": "Report sources",
+        "answer": {
+            "text": "Dunn et al. discuss word order.",
+            "basis": "source", "qualification": "", "evidence_refs": [calculation],
+        },
+        "introduction": [{
+            "text": "WALS defines the genitive construction.",
+            "basis": "source", "qualification": "", "evidence_refs": [],
+            "source_refs": ["search"],
+        }, {
+            "text": "This calculated result motivates comparing Dunn et al. in future.",
+            "basis": "inference", "qualification": "", "evidence_refs": [calculation],
+        }],
+    }
+    bad = tools.call(ctx, "workspace.report.generate", {"report": report})
+    assert bad.status == "ok", bad.error
+    assert [(issue["claim_path"], issue["reference"]) for issue in
+            bad.data["value"]["source_citation_issues"]] == [
+        ("answer", None), ("introduction[0]", "search"),
+    ]
+    blocked_id = bad.data["value"]["report_id"]
+    blocked = reports.read_report(tools.service, ctx.owner, ctx.research_id, blocked_id)
+    assert blocked.materials.narrative["answer"]["citation_status"] == "unresolved"
+    assert blocked.materials.narrative["introduction"][1]["citation_status"] == "resolved"
+    assert blocked.html.count("来源引用待核对。") == 2
+    assert "https://doi.org/" not in blocked.html
+    attempt = tools.call(ctx, "workspace.report.generate", {"report_id": blocked_id, "complete": True})
+    assert attempt.error.code == "invalid_input"
+    assert "answer, introduction[0]" in attempt.error.message
+    assert "source_refs" in attempt.error.message
+
+    exact = "search#/data/items/0/context"
+    reread = tools.call(ctx, "evidence.result", {"result_ref": exact})
+    assert reread.status == "ok", reread.error
+    report["answer"]["source_refs"] = [reread.result_ref]
+    report["answer"]["evidence_refs"].append("search")
+    report["introduction"][0]["source_refs"] = ["chapter#/data/items/0/source_details/section"]
+    good = tools.call(ctx, "workspace.report.generate", {"report": report})
+    assert good.status == "ok", good.error
+    assert "source_citation_issues" not in good.data["value"]
+    report_id = good.data["value"]["report_id"]
+    saved = reports.read_report(tools.service, ctx.owner, ctx.research_id, report_id)
+    assert 'href="https://doi.org/10.1038/nature09923"' in saved.html
+    assert 'href="https://wals.info/chapter/86"' in saved.html
+    assert saved.html.count('data-report-target="report-source-1"') == 1
+    assert saved.html.count('data-report-target="report-source-2"') == 1
+    assert "来源引用待核对。" not in saved.html
+    assert "Original passage." not in saved.model_dump_json()
+    reading = next(item for item in saved.materials.evidence if item.reference == reread.result_ref)
+    assert reading.source_reference == exact
+    durable = DurableTools(client.app.state.assistant, store.get(ctx.owner, ctx.research_id, ctx.task_id),
+                           ctx.task_generation, lambda *_: None)
+    try:
+        read = durable.call(ctx, "workspace.report.read", {"report_id": report_id, "reading": "body"})
+        assert read.status == "ok", read.error
+    finally:
+        durable.close()
+    publication = tools.call(ctx, "workspace.report.generate", {"report_id": report_id, "complete": True})
+    assert publication.status == "ok", publication.error
+    with tools.service.database.session() as session:
+        row = session.get(ReportRow, report_id)
+        assert row.payload["publication"] == "published"
+        assert row.payload["html"] == saved.html
+        assert row.payload["materials"]["narrative"]["answer"]["source_refs"] == [
+            reread.result_ref
+        ]
+
+
 def test_report_preserves_real_expert_guidance_and_exact_record_reference(clients):
     from pydantic import ValidationError
 
@@ -153,7 +243,10 @@ def test_standalone_report_is_saved_without_completing_research(
         assert "final_for_delegation_id" not in session.get(ReportRow, saved.id).payload
 
     revised_body = {**report, "title": "Revised evidence brief"}
-    revised = tools.call(ctx, "workspace.report.generate", {"report": revised_body})
+    revised = tools.call(ctx, "workspace.report.generate", {
+        "report_id": saved.id,
+        "text_edits": [{"before": report["title"], "after": revised_body["title"]}],
+    })
     assert revised.status == "ok", revised.error
     revision = revised.data["value"]
     assert revision["report_id"] != saved.id
@@ -288,3 +381,105 @@ def test_bounded_report_preserves_exact_cited_result_without_unrelated_runs(froz
     binding["analysis_content_result_id"] = "unrelated"
     rejected = tools.call(ctx, "workspace.report.generate", {"report": report})
     assert rejected.error.code == "conflict"
+
+
+def test_inline_final_is_saved_privately_and_offers_exact_review_read(clients):
+    from grammosaic.assistant.workflows.delivery import TaskRequirements
+    from grammosaic.assistant.workflows.runner import Decision, ResearchAgent
+
+    client, _, config = clients
+    tools, ctx, _ = writing_task(client, config, create(client))
+    source = tools.call(ctx, "workspace.read", {})
+    generate = "workspace.report.generate"
+    read = "workspace.report.read"
+    agent = ResearchAgent(tools, ctx, TaskRequirements(
+        allowed_tools=[generate], discoverable_tools=[generate, read],
+    ))
+
+    def invoke(arguments):
+        return agent.apply(Decision.model_validate(
+            {"step": {"kind": "tool", "name": generate, "arguments": arguments}}
+        ))
+
+    written = invoke({"report": draft(source.result_ref), "complete": True})
+    assert written["status"] == "ok", written
+    assert "input" not in written
+    report = written["data"]["value"]
+    assert report["publication"] == "draft"
+    publish = written["publish_after_check"]["arguments"]
+    assert publish["report_id"] == report["report_id"]
+    assert written["body_read"] == {
+        "tool": read,
+        "arguments": {"report_id": report["report_id"], "reading": "body"},
+    }
+    assert read in agent.requirements.allowed_tools
+    early = invoke(publish)
+    assert early["error"]["code"] == "review_pending"
+    assert early["body_read"] == written["body_read"]
+
+
+def test_caption_only_patch_requires_previous_verifiable_body_read(clients, monkeypatch):
+    from grammosaic import assistant
+    from grammosaic.assistant.tasks.execution import DurableTools
+
+    monkeypatch.setattr(assistant, "MULTI_AGENT_ENABLED", False)
+    client, _, config = clients
+    tools, ctx, store = writing_task(client, config, create(client))
+    source = tools.call(ctx, "workspace.read", {})
+    run = tools.call(ctx, "code.execute", {
+        "title": "Saved figure",
+        "language": "python",
+        "code": "from pathlib import Path\n"
+                "Path('outputs/figure.svg').write_text("
+                "'<svg xmlns=\"http://www.w3.org/2000/svg\"><text>Original plot</text></svg>')",
+    })
+    assert run.status == "ok", run.error
+    report = draft(source.result_ref)
+    report["findings"] = [{
+        "title": "A finding with a figure",
+        "claim": report["answer"],
+        "artifacts": [{
+            "run_id": run.data["value"]["id"], "name": "figure.svg", "caption": "Original caption",
+        }],
+    }]
+    generate = "workspace.report.generate"
+    base = tools.call(ctx, generate, {"report": report})
+    assert base.status == "ok", base.error
+    base_id = base.data["value"]["report_id"]
+    patch = {"report_id": base_id, "text_edits": [
+        {"before": "Original caption", "after": "Revised caption"},
+    ]}
+    unread = tools.call(ctx, generate, patch)
+    assert unread.status == "ok", unread.error
+    unread_id = unread.data["value"]["report_id"]
+    assert "checked_caption_changes" not in unread.data["value"]
+    still_pending = tools.call(ctx, generate, {"report_id": unread_id, "complete": True})
+    assert still_pending.error.code == "review_pending"
+
+    durable = DurableTools(
+        client.app.state.assistant,
+        store.get(ctx.owner, ctx.research_id, ctx.task_id),
+        ctx.task_generation,
+        lambda *_: None,
+    )
+    try:
+        restored = durable.call(
+            ctx, "workspace.report.read", {"report_id": base_id, "reading": "body"}
+        )
+        assert restored.status == "ok", restored.error
+    finally:
+        durable.close()
+    # Save a different actual change so this is a new revision request.
+    patch["text_edits"][0]["after"] = "Shorter caption"
+    amended = tools.call(ctx, generate, patch)
+    assert amended.status == "ok", amended.error
+    assert amended.data["value"]["checked_caption_changes"] == {
+        "base_report_id": base_id,
+        "rendered_before": "Original caption",
+        "rendered_after": "Shorter caption",
+    }
+    published = tools.call(ctx, generate, {
+        "report_id": amended.data["value"]["report_id"], "complete": True,
+    })
+    assert published.status == "ok", published.error
+    assert published.data["value"]["publication"] == "published"

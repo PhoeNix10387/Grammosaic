@@ -105,50 +105,6 @@
 .exploration-coverage meter {
   width: 100%;
 }
-.exploration-spatial-views {
-  position: relative;
-  display: grid;
-  flex: 1;
-  min-height: 0;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-  gap: 12px;
-}
-.exploration-spatial-views.spatial-map,
-.exploration-spatial-views.spatial-tree {
-  grid-template-columns: minmax(0, 1fr);
-}
-.exploration-tree {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  overflow: hidden;
-  border-right: 1px solid var(--color-border);
-  padding-right: 10px;
-}
-.spatial-tree .exploration-tree {
-  border-right: 0;
-  padding-right: 0;
-}
-.exploration-map {
-  height: 100%;
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-}
-.exploration-map .frozen-record-map {
-  height: 100%;
-}
-.exploration-map[hidden],
-.exploration-tree[hidden] {
-  display: none;
-}
-.exploration-tree-content {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
 .exploration-selection-bar {
   display: flex;
   align-items: center;
@@ -298,14 +254,6 @@
 }
 .source-exploration-display > .description-display:has(.missing-pattern-view) {
   overflow: auto;
-}
-
-.exploration-spatial-views.spatial-split .exploration-map {
-  order: -1;
-}
-.exploration-spatial-views.spatial-split .exploration-tree {
-  border-right: 0;
-  padding-right: 0;
 }
 
 .exploration-spatial-links {

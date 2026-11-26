@@ -388,6 +388,9 @@ def _reviewed_edition(task, editions):
     return None
 
 
+REPORT_BODY_REQUIRED = "Read the rendered body of this saved report before publication."
+
+
 def _report_body_read(session, task_id, report_id):
     reading = ArtifactRow.payload["input"]["reading"].as_string()
     return session.scalar(
@@ -461,10 +464,19 @@ def require_report_covered(session, research, report_id, *, task_context=None):
         if task_context and saved.payload.get("publication") == "draft"
         else None
     )
-    if reader_id and not _report_body_read(session, reader_id, report_id):
-        raise ToolFailure(
-            "review_pending", "Read the rendered body of this saved report before publication."
-        )
+    checked_caption = saved.payload.get("checked_caption_changes") or {}
+    previous_read = (
+        checked_caption.get("base_report_id")
+        if task_context
+        and saved.payload.get("source_task_id") == reader_id
+        and saved.payload.get("source_task_generation") == task_context["generation"]
+        else None
+    )
+    if reader_id and not (
+        _report_body_read(session, reader_id, report_id)
+        or (previous_read and _report_body_read(session, reader_id, previous_read))
+    ):
+        raise ToolFailure("review_pending", REPORT_BODY_REQUIRED)
     if not assistant.MULTI_AGENT_ENABLED:
         return []
     editions, _ = _report_editions(session, saved)

@@ -228,14 +228,14 @@
 
 .comparison-flow-labels
   button:is(:hover, :focus-visible, [aria-pressed="true"]) {
-  border-color: var(--color-plot-ink);
+  border-color: var(--color-emphasis);
   background: var(--color-plot-surface);
   color: var(--color-plot-ink);
 }
 
 .comparison-flow-labels button:focus-visible,
 .comparison-main-chart [role="button"]:focus-visible {
-  outline: 2px solid var(--color-plot-ink);
+  outline: 2px solid var(--color-emphasis);
 }
 
 .comparison-main-chart {
@@ -277,12 +277,12 @@
 }
 
 .comparison-main-chart :is(path, circle).is-selected {
-  stroke: var(--color-plot-ink);
+  stroke: var(--color-emphasis);
   opacity: 1;
 }
 
 .comparison-main-chart circle.is-selected {
-  stroke-width: 2;
+  stroke-width: 1;
 }
 
 .comparison-paired-overview {

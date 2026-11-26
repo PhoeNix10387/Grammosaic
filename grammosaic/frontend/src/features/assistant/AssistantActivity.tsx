@@ -714,6 +714,7 @@ export function AssistantActivity({
       >
         <span
           className="assistant-activity-dot"
+          data-state={task.status}
           data-active={live || undefined}
         />
         <strong>{phase.label}</strong>

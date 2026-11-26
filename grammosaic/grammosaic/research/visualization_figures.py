@@ -297,7 +297,7 @@ def _map(value, selected, top):
         )
         body.append(
             f'<circle cx="{x:g}" cy="{y:g}" r="4.5" fill="{"none" if paired else PLOT_SURFACE}" '
-            f'stroke="{color}" stroke-width="1.1"/>'
+            f'stroke="{AVAILABILITY["unavailableInk"] if color == MISSING else color}" stroke-width="1.1"/>'
         )
         if paired and sector is not None and 0 < sector < 1:
             angle = 2 * pi * sector

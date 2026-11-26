@@ -410,13 +410,37 @@ class AddBagVariables(Model):
 class ResearchExplorationQuery(Model):
     """Select research materials; their saved scope determines the domain query."""
 
-    variables: list[str] = Field(min_length=1)
-    input_materials: list[Material] | None = None
+    variables: list[str] = Field(min_length=1, description="Selected saved material IDs (material.id).")
+    input_materials: list[Material] | None = Field(default=None, description="Only supply exact working copies to preview changed adoptions; omit for shelf materials.")
     society_collection_id: str | None = Field(default=None, min_length=1)
     matching_language_source: Literal["grambank", "wals"] | None = None
     sample_variables: list[str] | None = Field(default=None, min_length=1)
     offset: int = Field(default=0, ge=0, strict=True)
     limit: int = Field(default=100, ge=1, le=1000, strict=True)
+
+    @model_validator(mode="after")
+    def bind_supplied_copies(self):
+        if not self.input_materials:
+            return self
+        # The caller explicitly supplied these readings. A source ID can identify
+        # one of those copies only when exactly one reading of that source exists.
+        material_ids = {m.id for m in self.input_materials}
+        by_measurement = {}
+        for material in self.input_materials:
+            by_measurement.setdefault(material.measurement.id, set()).add(material.id)
+
+        def selected_id(identifier):
+            if identifier in material_ids or identifier not in by_measurement:
+                return identifier
+            matches = by_measurement[identifier]
+            if len(matches) != 1:
+                raise ValueError(f"Choose the intended material ID for {identifier}: {sorted(matches)}")
+            return next(iter(matches))
+
+        self.variables = [selected_id(i) for i in self.variables]
+        if self.sample_variables is not None:
+            self.sample_variables = [selected_id(i) for i in self.sample_variables]
+        return self
 
 
 class ResearchPathReference(Model):

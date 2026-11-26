@@ -1,9 +1,10 @@
 """Native chart authoring reuses saved CSV records without executing analysis."""
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from grammosaic.platform.contracts import Model
-from grammosaic.research.code_views import SaveChart, ViewChart, save_chart
+from grammosaic.research.code_views import SaveChart, ViewChart, ViewObject, save_chart
+from grammosaic.research.key_comparisons import ComparisonRef, KeyComparison
 
 
 class ChartLabel(Model):
@@ -22,10 +23,69 @@ class ChartSettings(ViewChart):
     group_labels: list[ChartLabel] = Field(default_factory=list)
     group_keys: list[ChartGroupKey] = Field(default_factory=list)
 
+    @field_validator("color_namespace", mode="before", json_schema_input_type=str | None)
+    @classmethod
+    def default_namespace(cls, value):
+        return "" if value is None else value
+
+    @field_validator(
+        "category_order", "group_order", mode="before", json_schema_input_type=list[str] | None
+    )
+    @classmethod
+    def default_order(cls, value):
+        return [] if value is None else value
+
+    @field_validator(
+        "category_labels", "group_labels",
+        mode="before", json_schema_input_type=list[ChartLabel] | None,
+    )
+    @classmethod
+    def default_labels(cls, value):
+        return [] if value is None else value
+
+    @field_validator("group_keys", mode="before", json_schema_input_type=list[ChartGroupKey] | None)
+    @classmethod
+    def default_keys(cls, value):
+        return [] if value is None else value
+
+    @field_validator("show_legend", mode="before", json_schema_input_type=bool | None)
+    @classmethod
+    def default_legend(cls, value):
+        return True if value is None else value
+
 
 class ChartSave(SaveChart):
     run_id: str = Field(min_length=1)
     chart: ChartSettings
+
+    @field_validator("description", mode="before", json_schema_input_type=str | None)
+    @classmethod
+    def default_description(cls, value):
+        return "" if value is None else value
+
+    @field_validator("primary", mode="before", json_schema_input_type=bool | None)
+    @classmethod
+    def default_primary(cls, value):
+        return False if value is None else value
+
+    @field_validator("selections", mode="before", json_schema_input_type=list[ViewObject] | None)
+    @classmethod
+    def default_selections(cls, value):
+        return [] if value is None else value
+
+    @field_validator(
+        "key_comparisons", mode="before", json_schema_input_type=list[KeyComparison] | None
+    )
+    @classmethod
+    def default_comparisons(cls, value):
+        return [] if value is None else value
+
+    @field_validator(
+        "comparison_refs", mode="before", json_schema_input_type=list[ComparisonRef] | None
+    )
+    @classmethod
+    def default_comparison_refs(cls, value):
+        return [] if value is None else value
 
 
 class ChartTools:

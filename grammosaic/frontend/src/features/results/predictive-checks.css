@@ -268,7 +268,7 @@
   border-color: var(--ppc-label);
 }
 .predictive-group-row:focus-visible {
-  outline: 2px solid var(--ppc-observed);
+  outline: 2px solid var(--color-emphasis);
   outline-offset: 2px;
 }
 .predictive-group-plot {
@@ -567,7 +567,7 @@ table.predictive-contrast-matrix {
   z-index: 3;
 }
 .prediction-table:has(.predictive-contrast-matrix):focus-visible {
-  outline: 2px solid var(--ppc-observed);
+  outline: 2px solid var(--color-emphasis);
   outline-offset: 1px;
 }
 .predictive-contrast-matrix td {
@@ -589,7 +589,7 @@ table.predictive-contrast-matrix {
   border-color: var(--ppc-label);
 }
 .predictive-contrast-matrix button:is(:focus-visible, [aria-pressed="true"]) {
-  outline: 2px solid var(--ppc-observed);
+  outline: 2px solid var(--color-emphasis);
   outline-offset: -2px;
 }
 .predictive-curve svg {
@@ -626,7 +626,7 @@ table.predictive-contrast-matrix {
   svg
   [role="button"]:is(:hover, :focus-visible, [aria-pressed="true"])
   .predictive-curve-selection {
-  stroke: var(--ppc-label);
+  stroke: var(--color-emphasis);
   vector-effect: non-scaling-stroke;
 }
 .predictive-curve svg [aria-pressed="true"] text {

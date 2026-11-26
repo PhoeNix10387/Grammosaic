@@ -17,7 +17,6 @@ from grammosaic.assistant.tasks.session import (
     recent_history,
 )
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskOut, TaskResult, TaskStore
-from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.delivery import NextStepDraft, Report
 from grammosaic.assistant.workflows.runner import ResearchAgent
 from grammosaic.errors import ConflictError, NotFoundError
@@ -146,7 +145,13 @@ def test_native_finish_restores_original_references_and_send_preserves_user_edit
     assert reference_parameter["items"]["type"] == "string"
     assert "ExplorationReference" not in parameters["$defs"]
 
-    located = recommendation(["attachment:1", receipt["result_ref"] + "#/data/value/request"])
+    located = recommendation([
+        "attachment:1",
+        "attachment:99",
+        receipt["result_ref"],
+        receipt["result_ref"] + "#/data/missing",
+        receipt["result_ref"] + "#/data/value/request",
+    ])
     alternative = {
         **located,
         "title": "Compare samples",
@@ -267,8 +272,9 @@ def test_recommendations_do_not_change_delivery_requirements_or_running_state(to
     assert emitted and all("next_steps" not in data for _, data in emitted)
 
     foreign = NextStepDraft.model_validate(recommendation(["result:unknown#/data/value/reference"]))
-    with pytest.raises(ToolFailure, match="issued reference in this research"):
-        agent.finish_turn(Report(text="A local answer"), "answer", [foreign])
+    recovered = agent.finish_turn(Report(text="A local answer"), "answer", [foreign])
+    assert recovered["text"] == "A local answer"
+    assert recovered["next_steps"] == [recommendation()]
 
     ctx.task_id = "mandate-task"
     ctx.research["delegations"] = [

@@ -19,6 +19,7 @@ type Metric = "count" | "proportion" | "candidate";
 const rowsPerPage = 8;
 export const completenessColors = {
   "--completeness-usable": availabilityColors.usable,
+  "--completeness-missing-ink": availabilityColors.unavailableInk,
   "--completeness-missing": availabilityColors.unavailable,
   "--completeness-uncertain": availabilityColors.unresolved,
 } as CSSProperties;

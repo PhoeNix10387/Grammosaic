@@ -88,6 +88,13 @@ class ArtifactInput(NamedInput):
     artifact_name: str = Field(min_length=1)
 
 
+class FrozenRunInput(NamedInput):
+    """Mount an exact previously resolved input under its original logical name."""
+
+    kind: Literal["run_input"]
+    run_id: str = Field(min_length=1)
+
+
 class UploadInput(NamedInput):
     kind: Literal["upload"]
     file_id: str = Field(min_length=1)
@@ -112,6 +119,7 @@ CodeFileInput = Annotated[
     | PhylogenyInput
     | PreparationInput
     | ArtifactInput
+    | FrozenRunInput
     | UploadInput
     | ModelInput
     | PosteriorInput,
@@ -301,6 +309,21 @@ def resolve_files(service, owner, research_id, requests, directory):
     foundation = None
     connections = None
     for item in requests:
+        if item.kind == "run_input":
+            prior = code.read_run(service, owner, research_id, item.run_id)
+            original = next((f for f in prior.resolved_files if f.name == item.name), None)
+            if original is None:
+                raise InvalidInputError(f"Choose a resolved_files name from run {prior.id}")
+            path = code._safe_file(code._root(service, prior.id) / "files", original.name)
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != original.sha256:
+                raise ConflictError("Saved code input changed")
+            target = directory / original.name
+            target.write_bytes(data)
+            target.chmod(0o444)
+            # Downstream adoption and sample readers use the original kind and provenance.
+            resolved.append(original)
+            continue
         rows = None
         if (
             item.kind

@@ -313,3 +313,23 @@ def test_missing_pattern_reference_keeps_only_matching_links(data):
     assert members.missing_pattern.cause_groups[0].units == 1
     with pytest.raises(ConflictError):
         missing_pattern_members(view, request.model_copy(update={"object_keys": ["other"]}))
+
+
+def test_common_and_not_common_discussions_keep_the_same_sites_as_the_chart(data):
+    from grammosaic.app.research.discussions import missing_pattern_members
+
+    value, first, sibling = data
+    sites = value.descriptive.sample_sites
+    request = VisualizationReference(visualization_id="view", missing_pattern={})
+    result = ExplorationSelection(**missing_pattern_members(value, request))
+    assert result.sample_sites == [site for site in sites if site.common_usable is True]
+    assert result.missing_pattern.units == value.descriptive.common_units
+
+    cell = value.descriptive.grouped_coverage[0].rows[1].cells[0]
+    cell.unavailable_site_indices = []
+    cell.unavailable_count = 0
+    cell.excluded_by_selection_site_indices = [sibling]
+    cell.excluded_by_selection_count = 1
+    result = ExplorationSelection(**coverage_members(value, ref(group_key="B", status="not_common")))
+    assert result.sample_sites == [sites[sibling]]
+    assert result.coverage.count == 1

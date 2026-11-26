@@ -9,6 +9,7 @@ import {
 import { writeResearchElementDrag } from "../../shared/ResearchElement";
 import { activityGraph, type Activity, type ActivityArrival } from "./researchHistoryProjection";
 import { layoutActivityGraph } from "./researchHistoryLayout";
+import type { PathNode } from "../../shared/api/workspace";
 import type { PathPosition } from "./researchPathLayout";
 
 function revealOffset(start: number, end: number, viewportSize: number) {
@@ -32,12 +33,16 @@ export function ActivityCanvas({
   selected,
   onSelect,
   onReadRelation,
+  workByActivity,
+  onOpenWork,
 }: {
   research: string;
   activities: Activity[];
   arrival?: ActivityArrival;
   selected?: string;
   onSelect: (id: string) => void;
+  workByActivity: ReadonlyMap<string, PathNode[]>;
+  onOpenWork: (node: PathNode) => void;
   onReadRelation: (activityId: string, recordId: string) => void;
 }) {
   const arrivalKey = arrival?.key;
@@ -126,9 +131,12 @@ export function ActivityCanvas({
     }
   }
   const previous = useRef(new Map<string, PathPosition>());
+  const [expandedWork, setExpandedWork] = useState(new Set<string>());
+  const workRows = useMemo(() => new Map([...workByActivity].map(([id, entries]) =>
+    [id, expandedWork.has(id) ? entries.length : 0])), [workByActivity, expandedWork]);
   const layout = useMemo(
-    () => layoutActivityGraph(graph, previous.current),
-    [graph],
+    () => layoutActivityGraph(graph, previous.current, workRows),
+    [graph, workRows],
   );
   const svg = useRef<SVGSVGElement>(null);
   const viewport = useRef<SVGGElement>(null);
@@ -439,6 +447,8 @@ export function ActivityCanvas({
             .map((activity) => {
               const position = positions.get(activity.id)!;
               const children = graph.childrenOf.get(activity.id)?.length ?? 0;
+              const work = workByActivity.get(activity.id);
+              const showWork = expandedWork.has(activity.id);
               const isExpanded = graph.expanded.has(activity.id);
               return (
                 <foreignObject
@@ -494,6 +504,23 @@ export function ActivityCanvas({
                         {isExpanded ? "− 收起" : `＋ ${children} 项工作`}
                       </button>
                     )}
+                    {work?.length ? <>
+                      <button type="button" className="history-graph-expand" aria-expanded={showWork}
+                        aria-label={`${showWork ? "收起" : "展开"}${activity.title}的分析与成果`}
+                        onClick={() => {
+                          cameraAnchor.current = activity.id;
+                          setExpandedWork(previous => {
+                            const next = new Set(previous);
+                            if (showWork) next.delete(activity.id); else next.add(activity.id);
+                            return next;
+                          });
+                        }}>{showWork ? "▾" : "▸"} 分析与成果 · {work.length}</button>
+                      {showWork && <ul className="history-node-work">{work.map(node =>
+                        <li key={node.id}><button type="button" title={node.title} onClick={() => onOpenWork(node)}>
+                          <span>{node.title}</span><span aria-hidden="true">↗</span>
+                        </button></li>
+                      )}</ul>}
+                    </> : null}
                   </div>
                 </foreignObject>
               );

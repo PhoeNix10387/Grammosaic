@@ -129,6 +129,8 @@ def test_code_without_precreated_analysis_and_comparisons(clients, monkeypatch):
     first = run()
     assert first.status == "failed"
     analysis = service.get(owner, research["id"])["analyses"][0]
+    assert analysis["title"] == research["title"]
+    assert first.title == "Open comparison"
     second = run(analysis["id"])
     third = run()
     directory = service.get(owner, research["id"])["analyses"]

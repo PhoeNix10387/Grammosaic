@@ -210,3 +210,25 @@ def test_literature_search_keeps_original_text_and_context_boundaries():
             {saved["result_ref"]: saved}, item["retain"]["arguments"]["source_ref"]
         )["source"] == saved["data"]["items"][0]["source"]
         assert saved == original
+
+
+def test_missing_field_prose_leads_to_published_coding_scope(tools):
+    ctx = begin(tools)
+    saved = call(tools, ctx, "variables.read", ids=["wals:86A", "grambank:GB065"]).model_dump()
+    wals, grambank = compact(saved)["data"]["items"]
+    assert not wals["definition"]["definition"]
+    assert "source_directory_read" not in grambank
+    action = wals["source_directory_read"]
+    directory = call(tools, ctx, action["tool"], **action["arguments"]).data["items"][0]
+    sections = directory["source_details"]["sections"]
+    coding = next(s for s in sections if s["content_role"] == "coding")
+    section = call(tools, ctx, "variables.source", ids=["wals:86A"], section_id=coding["section_id"])
+    text = section.data["items"][0]["source_details"]["section"]["text"]
+    assert "containing nouns" in text and "pronominal word" in text
+    from grammosaic.app.report_narrative import literature_sources
+
+    passage = section.result_ref + "#/data/items/0/source_details/section/text"
+    reread = call(tools, ctx, "evidence.result", result_ref=passage)
+    citation = tools._report_evidence(ctx, reread.result_ref)
+    assert literature_sources([citation])[0][0] == [reread.result_ref]
+    assert "https://wals.info/chapter/86" in literature_sources([citation])[0][1]

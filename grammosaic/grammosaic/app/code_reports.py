@@ -152,7 +152,7 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
             from grammosaic.research.visualization_figures import render_visualization_svg
             from grammosaic.research.visualizations import read, summary
 
-            key = figure.model_dump_json(exclude={"caption"})
+            key = figure.model_dump_json(exclude={"caption", "comparison_refs"})
             if key in seen:
                 continue
             seen.add(key)
@@ -176,7 +176,7 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
                     },
                     "visualization_reference": {
                         "kind": "visualization",
-                        **figure.model_dump(mode="json", exclude={"caption"}),
+                        **figure.model_dump(mode="json", exclude={"caption", "comparison_refs"}),
                         "reading": figure.reading or value.view,
                         "url": f"/api/researches/{research_id}/visualizations/{value.id}",
                     },

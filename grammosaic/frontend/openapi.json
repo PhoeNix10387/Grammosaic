@@ -2269,6 +2269,63 @@
         }
       }
     },
+    "/api/researches/{research_id}/relationships/inputs/{job_id}/distribution": {
+      "get": {
+        "summary": "Distribution",
+        "operationId": "distribution_api_researches__research_id__relationships_inputs__job_id__distribution_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "input_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Input Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SampleDistribution"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/relationships/inputs/{job_id}/contributions": {
       "post": {
         "summary": "Contributions",
@@ -5689,6 +5746,133 @@
         }
       }
     },
+    "/api/researches/{research_id}/code-runs/{run_id}/distribution/{name}": {
+      "get": {
+        "summary": "Distribution",
+        "operationId": "distribution_api_researches__research_id__code_runs__run_id__distribution__name__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SampleDistribution"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Selected Distribution",
+        "operationId": "selected_distribution_api_researches__research_id__code_runs__run_id__distribution__name__post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "title": "Row Indices"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SampleDistribution"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/code-runs/{run_id}/files/{name}": {
       "get": {
         "summary": "Artifact",
@@ -6751,6 +6935,45 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Activity"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/history/work": {
+      "get": {
+        "summary": "Activity Work Catalog",
+        "operationId": "activity_work_catalog_api_researches__research_id__history_work_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityWorkCatalog"
                 }
               }
             }
@@ -10045,6 +10268,57 @@
         ],
         "title": "ActivitySourceRef"
       },
+      "ActivityWorkCatalog": {
+        "properties": {
+          "activities": {
+            "items": {
+              "$ref": "#/components/schemas/Activity"
+            },
+            "type": "array",
+            "title": "Activities"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityWorkItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "activities",
+          "items"
+        ],
+        "title": "ActivityWorkCatalog"
+      },
+      "ActivityWorkItem": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "target": {
+            "$ref": "#/components/schemas/PathTarget"
+          },
+          "activity_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Activity Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "target",
+          "activity_ids"
+        ],
+        "title": "ActivityWorkItem"
+      },
       "AddBagVariables": {
         "properties": {
           "variables": {
@@ -12791,6 +13065,9 @@
                   "$ref": "#/components/schemas/ArtifactInput"
                 },
                 {
+                  "$ref": "#/components/schemas/FrozenRunInput"
+                },
+                {
                   "$ref": "#/components/schemas/UploadInput"
                 },
                 {
@@ -12813,6 +13090,7 @@
                   "phylogeny": "#/components/schemas/PhylogenyInput",
                   "posterior": "#/components/schemas/PosteriorInput",
                   "preparation": "#/components/schemas/PreparationInput-Input",
+                  "run_input": "#/components/schemas/FrozenRunInput",
                   "sample": "#/components/schemas/MaterialsInput",
                   "source_table": "#/components/schemas/SourceTableInput",
                   "upload": "#/components/schemas/UploadInput"
@@ -13662,6 +13940,9 @@
                   "$ref": "#/components/schemas/ArtifactInput"
                 },
                 {
+                  "$ref": "#/components/schemas/FrozenRunInput"
+                },
+                {
                   "$ref": "#/components/schemas/UploadInput"
                 },
                 {
@@ -13684,6 +13965,7 @@
                   "phylogeny": "#/components/schemas/PhylogenyInput",
                   "posterior": "#/components/schemas/PosteriorInput",
                   "preparation": "#/components/schemas/grammosaic__research__code_inputs__PreparationInput",
+                  "run_input": "#/components/schemas/FrozenRunInput",
                   "sample": "#/components/schemas/MaterialsInput",
                   "source_table": "#/components/schemas/SourceTableInput",
                   "upload": "#/components/schemas/UploadInput"
@@ -14352,6 +14634,114 @@
         ],
         "title": "CompareExplorationSamples"
       },
+      "ComparisonCell": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "(?i:\\.csv)$",
+            "title": "Artifact Name"
+          },
+          "row_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Row Index",
+            "description": "Zero-based data row, excluding the header."
+          },
+          "column": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Column",
+            "description": "Exact saved CSV header."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "artifact_name",
+          "row_index",
+          "column"
+        ],
+        "title": "ComparisonCell"
+      },
+      "ComparisonCondition": {
+        "properties": {
+          "column": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Column",
+            "description": "Exact saved CSV header."
+          },
+          "value": {
+            "type": "string",
+            "title": "Value",
+            "description": "Exact saved CSV value."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column",
+          "value"
+        ],
+        "title": "ComparisonCondition"
+      },
+      "ComparisonGroup": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Label",
+            "description": "Name the group or population covered by this denominator."
+          },
+          "numerator": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ComparisonCell"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "$ref": "#/components/schemas/ComparisonRowCount"
+              }
+            ],
+            "title": "Numerator",
+            "description": "Saved count cells to sum, or matching rows to count."
+          },
+          "denominator": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ComparisonCell"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "$ref": "#/components/schemas/ComparisonRowCount"
+              }
+            ],
+            "title": "Denominator",
+            "description": "Saved count cells to sum, or matching rows to count."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "numerator",
+          "denominator"
+        ],
+        "title": "ComparisonGroup"
+      },
       "ComparisonObservation": {
         "properties": {
           "observation_id": {
@@ -14422,6 +14812,29 @@
         ],
         "title": "ComparisonObservation"
       },
+      "ComparisonRef": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Record Id",
+            "description": "Exact saved finding record ID."
+          },
+          "comparison_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Comparison Index",
+            "description": "Zero-based index in that finding's key_comparisons."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "record_id",
+          "comparison_index"
+        ],
+        "title": "ComparisonRef"
+      },
       "ComparisonReference": {
         "properties": {
           "left": {
@@ -14488,6 +14901,36 @@
           "values"
         ],
         "title": "ComparisonRow"
+      },
+      "ComparisonRowCount": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "(?i:\\.csv)$",
+            "title": "Artifact Name"
+          },
+          "where": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonCondition"
+            },
+            "type": "array",
+            "title": "Where",
+            "description": "Count rows matching every exact equality. An empty list counts all data rows."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "artifact_name"
+        ],
+        "title": "ComparisonRowCount"
       },
       "ComparisonSnapshot": {
         "properties": {
@@ -15116,7 +15559,7 @@
           },
           "points": {
             "items": {
-              "$ref": "#/components/schemas/DistributionPoint"
+              "$ref": "#/components/schemas/grammosaic__modeling__methods__additive_contracts__DistributionPoint"
             },
             "type": "array",
             "minItems": 2,
@@ -18801,47 +19244,6 @@
         ],
         "title": "DiscardResearchTrial"
       },
-      "DistributionPoint": {
-        "properties": {
-          "value": {
-            "type": "number",
-            "title": "Value"
-          },
-          "contributions": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Contributions"
-          },
-          "language_weight": {
-            "type": "number",
-            "exclusiveMinimum": 0.0,
-            "title": "Language Weight"
-          },
-          "cumulative_weight_fraction": {
-            "type": "number",
-            "maximum": 1.0000000001,
-            "exclusiveMinimum": 0.0,
-            "title": "Cumulative Weight Fraction"
-          },
-          "contribution_indices": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
-            "title": "Contribution Indices"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "value",
-          "contributions",
-          "language_weight",
-          "cumulative_weight_fraction",
-          "contribution_indices"
-        ],
-        "title": "DistributionPoint"
-      },
       "ELPDDifference": {
         "properties": {
           "language_object_key": {
@@ -21726,6 +22128,34 @@
           "expected_generation"
         ],
         "title": "FrozenRead"
+      },
+      "FrozenRunInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "const": "run_input",
+            "title": "Kind"
+          },
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "run_id"
+        ],
+        "title": "FrozenRunInput",
+        "description": "Mount an exact previously resolved input under its original logical name."
       },
       "GaussianPrior": {
         "properties": {
@@ -24814,6 +25244,18 @@
       },
       "JudgmentImpact": {
         "properties": {
+          "check_record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Record Id",
+            "description": "For an inherited impact, check this upstream finding against trigger_record_id. Its disposition also updates downstream readings."
+          },
           "trigger_record_id": {
             "type": "string",
             "title": "Trigger Record Id"
@@ -24945,6 +25387,54 @@
           "reason"
         ],
         "title": "JudgmentReview"
+      },
+      "KeyComparison": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "proportion",
+              "baseline_shift",
+              "group_contrast"
+            ],
+            "title": "Kind",
+            "description": "A single proportion, a focal group versus the overall baseline, or a focal group versus another explicitly named reference group."
+          },
+          "outcome": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Outcome",
+            "description": "Outcome counted in the numerator."
+          },
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Scope",
+            "description": "Sample definition shared by the rates, including important restrictions."
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonGroup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "focal": {
+            "$ref": "#/components/schemas/ComparisonGroup"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "outcome",
+          "scope",
+          "focal"
+        ],
+        "title": "KeyComparison"
       },
       "LOOAvailability": {
         "properties": {
@@ -26682,6 +27172,13 @@
               }
             ],
             "title": "Evidence Scope"
+          },
+          "key_comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedKeyComparison"
+            },
+            "type": "array",
+            "title": "Key Comparisons"
           },
           "qualification": {
             "anyOf": [
@@ -29376,6 +29873,7 @@
           "kind": {
             "type": "string",
             "enum": [
+              "analysis",
               "plan",
               "code",
               "visualization",
@@ -34823,7 +35321,8 @@
             },
             "type": "array",
             "minItems": 1,
-            "title": "Variables"
+            "title": "Variables",
+            "description": "Selected saved material IDs (material.id)."
           },
           "input_materials": {
             "anyOf": [
@@ -34837,7 +35336,8 @@
                 "type": "null"
               }
             ],
-            "title": "Input Materials"
+            "title": "Input Materials",
+            "description": "Only supply exact working copies to preview changed adoptions; omit for shelf materials."
           },
           "society_collection_id": {
             "anyOf": [
@@ -35074,6 +35574,13 @@
               }
             ],
             "title": "Evidence Scope"
+          },
+          "key_comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedKeyComparison"
+            },
+            "type": "array",
+            "title": "Key Comparisons"
           },
           "research_question": {
             "anyOf": [
@@ -35893,6 +36400,22 @@
             "type": "array",
             "title": "Selections"
           },
+          "key_comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/KeyComparison"
+            },
+            "type": "array",
+            "title": "Key Comparisons",
+            "description": "Optional chart caption proportions or contrasts, computed from exact original CSV records. These may be in a supporting saved table."
+          },
+          "comparison_refs": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonRef"
+            },
+            "type": "array",
+            "title": "Comparison Refs",
+            "description": "Reuse a comparison already computed for an exact saved finding."
+          },
           "columns": {
             "items": {
               "type": "string"
@@ -35950,6 +36473,13 @@
             },
             "type": "array",
             "title": "Generated Selection Ids"
+          },
+          "resolved_key_comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedKeyComparison"
+            },
+            "type": "array",
+            "title": "Resolved Key Comparisons"
           }
         },
         "additionalProperties": false,
@@ -35962,6 +36492,136 @@
           "row_indices"
         ],
         "title": "ResolvedCodeView"
+      },
+      "ResolvedComparisonGroup": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Label",
+            "description": "Name the group or population covered by this denominator."
+          },
+          "numerator": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ComparisonCell"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "$ref": "#/components/schemas/ComparisonRowCount"
+              }
+            ],
+            "title": "Numerator",
+            "description": "Saved count cells to sum, or matching rows to count."
+          },
+          "denominator": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ComparisonCell"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "$ref": "#/components/schemas/ComparisonRowCount"
+              }
+            ],
+            "title": "Denominator",
+            "description": "Saved count cells to sum, or matching rows to count."
+          },
+          "numerator_count": {
+            "type": "integer",
+            "title": "Numerator Count"
+          },
+          "denominator_count": {
+            "type": "integer",
+            "title": "Denominator Count"
+          },
+          "rate": {
+            "type": "number",
+            "title": "Rate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "numerator",
+          "denominator",
+          "numerator_count",
+          "denominator_count",
+          "rate"
+        ],
+        "title": "ResolvedComparisonGroup"
+      },
+      "ResolvedKeyComparison": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "proportion",
+              "baseline_shift",
+              "group_contrast"
+            ],
+            "title": "Kind",
+            "description": "A single proportion, a focal group versus the overall baseline, or a focal group versus another explicitly named reference group."
+          },
+          "outcome": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Outcome",
+            "description": "Outcome counted in the numerator."
+          },
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Scope",
+            "description": "Sample definition shared by the rates, including important restrictions."
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResolvedComparisonGroup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "focal": {
+            "$ref": "#/components/schemas/ResolvedComparisonGroup"
+          },
+          "difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difference",
+            "description": "Focal rate minus reference rate."
+          },
+          "caption": {
+            "type": "string",
+            "title": "Caption"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "outcome",
+          "scope",
+          "focal",
+          "caption"
+        ],
+        "title": "ResolvedKeyComparison"
       },
       "ResolvedScale": {
         "properties": {
@@ -36722,6 +37382,54 @@
         ],
         "title": "SampleCounts"
       },
+      "SampleDistribution": {
+        "properties": {
+          "records": {
+            "type": "integer",
+            "title": "Records"
+          },
+          "unidentified_records": {
+            "type": "integer",
+            "title": "Unidentified Records"
+          },
+          "source_rows_by_language": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Rows By Language"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/grammosaic__research__sample_distribution__DistributionPoint"
+            },
+            "type": "array",
+            "title": "Points"
+          },
+          "topology": {
+            "$ref": "#/components/schemas/ExplorationClassificationTopology"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "records",
+          "unidentified_records",
+          "points",
+          "topology"
+        ],
+        "title": "SampleDistribution"
+      },
       "SampleMatchingBinding": {
         "properties": {
           "language_source": {
@@ -37095,6 +37803,22 @@
             "type": "array",
             "title": "Selections"
           },
+          "key_comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/KeyComparison"
+            },
+            "type": "array",
+            "title": "Key Comparisons",
+            "description": "Optional chart caption proportions or contrasts, computed from exact original CSV records. These may be in a supporting saved table."
+          },
+          "comparison_refs": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonRef"
+            },
+            "type": "array",
+            "title": "Comparison Refs",
+            "description": "Reuse a comparison already computed for an exact saved finding."
+          },
           "operation_id": {
             "type": "string",
             "maxLength": 80,
@@ -37418,6 +38142,21 @@
             "title": "Evidence Scope",
             "description": "What population, material version or comparison the cited evidence directly covers, when relevant to interpreting the finding."
           },
+          "key_comparisons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/KeyComparison"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Comparisons",
+            "description": "Optional central proportions or contrasts in a finding, computed from exact saved CSV records. On correction, null retains comparisons if evidence and targets are unchanged. Rebind changed numerical claims; [] clears this field."
+          },
           "qualification": {
             "type": "string",
             "title": "Qualification",
@@ -37456,12 +38195,19 @@
             "description": "Existing research record IDs this judgment explicitly depends on, such as a current finding or expert correction; not raw evidence references. Use supersedes alone for the historical record being corrected. Corrections must explicitly select their current supporting records."
           },
           "material_dependencies": {
-            "items": {
-              "$ref": "#/components/schemas/MaterialDependency"
-            },
-            "type": "array",
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MaterialDependency"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Material Dependencies",
-            "description": "Exact research-local adopted content used by this judgment, relevant aspects and scientific role. Targets imply no dependency. Omission on correction retains these dependencies; [] clears them."
+            "description": "Exact research-local adopted content used by this judgment, relevant aspects and scientific role. On correction use null to retain original adoptions, including their exact digests. Supply [] to clear or a list to replace."
           },
           "challenges_record_ids": {
             "items": {
@@ -43964,6 +44710,24 @@
       },
       "ViewSource": {
         "properties": {
+          "member_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Group",
+            "description": "Optional label for this subset of sample_members, e.g. the outcome category within a denominator."
+          },
+          "sample_members": {
+            "type": "boolean",
+            "title": "Sample Members",
+            "description": "True when these exact CSV records identify the subjects represented by this mark, using a glottocode column. Supporting evidence alone does not establish membership."
+          },
           "run_id": {
             "anyOf": [
               {
@@ -44409,6 +45173,21 @@
       },
       "VisualSourceSnapshot": {
         "properties": {
+          "member_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Group"
+          },
+          "sample_members": {
+            "type": "boolean",
+            "title": "Sample Members"
+          },
           "reference": {
             "$ref": "#/components/schemas/CodeReference"
           },
@@ -45885,6 +46664,47 @@
         ],
         "title": "SourceIdentity"
       },
+      "grammosaic__modeling__methods__additive_contracts__DistributionPoint": {
+        "properties": {
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "contributions": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Contributions"
+          },
+          "language_weight": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Language Weight"
+          },
+          "cumulative_weight_fraction": {
+            "type": "number",
+            "maximum": 1.0000000001,
+            "exclusiveMinimum": 0.0,
+            "title": "Cumulative Weight Fraction"
+          },
+          "contribution_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Contribution Indices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value",
+          "contributions",
+          "language_weight",
+          "cumulative_weight_fraction",
+          "contribution_indices"
+        ],
+        "title": "DistributionPoint"
+      },
       "grammosaic__research__code_inputs__PreparationInput": {
         "properties": {
           "name": {
@@ -45914,6 +46734,45 @@
           "preparation_id"
         ],
         "title": "PreparationInput"
+      },
+      "grammosaic__research__sample_distribution__DistributionPoint": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "language_id": {
+            "type": "string",
+            "title": "Language Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "longitude": {
+            "type": "number",
+            "title": "Longitude"
+          },
+          "latitude": {
+            "type": "number",
+            "title": "Latitude"
+          },
+          "society": {
+            "type": "boolean",
+            "title": "Society"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "language_id",
+          "name",
+          "longitude",
+          "latitude",
+          "society"
+        ],
+        "title": "DistributionPoint"
       }
     }
   }

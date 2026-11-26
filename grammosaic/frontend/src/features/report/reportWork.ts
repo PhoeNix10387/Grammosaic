@@ -34,11 +34,14 @@ export function currentReportWork(
     }
     if (task.status === "stopping")
       return { pending: true, text: "正在停止报告任务…" };
-    if (["queued", "running"].includes(task.status))
+    if (["queued", "running"].includes(task.status)) {
+      if (task.products?.some(({ target }) => target.kind === "report"))
+        return { pending: true, text: "报告已就绪，助手正在整理回复…" };
       return {
         pending: true,
         text: revising ? "正在处理审阅意见并核对报告…" : "助手正在撰写报告…",
       };
+    }
     if (task.status === "waiting_for_input")
       return { pending: true, text: "报告写作等待你的回复。" };
     if (["stopped", "interrupted", "failed", "stale"].includes(task.status) ||

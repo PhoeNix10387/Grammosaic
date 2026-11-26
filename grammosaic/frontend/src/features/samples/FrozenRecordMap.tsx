@@ -2,6 +2,7 @@ import { formatNumber } from "../../shared/formatNumber";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { geoGraticule10, geoNaturalEarth1, geoPath } from "d3-geo";
 import { select } from "d3-selection";
+import { availabilityColors } from "../../shared/scientificVisuals";
 import { sectorPath } from "./languageMap";
 import {
   areaDetailZoom,
@@ -358,13 +359,13 @@ export function FrozenRecordMap({
             : "M4.5,0A4.5,4.5 0 1,1 -4.5,0A4.5,4.5 0 1,1 4.5,0",
       )
       .style("fill", (d) => d.color ?? null)
-      .style("stroke", (d) => (d.sector !== undefined ? "none" : null))
+      .style("stroke", (d) => (d.sector !== undefined ? "none" : d.color === availabilityColors.unavailable ? availabilityColors.unavailableInk : null))
       .style("opacity", (d) => (d.sector !== undefined ? 1 : null));
     joined
       .select("circle.member-sector-outline")
       .attr("r", 5.5)
       .style("display", (d) => (d.sector === undefined ? "none" : null))
-      .style("stroke", (d) => d.color ?? null)
+      .style("stroke", (d) => d.color === availabilityColors.unavailable ? availabilityColors.unavailableInk : d.color ?? null)
       .attr("stroke-width", 1.3);
     joined
       .select("text.member-sector-status")

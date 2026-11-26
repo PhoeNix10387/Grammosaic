@@ -15,6 +15,7 @@ from grammosaic.research.activities import (
     _discussion_events,
     _overview,
 )
+from grammosaic.research.path import PathTarget
 
 
 class HistoryReadingSource(HistorySource):
@@ -28,6 +29,65 @@ class HistoryReading(Model):
     total: int
     ungrouped_count: int
     next_offset: int | None = None
+
+
+class ActivityWorkItem(Model):
+    title: str
+    target: PathTarget
+    activity_ids: list[str]
+
+
+class ActivityWorkCatalog(Model):
+    activities: list[Activity]
+    items: list[ActivityWorkItem]
+
+
+def activity_work(service, owner, research_id):
+    with service.database.session() as session:
+        record = service.owned(session, owner, research_id)
+        overview = _overview(session, record, limit=None)
+        artifact = func.json_each(s.CodeRunRow.payload, "$.artifacts").table_valued("value")
+        figures = {}
+        for run_id, name, title in session.execute(
+            select(
+                s.CodeRunRow.id,
+                func.json_extract(artifact.c.value, "$.name"),
+                func.json_extract(artifact.c.value, "$.view.title"),
+            )
+            .select_from(s.CodeRunRow)
+            .join(artifact, true())
+            .where(
+                s.CodeRunRow.research_id == research_id,
+                s.CodeRunRow.payload["status"].as_string() == "succeeded",
+                func.json_type(artifact.c.value, "$.view") == "object",
+            )
+        ):
+            figures.setdefault(run_id, []).append((name, title))
+        items = []
+        for source in overview.sources:
+            ids = (
+                [source.primary_activity_id] if source.primary_activity_id else source.activity_ids
+            )
+            if not ids:
+                continue
+            kind, identity = source.ref.kind, source.ref.id
+            if kind == "code":
+                for name, title in figures.get(identity, []):
+                    items.append(
+                        ActivityWorkItem(
+                            title=title,
+                            activity_ids=ids,
+                            target=PathTarget(kind="code", id=identity, artifact_name=name),
+                        )
+                    )
+            elif kind in {"analysis", "report", "visualization", "result"}:
+                target = (
+                    PathTarget(kind="job", id=source.details["job_id"])
+                    if kind == "result"
+                    else PathTarget(kind=kind, id=identity)
+                )
+                items.append(ActivityWorkItem(title=source.title, activity_ids=ids, target=target))
+        return ActivityWorkCatalog(activities=overview.activities, items=items)
 
 
 def _visible_parts():
