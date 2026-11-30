@@ -85,7 +85,9 @@ def update(service, owner, research_id, command, *, task_context=None):
             fields["question"] = command.question
         if command.parent is not None:
             fields["parent_id"] = command.parent.id
-        value = a.write_activity(session, record, a.SaveActivity(**fields))
+        value = a.write_activity(
+            session, record, a.SaveActivity(**fields), source_task_id=task.id if task else None
+        )
         catalog = a._catalog(session, record)
         for ref in command.sources:
             source = catalog.get((ref.kind, ref.id))
@@ -202,7 +204,7 @@ def summarize(overview, task_id=None, activity_id=None):
 def context_summary(service, owner, research_id, task_id=None, *, activity_id=None):
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
-        overview = a._overview(session, record, limit=None)
+        overview = a._overview(session, record, limit=None, task_id=task_id)
         result = summarize(overview, task_id, activity_id)
         if task_id:
             primary = result["primary_activity_id"]
@@ -225,6 +227,7 @@ def read(service, owner, research_id, command, *, task_id=None):
             offset=command.offset,
             limit=command.limit,
             ungrouped=command.ungrouped,
+            task_id=task_id,
         ).model_dump(mode="json")
     if command.activity_id is not None:
         with service.database.session() as session:

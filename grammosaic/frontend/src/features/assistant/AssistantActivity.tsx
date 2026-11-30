@@ -26,9 +26,10 @@ export function useAssistantEvents(
   research: string,
   task?: Task,
   enabled = true,
+  historyBefore?: { eventId?: number; generation?: number },
 ): AssistantEventState {
-  const key = JSON.stringify([research, task?.id, task?.generation]);
-  const scope = JSON.stringify([research, task?.id]);
+  const key = JSON.stringify([research, task?.id, task?.generation, historyBefore]);
+  const scope = JSON.stringify([research, task?.id, historyBefore]);
   const [attempt, setAttempt] = useState(0);
   const [history, setHistory] = useState<{
     key: string;
@@ -98,7 +99,10 @@ export function useAssistantEvents(
             cursor = Math.max(cursor, event.id);
             if (
               !event.kind.startsWith("late_") &&
-              (event.generation === task!.generation ||
+              (historyBefore
+                ? event.id < (historyBefore.eventId ?? Infinity) &&
+                  event.generation < (historyBefore.generation ?? Infinity)
+                : event.generation === task!.generation ||
                 (task!.status === "stopped" &&
                   event.generation <= task!.generation))
             )
@@ -107,12 +111,12 @@ export function useAssistantEvents(
           publish(false);
           if (next.length >= 100 && cursor <= previous)
             throw new Error("Task event page did not advance");
-        } while (next.length >= 100);
+        } while (next.length >= 100 && cursor < (historyBefore?.eventId ?? Infinity));
       } catch {
         if (controller.signal.aborted) return;
         publish(true);
       }
-      if (!controller.signal.aborted && pollingStatuses.has(task!.status))
+      if (!controller.signal.aborted && !historyBefore && pollingStatuses.has(task!.status))
         timer = setTimeout(poll, 1500);
     }
     void poll();

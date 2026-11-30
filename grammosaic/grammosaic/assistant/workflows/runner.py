@@ -870,12 +870,16 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             current = self.tools.check(self.ctx)
             if current is None:
                 current = self.tools.service.get(self.ctx.owner, self.ctx.research_id)
+            scope = self.tools.branch_scope(self.ctx) if self.ctx.task_id else None
+            if scope:
+                current = scope.project(current)
             self.ctx.research = backend_research(current)
+            return scope
 
         while True:
             if self.before_reading_step is not None:
                 await self.before_reading_step()
-            refresh_research()
+            branch = refresh_research()
             background_notices = set()
             if review_runtime is not None:
                 if review_baseline is None:
@@ -920,6 +924,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         session,
                         self.ctx.research_id,
                         self.ctx.worker_scope["user_input_cursor"],
+                        current_task_id=self.ctx.task_id,
                     )
                 surface.frame["pending_expert_inputs"] = self.handles.encode(
                     {
@@ -1047,6 +1052,12 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         }
                     )
             self.observed()
+            if branch:
+                surface.frame = branch.project(surface.frame)
+                # The screen may still display an old fork. Only sent attachments grant access.
+                request = surface.frame.get("current_request")
+                if isinstance(request, dict):
+                    request.pop("screen_focus_at_send", None)
             native_tools, schema, dispatch = self.native_surface()
             surface.frame["tools"] = tool_catalogue(
                 self.tools.tools,

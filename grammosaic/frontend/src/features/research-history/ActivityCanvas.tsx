@@ -12,6 +12,11 @@ import { layoutActivityGraph } from "./researchHistoryLayout";
 import type { PathNode } from "../../shared/api/workspace";
 import type { PathPosition } from "./researchPathLayout";
 
+export type ActivityWorkNode = PathNode & {
+  sourceTaskId?: string | null;
+  sourceQuestion?: string | null;
+};
+
 function revealOffset(start: number, end: number, viewportSize: number) {
   const padding = 16;
   if (end - start > viewportSize - padding * 2) {
@@ -35,14 +40,16 @@ export function ActivityCanvas({
   onReadRelation,
   workByActivity,
   onOpenWork,
+  onOpenTask,
 }: {
   research: string;
   activities: Activity[];
   arrival?: ActivityArrival;
   selected?: string;
   onSelect: (id: string) => void;
-  workByActivity: ReadonlyMap<string, PathNode[]>;
+  workByActivity: ReadonlyMap<string, ActivityWorkNode[]>;
   onOpenWork: (node: PathNode) => void;
+  onOpenTask?: (taskId: string) => void;
   onReadRelation: (activityId: string, recordId: string) => void;
 }) {
   const arrivalKey = arrival?.key;
@@ -518,7 +525,15 @@ export function ActivityCanvas({
                       {showWork && <ul className="history-node-work">{work.map(node =>
                         <li key={node.id}><button type="button" title={node.title} onClick={() => onOpenWork(node)}>
                           <span>{node.title}</span><span aria-hidden="true">↗</span>
-                        </button></li>
+                        </button>
+                        {node.sourceTaskId && onOpenTask && (
+                          <button type="button" className="history-work-origin"
+                            title={node.sourceQuestion || "查看来源对话"}
+                            aria-label={`查看「${node.title}」的来源对话`}
+                            onClick={() => onOpenTask(node.sourceTaskId!)}>
+                            来源 · {node.sourceQuestion || "查看对话"}
+                          </button>
+                        )}</li>
                       )}</ul>}
                     </> : null}
                   </div>

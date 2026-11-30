@@ -810,6 +810,11 @@
   border-radius: 0; background: transparent; font-size: 12px; line-height: 1.5;
 }
 .history-node-work li > button:hover { background: var(--color-selected-surface); }
+.history-node-work li:has(.history-work-origin) > button:first-child { height: 24px; }
+.history-node-work li > .history-work-origin {
+  display: block; height: 20px; overflow: hidden; white-space: nowrap;
+  text-overflow: ellipsis; border-top: 0; color: var(--color-text-secondary);
+}
 .history-node-work button > span:first-child {
   white-space: normal; overflow: hidden; display: -webkit-box;
   -webkit-line-clamp: 2; -webkit-box-orient: vertical;

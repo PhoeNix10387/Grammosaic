@@ -795,3 +795,27 @@
   background: var(--color-surface-soft);
   color: var(--color-text);
 }
+.assistant-message-versions {
+  display: inline-flex;
+  align-items: center;
+  gap: .2rem;
+  font-variant-numeric: tabular-nums;
+}
+.assistant-message-actions:has(.assistant-message-versions) {
+  opacity: 1;
+}
+.assistant-message-editor {
+  display: grid;
+  gap: .5rem;
+  margin: .5rem 0;
+}
+.assistant-message-editor textarea {
+  width: 100%;
+  min-height: 5rem;
+  resize: vertical;
+}
+.assistant-message-editor > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: .5rem;
+}

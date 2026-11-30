@@ -43,6 +43,74 @@ class Responses:
         pass
 
 
+def test_edited_turn_delivers_only_its_prefix_and_visible_work_to_the_model(tools):
+    from grammosaic.research import activity_organization, analyses
+
+    research = create(tools)
+    rid = research["id"]
+    model = Responses([
+        {"step": {"kind": "tool", "name": "research.history", "arguments": {}}},
+        {"step": {"kind": "answer", "text": "An answer on the edited branch."}},
+    ])
+    runtime = AssistantRuntime(tools.service, tools.config, lambda: model)
+
+    def turn(text, **location):
+        return runtime.store.command("alice", rid, "start", StartTask(
+            operation_id=str(uuid4()), expected_version=tools.service.get("alice", rid)["version"],
+            question=text, **location,
+        ))
+
+    try:
+        prefix = turn("PREFIX-988: keep the original population.")
+        replaced = turn("OLD-457: use the discarded classification.", parent_id=prefix["id"])
+        suffix = turn("SUFFIX-290: the old conclusion.", parent_id=replaced["id"])
+        runtime.store.write(suffix["id"], 1, "started", {}, status="running")
+        original_context = {"task_id": suffix["id"], "generation": 1}
+        analyses.save(tools.service, "alice", rid, analyses.SaveAnalysis(
+            operation_id=str(uuid4()), title="ANALYSIS-344 from the old branch",
+        ), task_context=original_context)
+        activity_organization.update(tools.service, "alice", rid, {
+            "operation_id": str(uuid4()), "title": "ACTIVITY-493 from the old branch",
+        }, task_context=original_context)
+        edited = turn("NEW-987: use the corrected classification.", edit_of_task_id=replaced["id"])
+        assert "ANALYSIS-344" in json.dumps(tools.service.get("alice", rid))
+        assert "ANALYSIS-344" not in json.dumps(edited["input"])
+        runtime._execute("alice", rid, edited)
+        result = runtime.store.get("alice", rid, edited["id"])
+        assert result["status"] == "succeeded", result["error"]
+        events = runtime.store.events("alice", rid, edited["id"])
+        inputs = [event["data"]["input"] for event in events if event["kind"] == "model_started"]
+        assert len(inputs) == len(model.calls) == 2
+        for messages, call in zip(inputs, model.calls, strict=True):
+            assert messages == call["input"]
+            delivered = json.dumps(messages, ensure_ascii=False)
+            for inherited in ("PREFIX-988", "NEW-987"):
+                assert inherited in delivered
+            for discarded in ("OLD-457", "SUFFIX-290", "ANALYSIS-344", "ACTIVITY-493"):
+                assert discarded not in delivered
+
+        # The initial question is also stored in live workspace state and can
+        # otherwise reappear through context refresh even with empty chat history.
+        from grammosaic.app.research.contracts import CreateResearch
+
+        other = tools.service.command("alice", "create", CreateResearch(
+            operation_id=str(uuid4()), question="OLD-INITIAL-642",
+        ))
+        rid = other["id"]
+        initial = turn(other["question"], origin="initial_question")
+        replacement = turn("NEW-INITIAL-485", edit_of_task_id=initial["id"])
+        model.responses.append({"step": {"kind": "answer", "text": "Revised initial question."}})
+        runtime._execute("alice", rid, replacement)
+        journal = runtime.store.events("alice", rid, replacement["id"])
+        model_inputs = [e["data"]["input"] for e in journal if e["kind"] == "model_started"]
+        assert len(model_inputs) == 1
+        new_input = json.dumps(model_inputs[0], ensure_ascii=False)
+        assert "NEW-INITIAL-485" in new_input
+        assert other["question"] not in new_input
+    finally:
+        runtime.close()
+
+
 @pytest.mark.parametrize("delegated", [False, True], ids=["bounded", "delegated"])
 def test_published_question_allows_reads_then_preserves_delivery_and_original_continuation(
     tools, monkeypatch, delegated

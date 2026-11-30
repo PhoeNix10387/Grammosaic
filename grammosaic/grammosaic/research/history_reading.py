@@ -35,6 +35,8 @@ class ActivityWorkItem(Model):
     title: str
     target: PathTarget
     activity_ids: list[str]
+    source_task_id: str | None = None
+    source_question: str | None = None
 
 
 class ActivityWorkCatalog(Model):
@@ -64,12 +66,14 @@ def activity_work(service, owner, research_id):
         ):
             figures.setdefault(run_id, []).append((name, title))
         items = []
+        questions = {
+            source.ref.id: source.title for source in overview.sources if source.ref.kind == "task"
+        }
         for source in overview.sources:
             ids = (
                 [source.primary_activity_id] if source.primary_activity_id else source.activity_ids
             )
-            if not ids:
-                continue
+            origin = {"source_task_id": source.task_id, "source_question": questions.get(source.task_id)}
             kind, identity = source.ref.kind, source.ref.id
             if kind == "code":
                 for name, title in figures.get(identity, []):
@@ -78,15 +82,16 @@ def activity_work(service, owner, research_id):
                             title=title,
                             activity_ids=ids,
                             target=PathTarget(kind="code", id=identity, artifact_name=name),
+                            **origin,
                         )
                     )
-            elif kind in {"analysis", "report", "visualization", "result"}:
+            elif kind in {"analysis", "report", "visualization", "result", "material", "plan"}:
                 target = (
                     PathTarget(kind="job", id=source.details["job_id"])
                     if kind == "result"
                     else PathTarget(kind=kind, id=identity)
                 )
-                items.append(ActivityWorkItem(title=source.title, activity_ids=ids, target=target))
+                items.append(ActivityWorkItem(title=source.title, activity_ids=ids, target=target, **origin))
         return ActivityWorkCatalog(activities=overview.activities, items=items)
 
 

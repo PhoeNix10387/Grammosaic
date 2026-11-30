@@ -157,12 +157,14 @@ function Harness({
   version = "1",
   initial,
   researchPath = path,
+  onOpenTask,
   onOpenFinding,
   onOpenSource,
 }: {
   version?: string;
   initial?: HistorySelection;
   researchPath?: ResearchPath;
+  onOpenTask?: (taskId: string) => void;
   onOpenFinding?: React.ComponentProps<typeof ResearchHistoryView>["onOpenFinding"];
   onOpenSource?: React.ComponentProps<typeof ResearchHistoryView>["onOpenSource"];
 }) {
@@ -176,6 +178,7 @@ function Harness({
       selection={selection}
       onSelect={onSelect}
       onOpen={onOpen}
+      onOpenTask={onOpenTask}
       onOpenFinding={onOpenFinding}
       onOpenSource={onOpenSource}
       onDiscuss={onDiscuss}
@@ -236,6 +239,18 @@ it("opens each named artifact and the exact result referenced by a finding", asy
   fireEvent.click(screen.getByRole("button", { name: "打开原分析结果" }));
   expect(openFinding).toHaveBeenLastCalledWith({ kind: "result", id: "original-result" });
   expect(screen.queryByRole("button", { name: "打开原代码运行" })).toBeNull();
+});
+
+it("opens the recorded conversation separately from the saved chart", async () => {
+  const onOpenTask = vi.fn();
+  vi.mocked(workspaceApi.activityWork).mockResolvedValue({activities, items: [{
+    activity_ids: ["reading"], title: chart.title, target: path.nodes[0].target!,
+    source_task_id: "original-turn", source_question: "比较原语言样本",
+  }]});
+  render(<Harness onOpenTask={onOpenTask} />);
+  fireEvent.click(await screen.findByRole("button", {name: "展开落实专业读法的分析与成果"}));
+  fireEvent.click(screen.getByRole("button", {name: `查看「${chart.title}」的来源对话`}));
+  expect(onOpenTask).toHaveBeenCalledWith("original-turn");
 });
 
 it("opens with the immediate semantic groups, then reads judgments, discussion and real products locally", async () => {

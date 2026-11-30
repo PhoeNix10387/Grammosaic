@@ -59,6 +59,7 @@ class ReviewedChange(Model):
 
 class Activity(Model):
     id: str
+    source_task_id: str | None = None
     parent_id: str | None = None
     title: str
     question: str = ""
@@ -141,7 +142,9 @@ def task_memberships(session, research_id, *, parents=None, links=None):
     """Use explicit organization first, then current ownership of the source turn."""
     if parents is None:
         parents = dict(session.execute(
-            select(s.TaskRow.id, s.TaskRow.payload["parent_id"].as_string())
+            select(s.TaskRow.id, func.coalesce(
+                s.TaskRow.payload["edit_of_task_id"].as_string(), s.TaskRow.payload["parent_id"].as_string()
+            ))
             .where(s.TaskRow.research_id == research_id)
         ).all())
     if links is None:
@@ -225,6 +228,7 @@ def bind_task(session, research, task, activity_id=None, references=None, source
     existing = _links(session, research.id, "task", task.id)
     own_ids, own_primary = _membership(existing)
     inherited_ids, inherited_primary = [], None
+    source_task_id = task.payload.get("edit_of_task_id") or source_task_id
     if source_task_id and source_task_id != task.id:
         parent = session.get(s.TaskRow, source_task_id)
         if parent is None or parent.research_id != research.id:
@@ -268,6 +272,13 @@ def bind_message(session, research, task, event_id):
         raise NotFoundError("消息不属于本研究任务。")
     # Membership follows the actual turn until a message is explicitly grouped.
     _link(session, research, ActivitySourceRef(kind="message", id=str(event.id)), task_id=task.id)
+
+
+def mark_created_source(session, record, kind, identity, task):
+    if task is None:
+        return
+    row = _link(session, record, ActivitySourceRef(kind=kind, id=identity), task_id=task.id)
+    row.payload = {**row.payload, "creator_task_id": task.id}
 
 
 def _refs(values):
@@ -403,7 +414,7 @@ def record_operation_sources(
                 )
 
 
-def write_activity(session, record, command):
+def write_activity(session, record, command, *, source_task_id=None):
     """Shared activity mutation inside the caller's organization transaction."""
     from grammosaic.research.workspace import now
 
@@ -426,6 +437,7 @@ def write_activity(session, record, command):
     stamp = now()
     value = Activity(
         id=identity,
+        source_task_id=prior.payload.get("source_task_id") if prior else source_task_id,
         parent_id=parent_id,
         title=command.title.strip(),
         question=(
@@ -661,6 +673,7 @@ def _catalog(session, record):
                     kind,
                     item.get("id", item.get("work_id")),
                     item.get("name") or item.get("title") or kind,
+                    task_id=item.get("source_task_id"),
                 )
             )
     from grammosaic.research.records import _guidance
@@ -704,6 +717,10 @@ def _catalog(session, record):
         )
     links = _links(session, record.id)
     for row in links:
+        if (creator := row.payload.get("creator_task_id")) and (row.kind, row.source_id) in values:
+            item = values[(row.kind, row.source_id)]
+            item.task_id = creator
+            item.created_at = item.created_at or row.created_at
         if row.kind == "operation":
             original = values.get(("record", f"operation:{record.id}:{row.source_id}"))
             add(
@@ -729,9 +746,37 @@ def _catalog(session, record):
     creators = {}
     for task_id, kind, identity in products:
         creators.setdefault((kind, identity), set()).add(task_id)
+    moments = {}
+    for row in links:
+        if row.kind == "operation" and row.task_id:
+            for output in row.payload.get("outputs") or []:
+                identity = output.get("id")
+                if identity is not None:
+                    moments.setdefault((row.task_id, identity), []).append(row.created_at)
+    # Older saved maps did not store the originating task in their own row. Recover
+    # only a creation receipt with the very same operation, never a delivery/read.
+    legacy_views = [key for (kind, key), item in values.items()
+                    if kind == "visualization" and item.task_id is None]
+    if legacy_views:
+        for task_id, identity in session.execute(
+            select(s.ArtifactRow.task_id, s.VisualizationRow.id).select_from(s.ArtifactRow)
+            .join(s.TaskRow, s.TaskRow.id == s.ArtifactRow.task_id)
+            .join(s.VisualizationRow, s.VisualizationRow.operation_id ==
+                  s.ArtifactRow.payload["input"]["operation_id"].as_string())
+            .where(s.TaskRow.research_id == record.id, s.VisualizationRow.research_id == record.id,
+                   s.VisualizationRow.id.in_(legacy_views),
+                   s.ArtifactRow.payload["tool"].as_string() == "workspace.visualize",
+                   s.ArtifactRow.payload["status"].as_string() == "ok",
+                   s.ArtifactRow.payload["data"]["value"]["id"].as_string() == s.VisualizationRow.id)
+        ):
+            creators.setdefault(("visualization", identity), set()).add(task_id)
     for key, task_ids in creators.items():
         if key in values and len(task_ids) == 1:
-            values[key].task_id = next(iter(task_ids))
+            source = values[key]
+            source.task_id = next(iter(task_ids))
+            times = moments.get((source.task_id, key[1]))
+            if times and not source.created_at:
+                source.created_at = min(times)
     return values
 
 
@@ -794,7 +839,7 @@ def activity_readings(session, research_id):
     return list(activities.values())
 
 
-def _overview(session, record, *, activity_id=None, offset=0, limit=100, ungrouped=False):
+def _overview(session, record, *, activity_id=None, offset=0, limit=100, ungrouped=False, task_id=None):
     if activity_id is not None:
         _activity(session, record.id, activity_id)
     activities = activity_readings(session, record.id)
@@ -817,6 +862,18 @@ def _overview(session, record, *, activity_id=None, offset=0, limit=100, ungroup
             ids = list(dict.fromkeys([*ids, *inherited]))
             primary = primary or job_primary
         item.activity_ids, item.primary_activity_id = ids, primary
+    if task_id:
+        from grammosaic.research.branch_resources import resource_scope
+
+        scope = resource_scope(session, record, task_id, catalog=values, memberships=memberships)
+        if scope:
+            values = {key: item for key, item in values.items()
+                      if not scope.hidden(item.ref.model_dump())}
+            activities = [
+                # This synthesis is built across the entire project and has no scoped source.
+                item.model_copy(update={"reviewed_change": None, "source_task_id": None})
+                for item in activities if item.id not in scope.hidden_ids
+            ]
     ungrouped_count = sum(item.primary_activity_id is None for item in values.values())
     selected = [
         item
@@ -837,7 +894,8 @@ def _overview(session, record, *, activity_id=None, offset=0, limit=100, ungroup
     )
 
 
-def read(service, owner, research_id, activity_id=None, *, offset=0, limit=100, ungrouped=False):
+def read(service, owner, research_id, activity_id=None, *, offset=0, limit=100, ungrouped=False,
+         task_id=None):
     if offset < 0 or not 1 <= limit <= 1000:
         raise InvalidInputError("读取分页参数无效。")
     with service.database.session() as session:
@@ -849,6 +907,7 @@ def read(service, owner, research_id, activity_id=None, *, offset=0, limit=100, 
             offset=offset,
             limit=limit,
             ungrouped=ungrouped,
+            task_id=task_id,
         )
 
 
@@ -890,7 +949,7 @@ def associate(service, owner, research_id, command):
         return _overview(session, record, activity_id=command.activity_id)
 
 
-def read_source(service, owner, research_id, kind, identity):
+def read_source(service, owner, research_id, kind, identity, *, current_task_id=None):
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
         source = _catalog(session, record).get((kind, identity))
@@ -910,6 +969,7 @@ def read_source(service, owner, research_id, kind, identity):
                     owner,
                     research_id,
                     HistoryRead(task_id=identity, limit=50, include_later=True),
+                    current_task_id=current_task_id,
                 ),
             }
         if kind == "operation":

@@ -12,7 +12,9 @@ class EvidenceTools:
                 return ctx.results[reference]
             from grammosaic.assistant.tasks.session import saved_evidence
 
-            return saved_evidence(self.service, ctx.owner, ctx.research_id, reference)
+            args = (self.service, ctx.owner, ctx.research_id, reference)
+            return (saved_evidence(*args, current_task_id=ctx.task_id)
+                    if ctx.task_id is not None else saved_evidence(*args))
 
         artifact = load(root)
         scope = ctx.worker_scope

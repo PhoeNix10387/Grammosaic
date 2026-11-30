@@ -734,8 +734,12 @@ class ResearchService:
         with self.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             record = self.owned(session, owner, research_id)
-            self.check_task(session, research_id, task_context)
+            task = self.check_task(session, research_id, task_context)
             values = {v["work_id"]: v for v in record.payload.get("literature", [])}
+            if value["work_id"] not in values:
+                from grammosaic.research.activities import mark_created_source
+
+                mark_created_source(session, record, "literature", value["work_id"], task)
             values[value["work_id"]] = value
             record.payload = {**record.payload, "literature": list(values.values())}
             record.updated_at = now()

@@ -19,7 +19,10 @@ class ActivityTools:
 
         return {
             "value": {
-                "source": read_source(self.service, ctx.owner, ctx.research_id, args.kind, args.id)
+                "source": read_source(
+                    self.service, ctx.owner, ctx.research_id, args.kind, args.id,
+                    current_task_id=ctx.task_id,
+                )
             }
         }
 

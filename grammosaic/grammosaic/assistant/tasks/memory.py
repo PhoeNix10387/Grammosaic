@@ -113,7 +113,27 @@ def select_entries(
     return [entry for entry in entries if entry.id in selected]
 
 
-def read_memory(session, research, query, *, discussion_target=None):
+def branch_entries(session, research, entries, task_id):
+    if not task_id:
+        return entries
+    from grammosaic.research.branch_resources import resource_scope
+
+    scope = resource_scope(session, research, task_id)
+    if scope is None:
+        return entries
+    return [
+        entry
+        for entry in entries
+        if entry.id not in scope.hidden_ids
+        and (
+            not entry.source_task
+            or entry.source_task in scope.visible_tasks
+            or entry.id in scope.explicit_ids
+        )
+    ]
+
+
+def read_memory(session, research, query, *, discussion_target=None, current_task_id=None):
     tasks = set()
     if query.delegation_id is not None:
         if not any(d["id"] == query.delegation_id for d in research.payload.get("delegations", [])):
@@ -128,7 +148,7 @@ def read_memory(session, research, query, *, discussion_target=None):
         )
     memory = snapshot(session, research, discussion_target=discussion_target)
     entries = select_entries(
-        memory.entries,
+        branch_entries(session, research, memory.entries, current_task_id),
         targets=query.targets,
         task_ids=tasks,
         include_global=query.include_global,
@@ -386,7 +406,7 @@ def current_memory(service, owner, research_id, task_id, references, *, activity
         # references remain relevant even when the task has another primary activity.
         # An ungrouped new question still receives the research-wide overview.
         relevant = select_entries(
-            entries,
+            branch_entries(session, research, entries, task_id),
             targets=targets,
             record_ids=record_ids,
             task_ids=task_ids if targets or record_ids or delegation_id or activity_ids else (),

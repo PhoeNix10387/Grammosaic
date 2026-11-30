@@ -541,8 +541,12 @@ export function Workspace({
     });
   };
   const assistance = useAssistant(study);
+  const allTasks = assistance.allTasks ?? assistance.tasks;
+  const branchTasks = assistance.tasks.filter(task =>
+    (task.branch_id ?? null) === (assistance.branchId ?? null));
+  const hasBranches = allTasks.some(task => task.branch_id);
   const { arrival, latestTurn } = useTurnDelivery(
-    study.server.id, assistance.tasks,
+    study.server.id, branchTasks,
   );
   const history = useHistoryWindow(study.server.id, arrival, reportOpen);
 
@@ -550,7 +554,7 @@ export function Workspace({
     assistance.tasks,
     study.server.delegations ?? [],
   );
-  const activeWork = selectCurrentTask(assistance.tasks, study.server.delegations ?? []);
+  const activeWork = selectCurrentTask(branchTasks, study.server.delegations ?? []);
   const currentTask = activeWork && ["running", "stopping", "queued"].includes(activeWork.status)
     ? activeWork : discussionTask;
   const activity = useAssistantEvents(study.server.id, currentTask);
@@ -579,10 +583,12 @@ export function Workspace({
   ) ? currentTask?.id : undefined;
   const workVersion = JSON.stringify([
     study.server.version,
-    assistance.tasks.map((t) => [t.id, t.generation, t.status, t.updated_at, t.primary_activity_id]),
+    allTasks.map((t) => [t.id, t.generation, t.status, t.updated_at, t.primary_activity_id]),
   ]);
   const latestMandate = [...(study.server.delegations ?? [])]
     .filter((item) => item.deliverable === "research")
+    .filter(item => !hasBranches || branchTasks.some(task =>
+      task.id === (item.source_task_id ?? item.task_id)))
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
   const [savedDelivery, setSavedDelivery] = useState<ReportDelivery | null>(
     null,
@@ -654,6 +660,7 @@ export function Workspace({
     if (node.target) history.close();
     if (node.target?.kind === "task" && node.id.startsWith("question:")) {
       pauseFollowing();
+      assistance.showTaskBranch?.(node.target.id);
       setNewDiscussion(false);
       setRequestedTask({
         id: node.target.id,
@@ -698,6 +705,8 @@ export function Workspace({
       setRequestedReportId(target.id);
       setReportOpen(true);
     } else if (target.kind === "task") {
+      assistance.showTaskBranch?.(target.id);
+      setNewDiscussion(false);
       setRequestedTask({ id: target.id });
       study.updateContext({ inspector_collapsed: false });
     } else if (target.kind === "material") {
@@ -909,7 +918,10 @@ export function Workspace({
   if (assistance.tasks.length) candidateInventoryLoaded.current = true;
   // New candidates use their first appearance, not a task's changing tool log.
   targets.sort((a, b) => Date.parse(b.presentedAt) - Date.parse(a.presentedAt));
-  const latestTarget = targets[0];
+  const latestTarget = hasBranches
+    ? targets.find(target => branchTasks.some(task =>
+        turnOwnsPresentation(task, target, relationships.jobs)))
+    : targets[0];
   const targetSignature = latestTarget
     ? JSON.stringify([
         latestTarget.key,
@@ -1038,14 +1050,16 @@ export function Workspace({
   const [newDiscussion, setNewDiscussion] = useState(false);
   const [requestedJob, setRequestedJob] = useState<RelationshipJob>();
   useEffect(() => {
+    setPrompt("");
+  }, [study.server.id]);
+  useEffect(() => {
     setReferences([]);
     setAttachmentRequest(undefined);
-    setPrompt("");
     setRecommendationDraft(null);
     setVisibleReferences({});
     setNewDiscussion(false);
     setRequestedJob(undefined);
-  }, [study.server.id]);
+  }, [study.server.id, assistance.branchId]);
   const openSource = async (source: {
     release: string;
     document_id: string;
@@ -1538,6 +1552,7 @@ export function Workspace({
               history.select(selection);
             }}
             onOpen={openPathNode}
+            onOpenTask={(id) => openPathTarget({ kind: "task", id })}
             onOpenFinding={openFindingOriginal}
             onOpenSource={(source) => {
               history.close();

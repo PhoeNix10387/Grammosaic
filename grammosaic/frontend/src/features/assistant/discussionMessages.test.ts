@@ -42,6 +42,6 @@ it("uses the saved user wording and references from the matching generation", ()
     },
   ];
   expect(userDiscussionMessage(task, events, "拼接后的任务问题")).toEqual({
-    text: "原始补充\n含换行", references: [chart],
+    text: "原始补充\n含换行", references: [chart], eventId: 5, generation: 2,
   });
 });

@@ -188,6 +188,11 @@ class AssistantRuntime:
         prior_tasks = (
             [self.store.get(owner, research_id, row["parent_id"])] if row.get("parent_id") else []
         )
+        # A shared predecessor may have produced more receipts after the fork.
+        # The bounded dialogue history supplies the inherited context.
+        prior_tasks = [
+            prior for prior in prior_tasks if prior.get("branch_id") == row.get("branch_id")
+        ]
         if row.get("worker"):
             prior_tasks = [prior for prior in prior_tasks if prior.get("worker") == row["worker"]]
         current_artifacts = self.store.artifacts(owner, research_id, row["id"])
@@ -327,11 +332,19 @@ class AssistantRuntime:
             if not row.get("worker"):
                 recover_actions(tools, ctx, row)
             from grammosaic.app.storage import TaskRow
+            from grammosaic.research.branch_resources import resource_scope
 
             with self.store.database.session() as session:
                 payload = session.get(TaskRow, row["id"]).payload
-                row = {**row, "session_context": payload["session_context"],
-                       "screen_focus_at_send": (payload.get("request") or {}).get("viewing")}
+                research = tools.service.owned(session, owner, research_id)
+                scope = resource_scope(session, research, row["id"])
+                row = {
+                    **row,
+                    "session_context": payload["session_context"],
+                    "screen_focus_at_send": (
+                        None if scope is not None else (payload.get("request") or {}).get("viewing")
+                    ),
+                }
                 overview_target = payload.get("preparation_overview")
                 overview_group = payload.get("preparation_delivery_group")
                 comparison_group = payload.get("comparison_delivery")
@@ -343,6 +356,9 @@ class AssistantRuntime:
             # Direction and guidance are live shared content, alongside delegations.
             # Keep actual task inputs frozen; never rebind scientific results here.
             current = tools.service.get(owner, research_id)
+            if scope is not None:
+                current = scope.project(current)
+                ctx.research = scope.project(ctx.research)
             for field in ("question", "goal_origin", "requirements", "delegations", "version"):
                 ctx.research[field] = current.get(field)
             if overview_target:
@@ -830,7 +846,7 @@ class AssistantRuntime:
                 from grammosaic.research.code import pairing_directory
 
                 driver.saved_source_entries = saved_source_entries(
-                    tools.service, ctx.owner, ctx.research_id
+                    tools.service, ctx.owner, ctx.research_id, task_id=ctx.task_id
                 )
                 driver.handles.register_history(list(driver.saved_source_entries.values()))
 
@@ -941,6 +957,13 @@ class AssistantRuntime:
                 for card in event.get("candidates", [])
             )
             frame["named_measurements"] = sorted(driver.known_measurements)
+            from grammosaic.research.branch_resources import resource_scope
+
+            with tools.service.database.session() as session:
+                research = tools.service.owned(session, ctx.owner, ctx.research_id)
+                scope = resource_scope(session, research, ctx.task_id)
+                if scope is not None:
+                    frame = scope.project(frame)
             driver.handles.register_history(history)
             frame = driver.handles.encode(frame)
             result = await driver.run(

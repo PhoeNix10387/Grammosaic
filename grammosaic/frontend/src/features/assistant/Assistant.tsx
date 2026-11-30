@@ -8,6 +8,8 @@ import {
 import "../samples/research-visuals.css";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import { AssistantMessageActions } from "./AssistantMessageActions";
+import { AssistantUserMessage, type MessageEditing } from "./AssistantUserMessage";
+import { messageVersions } from "./discussionBranches";
 import { AssistantHistoryRound, type DiscussionRound } from "./AssistantHistory";
 import { AssistantPageLinks } from "./AssistantPageLinks";
 import {
@@ -50,7 +52,7 @@ import { SaveLiterature } from "../sources/SaveLiterature";
 import { literatureAuthors } from "../../shared/literature";
 import { RecommendationInput } from "./RecommendationInput";
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AssistantInModalContext } from "../../shared/ModalAssistant";
 import type { Study } from "../../shared/study";
 
@@ -135,11 +137,15 @@ export function Assistant({
 }) {
   const inModal = useContext(AssistantInModalContext);
   const [focused, setFocused] = useState<string>();
+  const [editingKey, setEditing] = useState<string>();
   const [acceptedTaskId, setAcceptedTaskId] = useState<string>();
   const [discussionOrigin, setDiscussionOrigin] = useState<string>();
   const [historyCount, setHistoryCount] = useState(0);
+  const editedHistory = useRef<{ source: string; visible: Set<string> } | undefined>(undefined);
   useEffect(() => {
     setFocused(undefined);
+    setEditing(undefined);
+    editedHistory.current = undefined;
     setAcceptedTaskId(undefined);
     setDiscussionOrigin(undefined);
   }, [study.server.id]);
@@ -157,13 +163,18 @@ export function Assistant({
   const dragOrigin = useRef<{ y: number; height: number } | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const handledAttachment = useRef<ResearchAttachment>(undefined);
+  const openedRequest = useRef<typeof requestedTask>(undefined);
+  const tasks = assistance.tasks;
+  const allTasks = assistance.allTasks ?? tasks;
   useEffect(() => {
-    if (requestedTask) {
+    if (!requestedTask) openedRequest.current = undefined;
+    else if (openedRequest.current !== requestedTask && allTasks.some(task => task.id === requestedTask.id)) {
+      openedRequest.current = requestedTask;
+      if (!tasks.some(task => task.id === requestedTask.id)) assistance.showTaskBranch(requestedTask.id);
       setFocused(requestedTask.id);
       setReplyQuestionId(requestedTask.questionId);
     }
-  }, [requestedTask]);
-  const tasks = assistance.tasks;
+  }, [requestedTask, allTasks, tasks]);
   const focusedTask = tasks.find((item) => item.id === focused);
   const task =
     focusedTask ?? currentConversationTask(tasks, study.server.delegations);
@@ -327,7 +338,11 @@ export function Assistant({
   useEffect(() => {
     if (outputRef.current) outputRef.current.scrollTop = 0;
     if (historySpacer.current) historySpacer.current.style.height = "";
-    setHistoryCount(0);
+    const saved = editedHistory.current;
+    const retain = saved && task?.edit_of_task_id === saved.source
+      ? previousRounds.filter(round => saved.visible.has(round.request.id)).length : 0;
+    setHistoryCount(retain);
+    editedHistory.current = undefined;
   }, [task?.id]);
   const shownQuestionRequest = useRef<typeof requestedTask>(undefined);
   useEffect(() => {
@@ -366,10 +381,12 @@ export function Assistant({
   const activity = matchingActivity ?? ownActivity;
   const interimEvents = interimActivityEvents(task, activity.events);
   const originalQuestion = task && taskQuestion(task);
+  const originalActivity = useAssistantEvents(study.server.id, originalQuestion?.source,
+    !!originalQuestion && originalQuestion.source.id !== task?.id);
   const userMessage = originalQuestion
     ? userDiscussionMessage(
       originalQuestion.source,
-      originalQuestion.source.id === task?.id ? activity.events : [],
+      originalQuestion.source.id === task?.id ? activity.events : originalActivity.events,
       originalQuestion.text,
     )
     : undefined;
@@ -394,6 +411,10 @@ export function Assistant({
     const message = assistance.acceptedMessage;
     if (!message || acknowledged.current === message.operationId) return;
     acknowledged.current = message.operationId;
+    if (message.editOfTaskId) {
+      finishBranchChange();
+      return;
+    }
     if (
       currentDraft.current.prompt === message.question &&
       JSON.stringify(currentDraft.current.references) ===
@@ -409,8 +430,8 @@ export function Assistant({
       clearOrdinaryDraft();
     }
   }, [assistance.acceptedMessage]);
-  const stopTask =
-    task && activeTask(task) ? task : [...tasks].reverse().find(activeTask);
+  const canStop = (item: Task) => (item.branch_id ?? null) === (assistance.branchId ?? null) && activeTask(item);
+  const stopTask = task && canStop(task) ? task : [...tasks].reverse().find(canStop);
   const replyLocked =
     assistance.usagePaused || busy || researchActions.unknown || !researchActions.state?.applicable;
   const composerLocked =
@@ -560,6 +581,35 @@ export function Assistant({
     if (canDropReference) receiveAttachment(attachmentRequest);
   }, [attachmentRequest, canDropReference]);
   const result = task?.result;
+  const versions = useMemo(() => messageVersions(allTasks), [allTasks]);
+  const finishBranchChange = () => {
+    setFocused(undefined);
+    setEditing(undefined);
+    setDiscussionOrigin(undefined);
+    setAcceptedTaskId(undefined);
+    setReplyQuestionId(undefined);
+    setRecommendationDraft?.(null);
+    if (newDiscussion) onNewDiscussionChange?.(false);
+  };
+  const editing: MessageEditing = {
+    tasks: allTasks, versions, editingKey, setEditing,
+    quote: (source, text, refs) => discussMessage(
+      tasks.some(item => item.id === source.id) ? source : (task ?? source), text, refs),
+    disabled: busy || !!assistance.usagePaused,
+    select: id => {
+      assistance.showTaskBranch(id);
+      finishBranchChange();
+    },
+    resend: async (source, message, text) => {
+      editedHistory.current = { source: source.id, visible: new Set(history.map(round => round.request.id)) };
+      await assistance.send(text, {
+        editOfTaskId: source.id,
+        editOfEventId: message.eventId,
+        references: message.references,
+      });
+      finishBranchChange();
+    },
+  };
   const readableSources = result?.sources ?? task?.partial_sources ?? [];
   const literatureMaterials = Array.from(
     new Map(readableSources.map((source) => [source.work_id, source])).values(),
@@ -680,6 +730,8 @@ export function Assistant({
           <AssistantHistoryRound
             key={round.request.id}
             round={round}
+            editing={editing}
+            beforeEvent={assistance.eventCutoffs?.get(round.request.id)}
             onDiscuss={discussMessage}
             study={study}
             onResume={onResumePosition}
@@ -692,14 +744,8 @@ export function Assistant({
         ))}
         {task && userMessage && originalQuestion ? (
           <>
-            <div className="assistant-message assistant-current-message">
-              <div className="user-question">{userMessage.text}</div>
-              <AssistantMessageActions
-                key={`${task.id}:${task.generation}:user`}
-                text={userMessage.text}
-                onDiscuss={() => discussMessage(originalQuestion.source, userMessage.text, userMessage.references)}
-              />
-            </div>
+            <AssistantUserMessage key={originalQuestion.source.id} task={originalQuestion.source}
+              message={userMessage} editing={editing} current />
             {(activeTask(task) ||
                 task.result?.disposition === "wait_background" ||
                 task.result?.disposition === "wait_researcher") && (

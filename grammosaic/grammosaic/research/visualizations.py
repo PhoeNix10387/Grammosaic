@@ -53,6 +53,7 @@ class CreateVisualization(Model):
 class VisualizationSummary(Model):
     id: str
     research_id: str
+    source_task_id: str | None = None
     created_at: str
     title: str
     material_ids: list[str]
@@ -219,7 +220,8 @@ def create(service, owner, research_id, command, *, task_context=None):
 
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
-        service.check_task(session, research_id, task_context)
+        source = service.check_task(session, research_id, task_context)
+        source_task_id = source.id if source else None
         row = previous(session)
         if row is not None:
             return read_payload(row.payload)
@@ -248,6 +250,7 @@ def create(service, owner, research_id, command, *, task_context=None):
     value = Visualization(
         id="visualization:" + uuid4().hex,
         research_id=research_id,
+        source_task_id=source_task_id,
         created_at=now(),
         title=command.title,
         material_ids=command.material_ids,

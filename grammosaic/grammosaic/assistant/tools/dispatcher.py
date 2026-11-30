@@ -130,6 +130,15 @@ class ResearchTools(
                 raise ToolFailure("stale_version", "Actual research selection or evidence changed")
         return current
 
+    def branch_scope(self, ctx):
+        if ctx.task_id is None:
+            return None
+        from grammosaic.research.branch_resources import resource_scope
+
+        with self.service.database.session() as session:
+            research = self.service.owned(session, ctx.owner, ctx.research_id)
+            return resource_scope(session, research, ctx.task_id)
+
     def check_source(self, name, arguments=None):
         """Check the source actually being read, not every installed research asset."""
         if name == "literature.read" and (arguments or {}).get("source_ref"):
@@ -369,6 +378,12 @@ class ResearchTools(
             validating_arguments = True
             parsed = tool.input.model_validate(arguments, strict=True)
             validating_arguments = False
+            branch = self.branch_scope(ctx)
+            if branch and branch.hidden(arguments):
+                raise ToolFailure(
+                    "invalid_reference", "This object is outside the current discussion. "
+                    "The researcher can attach it explicitly to reuse it here."
+                )
             if name in LITERATURE_SEARCHES or (
                 name == "research.actions" and parsed.operation_id is None
             ):
@@ -391,6 +406,12 @@ class ResearchTools(
                 base["input"] = identity_input = {"result_ref": reference}
                 raw = {"value": value}
             data = public(tool.output.model_validate(raw).model_dump(mode="json"))
+            if branch:
+                value = data.get("value")
+                if isinstance(value, dict) and branch.project(value) is None:
+                    raise ToolFailure("invalid_reference", "Object outside this discussion")
+                data = branch.project(data)
+                ctx.research = branch.project(ctx.research)
             if tool.effect == "research_action" and (
                 data["value"].get("continuation_task_id")
                 or (data["value"].get("preparation") or {}).get("analysis_requested")

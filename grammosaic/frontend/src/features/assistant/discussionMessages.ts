@@ -7,16 +7,21 @@ export function taskMessageReferences(task: Task): ResearchObjectReference[] {
 
 export function userDiscussionMessage(task: Task, events: Event[], fallback: string) {
   const message = [...events].reverse().find(({ kind, generation, data }) =>
-    kind === "message" && generation === task.generation &&
-    data.role === "user" && data.source === "user_request" &&
-    typeof data.text === "string" && Array.isArray(data.references),
+    kind === "message" && (generation === task.generation || task.status === "stopped") &&
+    data.role === "user" && (data.source === "user_request" || data.source === "initial_question") &&
+    typeof data.text === "string",
   );
   return message ? {
+    eventId: message.id,
+    generation: message.generation,
     text: message.data.text as string,
-    references: (message.data.references as Task["references"])
-      .map(({ request }) => request),
-  } : { text: fallback, references: taskMessageReferences(task) };
+    references: Array.isArray(message.data.references)
+      ? (message.data.references as Task["references"]).map(({ request }) => request)
+      : taskMessageReferences(task),
+  } : { text: fallback, references: taskMessageReferences(task), eventId: undefined, generation: task.generation };
 }
+
+export type UserDiscussionMessage = ReturnType<typeof userDiscussionMessage>;
 
 export function assistantDiscussionReferences(task: Task): ResearchObjectReference[] {
   const references = taskMessageReferences(task);

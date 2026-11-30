@@ -186,6 +186,7 @@ def save_plan_in_session(
         command.analysis_id,
         title=value["title"],
         question=value["question"],
+        source_task_id=origin.task_id if origin else None,
     )
     register_method_executions(session, record, existing or value, analysis_id)
     service.replace_plan(record, value)

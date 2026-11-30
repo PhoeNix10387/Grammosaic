@@ -16,7 +16,7 @@ import { MarkdownReading } from "../../shared/MarkdownReading";
 import type { MemoryEntry } from "../../shared/api/memory";
 import { literatureAuthors, webReadingLabel } from "../../shared/literature";
 import { PendingReferenceReading } from "../assistant/ReferenceReading";
-import { ActivityCanvas } from "./ActivityCanvas";
+import { ActivityCanvas, type ActivityWorkNode } from "./ActivityCanvas";
 import { Icon } from "../../shared/Icon";
 import { ResearchRecordDetail } from "./ResearchRecordDetail";
 import {
@@ -57,6 +57,7 @@ type Props = {
   arrival?: ActivityArrival;
   onSelect: (selection: HistorySelection) => void;
   onOpen: (node: PathNode) => void;
+  onOpenTask?: (taskId: string) => void;
   onOpenFinding?: (target: FindingOriginal) => void;
   onOpenSource?: (source: { document_id: string; release: string }) => void;
   onDiscuss?: (reference: ResearchObjectReference) => void;
@@ -119,6 +120,7 @@ function HistoryView({
   arrival,
   onSelect,
   onOpen,
+  onOpenTask,
   onOpenFinding,
   onOpenSource,
   onDiscuss,
@@ -285,14 +287,16 @@ function HistoryView({
         sourceNode(source.ref, path)?.role === "finding"),
   );
   const workByActivity = useMemo(() => {
-    const byActivity = new Map<string, PathNode[]>();
+    const byActivity = new Map<string, ActivityWorkNode[]>();
     for (const item of catalog?.items ?? []) {
       const saved = path?.nodes.find(node => node.target?.kind === item.target.kind && node.target.id === item.target.id);
-      const node: PathNode = {
+      const node: ActivityWorkNode = {
         id: JSON.stringify([item.target.kind, item.target.id, item.target.artifact_name]),
         kind: "work", role: saved?.role ?? "analysis", status: saved?.status ?? "saved",
         summary: "", title: item.target.kind === "job" ? saved?.title ?? item.title : item.title,
         target: item.target,
+        sourceTaskId: item.source_task_id,
+        sourceQuestion: item.source_question,
       };
       for (const id of item.activity_ids) {
         const entries = byActivity.get(id) ?? [];
@@ -590,6 +594,7 @@ function HistoryView({
                 research={research}
                 activities={activities}
                 workByActivity={workByActivity}
+                onOpenTask={onOpenTask}
                 onOpenWork={onOpen}
                 selected={selection?.activity_id ?? arrival?.activity}
                 arrival={arrival}
@@ -821,6 +826,11 @@ function HistoryView({
                       onClick={discussActivity}
                     >
                       从这条原内容继续讨论
+                    </button>
+                  )}
+                  {selectedSummary?.task_id && onOpenTask && (
+                    <button type="button" onClick={() => onOpenTask(selectedSummary.task_id!)}>
+                      查看来源对话
                     </button>
                   )}
                   {selectedSource.kind === "record" ? (
