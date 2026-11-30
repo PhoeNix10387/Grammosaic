@@ -186,7 +186,13 @@ def save_plan_in_session(
         command.analysis_id,
         title=value["title"],
         question=value["question"],
+        session=session,
+        source_task=source_task,
     )
+    if existing is None:
+        from grammosaic.research.activities import mark_created_source
+
+        mark_created_source(session, record, "plan", value["id"], source_task)
     register_method_executions(session, record, existing or value, analysis_id)
     service.replace_plan(record, value)
     record_operation(

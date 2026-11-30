@@ -2775,6 +2775,8 @@ export interface components {
         Activity: {
             /** Id */
             id: string;
+            /** Source Task Id */
+            source_task_id?: string | null;
             /** Parent Id */
             parent_id?: string | null;
             /** Title */
@@ -2875,6 +2877,10 @@ export interface components {
             target: components["schemas"]["PathTarget"];
             /** Activity Ids */
             activity_ids: string[];
+            /** Source Task Id */
+            source_task_id?: string | null;
+            /** Source Question */
+            source_question?: string | null;
         };
         /** AddBagVariables */
         AddBagVariables: {
@@ -10812,6 +10818,8 @@ export interface components {
         };
         /** ResearchAnalysis */
         ResearchAnalysis: {
+            /** Source Task Id */
+            source_task_id: string | null;
             /** Id */
             id: string;
             /** Title */
@@ -12544,6 +12552,12 @@ export interface components {
             kind: "assistant";
             /** Parent Id */
             parent_id?: string | null;
+            /** Branch Id */
+            branch_id?: string | null;
+            /** Edit Of Task Id */
+            edit_of_task_id?: string | null;
+            /** Edit Of Event Id */
+            edit_of_event_id?: number | null;
             /** Activity Id */
             activity_id?: string | null;
             /**
@@ -12763,6 +12777,16 @@ export interface components {
             error?: string | null;
             /** Parent Id */
             parent_id?: string | null;
+            /** Branch Id */
+            branch_id?: string | null;
+            /** Edit Of Task Id */
+            edit_of_task_id?: string | null;
+            /** Edit Of Event Id */
+            edit_of_event_id?: number | null;
+            /** Edit Of Generation */
+            edit_of_generation?: number | null;
+            /** First Message Event Id */
+            first_message_event_id?: number | null;
             /**
              * Origin
              * @default user
@@ -12910,6 +12934,16 @@ export interface components {
             error?: string | null;
             /** Parent Id */
             parent_id?: string | null;
+            /** Branch Id */
+            branch_id?: string | null;
+            /** Edit Of Task Id */
+            edit_of_task_id?: string | null;
+            /** Edit Of Event Id */
+            edit_of_event_id?: number | null;
+            /** Edit Of Generation */
+            edit_of_generation?: number | null;
+            /** First Message Event Id */
+            first_message_event_id?: number | null;
             /**
              * Origin
              * @default user
@@ -13812,6 +13846,8 @@ export interface components {
             id: string;
             /** Research Id */
             research_id: string;
+            /** Source Task Id */
+            source_task_id?: string | null;
             /** Created At */
             created_at: string;
             /** Title */
@@ -13839,6 +13875,8 @@ export interface components {
             id: string;
             /** Research Id */
             research_id: string;
+            /** Source Task Id */
+            source_task_id?: string | null;
             /** Created At */
             created_at: string;
             /** Title */
@@ -13976,6 +14014,8 @@ export interface components {
             id: string;
             /** Research Id */
             research_id: string;
+            /** Source Task Id */
+            source_task_id?: string | null;
             /** Created At */
             created_at: string;
             /** Title */

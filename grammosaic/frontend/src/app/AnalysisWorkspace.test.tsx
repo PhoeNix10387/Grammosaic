@@ -101,6 +101,7 @@ const analysis: ResearchAnalysis = {
   title: "语系差异分析",
   question: "同题比较",
   workspace_plan_ids: ["method-a"],
+  source_task_id: null,
   relationship_plan_ids: ["plan-a", "old-plan-a"],
   code_run_ids: ["code-a"],
   visualization_ids: ["view-a"],

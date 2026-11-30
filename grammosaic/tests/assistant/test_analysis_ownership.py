@@ -76,6 +76,48 @@ def test_methods_create_analysis_automatically_and_comparisons_continue_exact_on
     assert frame["research_state"]["analyses"] == directory.data["analyses"]
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["creation-links", "older-receipts"])
+def test_edit_inherits_prefix_plan_and_analysis_but_not_a_revised_sibling_plan(work, legacy):
+    from sqlalchemy import select
+    from grammosaic.app.storage import ActivitySourceRow
+
+    tools, prefix = work
+    store = TaskStore(tools.service, tools.config)
+    rid = prefix.research_id
+
+    def turn(question, **location):
+        task = store.command("alice", rid, "start", StartTask(
+            operation_id=str(uuid4()), expected_version=tools.service.get("alice", rid)["version"],
+            question=question, **location,
+        ))
+        store.write(task["id"], 1, "progress", {}, status="running")
+        ctx = tools.begin("alice", rid)
+        ctx.task_id, ctx.task_generation = task["id"], 1
+        return ctx
+
+    shared = save_method(tools, prefix, "Common method").data
+    original = turn("Build a second method", parent_id=prefix.task_id)
+    discarded = save_method(tools, original, "Old method").data
+    later = turn("Revise it", parent_id=original.task_id)
+    checked(tools, later, "workspace.plan.save", operation_id=str(uuid4()),
+            plan_id=discarded["value"]["id"], expected_version=discarded["value"]["version"],
+            title="Revised old method")
+    if legacy:
+        with tools.service.database.session() as session:
+            for row in session.scalars(select(ActivitySourceRow).where(
+                ActivitySourceRow.research_id == rid, ActivitySourceRow.kind.in_(("plan", "analysis")),
+            )):
+                if "creator_task_id" in row.payload:
+                    row.payload = {k: v for k, v in row.payload.items() if k != "creator_task_id"}
+            session.commit()
+    edited = turn("Take another approach", edit_of_task_id=original.task_id)
+    directory = checked(tools, edited, "workspace.read").data["value"]
+    assert [p["id"] for p in directory["plans"]] == [shared["value"]["id"]]
+    assert [a["id"] for a in directory["analyses"]] == [shared["analysis"]["id"]]
+    retained = tools.service.get("alice", rid)["plans"]
+    assert any(p["title"] == "Revised old method" for p in retained)
+
+
 def test_code_receipts_and_original_reads_keep_exact_ownership_without_running_code(
     work, monkeypatch
 ):

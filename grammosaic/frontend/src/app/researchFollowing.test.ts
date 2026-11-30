@@ -82,6 +82,7 @@ const analysis: ResearchAnalysis = {
   title: "实际所属分析",
   question: "研究问题",
   workspace_plan_ids: [],
+  source_task_id: null,
   relationship_plan_ids: ["original-plan"],
   code_run_ids: ["code-1"],
   visualization_ids: ["domain-1"],

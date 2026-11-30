@@ -10007,6 +10007,17 @@
             "type": "string",
             "title": "Id"
           },
+          "source_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Task Id"
+          },
           "parent_id": {
             "anyOf": [
               {
@@ -10308,6 +10319,28 @@
             },
             "type": "array",
             "title": "Activity Ids"
+          },
+          "source_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Task Id"
+          },
+          "source_question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Question"
           }
         },
         "additionalProperties": false,
@@ -34800,6 +34833,17 @@
       },
       "ResearchAnalysis": {
         "properties": {
+          "source_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Task Id"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -34848,6 +34892,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "source_task_id",
           "id",
           "title",
           "question",
@@ -40256,6 +40301,42 @@
             ],
             "title": "Parent Id"
           },
+          "branch_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch Id"
+          },
+          "edit_of_task_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Of Task Id"
+          },
+          "edit_of_event_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Of Event Id"
+          },
           "activity_id": {
             "anyOf": [
               {
@@ -41185,6 +41266,61 @@
             ],
             "title": "Parent Id"
           },
+          "branch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch Id"
+          },
+          "edit_of_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Of Task Id"
+          },
+          "edit_of_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Of Event Id"
+          },
+          "edit_of_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Of Generation"
+          },
+          "first_message_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Message Event Id"
+          },
           "origin": {
             "type": "string",
             "enum": [
@@ -41910,6 +42046,61 @@
               }
             ],
             "title": "Parent Id"
+          },
+          "branch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch Id"
+          },
+          "edit_of_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Of Task Id"
+          },
+          "edit_of_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Of Event Id"
+          },
+          "edit_of_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Of Generation"
+          },
+          "first_message_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Message Event Id"
           },
           "origin": {
             "type": "string",
@@ -45213,6 +45404,17 @@
             "type": "string",
             "title": "Research Id"
           },
+          "source_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Task Id"
+          },
           "created_at": {
             "type": "string",
             "title": "Created At"
@@ -45309,6 +45511,17 @@
           "research_id": {
             "type": "string",
             "title": "Research Id"
+          },
+          "source_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Task Id"
           },
           "created_at": {
             "type": "string",
@@ -45749,6 +45962,17 @@
           "research_id": {
             "type": "string",
             "title": "Research Id"
+          },
+          "source_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Task Id"
           },
           "created_at": {
             "type": "string",

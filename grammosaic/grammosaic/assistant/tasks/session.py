@@ -53,6 +53,10 @@ def new_turn(
     question,
     resources,
     parent_id=None,
+    branch_id=None,
+    edit_of_task_id=None,
+    edit_of_event_id=None,
+    edit_of_generation=None,
     kind="assistant",
     origin="user",
     request=None,
@@ -67,8 +71,12 @@ def new_turn(
     from grammosaic.research.workspace import now
 
     stamp = now()
+    identity = str(uuid4())
+    if parent_id and branch_id is None and edit_of_task_id is None:
+        parent = session.get(TaskRow, parent_id)
+        branch_id = parent.payload.get("branch_id") if parent else None
     row = TaskRow(
-        id=str(uuid4()),
+        id=identity,
         research_id=research.id,
         kind=kind,
         status="queued",
@@ -82,6 +90,10 @@ def new_turn(
             "result": None,
             "error": None,
             "parent_id": parent_id,
+            **({"branch_id": identity, "edit_of_task_id": edit_of_task_id,
+                "edit_of_event_id": edit_of_event_id,
+                "edit_of_generation": edit_of_generation} if edit_of_task_id
+               else {"branch_id": branch_id} if branch_id else {}),
             "origin": origin,
             "request": request or {"kind": kind, "origin": origin},
             "owner": owner,
@@ -142,6 +154,11 @@ def initialize_turn(
     )
     if refresh_input:
         snapshot = backend_research(ResearchOut.model_validate(output(research)).model_dump())
+        from grammosaic.research.branch_resources import resource_scope
+
+        scope = resource_scope(session, research, row.id)
+        if scope is not None:
+            snapshot = scope.project(snapshot)
         row.payload = {
             **row.payload,
             "input": snapshot,
@@ -172,7 +189,15 @@ def initialize_turn(
         references=references,
         continuation_from=continuation_from,
     )
-    bind_message(session, research, row, context["through_event"] + 1)
+    event_id = context["through_event"] + 1
+    bind_message(session, research, row, event_id)
+    if not row.payload.get("first_message_event_id"):
+        from grammosaic.assistant.tasks.branches import first_message_events
+
+        first = event_id
+        if row.generation > 1:
+            first = first_message_events(session, research.id, [row.id])[row.id]
+        row.payload = {**row.payload, "first_message_event_id": first}
     if selected_recommendation is None:
         selected_recommendation = (row.payload.get("session_context") or {}).get(
             "selected_recommendation"
@@ -382,6 +407,9 @@ def read_history(service, owner, research_id, request, *, current_task_id=None):
 
                 raise NotFoundError("Research turn not found")
             boundary = current.payload["session_context"]["through_event"]
+            from grammosaic.assistant.tasks.branches import history_condition
+
+            query = query.where(history_condition(session, current))
             if not request.include_later:
                 query = query.where(EventRow.id <= boundary)
         if request.task_id is not None:
@@ -452,6 +480,9 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
 
             raise NotFoundError("Research turn not found")
         before = task.payload["session_context"]["through_event"] + 1
+        from grammosaic.assistant.tasks.branches import history_condition
+
+        visible = history_condition(session, task)
         starts = list(
             session.scalars(
                 select(EventRow.id)
@@ -460,6 +491,7 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
                     TaskRow.research_id == research_id,
                     func.json_extract(TaskRow.payload, "$.worker").is_(None),
                     EventRow.id < before,
+                    visible,
                     EventRow.payload["kind"].as_string() == "message",
                     EventRow.payload["data"]["source"]
                     .as_string()
@@ -496,6 +528,7 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
                 .where(
                     EventRow.task_id == identity,
                     EventRow.id < before,
+                    visible,
                     EventRow.payload["kind"].as_string() == "message",
                     EventRow.payload["data"]["source"]
                     .as_string()
@@ -516,6 +549,7 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
                     TaskRow.research_id == research_id,
                     func.json_extract(TaskRow.payload, "$.worker").is_(None),
                     EventRow.id < before,
+                    visible,
                     or_(EventRow.id >= adjacent_start, TaskRow.id.in_(ancestors)),
                     or_(
                         visible_history_events(),
@@ -570,7 +604,8 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
                 ),
             )
             .join(TaskRow)
-            .where(TaskRow.research_id == research_id, ArtifactRow.ref.in_(references))
+            .where(TaskRow.research_id == research_id, ArtifactRow.ref.in_(references),
+                   ArtifactRow.task_id.in_({event.task_id for event in events}))
         )
         observed = dict(artifacts.all())
         active = {}

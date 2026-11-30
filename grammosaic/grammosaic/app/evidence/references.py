@@ -6,20 +6,32 @@ import re
 from urllib.parse import urlsplit
 
 
-def read_saved_evidence(service, owner, research_id, reference):
+def read_saved_evidence(service, owner, research_id, reference, *, current_task_id=None):
     """Read exact evidence owned by this research, independent of its consumer."""
-    from sqlalchemy import select
+    from sqlalchemy import or_, select
 
-    from grammosaic.app.storage import ArtifactRow, TaskRow
+    from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
+    from grammosaic.assistant.tasks.branches import history_condition, is_branched_research, resource_timeline
     from grammosaic.errors import NotFoundError
 
     with service.database.session() as session:
         service.owned(session, owner, research_id)
+        restriction = []
+        if current_task_id and is_branched_research(session, research_id):
+            whole, cutoffs = resource_timeline(session, research_id, current_task_id)
+            root = reference.partition("#")[0]
+            published = select(EventRow.id).where(
+                    EventRow.task_id == ArtifactRow.task_id,
+                    history_condition(session, session.get(TaskRow, current_task_id)),
+                    EventRow.payload["data"]["result_ref"].as_string() == root,
+            ).correlate(ArtifactRow).exists()
+            restriction.append(or_(ArtifactRow.task_id.in_(set(whole) - cutoffs.keys()), published))
         artifact = session.scalar(
             select(ArtifactRow)
             .join(TaskRow)
             .where(
-                TaskRow.research_id == research_id, ArtifactRow.ref == reference.partition("#")[0]
+                TaskRow.research_id == research_id, ArtifactRow.ref == reference.partition("#")[0],
+                *restriction,
             )
             .order_by(TaskRow.id)
             .limit(1)

@@ -53,9 +53,15 @@ async function copyMessage(text: string, button: HTMLButtonElement) {
 export function AssistantMessageActions({
   text,
   onDiscuss,
+  onEdit,
+  disabled = false,
+  children,
 }: {
   text: string;
-  onDiscuss: () => void;
+  onDiscuss?: () => void;
+  onEdit?: () => void;
+  disabled?: boolean;
+  children?: React.ReactNode;
 }) {
   const [copyStatus, setCopyStatus] = useState("");
   return (
@@ -72,7 +78,9 @@ export function AssistantMessageActions({
       >
         <Icon name={copyStatus === "已复制" ? "check" : "copy"} size={15} />
       </button>
-      <button type="button" aria-label="从这里继续讨论" title="从这里继续讨论" onClick={onDiscuss}><Icon name="reply" size={15} /></button>
+      {onDiscuss && <button type="button" aria-label="从这里继续讨论" title="从这里继续讨论" onClick={onDiscuss}><Icon name="reply" size={15} /></button>}
+      {onEdit && <button type="button" aria-label="编辑消息" title="编辑消息" disabled={disabled} onClick={onEdit}><Icon name="edit" size={15} /></button>}
+      {children}
       <span className={copyStatus === "复制失败" ? undefined : "sr-only"} aria-live="polite">{copyStatus}</span>
     </div>
   );

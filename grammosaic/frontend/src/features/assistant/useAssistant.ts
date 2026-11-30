@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, operationId, request } from "../../shared/api/client";
 
 import type { Study } from "../../shared/study";
@@ -10,6 +10,7 @@ import type { ResearchObjectReference } from "../../shared/api/workspace";
 type StartTask = components["schemas"]["StartTask"];
 import { activeTask } from "./taskState";
 import type { Event, Task } from "./taskState";
+import { discussionBranch } from "./discussionBranches";
 
 export function useAssistant(
   study: Study,
@@ -17,6 +18,19 @@ export function useAssistant(
 ) {
   const id = study.server.id;
   const [tasks, setTasks] = useState<Task[]>([]);
+  const storageKey = "grammosaic:discussion-branch:" + id;
+  const [selection, setSelection] = useState(() => ({ id, branch: sessionStorage.getItem(storageKey) }));
+  const branchId = selection.id === id ? selection.branch : sessionStorage.getItem(storageKey);
+  const selectBranch = useCallback((branch: string | null) => {
+    if (ownerScope.current !== id || !live.current) return;
+    if (branch) sessionStorage.setItem(storageKey, branch);
+    else sessionStorage.removeItem(storageKey);
+    setSelection({ id, branch });
+  }, [id, storageKey]);
+  const showTaskBranch = (taskId: string) => {
+    const target = tasks.find(task => task.id === taskId && task.research_id === id);
+    if (target) selectBranch(target.branch_id ?? null);
+  };
   const [pausedResearch, setPausedResearch] = useState<string>();
   const [error, setError] = useState("");
   const [connectionError, setConnectionError] = useState("");
@@ -28,6 +42,7 @@ export function useAssistant(
     question: string;
     references: ResearchObjectReference[];
     taskId: string;
+    editOfTaskId?: string;
     recommendationIndex?: number;
   }>();
   const live = useRef(true);
@@ -49,6 +64,7 @@ export function useAssistant(
         question: string;
         references: ResearchObjectReference[];
         taskId?: string;
+        editOfTaskId?: string;
         recommendationIndex?: number;
       }
     | undefined
@@ -87,9 +103,10 @@ export function useAssistant(
           commands.current.delete(key);
       }
       if (errorOperation.current === message.operationId) setError("");
+      if (message.editOfTaskId) selectBranch(task.branch_id ?? task.id);
       setAcceptedMessage({ ...message, taskId: task.id });
     },
-    [id],
+    [id, selectBranch],
   );
   const refresh = useCallback(async () => {
     const sequence = ++requests.current;
@@ -104,7 +121,27 @@ export function useAssistant(
       sequence === requests.current
     ) {
       setPausedResearch(paused ? id : undefined);
+      const storedBranch = sessionStorage.getItem(storageKey);
+      if (storedBranch && !values.some(task => task.id === storedBranch && task.branch_id === storedBranch)) {
+        sessionStorage.removeItem(storageKey);
+        setSelection({ id, branch: null });
+      }
       setTasks(values.sort((a, b) => a.created_at.localeCompare(b.created_at)));
+      // A lost POST response leaves an accepted edit outside the selected timeline.
+      // Confirm it by its operation ID before switching branches or unlocking another send.
+      const unconfirmed = pending.current?.body;
+      if (unconfirmed?.edit_of_task_id && errorOperation.current === unconfirmed.operation_id) {
+        for (const candidate of values.filter(task =>
+          task.edit_of_task_id === unconfirmed.edit_of_task_id &&
+          (unconfirmed.edit_of_event_id == null || task.edit_of_event_id === unconfirmed.edit_of_event_id))) {
+          const events = await request<Event[]>(
+            `/researches/${encodeURIComponent(id)}/tasks/${encodeURIComponent(candidate.id)}/events?after=0`,
+          );
+          if (!live.current || ownerScope.current !== id || pending.current?.body !== unconfirmed) break;
+          observeMessages(candidate, events);
+          if (!pending.current) break;
+        }
+      }
       const state = JSON.stringify(
         values.map(({ id, generation, version, status }) => [
           id,
@@ -142,9 +179,10 @@ export function useAssistant(
       setConnectionError("");
     }
     return values;
-  }, [id]);
+  }, [id, observeMessages, storageKey]);
   const acceptTask = (value: Task) => {
     if (!live.current || ownerScope.current !== id) return;
+    ++requests.current;
     setTasks((old) => {
       const current = old.find((item) => item.id === value.id);
       if (
@@ -323,10 +361,14 @@ export function useAssistant(
     {
       references = [],
       parentTaskId = null,
+      editOfTaskId,
+      editOfEventId,
       recommendationIndex,
       viewing,
     }: Partial<Pick<StartTask, "references" | "viewing">> & {
       parentTaskId?: string | null;
+      editOfTaskId?: string;
+      editOfEventId?: number;
       recommendationIndex?: number;
     } = {},
   ) =>
@@ -334,7 +376,10 @@ export function useAssistant(
       if (
         pending.current &&
         (pending.current.body.question !== question ||
-          pending.current.body.parent_id !== parentTaskId ||
+          (pending.current.body.parent_id ?? null) !== parentTaskId ||
+          (pending.current.body.branch_id ?? null) !== branchId ||
+          pending.current.body.edit_of_task_id !== editOfTaskId ||
+          pending.current.body.edit_of_event_id !== editOfEventId ||
           pending.current.body.recommendation_index !== recommendationIndex ||
           JSON.stringify(pending.current.body.references) !==
             JSON.stringify(references))
@@ -356,7 +401,10 @@ export function useAssistant(
             question,
             kind: "assistant",
             origin: "user",
-            parent_id: parentTaskId,
+            ...(editOfTaskId
+              ? { edit_of_task_id: editOfTaskId, edit_of_event_id: editOfEventId }
+              : { parent_id: parentTaskId }),
+            ...(branchId ? { branch_id: branchId } : {}),
             recommendation_index: recommendationIndex,
             viewing,
             references,
@@ -368,6 +416,7 @@ export function useAssistant(
           operationId: pending.current.body.operation_id,
           question: pending.current.body.question,
           references: pending.current.body.references ?? [],
+          editOfTaskId,
           ...(recommendationIndex !== undefined ? { recommendationIndex } : {}),
         };
         operationInFlight.current = pending.current.body.operation_id;
@@ -378,6 +427,7 @@ export function useAssistant(
         pending.current = null;
         sending.current = undefined;
         acceptTask(result);
+        if (editOfTaskId) selectBranch(result.branch_id ?? result.id);
         return result;
       } catch (e) {
         if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
@@ -387,12 +437,18 @@ export function useAssistant(
         throw e;
       }
     }, true);
+  const allTasks = useMemo(() => tasks.filter(task => !task.worker), [tasks]);
+  const timeline = useMemo(() => discussionBranch(allTasks, branchId), [allTasks, branchId]);
   return {
     usagePaused: pausedResearch === id,
-    tasks: tasks.filter((task) => !task.worker),
+    tasks: timeline.tasks,
+    eventCutoffs: timeline.eventCutoffs,
+    allTasks,
+    branchId,
+    showTaskBranch,
     workerTasks: tasks.filter(
       (task) =>
-        !!task.worker &&
+        !!task.worker && (task.branch_id ?? null) === branchId &&
         !tasks.some(
           (successor) => successor.worker && successor.parent_id === task.id,
         ),

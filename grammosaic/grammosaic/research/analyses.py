@@ -12,6 +12,7 @@ from grammosaic.research.objects import Operation
 
 
 class ResearchAnalysis(Model):
+    source_task_id: str | None = None
     model_config = ConfigDict(json_schema_serialization_defaults_required=True)
     id: str
     title: str = Field(min_length=1, max_length=200)
@@ -54,7 +55,7 @@ def owner_of(record, kind, identity):
     return next((a["id"] for a in record.payload.get("analyses", []) if identity in a[kind]), None)
 
 
-def register(record, kind, identity, analysis_id=None, *, title="新分析", question=""):
+def register(record, kind, identity, analysis_id=None, *, title="新分析", question="", session=None, source_task=None):
     current = owner_of(record, kind, identity)
     if current is not None:
         if analysis_id is not None and current != analysis_id:
@@ -64,7 +65,8 @@ def register(record, kind, identity, analysis_id=None, *, title="新分析", que
         get(record, analysis_id)
         if analysis_id
         else ResearchAnalysis(
-            id="analysis:" + uuid4().hex, title=title, question=question
+            id="analysis:" + uuid4().hex, title=title, question=question,
+            source_task_id=source_task.id if source_task else None,
         ).model_dump(mode="json")
     )
     value[kind] = [*value[kind], identity]
@@ -73,6 +75,10 @@ def register(record, kind, identity, analysis_id=None, *, title="新分析", que
         "analyses": [a for a in record.payload.get("analyses", []) if a["id"] != value["id"]]
         + [value],
     }
+    if analysis_id is None and source_task is not None:
+        from grammosaic.research.activities import mark_created_source
+
+        mark_created_source(session, record, "analysis", value["id"], source_task)
     return value["id"]
 
 
@@ -86,7 +92,7 @@ def save(service, owner, research_id, command, analysis_id=None, *, task_context
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         record = service.owned(session, owner, research_id)
-        service.check_task(session, research_id, task_context)
+        source = service.check_task(session, research_id, task_context)
         previous = read_receipt(session, owner, command.operation_id, digest)
         if previous is not None:
             return previous
@@ -94,7 +100,8 @@ def save(service, owner, research_id, command, analysis_id=None, *, task_context
             get(record, analysis_id)
             if analysis_id
             else ResearchAnalysis(
-                id="analysis:" + uuid4().hex, title=command.title, question=command.question
+                id="analysis:" + uuid4().hex, title=command.title, question=command.question,
+                source_task_id=source.id if source else None,
             ).model_dump(mode="json")
         )
         value.update(title=command.title, question=command.question)
@@ -127,6 +134,10 @@ def save(service, owner, research_id, command, analysis_id=None, *, task_context
                 if model is None:
                     register_method_executions(session, record, plan, value["id"])
         result = get(record, value["id"])
+        if analysis_id is None:
+            from grammosaic.research.activities import mark_created_source
+
+            mark_created_source(session, record, "analysis", value["id"], source)
         record.updated_at = now()
         session.add(
             ReceiptRecord(

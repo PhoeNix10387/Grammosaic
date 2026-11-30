@@ -65,6 +65,7 @@ class ContextTools:
         with self.service.database.session() as session:
             research = self.service.owned(session, ctx.owner, ctx.research_id)
             value = read_memory(
-                session, research, query, discussion_target=memory_discussion_target(ctx.references)
+                session, research, query, discussion_target=memory_discussion_target(ctx.references),
+                current_task_id=ctx.task_id,
             )
             return {"value": value.model_dump(mode="json")}

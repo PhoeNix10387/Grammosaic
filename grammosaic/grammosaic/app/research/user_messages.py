@@ -156,7 +156,7 @@ def latest_research_user_event(session, research_id):
     )
 
 
-def research_user_inputs_since(session, research_id, cursor):
+def research_user_inputs_since(session, research_id, cursor, *, current_task_id=None):
     """Project actual new words and request selectors, leaving frozen values in SQLite."""
     references = func.json_each(EventRow.payload, "$.data.references").table_valued("value")
     selectors = (
@@ -165,6 +165,14 @@ def research_user_inputs_since(session, research_id, cursor):
         .correlate(EventRow)
         .scalar_subquery()
     )
+    events = _research_user_events(research_id)
+    if current_task_id is not None:
+        from grammosaic.assistant.tasks.branches import history_condition
+
+        task = session.get(TaskRow, current_task_id)
+        if task is None or task.research_id != research_id:
+            raise ConflictError("该任务不属于当前研究。")
+        events = events.where(history_condition(session, task))
     rows = session.execute(
         select(
             EventRow.id,
@@ -173,7 +181,7 @@ def research_user_inputs_since(session, research_id, cursor):
             EventRow.payload["data"]["text"].as_string(),
             selectors,
         )
-        .where(EventRow.id.in_(_research_user_events(research_id)), EventRow.id > cursor)
+        .where(EventRow.id.in_(events), EventRow.id > cursor)
         .order_by(EventRow.id)
     )
     inputs = []

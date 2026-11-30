@@ -5,7 +5,7 @@ import re
 from sqlalchemy import func, select
 
 from grammosaic.app.evidence.references import resolve, standalone_web_reading
-from grammosaic.app.storage import ArtifactRow, TaskRow
+from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.assistant.workflows.literature_feedback import literature_reading
 
 _DIRECT = {
@@ -140,7 +140,7 @@ def source_entries(results):
     return entries
 
 
-def saved_source_entries(service, owner, research_id):
+def saved_source_entries(service, owner, research_id, *, task_id=None):
     """Find source receipts owned by this research across task boundaries."""
     with service.database.session() as session:
         service.owned(session, owner, research_id)
@@ -154,6 +154,15 @@ def saved_source_entries(service, owner, research_id):
                 func.json_extract(ArtifactRow.payload, "$.status") == "ok",
             )
         )
+        from grammosaic.assistant.tasks.branches import history_condition, is_branched_research
+
+        if task_id and is_branched_research(session, research_id):
+            visible = history_condition(session, session.get(TaskRow, task_id))
+            base = base.where(select(EventRow.id).where(
+                EventRow.task_id == ArtifactRow.task_id,
+                EventRow.payload["data"]["result_ref"].as_string() == ArtifactRow.ref,
+                visible,
+            ).exists())
         receipts = dict(
             session.execute(
                 base.where(

@@ -58,6 +58,9 @@ class StartTask(Operation):
     question: str = Field(min_length=1, max_length=20000)
     kind: Literal["assistant"] = "assistant"
     parent_id: str | None = None
+    branch_id: str | None = Field(default=None, min_length=1)
+    edit_of_task_id: str | None = Field(default=None, min_length=1)
+    edit_of_event_id: int | None = Field(default=None, gt=0)
     activity_id: str | None = Field(default=None, min_length=1)
     recommendation_index: int | None = Field(
         default=None,
@@ -187,6 +190,11 @@ class TaskPresentation(Model):
     result: TaskResult | None = None
     error: str | None = None
     parent_id: str | None = None
+    branch_id: str | None = None
+    edit_of_task_id: str | None = None
+    edit_of_event_id: int | None = None
+    edit_of_generation: int | None = None
+    first_message_event_id: int | None = None
     origin: Literal["user", "initial_question", "host_continuation"] = "user"
 
 
@@ -335,9 +343,16 @@ class TaskStore:
                 and delivery.get("generation") == row[generation_column]
             }
             products = task_products(s, research, deliveries)
+            from grammosaic.assistant.tasks.branches import first_message_events
+
+            first_index = fields.index("first_message_event_id")
+            missing = [row[0] for row in rows if row[len(columns)][first_index] is None]
+            legacy_starts = first_message_events(s, research_id, missing) if missing else {}
             result = []
             for row in rows:
                 projected = dict(zip(fields, row[len(columns)][: len(fields)], strict=True))
+                if row[0] in legacy_starts:
+                    projected["first_message_event_id"] = legacy_starts[row[0]]
                 extras = row[len(columns)][len(fields) :]
                 # Supply defaults for absent optional values through the schema,
                 # preserving complete visible delivery and partial progress.
@@ -380,12 +395,18 @@ class TaskStore:
 
         with self.database.session() as s:
             row = self.owned(s, owner, research_id, task_id)
+            result = task_output(row)
+            if result.get("first_message_event_id") is None:
+                from grammosaic.assistant.tasks.branches import first_message_events
+
+                starts = first_message_events(s, research_id, [task_id])
+                result["first_message_event_id"] = starts.get(task_id)
             if not include_products:
-                return task_output(row)
+                return result
             research = self.service.owned(s, owner, research_id)
             membership = task_memberships(s, research_id).get(task_id, ([], None))
             return {
-                **task_output(row),
+                **result,
                 "activity_ids": membership[0],
                 "primary_activity_id": membership[1],
                 "products": [
@@ -518,6 +539,10 @@ class TaskStore:
         body = request.model_dump()
         if body.get("viewing") is None:
             body.pop("viewing", None)
+        # Keep existing operation hashes stable when replaying a pre-branch request.
+        for key in ("branch_id", "edit_of_task_id", "edit_of_event_id"):
+            if body.get(key) is None:
+                body.pop(key, None)
         digest = hashlib.sha256(
             json.dumps([research_id, task_id, action, body], sort_keys=True).encode()
         ).hexdigest()
@@ -557,10 +582,11 @@ class TaskStore:
             if action == "start":
                 if research.version != body["expected_version"]:
                     raise ConflictError("研究已变化，请重新发送。")
-                parent = (
-                    self.owned(s, owner, research_id, body["parent_id"])
-                    if body["parent_id"]
-                    else None
+                from grammosaic.assistant.tasks.branches import start_location
+
+                parent, branch_id, edit_event = start_location(
+                    s, research_id, body,
+                    lambda identity: self.owned(s, owner, research_id, identity),
                 )
                 selected_recommendation = None
                 recommendation_index = body["recommendation_index"]
@@ -593,7 +619,11 @@ class TaskStore:
                     owner=owner,
                     question=body["question"],
                     resources=resources,
-                    parent_id=body["parent_id"],
+                    parent_id=parent.id if parent else None,
+                    branch_id=branch_id,
+                    edit_of_task_id=body.get("edit_of_task_id"),
+                    edit_of_event_id=edit_event.id if edit_event else None,
+                    edit_of_generation=edit_event.generation if edit_event else None,
                     activity_id=body["activity_id"]
                     or (next(iter(activity_ids)) if len(activity_ids) == 1 else None),
                     kind=body["kind"],
@@ -601,7 +631,8 @@ class TaskStore:
                     request=body,
                     references=references,
                 )
-                if parent is not None and body["origin"] == "user":
+                if (parent is not None and body["origin"] == "user" and not edit_event
+                        and row.payload.get("branch_id") == parent.payload.get("branch_id")):
                     from grammosaic.research.delegations import find, put
 
                     delegation_id = parent.payload.get("delegation_id")
@@ -628,8 +659,8 @@ class TaskStore:
                     source="user_request" if body["origin"] == "user" else "initial_question",
                     message=body["question"],
                     operation_id=body["operation_id"] if body["origin"] == "user" else None,
-                    continuation_from={"task_id": body["parent_id"], "reason": "start"}
-                    if body["parent_id"]
+                    continuation_from={"task_id": parent.id, "reason": "start"}
+                    if parent
                     else None,
                     selected_recommendation=selected_recommendation,
                 )
