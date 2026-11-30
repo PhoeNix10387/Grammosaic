@@ -488,7 +488,12 @@ def save(service, owner, research_id, command):
                 owner_id=owner,
                 operation_id=command.operation_id,
                 request_hash=digest,
-                result={"research_id": record.id, "activity": value.model_dump(mode="json")},
+                result={
+                    "research_id": record.id, "activity": value.model_dump(mode="json"),
+                    "activity_edit": {"task_id": None, "fields": sorted(
+                        command.model_fields_set & {"title", "question", "parent_id"}
+                    )},
+                },
             )
         )
         session.commit()
@@ -750,7 +755,9 @@ def _catalog(session, record):
     )
     creators = {}
     for task_id, kind, identity in products:
-        creators.setdefault((kind, identity), set()).add(task_id)
+        # Saving a plan again is a delivery for that turn, not its creation.
+        if kind != "plan":
+            creators.setdefault((kind, identity), set()).add(task_id)
     moments = {}
     for row in links:
         if row.kind == "operation" and row.task_id:
@@ -782,6 +789,40 @@ def _catalog(session, record):
             times = moments.get((source.task_id, key[1]))
             if times and not source.created_at:
                 source.created_at = min(times)
+    # Plans saved before explicit creation links have one original version-one receipt.
+    # Later saves may belong to several different tasks, including the researcher.
+    legacy_plans = {
+        plan["id"] for plan in record.payload.get("plans", [])
+        if not values[("plan", plan["id"])].created_at
+    }
+    if legacy_plans:
+        link, receipt = s.ActivitySourceRow, s.ReceiptRecord
+        plan_id = receipt.result["id"].as_string()
+        for identity, task_id, stamp in session.execute(
+            select(plan_id, link.task_id, func.min(link.created_at))
+            .select_from(link)
+            .join(receipt, (receipt.owner_id == record.owner_id)
+                  & (receipt.operation_id == link.payload["operation_id"].as_string()))
+            .where(link.research_id == record.id, link.kind == "operation",
+                   link.payload["operation"].as_string() == "analysis_configuration_saved",
+                   receipt.result["version"].as_integer() == 1, plan_id.in_(legacy_plans))
+            .group_by(plan_id, link.task_id)
+        ):
+            source = values[("plan", identity)]
+            source.task_id, source.created_at = task_id, stamp
+    # An implicit analysis was created alongside its first plan or execution.
+    for analysis in record.payload.get("analyses", []):
+        source = values[("analysis", analysis["id"])]
+        if source.task_id and not source.created_at:
+            members = [
+                values.get((kind, identity))
+                for kind, field in (("plan", "workspace_plan_ids"), ("code", "code_run_ids"))
+                for identity in analysis.get(field, [])
+            ]
+            source.created_at = min(
+                (m.created_at for m in members if m and m.task_id == source.task_id and m.created_at),
+                default=None,
+            )
     return values
 
 
@@ -878,16 +919,9 @@ def _overview(session, record, *, activity_id=None, offset=0, limit=100, ungroup
                 item.activity_ids = [identity for identity in item.activity_ids if identity not in scope.hidden_ids]
                 if item.primary_activity_id in scope.hidden_ids:
                     item.primary_activity_id = None
-            activities = [
-                # This synthesis is built across the entire project and has no scoped source.
-                item.model_copy(update={
-                    "reviewed_change": None, "source_task_id": None,
-                    "parent_id": None if item.parent_id in scope.hidden_ids else item.parent_id,
-                    "relations": [r for r in item.relations if r.target_id not in scope.hidden_ids
-                                  and r.record_id not in scope.hidden_ids],
-                })
-                for item in activities if item.id not in scope.hidden_ids
-            ]
+            from grammosaic.research.activity_versions import for_discussion
+
+            activities = for_discussion(session, record, activities, scope)
     ungrouped_count = sum(item.primary_activity_id is None for item in values.values())
     selected = [
         item

@@ -1,7 +1,7 @@
 """Project saved work into one discussion without changing the project-wide store."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import func, select, true
 
@@ -30,19 +30,24 @@ class BranchResources:
     research_id: str
     question: str | None
     artifact_grants: dict[str, set[str]]
+    cutoff_times: dict[str, str] = field(default_factory=dict, kw_only=True)
+
+    def includes_write(self, task_id, timestamp):
+        if task_id in self.cutoff_times:
+            return timestamp < self.cutoff_times[task_id]
+        return task_id is None or task_id in self.visible_tasks
+
+    def _ungranted_file(self, item):
+        run = item.get("run_id") or (item.get("id") if item.get("kind") == "code" else None)
+        name = item.get("artifact_name") or item.get("name")
+        return isinstance(run, str) and run in self.artifact_grants and name not in self.artifact_grants[run]
 
     def hidden(self, value):
         """Check structured tool arguments, including nested selectors and lists of IDs."""
         if isinstance(value, str):
             return value in self.hidden_ids
         if isinstance(value, dict):
-            run = value.get("run_id") or (value.get("id") if value.get("kind") == "code" else None)
-            name = value.get("artifact_name") or value.get("name")
-            if (
-                isinstance(run, str)
-                and run in self.artifact_grants
-                and name not in self.artifact_grants[run]
-            ):
+            if self._ungranted_file(value):
                 return True
             if value.get("kind") == "message" and str(value.get("id")) in self.hidden_messages:
                 return True
@@ -56,6 +61,8 @@ class BranchResources:
             return item in self.hidden_ids
         if not isinstance(item, dict):
             return False
+        if self._ungranted_file(item):
+            return True
         identity = item.get("id")
         if isinstance(identity, str) and identity in self.explicit_ids:
             return False
@@ -230,4 +237,5 @@ def resource_scope(session, record, task_id, *, catalog=None):
         record.id,
         branch_question(session, record.id, task_id),
         artifact_grants,
+        cutoff_times={identity: times[boundary] for identity, boundary in cutoffs.items()},
     )

@@ -9,7 +9,7 @@ import "../samples/research-visuals.css";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 import { AssistantUserMessage, type MessageEditing } from "./AssistantUserMessage";
-import { messageVersions } from "./discussionBranches";
+import { editedPrefixIds, messageVersions } from "./discussionBranches";
 import { AssistantHistoryRound, type DiscussionRound } from "./AssistantHistory";
 import { AssistantPageLinks } from "./AssistantPageLinks";
 import {
@@ -167,14 +167,19 @@ export function Assistant({
   const tasks = assistance.tasks;
   const allTasks = assistance.allTasks ?? tasks;
   useEffect(() => {
-    if (!requestedTask) openedRequest.current = undefined;
-    else if (openedRequest.current !== requestedTask && allTasks.some(task => task.id === requestedTask.id)) {
-      openedRequest.current = requestedTask;
-      if (!tasks.some(task => task.id === requestedTask.id)) assistance.showTaskBranch(requestedTask.id);
-      setFocused(requestedTask.id);
-      setReplyQuestionId(requestedTask.questionId);
+    if (!requestedTask) {
+      openedRequest.current = undefined;
+      return;
     }
-  }, [requestedTask, allTasks, tasks]);
+    if (openedRequest.current === requestedTask) return;
+    const source = allTasks.find(task => task.id === requestedTask.id);
+    if (!source) return;
+    openedRequest.current = requestedTask;
+    finishBranchChange();
+    if ((source.branch_id ?? null) !== (assistance.branchId ?? null)) assistance.showTaskBranch(source.id);
+    setFocused(source.id);
+    setReplyQuestionId(requestedTask.questionId);
+  }, [requestedTask, allTasks, assistance.branchId]);
   const focusedTask = tasks.find((item) => item.id === focused);
   const task =
     focusedTask ?? currentConversationTask(tasks, study.server.delegations);
@@ -341,7 +346,9 @@ export function Assistant({
     const saved = editedHistory.current;
     const retain = saved && task?.edit_of_task_id === saved.source
       ? previousRounds.filter(round => saved.visible.has(round.request.id)).length : 0;
-    setHistoryCount(retain);
+    const prefixes = editedPrefixIds(task, allTasks);
+    const firstPrefix = previousRounds.findIndex(round => prefixes.has(round.request.id));
+    setHistoryCount(Math.max(retain, firstPrefix < 0 ? 0 : previousRounds.length - firstPrefix));
     editedHistory.current = undefined;
   }, [task?.id]);
   const shownQuestionRequest = useRef<typeof requestedTask>(undefined);
@@ -592,7 +599,7 @@ export function Assistant({
     if (newDiscussion) onNewDiscussionChange?.(false);
   };
   const editing: MessageEditing = {
-    tasks: allTasks, versions, editingKey, setEditing,
+    versions, editingKey, setEditing,
     quote: (source, text, refs) => discussMessage(
       tasks.some(item => item.id === source.id) ? source : (task ?? source), text, refs),
     disabled: busy || !!assistance.usagePaused,

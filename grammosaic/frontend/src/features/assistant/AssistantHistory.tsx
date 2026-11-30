@@ -3,7 +3,6 @@ import type { PathTarget, ResearchObjectReference } from "../../shared/api/works
 import { AssistantMessages, interimActivityEvents, useAssistantEvents } from "./AssistantActivity";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 import { AssistantUserMessage, EarlierMessages, type MessageEditing } from "./AssistantUserMessage";
-import { editedMessagePrefixes } from "./discussionBranches";
 import { AssistantPageLinks } from "./AssistantPageLinks";
 import { DiscussionContext } from "./DiscussionContext";
 import {
@@ -29,9 +28,6 @@ export function AssistantHistoryRound(props: HistoryProps) {
   const { round: {request, answer}, editing, beforeEvent } = props;
   if (!beforeEvent) return <FullRound {...props} />;
   return <section className="assistant-history-round" aria-label="此前讨论">
-    {editedMessagePrefixes(request, editing.tasks).map(prefix =>
-      <EarlierMessages key={prefix.task.id} task={prefix.task} editing={editing}
-        before={{ eventId: Math.min(prefix.beforeEvent, beforeEvent) }} />)}
     <EarlierMessages task={request} editing={editing} before={{ eventId: beforeEvent }} />
     {answer.id !== request.id && <EarlierMessages task={answer} editing={editing} before={{ eventId: beforeEvent }} />}
   </section>;

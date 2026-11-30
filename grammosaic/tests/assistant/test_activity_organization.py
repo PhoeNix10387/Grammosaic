@@ -49,6 +49,57 @@ def command(**kwargs):
     return UpdateActivity(operation_id=str(uuid4()), **kwargs)
 
 
+@pytest.mark.parametrize("legacy_receipt", [False, True])
+def test_edit_reads_and_updates_the_shared_activity_as_of_the_fork(tools, legacy_receipt):
+    from grammosaic.app.storage import ArtifactRow, ReceiptRecord
+    from grammosaic.assistant.tasks.store import StartTask, TaskStore
+    from grammosaic.research.activities import SaveActivity, save
+
+    ctx = begin(tools)
+    service, owner, rid = tools.service, ctx.owner, ctx.research_id
+    store = TaskStore(service, tools.config)
+
+    def turn(question, **kwargs):
+        row = store.command(owner, rid, "start", StartTask(
+            operation_id=str(uuid4()), expected_version=service.get(owner, rid)["version"],
+            question=question, **kwargs,
+        ))
+        store.write(row["id"], 1, "started", {}, status="running")
+        return {"task_id": row["id"], "generation": 1}
+
+    def view(task):
+        return next(item for item in context_summary(service, owner, rid, task)["activities"]
+                    if item["id"] == card)
+
+    prefix = turn("Create test activity")
+    card = update(service, owner, rid, command(title="Original", question="Shared"),
+                  task_context=prefix)["activity"]["id"]
+    original = turn("Change the title and question", parent_id=prefix["task_id"])
+    rename = command(id=card, title="Old title", question="Old question")
+    update(service, owner, rid, rename, task_context=original)
+    if legacy_receipt:
+        with service.database.session() as session:
+            receipt = session.get(ReceiptRecord, (owner, rename.operation_id))
+            receipt.result = {key: value for key, value in receipt.result.items() if key != "activity_edit"}
+            session.add(ArtifactRow(task_id=original["task_id"], ref="original-rename", payload={
+                "tool": "workspace.activity.update", "input": {"operation_id": rename.operation_id},
+            }))
+            session.commit()
+    edited = turn("Keep the original title", edit_of_task_id=original["task_id"])
+    assert (view(edited["task_id"])["title"], view(edited["task_id"])["question"]) == ("Original", "Shared")
+    request = command(id=card, question="New question")
+    result = update(service, owner, rid, request, task_context=edited)
+    assert result["activity"]["title"] == "Original"
+    assert result == update(service, owner, rid, request, task_context=edited)
+    assert view(edited["task_id"])["question"] == "New question"
+    assert view(original["task_id"])["question"] == "Old question"
+    assert (view(None)["title"], view(None)["question"]) == ("Old title", "New question")
+
+    save(service, owner, rid, SaveActivity(operation_id=str(uuid4()), id=card, title="Curated title"))
+    assert view(edited["task_id"])["title"] == view(original["task_id"])["title"] == "Curated title"
+    assert view(original["task_id"])["question"] == "Old question"
+
+
 def test_update_is_atomic_idempotent_and_keeps_scientific_authority(tools):
     from grammosaic.assistant.tasks import reviewers
     from grammosaic.assistant.tasks.store import TaskStore

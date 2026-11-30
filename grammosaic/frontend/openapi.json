@@ -41310,6 +41310,17 @@
             ],
             "title": "Edit Of Generation"
           },
+          "first_message_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Message Event Id"
+          },
           "origin": {
             "type": "string",
             "enum": [
@@ -42079,6 +42090,17 @@
               }
             ],
             "title": "Edit Of Generation"
+          },
+          "first_message_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Message Event Id"
           },
           "origin": {
             "type": "string",

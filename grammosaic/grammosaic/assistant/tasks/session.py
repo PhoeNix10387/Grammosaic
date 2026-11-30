@@ -189,7 +189,15 @@ def initialize_turn(
         references=references,
         continuation_from=continuation_from,
     )
-    bind_message(session, research, row, context["through_event"] + 1)
+    event_id = context["through_event"] + 1
+    bind_message(session, research, row, event_id)
+    if not row.payload.get("first_message_event_id"):
+        from grammosaic.assistant.tasks.branches import first_message_events
+
+        first = event_id
+        if row.generation > 1:
+            first = first_message_events(session, research.id, [row.id])[row.id]
+        row.payload = {**row.payload, "first_message_event_id": first}
     if selected_recommendation is None:
         selected_recommendation = (row.payload.get("session_context") or {}).get(
             "selected_recommendation"

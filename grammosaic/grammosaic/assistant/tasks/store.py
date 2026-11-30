@@ -194,6 +194,7 @@ class TaskPresentation(Model):
     edit_of_task_id: str | None = None
     edit_of_event_id: int | None = None
     edit_of_generation: int | None = None
+    first_message_event_id: int | None = None
     origin: Literal["user", "initial_question", "host_continuation"] = "user"
 
 
@@ -342,9 +343,16 @@ class TaskStore:
                 and delivery.get("generation") == row[generation_column]
             }
             products = task_products(s, research, deliveries)
+            from grammosaic.assistant.tasks.branches import first_message_events
+
+            first_index = fields.index("first_message_event_id")
+            missing = [row[0] for row in rows if row[len(columns)][first_index] is None]
+            legacy_starts = first_message_events(s, research_id, missing) if missing else {}
             result = []
             for row in rows:
                 projected = dict(zip(fields, row[len(columns)][: len(fields)], strict=True))
+                if row[0] in legacy_starts:
+                    projected["first_message_event_id"] = legacy_starts[row[0]]
                 extras = row[len(columns)][len(fields) :]
                 # Supply defaults for absent optional values through the schema,
                 # preserving complete visible delivery and partial progress.
@@ -387,12 +395,18 @@ class TaskStore:
 
         with self.database.session() as s:
             row = self.owned(s, owner, research_id, task_id)
+            result = task_output(row)
+            if result.get("first_message_event_id") is None:
+                from grammosaic.assistant.tasks.branches import first_message_events
+
+                starts = first_message_events(s, research_id, [task_id])
+                result["first_message_event_id"] = starts.get(task_id)
             if not include_products:
-                return task_output(row)
+                return result
             research = self.service.owned(s, owner, research_id)
             membership = task_memberships(s, research_id).get(task_id, ([], None))
             return {
-                **task_output(row),
+                **result,
                 "activity_ids": membership[0],
                 "primary_activity_id": membership[1],
                 "products": [

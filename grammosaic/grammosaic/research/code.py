@@ -608,7 +608,7 @@ def execute(service, owner, research_id, command, task_context=None):
         register(
             record, "code_run_ids", run.id, command.analysis_id,
             title=record.payload.get("title") or "研究分析",
-            source_task_id=source.id if source else None,
+            session=session, source_task=source,
         )
         session.add(
             CodeRunRow(

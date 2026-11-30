@@ -55,7 +55,7 @@ def owner_of(record, kind, identity):
     return next((a["id"] for a in record.payload.get("analyses", []) if identity in a[kind]), None)
 
 
-def register(record, kind, identity, analysis_id=None, *, title="新分析", question="", source_task_id=None):
+def register(record, kind, identity, analysis_id=None, *, title="新分析", question="", session=None, source_task=None):
     current = owner_of(record, kind, identity)
     if current is not None:
         if analysis_id is not None and current != analysis_id:
@@ -65,7 +65,8 @@ def register(record, kind, identity, analysis_id=None, *, title="新分析", que
         get(record, analysis_id)
         if analysis_id
         else ResearchAnalysis(
-            id="analysis:" + uuid4().hex, title=title, question=question, source_task_id=source_task_id
+            id="analysis:" + uuid4().hex, title=title, question=question,
+            source_task_id=source_task.id if source_task else None,
         ).model_dump(mode="json")
     )
     value[kind] = [*value[kind], identity]
@@ -74,6 +75,10 @@ def register(record, kind, identity, analysis_id=None, *, title="新分析", que
         "analyses": [a for a in record.payload.get("analyses", []) if a["id"] != value["id"]]
         + [value],
     }
+    if analysis_id is None and source_task is not None:
+        from grammosaic.research.activities import mark_created_source
+
+        mark_created_source(session, record, "analysis", value["id"], source_task)
     return value["id"]
 
 

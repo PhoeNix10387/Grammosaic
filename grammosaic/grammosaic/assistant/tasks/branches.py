@@ -20,6 +20,18 @@ def is_branched_research(session, research_id):
     )
 
 
+def first_message_events(session, research_id, task_ids=None):
+    query = (
+        select(EventRow.task_id, func.min(EventRow.id))
+        .join(TaskRow)
+        .where(TaskRow.research_id == research_id, EventRow.payload["kind"].as_string() == "message")
+        .group_by(EventRow.task_id)
+    )
+    if task_ids is not None:
+        query = query.where(EventRow.task_id.in_(task_ids))
+    return dict(session.execute(query).all())
+
+
 def _timeline(session, research_id, branch_id):
     """Return whole turns and exclusive event cutoffs for inherited turns."""
     rows = session.execute(
@@ -29,6 +41,7 @@ def _timeline(session, research_id, branch_id):
             TaskRow.payload["edit_of_task_id"].as_string(),
             TaskRow.payload["edit_of_event_id"].as_integer(),
             TaskRow.payload["created_at"].as_string(),
+            TaskRow.payload["first_message_event_id"].as_integer(),
         )
         .where(TaskRow.research_id == research_id)
         .order_by(
@@ -51,11 +64,24 @@ def _timeline(session, research_id, branch_id):
         branch_id = original[1]
     whole = [r.id for r in rows if r[1] is None]
     cutoffs = {}
+    if not versions:
+        return whole, cutoffs
+    starts = {r.id: r[5] for r in rows}
+    missing = [identity for identity, start in starts.items() if start is None]
+    if missing:
+        starts.update(first_message_events(session, research_id, missing))
     for new_branch, original, boundary in reversed(versions):
-        whole = whole[: whole.index(original)]
-        retained = set(whole)
-        # A further edit may itself precede an earlier fork point.
-        cutoffs = {k: min(v, boundary) for k, v in cutoffs.items() if k in retained or v < boundary}
+        # A clarification in a previously started turn can arrive after other
+        # turns. Include those turns' earlier events as well.
+        whole = [
+            identity for identity in whole
+            if identity != original
+            and starts[identity] is not None and starts[identity] < boundary
+        ]
+        cutoffs = {
+            identity: min(previous, boundary) for identity, previous in cutoffs.items()
+            if starts[identity] is not None and starts[identity] <= boundary
+        }
         for identity in whole:
             cutoffs[identity] = min(cutoffs.get(identity, boundary), boundary)
         cutoffs[original] = boundary
@@ -134,6 +160,15 @@ def start_location(session, research_id, body, owned):
                     EventRow.payload["kind"].as_string() == "message",
                 ).limit(1)):
                     raise ConflictError("接续任务不属于当前对话分支。")
+            if parent and body["recommendation_index"] is not None and parent.id in cutoffs:
+                # Recommendations name the latest delivered result of this
+                # generation. A visible question cannot grant a later answer.
+                result_event = session.scalar(select(func.max(EventRow.id)).where(
+                    EventRow.task_id == parent.id, EventRow.generation == parent.generation,
+                    EventRow.payload["kind"].as_string() == "result",
+                ))
+                if result_event is None or result_event >= cutoffs[parent.id]:
+                    raise ConflictError("这条下一步建议不属于当前对话分支。")
         return parent, branch_id or (parent.payload.get("branch_id") if parent else None), None
     if parent or body["recommendation_index"] is not None or body["origin"] != "user":
         raise ConflictError("编辑消息不能同时接续另一个任务或建议。")
@@ -159,14 +194,17 @@ def start_location(session, research_id, body, owned):
     if len(candidates) != 1:
         raise ConflictError("请指定要编辑的原始用户消息。")
     # An earlier generation of the replaced task can remain visible only as events.
-    source_timeline, _ = _timeline(session, research_id, original.payload.get("branch_id"))
-    predecessor_ids = source_timeline[: source_timeline.index(original.id)]
+    predecessor_ids = [identity for identity in timeline if identity != original.id]
     if predecessor_ids:
         parent = session.scalar(
             select(TaskRow)
             .where(
                 TaskRow.id.in_(predecessor_ids),
                 func.json_extract(TaskRow.payload, "$.worker").is_(None),
+                select(EventRow.id).where(
+                    EventRow.task_id == TaskRow.id, EventRow.id < candidates[0].id,
+                    EventRow.payload["kind"].as_string() == "message",
+                ).exists(),
             )
             .order_by(TaskRow.payload["created_at"].as_string().desc(), TaskRow.id.desc())
             .limit(1)

@@ -3,13 +3,11 @@ import { Icon } from "../../shared/Icon";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import { useAssistantEvents } from "./AssistantActivity";
 import { AssistantMessageActions } from "./AssistantMessageActions";
-import { editedMessagePrefixes } from "./discussionBranches";
 import { userDiscussionMessage, type UserDiscussionMessage } from "./discussionMessages";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import type { Task } from "./taskState";
 
 export type MessageEditing = {
-  tasks: Task[];
   versions: (taskId: string, generation: number) => Task[];
   select: (taskId: string) => void;
   quote: (task: Task, text: string, references: ResearchObjectReference[]) => void;
@@ -108,8 +106,6 @@ export function EarlierMessages({ task, before, editing }: {
 export function AssistantUserMessage(props: Parameters<typeof UserMessage>[0]) {
   const { task, message, editing } = props;
   return <>
-    {editedMessagePrefixes(task, editing.tasks).map(prefix =>
-      <EarlierMessages key={prefix.task.id} task={prefix.task} before={{ eventId: prefix.beforeEvent }} editing={editing} />)}
     {message.generation > 1 &&
       <EarlierMessages task={task} before={{ generation: message.generation }} editing={editing} />}
     <UserMessage {...props} />

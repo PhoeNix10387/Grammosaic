@@ -23,6 +23,11 @@ def test_attaching_one_figure_does_not_open_other_files_or_logs_of_the_same_run(
     assert not scope.hidden({"run_id": "run", "name": "figure.svg"})
     assert scope.hidden({"run_id": "run", "name": "unrelated.csv"})
     assert scope.hidden({"run_id": "run"})
+    rows = [
+        {"run_id": "run", "artifact_name": "figure.svg", "counts": {"included": 14}},
+        {"run_id": "run", "artifact_name": "unrelated.csv", "counts": {"included": 22}},
+    ]
+    assert scope.project({"saved_pairing_tables": rows})["saved_pairing_tables"] == rows[:1]
     published = scope.project(
         {
             "id": "run",

@@ -85,7 +85,9 @@ def test_edits_keep_each_timeline_and_its_history_on_retry(clients):
 
 
 def test_editing_a_clarification_retains_only_earlier_generations(clients):
-    a, _, _ = clients
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+
+    a, _, config = clients
     study = create(a)
     store = a.app.state.assistant.store
     rid = study["id"]
@@ -110,6 +112,12 @@ def test_editing_a_clarification_retains_only_earlier_generations(clients):
         row.status = "waiting_for_input"
         store.event(session, row, "result", {"question": "clarification needed"})
         session.commit()
+    other = start("intervening discussion")
+    with store.database.session() as session:
+        # Previously stored tasks have no materialized first message event ID.
+        row = store.owned(session, "user_a", rid, other["id"])
+        row.payload = {k: v for k, v in row.payload.items() if k != "first_message_event_id"}
+        session.commit()
     store.command(
         "user_a",
         rid,
@@ -133,13 +141,43 @@ def test_editing_a_clarification_retains_only_earlier_generations(clients):
         "corrected clarification", edit_of_task_id=first["id"], edit_of_event_id=event["id"]
     )
     assert edited["edit_of_generation"] == 2
+    assert edited["parent_id"] == other["id"]
+    summaries = {row["id"]: row for row in store.list("user_a", rid)}
+    assert summaries[other["id"]]["first_message_event_id"] == other["first_message_event_id"]
+    assert store.get("user_a", rid, other["id"])["first_message_event_id"] == other["first_message_event_id"]
+    with store.database.session() as session:
+        row = store.owned(session, "user_a", rid, other["id"])
+        row.status = "succeeded"
+        late = {"next_steps": [{"title": "later suggestion", "reason": "old reason", "message": "old step"}]}
+        row.payload = {**row.payload, "result": late}
+        store.event(session, row, "result", late)
+        session.commit()
+    with pytest.raises(ConflictError):
+        start("continue a later suggestion", branch_id=edited["id"], parent_id=other["id"], recommendation_index=0)
     history = read_history(
         store.service, "user_a", rid, HistoryRead(include_later=True), current_task_id=edited["id"]
     )
     assert [e["text"] for e in history["items"] if e["kind"] == "message"] == [
         "request",
+        "intervening discussion",
         "corrected clarification",
     ]
     assert [e["reply"]["question"] for e in history["items"] if e["kind"] == "result"] == [
         "clarification needed",
+    ]
+    tools = ResearchTools(store.service, config)
+    ctx = tools.begin("user_a", rid)
+    ctx.task_id = edited["id"]
+    for args in ({}, {"task_id": first["id"]}):
+        result = tools.call(ctx, "research.history", {**args, "include_later": True})
+        assert result.status == "ok"
+        listed = [item.get("text") for item in result.data["value"]["items"]]
+        assert "request" in listed and "clarification needed" in listed
+        assert "obsolete clarification" not in listed
+    reedited = start("twice edited", edit_of_task_id=edited["id"])
+    kept = read_history(
+        store.service, "user_a", rid, HistoryRead(include_later=True), current_task_id=reedited["id"]
+    )
+    assert [e["text"] for e in kept["items"] if e["kind"] == "message"] == [
+        "request", "intervening discussion", "twice edited",
     ]

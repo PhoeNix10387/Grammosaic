@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { afterEach, expect, it, vi } from "vitest";
 import { Assistant } from "./Assistant";
 import { useAssistant } from "./useAssistant";
-import { discussionBranch, editedMessagePrefixes, messageVersions } from "./discussionBranches";
+import { discussionBranch, messageVersions } from "./discussionBranches";
 import { request } from "../../shared/api/client";
 import type { Study } from "../../shared/study";
 import type { Task } from "./taskState";
@@ -36,7 +36,7 @@ it("cuts nested timelines at each original message and groups edits by source ge
     task("B4", 7, { branch_id: "B4", edit_of_task_id: "B2", edit_of_generation: 2, edit_of_event_id: 44 }),
     task("A2", 8, { branch_id: "A2", edit_of_task_id: "A", edit_of_generation: 1 }),
   ];
-  expect(discussionBranch(tasks, "B3").tasks.map(t => t.id)).toEqual(["A", "B3"]);
+  expect(discussionBranch(tasks, "B3").tasks.map(t => t.id)).toEqual(["A", "B", "B3"]);
   expect(discussionBranch(tasks, "B3").eventCutoffs.get("A")).toBe(24);
   expect(discussionBranch(tasks, "A2").tasks.map(t => t.id)).toEqual(["A2"]);
   expect(discussionBranch(tasks, null).tasks.map(t => t.id)).toEqual(["A", "B", "C"]);
@@ -44,8 +44,8 @@ it("cuts nested timelines at each original message and groups edits by source ge
   expect(versions("B3", 1).map(t => t.id)).toEqual(["B", "B2", "B3"]);
   expect(versions("B", 1)).toEqual([]);
   expect(versions("B2", 2).map(t => t.id)).toEqual(["B2", "B4"]);
-  expect(editedMessagePrefixes(tasks[5], tasks).map(p => p.beforeEvent)).toEqual([24]);
-  expect(editedMessagePrefixes(tasks[6], tasks).map(p => p.beforeEvent)).toEqual([24, 44]);
+  expect(discussionBranch(tasks, "B4").eventCutoffs.get("B")).toBe(24);
+  expect(discussionBranch(tasks, "B4").eventCutoffs.get("B2")).toBe(44);
 });
 
 it("edits an earlier user message in place, retries safely, switches branches and restores selection on reload", async () => {
@@ -119,8 +119,10 @@ it("edits an earlier user message in place, retries safely, switches branches an
 it("renders earlier clarification generations and freezes inherited answers at the edited event", async () => {
   const tasks = [
     task("prefix", 1, { result: { text: "分支后的后台回答", fit_executed: false } }),
-    task("original", 2, { generation: 2 }),
-    task("edited", 3, { branch_id: "edited", edit_of_task_id: "original", edit_of_generation: 2, edit_of_event_id: 24 }),
+    task("original", 2, { generation: 2, first_message_event_id: 21 }),
+    task("overlapping", 3, { first_message_event_id: 23 }),
+    task("discarded", 4, { first_message_event_id: 27 }),
+    task("edited", 5, { branch_id: "edited", edit_of_task_id: "original", edit_of_generation: 2, edit_of_event_id: 24 }),
   ];
   sessionStorage.setItem("grammosaic:discussion-branch:r", "edited");
   const message = (id: number, generation: number, text: string) => ({
@@ -136,6 +138,9 @@ it("renders earlier clarification generations and freezes inherited answers at t
     if (path.includes("/prefix/events")) return [
       message(11, 1, "共同问题"), result(12, 1, "共同回答"), result(30, 1, "分支后的后台回答"),
     ];
+    if (path.includes("/overlapping/events")) return [
+      message(23, 1, "澄清前另开的讨论"), result(26, 1, "编辑点之后才返回的回答"),
+    ];
     return [];
   });
   function View() {
@@ -145,6 +150,9 @@ it("renders earlier clarification generations and freezes inherited answers at t
   render(<View />);
   await screen.findByText("需要澄清");
   expect(screen.getByText("原始问题")).toBeTruthy();
+  expect(screen.getByText("澄清前另开的讨论")).toBeTruthy();
+  expect(screen.queryByText("编辑点之后才返回的回答")).toBeNull();
+  expect(screen.queryByText("discarded")).toBeNull();
   expect(screen.queryByText("旧澄清")).toBeNull();
   expect(screen.queryByText("按旧澄清的回答")).toBeNull();
   expect(screen.getByText("回答 edited")).toBeTruthy();
@@ -152,9 +160,55 @@ it("renders earlier clarification generations and freezes inherited answers at t
   await screen.findByText("共同回答");
   expect(screen.queryByText("分支后的后台回答")).toBeNull();
   fireEvent.click(screen.getByLabelText("上一个版本"));
+  await screen.findByText("回答 discarded");
+  fireEvent.click(screen.getByText("查看上一轮"));
+  fireEvent.click(screen.getByText("查看上一轮"));
   await screen.findByText("旧澄清");
   expect(screen.queryByText("回答 edited")).toBeNull();
   expect(screen.getByLabelText("下一个版本")).toBeTruthy();
+});
+
+it("resets quoted parents and inline editors when opening a product's source conversation", async () => {
+  const original = task("original", 1, { generation: 2, first_message_event_id: 8 });
+  const edited = task("edited", 2, {
+    branch_id: "edited", edit_of_task_id: original.id, edit_of_generation: 2, edit_of_event_id: 12,
+    first_message_event_id: 19,
+  });
+  const sent: Record<string, unknown>[] = [];
+  sessionStorage.setItem("grammosaic:discussion-branch:r", edited.id);
+  vi.mocked(request).mockImplementation(async (path, init) => {
+    if (init?.method === "POST") {
+      sent.push(JSON.parse(String(init.body)));
+      return task("follow-up", 3);
+    }
+    return path === "/researches/r/tasks" ? [original, edited] : [];
+  });
+  function View({ target }: { target?: { id: string } }) {
+    const assistance = useAssistant(study);
+    return <Assistant study={study} assistance={assistance} openCard={() => {}} requestedTask={target}
+      prompt="我的追问" setPrompt={() => {}} />;
+  }
+  const ui = render(<View />);
+  await screen.findByText("回答 edited");
+  // The source task is already present with an event cutoff on the edited branch.
+  // Opening its product must take us to the complete source, including its own branch.
+  fireEvent.click(screen.getByLabelText("编辑消息"));
+  fireEvent.change(screen.getByLabelText("编辑消息内容"), { target: { value: "修改草稿" } });
+  ui.rerender(<View target={{ id: original.id }} />);
+  await screen.findByText("回答 original");
+  expect(sessionStorage.getItem("grammosaic:discussion-branch:r")).toBeNull();
+  ui.rerender(<View target={{ id: edited.id }} />);
+  await screen.findByText("回答 edited");
+  expect(screen.queryByLabelText("编辑消息内容")).toBeNull();
+  fireEvent.click(screen.getByLabelText("从这里继续讨论"));
+  expect(screen.getByText("接续所选消息")).toBeTruthy();
+  ui.rerender(<View target={{ id: original.id }} />);
+  await screen.findByText("回答 original");
+  expect(screen.queryByText("接续所选消息")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).toMatchObject({ parent_id: original.id });
+  expect(sent[0].branch_id).toBeUndefined();
 });
 
 it("recovers an accepted edit after a lost response using its operation ID", async () => {

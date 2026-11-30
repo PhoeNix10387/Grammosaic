@@ -77,8 +77,23 @@ def update(service, owner, research_id, command, *, task_context=None):
             raise InvalidInputError("研究历程由主助手整理，子任务保留原工作归属。")
         receipt = read_receipt(session, owner, command.operation_id, digest)
         if receipt is not None:
-            return receipt
+            return {key: value for key, value in receipt.items() if key != "activity_edit"}
         old = a._activity(session, research_id, command.id) if command.id else None
+        changed = [field for field in ("title", "question", "relations")
+                   if getattr(command, field) is not None]
+        if command.parent is not None:
+            changed.append("parent_id")
+        discussion_card = None
+        if old is not None and task is not None:
+            from grammosaic.research.activity_versions import for_discussion
+            from grammosaic.research.branch_resources import resource_scope
+
+            scope = resource_scope(session, record, task.id)
+            if scope is not None:
+                visible = for_discussion(session, record, [a.Activity.model_validate(old.payload)], scope)
+                if not visible:
+                    raise NotFoundError("研究活动不在当前讨论中。")
+                discussion_card = visible[0]
         title = command.title if command.title is not None else old.payload["title"] if old else ""
         fields = {"id": command.id, "title": title, "operation_id": command.operation_id}
         if command.question is not None:
@@ -142,6 +157,10 @@ def update(service, owner, research_id, command, *, task_context=None):
                 task_id=task.id,
                 explicit=True,
             )
+        if discussion_card is not None:
+            value = discussion_card.model_copy(update={
+                field: getattr(value, field) for field in [*changed, "updated_at"]
+            })
         result = {
             "research_id": research_id,
             "activity": value.model_dump(mode="json"),
@@ -154,7 +173,8 @@ def update(service, owner, research_id, command, *, task_context=None):
                 owner_id=owner,
                 operation_id=command.operation_id,
                 request_hash=digest,
-                result=result,
+                result={**result, "activity_edit": {"task_id": task.id if task else None,
+                                                    "fields": changed}},
             )
         )
         session.commit()

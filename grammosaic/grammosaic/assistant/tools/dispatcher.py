@@ -379,7 +379,9 @@ class ResearchTools(
             parsed = tool.input.model_validate(arguments, strict=True)
             validating_arguments = False
             branch = self.branch_scope(ctx)
-            if branch and branch.hidden(arguments):
+            # History applies the branch cutoff to each event, even when only
+            # the first generation of the named task is still in the discussion.
+            if branch and name != "research.history" and branch.hidden(arguments):
                 raise ToolFailure(
                     "invalid_reference", "This object is outside the current discussion. "
                     "The researcher can attach it explicitly to reuse it here."
@@ -408,9 +410,10 @@ class ResearchTools(
             data = public(tool.output.model_validate(raw).model_dump(mode="json"))
             if branch:
                 value = data.get("value")
-                if isinstance(value, dict) and branch.project(value) is None:
-                    raise ToolFailure("invalid_reference", "Object outside this discussion")
-                data = branch.project(data)
+                if name != "research.history":
+                    if isinstance(value, dict) and branch.project(value) is None:
+                        raise ToolFailure("invalid_reference", "Object outside this discussion")
+                    data = branch.project(data)
                 ctx.research = branch.project(ctx.research)
             if tool.effect == "research_action" and (
                 data["value"].get("continuation_task_id")

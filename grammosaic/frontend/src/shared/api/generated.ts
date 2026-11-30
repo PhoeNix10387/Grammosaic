@@ -12785,6 +12785,8 @@ export interface components {
             edit_of_event_id?: number | null;
             /** Edit Of Generation */
             edit_of_generation?: number | null;
+            /** First Message Event Id */
+            first_message_event_id?: number | null;
             /**
              * Origin
              * @default user
@@ -12940,6 +12942,8 @@ export interface components {
             edit_of_event_id?: number | null;
             /** Edit Of Generation */
             edit_of_generation?: number | null;
+            /** First Message Event Id */
+            first_message_event_id?: number | null;
             /**
              * Origin
              * @default user
