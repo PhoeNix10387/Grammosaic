@@ -142,9 +142,7 @@ def task_memberships(session, research_id, *, parents=None, links=None):
     """Use explicit organization first, then current ownership of the source turn."""
     if parents is None:
         parents = dict(session.execute(
-            select(s.TaskRow.id, func.coalesce(
-                s.TaskRow.payload["edit_of_task_id"].as_string(), s.TaskRow.payload["parent_id"].as_string()
-            ))
+            select(s.TaskRow.id, s.TaskRow.payload["parent_id"].as_string())
             .where(s.TaskRow.research_id == research_id)
         ).all())
     if links is None:
@@ -228,7 +226,14 @@ def bind_task(session, research, task, activity_id=None, references=None, source
     existing = _links(session, research.id, "task", task.id)
     own_ids, own_primary = _membership(existing)
     inherited_ids, inherited_primary = [], None
-    source_task_id = task.payload.get("edit_of_task_id") or source_task_id
+    # Keep an activity explicitly associated with the message before it was sent.
+    # The replaced turn may have created or joined a different activity afterwards.
+    if not existing and not activity_id and task.payload.get("edit_of_task_id"):
+        boundary = session.get(s.EventRow, task.payload["edit_of_event_id"])
+        original_links = _links(session, research.id, "task", task.payload["edit_of_task_id"])
+        initial = [row for row in original_links if row.explicit and row.created_at < boundary.payload["at"]]
+        ids_before, primary_before = _membership(initial)
+        activity_id = primary_before or (ids_before[0] if len(ids_before) == 1 else None)
     if source_task_id and source_task_id != task.id:
         parent = session.get(s.TaskRow, source_task_id)
         if parent is None or parent.research_id != research.id:
@@ -865,13 +870,22 @@ def _overview(session, record, *, activity_id=None, offset=0, limit=100, ungroup
     if task_id:
         from grammosaic.research.branch_resources import resource_scope
 
-        scope = resource_scope(session, record, task_id, catalog=values, memberships=memberships)
+        scope = resource_scope(session, record, task_id, catalog=values)
         if scope:
             values = {key: item for key, item in values.items()
                       if not scope.hidden(item.ref.model_dump())}
+            for item in values.values():
+                item.activity_ids = [identity for identity in item.activity_ids if identity not in scope.hidden_ids]
+                if item.primary_activity_id in scope.hidden_ids:
+                    item.primary_activity_id = None
             activities = [
                 # This synthesis is built across the entire project and has no scoped source.
-                item.model_copy(update={"reviewed_change": None, "source_task_id": None})
+                item.model_copy(update={
+                    "reviewed_change": None, "source_task_id": None,
+                    "parent_id": None if item.parent_id in scope.hidden_ids else item.parent_id,
+                    "relations": [r for r in item.relations if r.target_id not in scope.hidden_ids
+                                  and r.record_id not in scope.hidden_ids],
+                })
                 for item in activities if item.id not in scope.hidden_ids
             ]
     ungrouped_count = sum(item.primary_activity_id is None for item in values.values())

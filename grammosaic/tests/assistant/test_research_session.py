@@ -62,7 +62,16 @@ def test_edited_turn_delivers_only_its_prefix_and_visible_work_to_the_model(tool
 
     try:
         prefix = turn("PREFIX-988: keep the original population.")
+        runtime.store.write(prefix["id"], 1, "started", {}, status="running")
+        common = activity_organization.update(tools.service, "alice", rid, {
+            "operation_id": str(uuid4()), "title": "COMMON-CARD", "current_turn": "primary",
+        }, task_context={"task_id": prefix["id"], "generation": 1})["activity"]
         replaced = turn("OLD-457: use the discarded classification.", parent_id=prefix["id"])
+        runtime.store.write(replaced["id"], 1, "started", {}, status="running")
+        old_card = activity_organization.update(tools.service, "alice", rid, {
+            "operation_id": str(uuid4()), "title": "DISCARDED-CARD", "parent": {"id": common["id"]},
+            "current_turn": "primary",
+        }, task_context={"task_id": replaced["id"], "generation": 1})["activity"]
         suffix = turn("SUFFIX-290: the old conclusion.", parent_id=replaced["id"])
         runtime.store.write(suffix["id"], 1, "started", {}, status="running")
         original_context = {"task_id": suffix["id"], "generation": 1}
@@ -73,6 +82,17 @@ def test_edited_turn_delivers_only_its_prefix_and_visible_work_to_the_model(tool
             "operation_id": str(uuid4()), "title": "ACTIVITY-493 from the old branch",
         }, task_context=original_context)
         edited = turn("NEW-987: use the corrected classification.", edit_of_task_id=replaced["id"])
+        directory = activity_organization.context_summary(tools.service, "alice", rid, edited["id"])
+        assert directory["primary_activity_id"] == common["id"]
+        assert old_card["id"] not in json.dumps(directory)
+        ctx = tools.begin("alice", rid)
+        ctx.task_id = edited["id"]
+        denied = tools.call(ctx, "workspace.activity.update", {
+            "operation_id": str(uuid4()), "title": "Misplaced child", "parent": {"id": old_card["id"]},
+        })
+        assert denied.status == "error" and denied.error.code == "invalid_reference"
+        catalog = activity_organization.context_summary(tools.service, "alice", rid)
+        assert old_card["id"] in json.dumps(catalog)
         assert "ANALYSIS-344" in json.dumps(tools.service.get("alice", rid))
         assert "ANALYSIS-344" not in json.dumps(edited["input"])
         runtime._execute("alice", rid, edited)
@@ -84,9 +104,10 @@ def test_edited_turn_delivers_only_its_prefix_and_visible_work_to_the_model(tool
         for messages, call in zip(inputs, model.calls, strict=True):
             assert messages == call["input"]
             delivered = json.dumps(messages, ensure_ascii=False)
-            for inherited in ("PREFIX-988", "NEW-987"):
+            for inherited in ("PREFIX-988", "NEW-987", "COMMON-CARD"):
                 assert inherited in delivered
-            for discarded in ("OLD-457", "SUFFIX-290", "ANALYSIS-344", "ACTIVITY-493"):
+            for discarded in ("OLD-457", "SUFFIX-290", "ANALYSIS-344", "ACTIVITY-493",
+                              "DISCARDED-CARD", old_card["id"]):
                 assert discarded not in delivered
 
         # The initial question is also stored in live workspace state and can

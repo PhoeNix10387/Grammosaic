@@ -136,7 +136,7 @@ class BranchResources:
         return projected
 
 
-def resource_scope(session, record, task_id, *, catalog=None, memberships=None):
+def resource_scope(session, record, task_id, *, catalog=None):
     """Read durable provenance. Human workspace views intentionally keep all results."""
     from grammosaic.assistant.tasks.branches import (
         branch_question,
@@ -144,7 +144,7 @@ def resource_scope(session, record, task_id, *, catalog=None, memberships=None):
         is_branched_research,
         resource_timeline,
     )
-    from grammosaic.research.activities import _catalog, task_memberships
+    from grammosaic.research.activities import _catalog
 
     if task_id is None or not is_branched_research(session, record.id):
         return None
@@ -210,23 +210,17 @@ def resource_scope(session, record, task_id, *, catalog=None, memberships=None):
             (hidden_messages if kind == "message" else hidden).add(identity)
             if kind == "operation" and source.details.get("operation_id"):
                 hidden.add(source.details["operation_id"])
-    if memberships is None:
-        memberships = task_memberships(session, record.id)
-    shared_activities = {
-        identity for turn in visible for identity in memberships.get(turn, ([], None))[0]
-    }
     activities = session.execute(
         select(
-            s.ResearchActivityRow.id, s.ResearchActivityRow.payload["source_task_id"].as_string()
+            s.ResearchActivityRow.id, s.ResearchActivityRow.payload["source_task_id"].as_string(),
+            s.ResearchActivityRow.payload["created_at"].as_string(),
         ).where(s.ResearchActivityRow.research_id == record.id)
     )
-    for identity, creator in activities:
-        if (
-            creator
-            and creator not in visible
-            and identity not in explicit
-            and identity not in shared_activities
-        ):
+    for identity, creator, created_at in activities:
+        boundary = cutoffs.get(creator)
+        visible_at_fork = (bool(created_at and created_at < times[boundary])
+                           if boundary is not None else creator in visible)
+        if creator and not visible_at_fork and identity not in explicit:
             hidden.add(identity)
     return BranchResources(
         hidden,
