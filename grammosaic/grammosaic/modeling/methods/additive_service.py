@@ -17,6 +17,7 @@ from typing import Literal
 
 import numpy as np
 from pydantic import JsonValue
+from research_methods import execution as storage
 from research_methods.models.binary import execution as binary_execution
 from research_methods.models.binary.execution import backend_definition
 from research_methods.models.binary.posterior import PosteriorBinding, read_shared_posterior
@@ -33,7 +34,7 @@ from grammosaic.data.samples.frozen_review import FrozenPreparationReader
 from grammosaic.data.samples.frozen_review_types import ReviewModel
 from grammosaic.data.samples.measurement_metadata import numeric_measurement
 from grammosaic.modeling.methods import additive_contracts as c
-from grammosaic.modeling.methods import relationship_runtime as storage
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 from grammosaic.modeling.methods.additive_support import (
     CORE_FILES,
     collect_support,
@@ -131,9 +132,12 @@ RESULT_FILES = {
     "model-audit.json",
     "progress.json",
 }
+_INPUT_CODEBOOK_FILES = {"input.json", "codebooks.json"}
+_INPUT_SUMMARY_FILES = _INPUT_CODEBOOK_FILES | {"contributions.json"}
+_RESULT_SUMMARY_FILES = RESULT_FILES - {"fit.rds", "progress.json"}
 
 
-def _freeze_files(output, reader, facts, bm, families, type_path):
+def _freeze_files(output, reader, facts, bm, families):
     """Write reviewed domain facts; this alone cannot seal a ready numerical input."""
     spec, preview = facts["specification"], facts["preview"]
     selected = {spec.y_id, *[t.variable_id for t in spec.terms]}
@@ -195,17 +199,12 @@ def _freeze_files(output, reader, facts, bm, families, type_path):
         planned_contrasts=preview.planned_contrasts,
         y_inventory=facts["y_inventory"],
         backend=backend_definition(spec, facts["terms"], preview.design),
-        preparation_code={name: storage.digest(storage.code_path(name)) for name in CODE_FILES},
+        preparation_code={name: storage.digest(source_binding.code_path(name)) for name in CODE_FILES},
         source_paths=dict(
             preparation=str(getattr(reader, "directory", "")),
             catalog=str(getattr(reader.catalog, "directory", "")),
         ),
-        classification_type_sha256=storage.digest(type_path) if type_path is not None else None,
-        classification_content_id=(
-            reader.catalog.id
-            if reader.catalog.header.get("version") == "foundation-analysis-context-v1"
-            else reader.catalog.header["source_table_content_ids"]["glottolog"]["languoids"]
-        ),
+        classification_content_id=reader.catalog.id,
         numerics=dict(threads="8:1", strategy="auto", integration="auto"),
         weight_policy="one_per_original_language_then_equal_within_final_societies",
         likelihood="language_Bernoulli_logit_mean_linear_predictor",
@@ -273,23 +272,17 @@ def prepare_saved(
         from .model_comparison import verify_fixed_observation_member
 
         verify_fixed_observation_member(sample, member_index, spec, facts["rows"])
-    bm, families, type_path = None, None, None
+    bm, families = None, None
     if spec.parameters.phylogeny is not None:
-        bm, families, type_path = storage.build_phylogeny(
-            reader.source,
-            reader.catalog,
-            facts["rows"],
-            resources,
-            facts["bindings"]["tree_sha256"],
-        )
+        bm, families = source_binding.build_phylogeny(reader.catalog, facts["rows"])
     if stop_requested():
         raise InterruptedError("Relationship preparation stopped before numerical files")
     reader.check()
-    output = storage._new_directory(output_directory)
+    output = storage.new_directory(output_directory)
     state = dict(status="queued", stage="prepare", started_at=datetime.now(UTC).isoformat())
     storage.save(output / "state.json", state)
     try:
-        metadata = _freeze_files(output, reader, facts, bm, families, type_path)
+        metadata = _freeze_files(output, reader, facts, bm, families)
         if common_sample is not None:
             metadata["comparison_sample"] = common_sample
             from .model_comparison import effective_sample
@@ -301,7 +294,7 @@ def prepare_saved(
         metadata["source_paths"]["preparation"] = str(Path(source_directory).resolve())
         metadata["source_paths"]["catalog"] = str(Path(catalog_path).resolve())
         storage.save(output / "input.json", metadata)
-        storage._run_r(
+        storage.run_r(
             "prepare",
             output,
             output,
@@ -313,7 +306,7 @@ def prepare_saved(
         reader.check()
         if stop_requested():
             raise InterruptedError("Relationship preparation stopped before sealing")
-        manifest = storage._seal(output, c.INPUT_VERSION)
+        manifest = storage.seal(output, c.INPUT_VERSION)
         _validate_input(
             output, dict(input_id=manifest["id"], **metadata), manifest, facts["preview"]
         )
@@ -410,11 +403,23 @@ def _validate_input(directory, meta, manifest, preview):
     return spec
 
 
-def read_input(directory, *, expected_input_id):
+def read_input(directory, *, expected_input_id, for_comparison_scores=False):
+    return _read_input(
+        directory, expected_input_id,
+        consumed=_INPUT_SUMMARY_FILES if for_comparison_scores else None,
+    )
+
+
+def _read_input(directory, expected_input_id, *, consumed):
     if not expected_input_id:
         raise ValueError("Expected v3 input identity required")
     directory = Path(directory)
-    manifest = storage._verify(directory, c.INPUT_VERSION, expected_input_id)
+    if consumed is not None:
+        manifest = storage.verify_consumed_files(
+            directory, c.INPUT_VERSION, expected_input_id, consumed,
+        )
+    else:
+        manifest = storage.verify(directory, c.INPUT_VERSION, expected_input_id)
     meta = dict(input_id=manifest["id"], **json.loads((directory / "input.json").read_text()))
     if not set(manifest["files"]) >= required_input_files(meta["specification"]):
         raise ValueError("Frozen v3 input is missing required artifacts")
@@ -459,15 +464,16 @@ def read_input(directory, *, expected_input_id):
             )
     if meta["model_scope"] != meta["specification"]["scope"]:
         raise ValueError("Frozen model scope differs from its specification")
-    contributions = json.loads((directory / "contributions.json").read_text())
-    if meta["sample_members"] != [
-        {
-            key: row[key]
-            for key in ("language_object_key", "society_object_key", "weight", "wide_record_ids")
-        }
-        for row in contributions
-    ]:
-        raise ValueError("Frozen sample membership differs from its numerical contributions")
+    if consumed is None or "contributions.json" in consumed:
+        contributions = json.loads((directory / "contributions.json").read_text())
+        if meta["sample_members"] != [
+            {
+                key: row[key]
+                for key in ("language_object_key", "society_object_key", "weight", "wide_record_ids")
+            }
+            for row in contributions
+        ]:
+            raise ValueError("Frozen sample membership differs from its numerical contributions")
     state = json.loads((directory / "state.json").read_text())
     if state.get("status") != "complete" or state.get("input_id") != manifest["id"]:
         raise ValueError("Frozen v3 input has not been committed")
@@ -517,16 +523,18 @@ def _input_view(meta, cards):
         geography="society_adopted_point_spherical_spde" if spec.parameters.spatial else None,
         backend_design_verified=True,
         execution_code_matches=all(
-            storage.code_path(name).is_file()
-            and storage.digest(storage.code_path(name)) == expected
+            source_binding.code_path(name).is_file()
+            and storage.digest(source_binding.code_path(name)) == expected
             for name, expected in meta["preparation_code"].items()
         ),
         limitations=[dict(code=code, message=message) for code, message in LIMITS],
     )
 
 
-def read_input_view(directory, *, expected_input_id) -> c.InputView:
-    meta = read_input(directory, expected_input_id=expected_input_id)
+def read_input_view(directory, *, expected_input_id, for_summary=False) -> c.InputView:
+    meta = read_input(
+        directory, expected_input_id=expected_input_id, for_comparison_scores=for_summary
+    )
     return _input_view(meta, json.loads((Path(directory) / "codebooks.json").read_text()))
 
 
@@ -625,7 +633,7 @@ def fit_saved(
     source = Path(input_directory)
     meta = read_input(source, expected_input_id=expected_input_id)
     # The host supplies the run intent; record actual execution provenance.
-    execution_code = {name: storage.digest(storage.code_path(name)) for name in CODE_FILES}
+    execution_code = {name: storage.digest(source_binding.code_path(name)) for name in CODE_FILES}
     runner_sha256 = storage.digest(RUNNER)
     execution_code["research_methods/models/binary/r/additive_runner.R"] = runner_sha256
     start = time.monotonic()
@@ -639,7 +647,7 @@ def fit_saved(
             runner_sha256=runner_sha256,
             runner_path=str(RUNNER),
         ),
-        run_r=storage._run_r,
+        run_r=storage.run_r,
         runner=RUNNER,
         stop_requested=stop_requested,
         on_process_started=on_process_started,
@@ -665,7 +673,7 @@ def fit_saved(
         _check_execution_audits(output, meta)
         if stop_requested():
             raise InterruptedError("Relationship execution stopped before sealing")
-        manifest = storage._seal(output, c.RESULT_VERSION)
+        manifest = storage.seal(output, c.RESULT_VERSION)
         if stop_requested():
             raise InterruptedError("Relationship execution stopped before commit")
         state.update(
@@ -704,9 +712,34 @@ def _check_execution_audits(directory, meta):
         raise ValueError("Saved actual backend model/prior audit differs")
 
 
-def read_result(directory, *, expected_input_id, expected_result_id):
+def read_result(directory, *, expected_input_id, expected_result_id, for_comparison_scores=False):
+    result, _ = _read_result(
+        directory, expected_input_id, expected_result_id,
+        consumed=_RESULT_SUMMARY_FILES if for_comparison_scores else None,
+    )
+    return result
+
+
+def read_result_probability_binding(directory, *, expected_input_id, expected_result_id):
+    """Read fitted source bindings for a saved probability summary, independently of LOO."""
+    return _read_result(
+        directory, expected_input_id, expected_result_id,
+        consumed=_RESULT_SUMMARY_FILES, include_loo=False,
+    )
+
+
+def _read_result(directory, expected_input_id, expected_result_id, *, consumed, include_loo=True):
     directory = Path(directory)
-    manifest = storage._verify(directory, c.RESULT_VERSION, expected_result_id)
+    if consumed is not None:
+        # read_loo independently checks the joint posterior when it uses it.
+        manifest = storage.verify_consumed_files(
+            directory,
+            c.RESULT_VERSION,
+            expected_result_id,
+            consumed,
+        )
+    else:
+        manifest = storage.verify(directory, c.RESULT_VERSION, expected_result_id)
     if not set(manifest["files"]) >= RESULT_FILES:
         raise ValueError("Saved v3 result is missing required artifacts")
     meta = json.loads((directory / "input-summary.json").read_text())
@@ -750,17 +783,18 @@ def read_result(directory, *, expected_input_id, expected_result_id):
         manifest["files"].get(result.joint_posterior.file) != result.joint_posterior.sha256
     ):
         raise ValueError("Joint posterior binding differs from sealed result")
-    sidecar = read_loo(
-        directory,
-        expected_input_id=expected_input_id,
-        expected_result_id=expected_result_id,
-        binding=result.joint_posterior,
-    )
-    if sidecar is not None:
-        if result.loo is not None:
-            raise ValueError("Result contains both embedded and sidecar LOO")
-        result = result.model_copy(update={"loo": sidecar})
-    return result
+    if include_loo:
+        sidecar = read_loo(
+            directory,
+            expected_input_id=expected_input_id,
+            expected_result_id=expected_result_id,
+            binding=result.joint_posterior,
+        )
+        if sidecar is not None:
+            if result.loo is not None:
+                raise ValueError("Result contains both embedded and sidecar LOO")
+            result = result.model_copy(update={"loo": sidecar})
+    return result, manifest
 
 
 def key_manifest(manifest):
@@ -770,14 +804,18 @@ def key_manifest(manifest):
 
 
 def read_result_view(
-    input_directory, result_directory, *, expected_input_id, expected_result_id
+    input_directory, result_directory, *, expected_input_id, expected_result_id, for_summary=False
 ) -> c.ResultView:
-    view = read_input_view(input_directory, expected_input_id=expected_input_id)
+    view = read_input_view(
+        input_directory, expected_input_id=expected_input_id, for_summary=for_summary
+    )
     value = read_result(
-        result_directory, expected_input_id=expected_input_id, expected_result_id=expected_result_id
+        result_directory, expected_input_id=expected_input_id, expected_result_id=expected_result_id,
+        for_comparison_scores=for_summary,
     )
     return result_view(
-        view, value, input_directory, result_directory, expected_result_id=expected_result_id
+        view, value, input_directory, result_directory,
+        expected_result_id=expected_result_id, for_summary=for_summary,
     )
 
 
@@ -806,7 +844,8 @@ def read_result_input(
 
 
 def result_view(
-    view: c.InputView, value: SavedResult, input_directory, result_directory, *, expected_result_id
+    view: c.InputView, value: SavedResult, input_directory, result_directory, *,
+    expected_result_id, for_summary=False,
 ) -> c.ResultView:
     """Project validated saved input/result objects and their optional sidecar products."""
     _check_result_input(view, value)
@@ -1004,6 +1043,7 @@ def result_view(
         result_directory,
         expected_input_id=expected_input_id,
         expected_result_id=expected_result_id,
+        for_summary=for_summary,
     )
     if probabilities.result is not None:
         for kind, items, label in (
@@ -1089,7 +1129,7 @@ def result_view(
 
 def read_fit_measurements(directory, *, expected_input_id):
     """Read the fitted codebook and its adopted meanings together, verifying the input once."""
-    meta = read_input(directory, expected_input_id=expected_input_id)
+    meta = _read_input(directory, expected_input_id, consumed=_INPUT_CODEBOOK_FILES)
     definitions = json.loads((Path(directory) / "codebooks.json").read_text())
     return {
         entry["id"]: {
@@ -1101,7 +1141,7 @@ def read_fit_measurements(directory, *, expected_input_id):
 
 
 def read_measurement(directory, variable_id, *, expected_input_id):
-    meta = read_input(directory, expected_input_id=expected_input_id)
+    meta = _read_input(directory, expected_input_id, consumed=_INPUT_CODEBOOK_FILES)
     cards = json.loads((Path(directory) / "codebooks.json").read_text())
     for index, card in enumerate(cards):
         if card["id"] == variable_id:

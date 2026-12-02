@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-
 from research_methods.dependence.phylogeny import (
     basis_covariance,
     foundation_bm_branch_basis,
@@ -35,6 +34,8 @@ def test_saved_paths_grafts_shared_references_and_separate_effects():
         "arbitrary-graft",
         "arbitrary-graft",
         "group-x",
+        "group-x",
+        "independent-x",
         "independent-x",
     ]
     rows = [dict(phylogeny_reference_id=r) for r in refs]
@@ -45,7 +46,9 @@ def test_saved_paths_grafts_shared_references_and_separate_effects():
     assert cov[3, 4] == pytest.approx(1)
     assert cov[0, 2] == pytest.approx(2 / np.sqrt(5 * 7))
     assert cov[0, 3] == pytest.approx(2 / np.sqrt(5 * 6))
-    assert cov[0, 5] == cov[5, 6] == 0
+    assert cov[5, 6] == pytest.approx(1)
+    assert cov[7, 8] == pytest.approx(1)
+    assert cov[0, 5] == cov[5, 7] == cov[0, 7] == 0
     assert basis["added_branches"] == 1
     sub = foundation_bm_branch_basis(payload(), [rows[3], rows[0]])
     assert basis_covariance(sub) == pytest.approx(cov[np.ix_([3, 0], [3, 0])])
@@ -99,8 +102,8 @@ def test_saved_foundation_resources_build_without_current_tree_or_classification
     )
     rows = [dict(language_object_key=str(i), phylogeny_reference_id=r) for i, r in enumerate(ids)]
     # No live resource object is provided: the saved context contains every path.
-    basis, _, path = build_phylogeny(None, frozen, rows, None, None)
-    assert path is None
+    basis, families = build_phylogeny(frozen, rows)
+    assert families == dict.fromkeys(["0", "1", "2", "3"])
     assert np.diag(basis_covariance(basis)) == pytest.approx(np.ones(4))
     assert basis["added_branches"] == 1
 
@@ -113,7 +116,12 @@ def test_predictive_distance_includes_grafts_by_saved_kind_without_prefix_infere
         kind = "grafted_leaf" if row["language_object_key"] == "b" else "exact_leaf"
         row.update(
             phylogeny_reference_id="arbitrary-" + row["language_object_key"],
-            language_phylogeny=dict(kind=kind),
+            phylogeny_reference_kind=kind,
+            language_phylogeny=dict(
+                match_kind=(
+                    "parent_language_reference" if kind == "grafted_leaf" else "exact_leaf"
+                )
+            ),
         )
     check = next(
         c
@@ -124,5 +132,5 @@ def test_predictive_distance_includes_grafts_by_saved_kind_without_prefix_infere
     )
     assert check.status == "available"
     assert check.support["eligible_language_count"] == 2
-    assert check.support["borrowed_language_count"] == 0
+    assert check.support["borrowed_language_count"] == 1
     assert check.support["grafted_language_count"] == 1

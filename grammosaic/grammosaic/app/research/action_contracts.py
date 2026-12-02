@@ -27,8 +27,27 @@ class HostStartContext(ActionContext):
     """Trusted host target bound to an actual user message, never a model tool argument."""
 
     user_message_event_id: int = Field(ge=1)
-    workspace_plan_id: str = Field(min_length=1)
-    workspace_plan_version: int = Field(ge=1)
+    workspace_plan_id: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    workspace_plan_version: int | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
+    input_job_id: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    input_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def exact_target(self):
+        plan = (self.workspace_plan_id is not None, self.workspace_plan_version is not None)
+        frozen = (self.input_job_id is not None, self.input_id is not None)
+        if (plan, frozen) not in {
+            ((True, True), (False, False)),
+            ((False, False), (True, True)),
+        }:
+            raise ValueError("Start requires either an exact attached input or a saved plan")
+        return self
 
 
 class StartRequestedAnalysis(Operation):

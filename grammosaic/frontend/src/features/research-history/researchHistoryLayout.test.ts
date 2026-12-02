@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { PathPosition } from "./researchPathLayout";
-import { activityGraph } from "./researchHistoryProjection";
+import { activityGraph, analysisTracks } from "./researchHistoryProjection";
 import { layoutActivityGraph } from "./researchHistoryLayout";
 import { pluralityActivities } from "./researchHistoryLayout.fixtures";
 
@@ -178,4 +178,64 @@ it("reserves space for expanded work while retaining every relationship", () => 
   expect(expanded.positions.get("strategy")!.height).toBeGreaterThan(collapsed.positions.get("strategy")!.height);
   expectNoOverlap(expanded.positions);
   expect([...expanded.paths.keys()].sort()).toEqual([...collapsed.paths.keys()].sort());
+});
+
+it("keeps analyses on their saved branches while the second branch gains another method", () => {
+  const items = pluralityActivities.slice(0, 4);
+  const [a, b, c] = activityGraph(items).value.nodes;
+  const view = (second: (typeof a)[]) => {
+    const methods = new Map([[items[1].id, [a]], [items[2].id, second]]);
+    const tracks = analysisTracks(items, methods, "unassigned")!;
+    const graph = activityGraph(tracks.activities);
+    return { tracks, layout: layoutActivityGraph(graph, new Map(), new Map(), methods, true) };
+  };
+  const before = view([b]), after = view([b, c]);
+  expect(after.tracks.visible.has(items[3].id)).toBe(false);
+  expect(after.layout.positions.get(items[1].id)).toEqual(before.layout.positions.get(items[1].id));
+  expectNoOverlap(after.layout.positions);
+});
+
+it("routes hierarchy and scientific relations together and only draws each parent-child pair once", () => {
+  const [parent, first, second] = pluralityActivities;
+  const graph = activityGraph([parent, { ...first, relations: [] }, {
+    ...second, relations: [{ kind: "progression", target_id: parent.id, record_id: "observed" }],
+  }]);
+  const layout = layoutActivityGraph(graph);
+  expect(layout.containment.map(e => [e.source, e.target])).toEqual([[parent.id, first.id]]);
+  const structural = [...layout.membershipPaths.values()][0];
+  const scientific = [...layout.paths.values()][0];
+  const port = (path: string) => path.split(/ [LQ] /)[0];
+  expect(port(structural)).not.toBe(port(scientific));
+});
+
+it("keeps a full routing gutter after a wide root that contains a model", () => {
+  const [root, child] = pluralityActivities;
+  const graph = activityGraph([root, child]);
+  const { positions } = layoutActivityGraph(graph, undefined, undefined, new Map([[root.id, [{}]]]), true);
+  const a = positions.get(root.id)!, b = positions.get(child.id)!;
+  expect(b.x - a.x - a.width).toBeGreaterThanOrEqual(64);
+  expect(a.y + a.height / 2).toBeCloseTo(b.y + b.height / 2);
+});
+
+it("omits a redundant long membership line when the next step is reached from a sibling", () => {
+  const [root, a, b] = pluralityActivities;
+  const graph = activityGraph([root, { ...a, relations: [] }, {
+    ...b, relations: [{ kind: "progression", target_id: a.id, record_id: "reason" }],
+  }]);
+  const layout = layoutActivityGraph(graph);
+  expect(layout.containment.map(e => [e.source, e.target])).toEqual([[root.id, a.id]]);
+  expect(layout.paths.size).toBe(1);
+});
+
+it("joins sibling membership lines once in a free gutter, keeping scientific arrows independently readable", () => {
+  const [root, a, b] = pluralityActivities.map(activity => ({ ...activity, relations: [] }));
+  const plain = layoutActivityGraph(activityGraph([root, a, b]));
+  expect([...plain.stems.keys()]).toEqual(["bracket:" + root.id]);
+  expect(plain.containment).toHaveLength(2);
+  const mixed = layoutActivityGraph(activityGraph([root, a, {
+    ...b, relations: [{ target_id: root.id, kind: "progression", record_id: "basis" }],
+  }]));
+  expect(mixed.stems.size).toBe(1);
+  expect(mixed.stems.has("bracket:" + root.id)).toBe(false);
+  expect(mixed.paths.size).toBe(1);
 });

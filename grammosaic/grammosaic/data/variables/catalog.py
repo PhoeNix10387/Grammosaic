@@ -2,10 +2,17 @@
 
 import hashlib
 import json
+import re
+from functools import cached_property
 
 from grammosaic.data.sources.database import SourceDatabase
 from grammosaic.data.sources.frozen import signature
 from grammosaic.errors import ConflictError, NotFoundError
+
+
+_ID_TOKEN = re.compile(r"[A-Z0-9]+", re.IGNORECASE)
+# The ASCII letter ranges under Python's IGNORECASE include these four characters.
+_ID_CASE = str.maketrans("İıſK", "iisk")
 
 
 def card_sha256(card):
@@ -44,6 +51,30 @@ class VariableCatalog:
             "files": {},
         }
         self.manifest_bytes = json.dumps(self.manifest, sort_keys=True).encode()
+
+    @cached_property
+    def _mention_index(self):
+        from grammosaic.data.sources.foundation import VARIABLE_DATABASES
+
+        by_token = {}
+        for identity in self.cards:
+            source, _, code = identity.partition(":")
+            if source not in VARIABLE_DATABASES or not code:
+                continue
+            token = _ID_TOKEN.search(code)
+            key = token.group().translate(_ID_CASE).lower() if token else ""
+            by_token.setdefault(key, []).append((code, identity))
+        return by_token
+
+    def mentioned_ids(self, text):
+        """Resolve literal catalogue codes in a message, preserving punctuation and boundaries."""
+        tokens = {token.translate(_ID_CASE).lower() for token in _ID_TOKEN.findall(text)}
+        candidates = (item for key in tokens | {""} for item in self._mention_index.get(key, ()))
+        return {
+            identity for code, identity in candidates
+            if re.search(r"(?<![A-Za-z0-9])" + re.escape(code) + r"(?![A-Za-z0-9])",
+                         text, re.IGNORECASE)
+        }
 
     def check(self):
         if any(

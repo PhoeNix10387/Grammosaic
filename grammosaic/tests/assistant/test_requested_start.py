@@ -47,7 +47,7 @@ def assert_no_action_continuation(o):
     assert all((item.get("worker") or {}).get("review") for item in o.submitted)
 
 
-def semantic_worker(o, row, classification, *, before_response=None):
+def semantic_worker(o, row, classification, *, before_response=None, target_id=None):
     prompts = []
 
     class Client:
@@ -58,7 +58,7 @@ def semantic_worker(o, row, classification, *, before_response=None):
             if before_response:
                 before_response()
             value = Decision.model_validate(
-                {"step": {"kind": "start", "target": None, "excerpt": row["question"]}}
+                {"step": {"kind": "start", "target": target_id, "excerpt": row["question"]}}
                 if classification == "start"
                 else {"step": {"kind": "answer", "text": "仅讨论，未开始分析。"}}
             )
@@ -333,11 +333,60 @@ def test_saved_semantic_responses_follow_only_actual_unconditional_start(
             event = session.get(EventRow, receipt["user_message_event_id"])
             assert event.task_id == row["id"]
             assert event.payload["data"]["text"] == text
-        assert receipt["job"]["run_requested"] and receipt["job"]["status"] == "queued"
+        assert receipt["job"]["kind"] == "run" and receipt["job"]["status"] == "queued"
+        assert receipt["job"]["input_job_id"] == "input-job"
         assert not o.runtime.store.write(row["id"], row["generation"], "result", {})
     else:
         assert final["status"] == "succeeded", final["error"]
         assert_no_action_continuation(o)
+
+
+def test_native_start_hands_off_exact_attached_frozen_input(action_lab, monkeypatch):
+    o = action_lab
+    row = start(
+        o,
+        "请使用所附的冻结输入立即拟合。",
+        references=[{"kind": "input", "input_job_id": "input-job", "input_id": o.input_id}],
+    )
+    monkeypatch.setattr(
+        o.service, "start_in_session", lambda *args, **kwargs: pytest.fail("Rebuilt frozen input")
+    )
+    final, prompts = semantic_worker(o, row, "start")
+    assert final["status"] == "stopped" and final["result"] is None
+    assert final["generation"] == row["generation"] + 1
+    assert len(prompts) == len(o.service.executor.calls) == 1
+    with o.service.database.session() as session:
+        receipt = next(
+            receipt.payload
+            for receipt in session.scalars(
+                select(ResearchActionRow).where(ResearchActionRow.research_id == o.research["id"])
+            )
+            if receipt.kind == "receipt"
+        )
+    assert receipt["job"]["kind"] == "run"
+    assert receipt["job"]["input_job_id"] == "input-job"
+    assert receipt["job"]["input_id"] == o.input_id
+
+
+def test_native_named_start_keeps_original_plan_target_after_title_edit(action_lab):
+    o = action_lab
+    target(o)
+    row = start(o, "请拟合原名为 Explicit saved plan 的设计。", references=[])
+
+    def rename():
+        with o.service.database.session() as session:
+            record = session.get(ResearchRecord, o.research["id"])
+            plan = o.service.research.plan_from_record(record, o.workspace_plan["id"])
+            o.service.research.replace_plan(
+                record, {**plan, "title": "新标题", "version": plan["version"] + 1}
+            )
+            session.commit()
+
+    final, prompts = semantic_worker(
+        o, row, "start", before_response=rename, target_id=o.workspace_plan["id"]
+    )
+    assert final["status"] == "stopped" and final["result"] is None
+    assert len(prompts) == len(o.service.executor.calls) == 1
 
 
 def test_latest_start_requires_target_and_host_continuation_cannot_authorize(action_lab):

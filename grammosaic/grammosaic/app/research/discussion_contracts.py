@@ -17,7 +17,7 @@ from grammosaic.app.relationships.inclusion_contracts import (
     OwnedInclusionMembers,
     OwnedInclusionPredictive,
 )
-from grammosaic.app.reports import ReportDiscussion
+from grammosaic.app.report_contracts import ReportDiscussion
 from grammosaic.app.research.contracts import Measurement
 from grammosaic.app.research.contracts.data_discussions import InclusionDiscussion, WideDiscussion
 from grammosaic.app.research.contracts.diagnostic_requests import (

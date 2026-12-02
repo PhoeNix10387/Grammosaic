@@ -4,6 +4,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
+from research_methods import execution as numeric_store
 
 from grammosaic.app.preparations.contracts import PreparationOut
 from grammosaic.app.relationships.contracts import JobOut, PlanOut
@@ -14,7 +15,7 @@ from grammosaic.app.storage import (
     RelationshipRevisionRow,
 )
 from grammosaic.data.samples.frozen_review import FrozenPreparationReader
-from grammosaic.modeling.methods import relationship_runtime as numeric_store
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 from tests.fixtures.data.preparation import sources as sources
 from tests.fixtures.modeling.additive import reader_and_spec
 from tests.fixtures.workspace import clients as clients  # noqa: F401
@@ -134,10 +135,10 @@ def bind_specification(f, specification):
     return specification
 
 
-def save_plan(f, specification, revision=1):
+def save_plan(f, specification, revision=1, *, plan_id="saved-plan"):
     specification = bind_specification(f, specification)
     plan = PlanOut(
-        id="saved-plan",
+        id=plan_id,
         research_id=f.research["id"],
         revision=revision,
         research_version=f.research["version"],
@@ -196,8 +197,6 @@ def ready_input(f, saved):
         mock_prepare_files(target)
 
     def phylogeny(*args, **kwargs):
-        path = input_dir.parent / "review-types.ini"
-        path.write_text("synthetic fixture")
         keys = sorted({row["language_object_key"] for row in f.source.rows})
         return (
             dict(
@@ -206,13 +205,12 @@ def ready_input(f, saved):
                 method="synthetic",
             ),
             {},
-            path,
         )
 
     with (
         patch.object(FrozenPreparationReader, "open", return_value=f.reader),
-        patch.object(numeric_store, "_run_r", prepare),
-        patch.object(numeric_store, "build_phylogeny", phylogeny),
+        patch.object(numeric_store, "run_r", prepare),
+        patch.object(source_binding, "build_phylogeny", phylogeny),
         patch.dict(
             f.reader.catalog.header["source_table_content_ids"],
             {"glottolog": {"languoids": "synthetic-classification-not-research-evidence"}},

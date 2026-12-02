@@ -31,25 +31,51 @@ def now():
     return utc_now().isoformat()
 
 
-def output(record):
+def output(record, *, session=None, view=None):
     from grammosaic.research.shelf_delivery import pending_shelf_items
 
+    delegations = record.payload.get("delegations", [])
+    if session is not None:
+        from grammosaic.research.delegations import completed_comparison_delivery
+
+        delegations = [
+            {
+                **value,
+                "status": "completed",
+                "waiting": None,
+                "feedback": "原委托的说明已交付。",
+            }
+            if completed_comparison_delivery(session, record.id, value) else value
+            for value in delegations
+        ]
     return {
         "pending_shelf_item_ids": [
             item["id"]
-            for delegation in record.payload.get("delegations", [])
+            for delegation in delegations
             if delegation["status"] in {"active", "waiting", "delivering", "needs_input"}
             for item in pending_shelf_items(record.payload, delegation)
         ],
         "id": record.id,
         **record.payload,
+        **({"delegations": delegations} if session is not None else {}),
         "analyses": record.payload.get("analyses", []),
         "files": record.payload.get("files", []),
         "version": record.version,
         "view_version": record.view_version,
-        "view": record.view,
+        "view": record.view if view is None else view,
         "updated_at": record.updated_at,
     }
+
+
+def validate_output(value):
+    from grammosaic.app.research.contracts.research import ResearchOut
+
+    try:
+        return ResearchOut.model_validate(value)
+    except ValidationError as error:
+        raise ConflictError(
+            "保存内容不符合当前研究格式，无法打开；原资料保留，可新建研究。"
+        ) from error
 
 
 class ResearchService:
@@ -74,6 +100,57 @@ class ResearchService:
         if record is None:
             raise NotFoundError
         return record
+
+    def require_owner(self, session, owner, identity):
+        """Authorize access to an independently stored artifact or event."""
+        found = session.scalar(
+            select(ResearchRecord.id).where(
+                ResearchRecord.id == identity, ResearchRecord.owner_id == owner
+            )
+        )
+        if found is None:
+            raise NotFoundError
+
+    @staticmethod
+    def _owned_columns(session, owner, identity, *columns):
+        row = session.execute(
+            select(*columns).where(ResearchRecord.id == identity, ResearchRecord.owner_id == owner)
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError
+        return row
+
+    def read_requirement(self, owner, identity, requirement_id):
+        """Return the original wording, scope and revisions for one owned requirement."""
+        with self.database.session() as session:
+            (items,) = self._owned_columns(
+                session, owner, identity, ResearchRecord.payload["requirements"]
+            )
+        for item in items or ():
+            if item["id"] == requirement_id:
+                return item
+        raise NotFoundError("Research requirement not found")
+
+    def assistant_state(self, owner, identity, *, normalized=False):
+        """Read scientific research with a neutral view instead of browser navigation."""
+        with self.database.session() as session:
+            record = self._owned_columns(
+                session,
+                owner,
+                identity,
+                ResearchRecord.id,
+                ResearchRecord.payload,
+                ResearchRecord.version,
+                ResearchRecord.view_version,
+                ResearchRecord.updated_at,
+            )
+            evidence = record.payload.get("evidence")
+            view = ViewState(evidence=evidence if isinstance(evidence, str) else None).model_dump(
+                mode="json"
+            )
+            value = output(record, session=session, view=view)
+            validated = validate_output(value)
+        return validated.model_dump() if normalized else value
 
     def list(self, owner):
         from grammosaic.app.research.contracts.research import ResearchOut
@@ -101,16 +178,9 @@ class ResearchService:
             return summaries
 
     def get(self, owner, identity):
-        from grammosaic.app.research.contracts.research import ResearchOut
-
         with self.database.session() as s:
-            value = output(self.owned(s, owner, identity))
-            try:
-                ResearchOut.model_validate(value)
-            except ValidationError as error:
-                raise ConflictError(
-                    "保存内容不符合当前研究格式，无法打开；原资料保留，可新建研究。"
-                ) from error
+            value = output(self.owned(s, owner, identity), session=s)
+            validate_output(value)
             return value
 
     def history(self, owner, identity):
@@ -198,6 +268,8 @@ class ResearchService:
                 )
             )
             saved_plan = result if action == "save_plan" else None
+            if action == "update_plan_dependence" and result["changes"]:
+                saved_plan = self.plan_from_record(record, result["id"])
             if action == "resolve_proposal" and body["outcome"] == "adopt":
                 proposal = s.get(ProposalRecord, proposal_id).payload
                 if proposal["kind"] == "plan":
@@ -306,38 +378,42 @@ class ResearchService:
             s.flush()
             self.revision(s, r, "created")
             return output(r)
-        if action == "edit":
-            if body["expected_version"] != r.version:
-                raise ConflictError("研究说明已改变，请保留当前编辑并重新读取。")
-            goal_origin = (
-                origin.model_dump(mode="json")
-                if body["question"] != r.payload["question"]
-                else r.payload.get("goal_origin")
-            )
-            r.payload = {
-                **r.payload,
-                **{k: body[k] for k in ("title", "question", "notes")},
-                "goal_origin": goal_origin,
-            }
-            r.version += 1
-            r.updated_at = now()
-            self.revision(s, r, "edited")
-            return output(r)
-        if action == "save_goal":
-            if body["expected_version"] != r.version:
-                raise ConflictError("研究方向已有更新，请保留当前编辑并读取最新内容。")
-            if not body["text"].strip():
+        if action in {"edit", "save_goal"}:
+            if action == "save_goal" and not body["text"].strip():
                 raise ConflictError("研究方向需要有实际内容。")
-            if body["text"] == r.payload["question"]:
-                return output(r)
-            r.payload = {
-                **r.payload,
-                "question": body["text"],
-                "goal_origin": origin.model_dump(mode="json"),
+            requested = (
+                {"question": body["text"]} if action == "save_goal"
+                else {key: body[key] for key in ("title", "question", "notes")}
+            )
+            base_version = body["expected_version"]
+            if base_version == r.version:
+                before = r.payload
+            else:
+                # Uploads may advance the research version between description revisions.
+                # Select only the fields the editor could have changed.
+                fields = RevisionRecord.payload["research"]
+                previous = s.execute(
+                    select(*(fields[key].as_string() for key in requested))
+                    .where(RevisionRecord.research_id == r.id, RevisionRecord.version <= base_version)
+                    .order_by(RevisionRecord.version.desc()).limit(1)
+                ).first()
+                if previous is None or base_version > r.version:
+                    raise ConflictError("找不到此次编辑依据的研究说明版本。")
+                before = dict(zip(requested, previous, strict=True))
+            changes = {
+                key: value for key, value in requested.items()
+                if value != before[key] and value != r.payload[key]
             }
+            if any(r.payload[key] != before[key] for key in changes):
+                raise ConflictError("正在编辑的内容已被更新，请读取当前内容后再保存。")
+            if not changes:
+                return output(r)
+            if "question" in changes:
+                changes["goal_origin"] = origin.model_dump(mode="json")
+            r.payload = {**r.payload, **changes}
             r.version += 1
             r.updated_at = now()
-            self.revision(s, r, "goal_updated")
+            self.revision(s, r, "edited" if action == "edit" else "goal_updated")
             return output(r)
         if action == "rename_material":
             name = body["name"].strip()
@@ -441,6 +517,12 @@ class ResearchService:
             return self.save_plan_in_session(
                 s, owner, r.id, SaveWorkspacePlan.model_validate(body), proposal_id, origin=origin
             )
+        if action == "update_plan_dependence":
+            from grammosaic.research.objects import UpdateWorkspacePlanDependence
+
+            return plan_adoption.update_dependence_in_session(
+                self, s, r, UpdateWorkspacePlanDependence.model_validate(body), origin=origin
+            )
         if action in {"save_trial_materials", "discard_trial"}:
             basis = resolve_basis(s, r, body.get("operation_basis"))
             inputs = [
@@ -531,6 +613,7 @@ class ResearchService:
     def plan_reading(self, owner, research_id, plan):
         """Actual adopted meanings and numeric capability; readiness is not execution approval."""
         from grammosaic.data.measurements.semantics import numeric_measurement
+        from grammosaic.research.code_inputs import preparation_mount
         from grammosaic.research.measurement_interpretations import saved_reading, store_for
         from grammosaic.research.objects import PlanDefinition, method_readiness
 
@@ -602,6 +685,24 @@ class ResearchService:
                     ],
                 }
             )
+        preparation_reading = None
+        if preparation:
+            preparation_reading = {
+                **{key: preparation[key] for key in ("id", "status", "error")},
+                **preparation_mount(preparation),
+            }
+            if preparation_reading["code_input"]:
+                preparation_reading["reads"] = {
+                    purpose: {
+                        "tool": tool,
+                        "arguments": {"preparation_job_id": preparation["id"]},
+                    }
+                    for purpose, tool in (
+                        ("columns_and_provenance", "data.wide_schema"),
+                        ("coverage", "data.wide_summary"),
+                        ("original_rows", "data.wide_page"),
+                    )
+                }
         return {
             "variables": variables,
             "method_readiness": method_readiness(PlanDefinition.model_validate(definition)),
@@ -615,9 +716,7 @@ class ResearchService:
                     key for key, value in definition["parameters"].items() if value is not None
                 ],
             },
-            "preparation": {key: preparation[key] for key in ("id", "status", "error")}
-            if preparation
-            else None,
+            "preparation": preparation_reading,
         }
 
     def require_adopted_variables(self, record, identities):
@@ -983,6 +1082,11 @@ class ResearchService:
     def save_plan(self, owner, research_id, command, plan_id=None, *, task_context=None):
         return self.command(
             owner, "save_plan", command, research_id, plan_id, task_context=task_context
+        )
+
+    def update_plan_dependence(self, owner, research_id, command, *, task_context=None):
+        return self.command(
+            owner, "update_plan_dependence", command, research_id, task_context=task_context
         )
 
     def save_goal(self, owner, research_id, command, *, task_context=None):

@@ -34,3 +34,24 @@ The host can supply a stop callback and register the numerical process before it
 | Compare saved predictions | `comparison.same_observations` and `comparison.paired_elpd_difference` check common language responses and compare paired predictive scores. |
 
 Tests cover synthetic draws, substitute fits and numerical preparation in R. The calling application supplies source interpretations, research decisions and user-facing presentation.
+
+## Family-specific comparisons
+
+For a categorical focal predictor, the application exposes a requested difference between two families for a specific pair of categories. Each family needs at least ten included languages and three units of support for each selected category. Support is the sum of contribution weights within the category; the weights for one language sum to one across its societies. The rule concerns eligibility for presenting this comparison. Small families can still contribute to fitting. Compute the difference on paired joint draws. Subtracting separate interval endpoints gives no interval for the difference.
+
+A within/between decomposition changes the quantity being estimated. For a continuous focal predictor, the family mean represents composition across languages and each language's deviation represents within-family variation. For categories, the corresponding quantities are family category proportions and deviations from those proportions. A within-family contrast changes the focal category relative to a shared family composition. A between-family contrast concerns a change in composition. Stating the reference composition and the two categories is essential to interpreting either contrast. See the [regression predictor components](../src/research_methods/models/bayesian_regression/family_decomposition.py).
+
+## Conditional information-equivalent sample size
+
+For the specialized binary executor the comparison holds the fitted design, contrast and marginal variances fixed. Let X be the language-level fixed-effects design projected into independent coordinates under its constraints. At the stored evaluation point, p is the inverse logit of the posterior mean language linear predictor. Define D as the diagonal matrix with entries 1/[p(1−p)]. Let C be the language-level latent covariance from the frozen phylogenetic and constrained spatial projections at the selected dependence hyperparameters. For a contrast vector c and L fitted languages, the working-model calculation is
+
+    V_dep = [Xᵀ(D + C)⁻¹X]⁻¹
+    V_ind = [Xᵀ(D + diag(C))⁻¹X]⁻¹
+    ESS_c = L (cᵀV_ind c) / (cᵀV_dep c)
+
+The independent reference removes cross-language covariances and retains all nuisance fixed effects. Neither covariance estimate adds fixed-effect prior precision. The quantity can exceed L for a difference contrast. A singular design, undefined curvature or unsupported contrast has no numerical estimate. This local calculation conditions on the selected hyperparameters. It measures information for the stated contrast, not the efficiency of sampling a Markov chain. [Implementation](../src/research_methods/models/binary/ess.py)
+
+
+Each zero-sum factor block uses orthonormal coordinates T, giving X = X_L T and c = Tᵀ c_full. Evaluate the dependence hyperparameters at their saved posterior medians. The BM contribution is σ² B_L B_Lᵀ. For spatial precision Q, constraint H and language-level projection A, the spatial contribution is A [Q⁻¹ − Q⁻¹Hᵀ(HQ⁻¹Hᵀ)⁻¹HQ⁻¹] Aᵀ. Average the original society projection rows within each language before evaluating this expression. Continuous contrasts retain the frozen increment.
+
+The solver uses the constrained positive-definite system without jitter. A reciprocal condition number at or below the square root of machine precision after column scaling yields an unavailable estimate. The local approximation conditions on the fitted hyperparameters and does not propagate their uncertainty.

@@ -285,6 +285,14 @@ class FoundationConnections:
         with open_language_references(root=self.root) as reader:
             return _safe(reader.lineage(glottocode))
 
+    def edge_matches(self, glottocode):
+        """Read direct matches to published EDGE leaves for one known Glottocode."""
+        from research_data.linking import open_language_references
+
+        with open_language_references(root=self.root) as reader:
+            reader.lineage(glottocode)
+            return _safe(reader.edge_matches(glottocode))
+
     def references(self, reference_ids=None):
         from research_data.linking import open_language_references
 

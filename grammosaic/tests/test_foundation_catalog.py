@@ -110,3 +110,13 @@ def test_actual_foundation_definitions():
     for database in ("autotyp", "glottolog", "edge"):
         with data.open(database) as reader:
             assert reader.metadata["source"]
+
+
+def test_literal_mentions_preserve_source_identity_and_code_boundaries(tmp_path):
+    from grammosaic.data.variables.catalog import VariableCatalog
+
+    catalogue = VariableCatalog(tmp_path)
+    catalogue.cards = {i: {} for i in ("wals:81A", "grambank:GB051", "dplace:GB051",
+                                        "dplace:CARNEIRO4_001", "dplace:K1")}
+    assert catalogue.mentioned_ids("比较 wals:81a、gb051 和 CARNEIRO4_001，另查K1") == set(catalogue.cards)
+    assert catalogue.mentioned_ids("811A GB0510 xCARNEIRO4_001 K12") == set()

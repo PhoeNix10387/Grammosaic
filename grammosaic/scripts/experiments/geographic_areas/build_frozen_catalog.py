@@ -1,7 +1,6 @@
 """Reconstruct a historical Area catalog from the legacy source snapshot."""
 
 import argparse
-import json
 from collections import Counter
 from pathlib import Path
 
@@ -261,9 +260,6 @@ def main():
         help="Reuse previously frozen single global society realization",
     )
     parser.add_argument(
-        "--select", action="store_true", help="Select this catalog in own session current.json"
-    )
-    parser.add_argument(
         "--data-root", type=Path, required=True, help="Root of the historical source snapshot"
     )
     args = parser.parse_args()
@@ -273,17 +269,6 @@ def main():
     baseline = read_global_evaluation(args.society_baseline) if args.society_baseline else None
     result = build(args.data_root, society_baseline=baseline)
     write_evaluation(result, args.output)
-    if args.select:
-        selection = config.runtime_root / "data/area-baseline/current.json"
-        selection.parent.mkdir(parents=True, exist_ok=True)
-        pointer = {
-            "version": CATALOG_VERSION,
-            "id": result["id"],
-            "directory": str(args.output.resolve()),
-        }
-        temporary = selection.with_suffix(".tmp")
-        temporary.write_text(json.dumps(pointer) + "\n")
-        temporary.replace(selection)
     print(f"Saved {len(result['tables']['assignments'])} native-object assignments; {result['id']}")
     for row in result["tables"]["coverage"]:
         print(row)

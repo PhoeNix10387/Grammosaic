@@ -46,7 +46,6 @@ def read(service, owner, research_id, identity, command, operation):
             return reader.classification_topology(
                 command.query,
                 language_ids=command.language_ids,
-                data_root=service.preparations.config.data_root,
             )
         if operation == "summary":
             return summarize_wide(reader, command.query, specification=command.specification)

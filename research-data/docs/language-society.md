@@ -64,7 +64,7 @@ Grambank 原目录 2,467 个对象，参与配对 2,463 个；WALS 原语言目�
 
 旧 WALS 每组目录把 911 个 family／genus 背景节点计入 3,573 个对象，获选结果中没有这些背景节点。新实现修正语言总体口径。Binford／CCMC 为新增四组，旧库没有可对比 profile。
 
-实际核对摘要保存在 [comparison.json](../runtime/language-society-20261113/comparison.json)，读取检查在 [consumer-checks.json](../runtime/language-society-20261113/consumer-checks.json)。新资产约 9.30 MiB，原库约 29.09 MiB；两者覆盖组数不同，该数值用于说明产物规模。
+实际核对摘要保存在 `runtime/language-society-20261113/comparison.json`，读取检查在 `runtime/language-society-20261113/consumer-checks.json`。新资产约 9.30 MiB，原库约 29.09 MiB；两者覆盖组数不同，该数值用于说明产物规模。
 
 ## 5. Python 与 Agent 取用
 

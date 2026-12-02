@@ -492,3 +492,17 @@ def test_reasoning_with_blank_public_message_is_retryable():
     with pytest.raises(DeepSeekResponseError) as error:
         asyncio.run(driver().run(SimpleNamespace(), {}, saved=[response]))
     assert error.value.code == "provider_empty_response"
+
+
+def test_native_schema_preserves_domain_names_and_labels():
+    source = {"type": "object", "additionalProperties": False, "properties": {
+        "title": {"type": "string", "title": "Title"},
+        "default": {"type": "string", "title": "Reference population"},
+        "oneOf": {"type": "integer"},
+        "metadata": {"const": {"default": True, "title": "A"}},
+    }}
+    schema = strict_schema(source)
+    assert schema["required"] == list(source["properties"])
+    assert schema["properties"]["title"] == {"type": "string"}
+    assert schema["properties"]["default"]["title"] == "Reference population"
+    assert schema["properties"]["metadata"] == source["properties"]["metadata"]

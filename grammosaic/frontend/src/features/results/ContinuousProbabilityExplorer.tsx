@@ -57,6 +57,9 @@ export function ContinuousProbabilityExplorer({
     (item) => item.variable_id === variable,
   );
   const curve = curves.find((item) => item.estimand === estimand) ?? curves[0];
+  const measurementName = value.input.measurements?.find(
+    (measurement) => measurement.variable_id === variable,
+  )?.name;
   const layerLabel =
     curve?.estimand === "within_family"
       ? "语系内部 · X 相对语系均值的偏离"
@@ -66,7 +69,7 @@ export function ContinuousProbabilityExplorer({
   if (!curve)
     return (
       <p className="result-explorer-note">
-        此 X 未保存连续概率曲线与概率差；原保存 OR 仍可查看。
+        此项测量尚无已保存的概率曲线。
         {(result.unavailable ?? [])
           .filter((item) => item.variable_id === variable)
           .map((item, index) => (
@@ -119,7 +122,11 @@ export function ContinuousProbabilityExplorer({
       <div className="continuous-curve-plot">
         <div className="result-plot-heading">
           <div>
-            <h3>{layerLabel} · 事件概率</h3>
+            <h3>
+              {measurementName || variable} · {curve.estimand === "within_family"
+                ? "语系内部的预测概率"
+                : curve.estimand === "between_family" ? "语系之间的预测概率" : "预测概率"}
+            </h3>
             <p>
               中位数 · 95% 等尾后验区间{" "}
               <button
@@ -322,15 +329,14 @@ export function ContinuousProbabilityExplorer({
           {(curve.estimand === "within_family" ||
             curve.estimand === "between_family") && (
             <p>
-              {curve.fixed_conditions}；参照语言{" "}
-              {curve.reference_language_keys?.length}{" "}
-              种。逐语系支持与实际参照见下方保存数值。
+              {curve.fixed_conditions} 本曲线使用 {curve.reference_language_keys?.length} 种参照语言。
             </p>
           )}
           <p>
-            参照为实际纳入的 {value.input.sample.languages}{" "}
-            种语言，每语言等权；保留其他 X
-            与原谱系／社会空间背景。语言内先平均完整线性预测量，再转为概率。
+            {curve.estimand !== "within_family" && curve.estimand !== "between_family" && (
+              <>各点都使用同一批 {value.input.sample.languages} 种语言。</>
+            )}
+            模型只改变横轴所示的量，保留各语言原有的其他条件。每种语言先得到一个概率，再对这些概率等权取平均。
           </p>
           <p>
             曲线连接原保存网格的后验中位数，阴影为逐点 95%
@@ -340,8 +346,7 @@ export function ContinuousProbabilityExplorer({
             {curve.estimand === "overall" ? "语言等权贡献分布" : layerLabel}
             ：Q25 = {formatNumber(curve.q25)} {curve.unit}；Q75 ={" "}
             {formatNumber(curve.q75)} {curve.unit}
-            。概率差来自原保存联合抽样，使用百分点，不能解释为相对百分比变化。近似
-            ESS 与此 Q25→Q75 概率差分开读取；分解项不套用原 ESS。
+            。两者分别是第 25 和第 75 百分位数。图中比较这两个位置的预测概率，差值以百分点计。
           </p>
           <ScientificFields
             rows={[

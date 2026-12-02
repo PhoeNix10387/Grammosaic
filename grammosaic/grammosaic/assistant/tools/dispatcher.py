@@ -4,16 +4,16 @@ import hashlib
 import json
 import logging
 import sqlite3
+import time
 
 from pydantic import ValidationError
-from research_literature.errors import LiteratureUnavailableError
+from research_literature.errors import LiteratureUnavailableError, SemanticRetrievalUnavailable
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
 from grammosaic.app.evidence.references import original_read
 from grammosaic.app.preparations.review import FrozenAccessError
-from grammosaic.app.research.contracts import ResearchOut
 from grammosaic.assistant.tools import contracts as c
-from grammosaic.assistant.tools.handlers.actions import ActionHandoff, ActionTools
+from grammosaic.assistant.tools.handlers.actions import ActionHandoff, ActionTools, handed_off
 from grammosaic.assistant.tools.handlers.activities import ActivityTools
 from grammosaic.assistant.tools.handlers.analysis import AnalysisTools
 from grammosaic.assistant.tools.handlers.charts import ChartTools
@@ -29,7 +29,7 @@ from grammosaic.assistant.tools.handlers.variables import VariablesTools
 from grammosaic.assistant.tools.handlers.wide_inclusion import WideInclusionTools
 from grammosaic.assistant.tools.handlers.workspace import WorkspaceTools
 from grammosaic.assistant.tools.registry import register_tools
-from grammosaic.assistant.tools.types import Invocation, ToolFailure, digest, public
+from grammosaic.assistant.tools.types import Invocation, IssuedObservation, ToolFailure, digest, public
 from grammosaic.assistant.tools.worker_scope import check_worker_call
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import (
@@ -41,7 +41,6 @@ from grammosaic.errors import (
     NotFoundError,
     StaleVersionError,
 )
-from grammosaic.research.reading import current_requirements
 
 # These tools read pinned sources without depending on the submitted research selection.
 REUSABLE_READS = frozenset(
@@ -74,8 +73,13 @@ FROZEN_IDENTITY_READS = frozenset(
         "analysis.family_comparison",
         "analysis.model_comparison",
         "evidence.result",
+        "code.artifact",
     }
-)
+) | REUSABLE_READS
+
+# Both frozen readers and live job/receipt readers resolve their target themselves.
+# The latter must query the current object even when an earlier receipt is identical.
+SELF_RESOLVING_READS = FROZEN_IDENTITY_READS | {"analysis.job", "research.actions", "code.list", "code.read"}
 
 
 class ResearchTools(
@@ -115,20 +119,16 @@ class ResearchTools(
         return [t.descriptor() for t in self.tools.values()]
 
     def begin(self, owner, research_id):
-        research = ResearchOut.model_validate(self.service.get(owner, research_id)).model_dump()
-        from grammosaic.assistant.tasks.context import backend_research
-
-        research = backend_research(research)
+        research = self.service.assistant_state(owner, research_id, normalized=True)
         return Invocation(owner, research_id, research)
 
     def check(self, ctx):
         if ctx.cancelled.is_set():
             raise ToolFailure("cancelled", "Invocation cancelled; late output discarded")
-        current = self.service.get(ctx.owner, ctx.research_id)
-        for key in ("evidence",):
-            if current[key] != ctx.research[key]:
-                raise ToolFailure("stale_version", "Actual research selection or evidence changed")
-        return current
+
+    def read_current(self, ctx):
+        self.check(ctx)
+        return self.service.assistant_state(ctx.owner, ctx.research_id)
 
     def check_source(self, name, arguments=None):
         """Check the source actually being read, not every installed research asset."""
@@ -141,7 +141,6 @@ class ResearchTools(
                 self.config.literature_root / "current.json"
             ).read_bytes() != self._literature_pointer:
                 raise ToolFailure("stale_version", "Selected knowledge-base release changed")
-            self.library().check()
         if name not in {"variables.keyword", "variables.semantic", "variables.source.search"}:
             return
         if name in {"variables.keyword", "variables.source.search"}:
@@ -196,7 +195,7 @@ class ResearchTools(
         parsed = tool.input.model_validate(arguments, strict=True).model_dump()
         saved_source = name == "literature.read" and parsed.get("source_ref")
         versions = self.resource_versions()
-        for value in reversed(list(ctx.results.values())):
+        for value in reversed(ctx.results.values()):
             if (
                 value.get("tool") != name
                 or value.get("status") != "ok"
@@ -209,14 +208,15 @@ class ResearchTools(
             ):
                 continue
             try:
-                result = c.ToolResult.model_validate(value, strict=True)
-                if (
-                    name in LITERATURE_SEARCHES
-                    and not tool.input.model_fields.keys() <= result.input.keys()
-                ):
-                    # Current search observations record their scope and ranking policy explicitly.
+                previous_input = value.get("input")
+                if not isinstance(previous_input, dict):
                     continue
-                prior = tool.input.model_validate(result.input, strict=True).model_dump()
+                if name in LITERATURE_SEARCHES and not tool.input.model_fields.keys() <= previous_input.keys():
+                    # Search observations must explicitly identify the scope and ranking policy.
+                    continue
+                if tool.input.model_validate(previous_input, strict=True).model_dump() != parsed:
+                    continue
+                result = c.ToolResult.model_validate(value, strict=True)
                 tool.output.model_validate(result.data, strict=True)
             except ValidationError:
                 continue
@@ -226,7 +226,7 @@ class ResearchTools(
                 if any(not candidate_identity(item["card"]["id"]) for item in result.data["items"]):
                     # Keep historical results saved; current discovery uses three sources.
                     continue
-            if prior == parsed and result.result_ref:
+            if result.result_ref:
                 if name == "variables.read":
                     changed = False
                     for item in result.data["items"]:
@@ -244,8 +244,11 @@ class ResearchTools(
                 return result
         return None
 
-    def check_saved_source(self, name, arguments, result):
-        """Retain the checks normally performed by the source handlers, without searching."""
+    def check_saved_source(self, ctx, name, arguments, result):
+        """Verify the actual source of a reused observation within the current reading scope."""
+        if name == "literature.read" and arguments.get("source_ref"):
+            self._resolve_reference(ctx, arguments["source_ref"])
+            return
         if name.startswith("variables."):
             if name in {"variables.keyword", "variables.semantic", "variables.source.search"}:
                 retrieval = self.retrieval_service()
@@ -264,23 +267,12 @@ class ResearchTools(
                 expected = list(dict.fromkeys(arguments["ids"]))
                 if [item["measurement"]["id"] for item in items] != expected:
                     raise ValueError("Saved variable identities differ from requested IDs")
-            for item in items:
-                self.evidence.measurements([item["measurement"]])
-                if name == "variables.read":
-                    current = self.service.source_measurement_reading(item["measurement"]["id"])
-                    if current.measurement_ref.model_dump(mode="json") != item["measurement_ref"]:
-                        raise StaleVersionError(
-                            "Saved measurement definition differs from current source"
-                        )
-                    if [ref.model_dump(mode="json") for ref in current.interpretation_refs] != item[
-                        "interpretation_refs"
-                    ]:
-                        raise StaleVersionError("Shared measurement interpretation changed")
-                else:
+            self.evidence.measurements([item["measurement"] for item in items])
+            if name != "variables.read":
+                for item in items:
                     self.variable_hit(item["card"])
         else:
             library = self.library()
-            library.check()
             documents = (
                 {item["hit"]["document_id"] for item in result.data["items"]}
                 if name in {"literature.keyword", "literature.hybrid"}
@@ -307,51 +299,19 @@ class ResearchTools(
                     raise ValueError("Saved quotation locators differ from the request")
 
     def source_read(self, ctx, name, arguments):
-        """Read a discovery lane without counting it as a direct model action."""
-        return self.call(ctx, name, arguments, track_action=False)
-
-    @staticmethod
-    def source_action_scope(research):
-        """Pinned evidence can be reconsidered after the research question or scope changes."""
-        return digest(
-            [
-                research.get("question"),
-                research.get("bag"),
-                research.get("materials"),
-                research.get("exclusions"),
-                current_requirements(research.get("requirements", [])),
-            ]
-        )
-
-    def reused_read(self, ctx, name, arguments, *, track_action=False):
-        """Share checked evidence; internal discovery sharing is not another model action."""
-        check_worker_call(ctx, self.tools, name, arguments)
-        self.check(ctx)
-        self.check_source(name, arguments)
-        result = self.saved_read(ctx, name, arguments)
-        if result is None:
-            return None
-        self.check_saved_source(name, arguments, result)
-        research = self.check(ctx)
-        if track_action:
-            parsed = self.tools[name].input.model_validate(arguments, strict=True).model_dump()
-            key = digest([name, parsed])
-            stamp = (result.result_ref, ctx.progress, self.source_action_scope(research))
-            if ctx.last_actions.get(key) == stamp:
-                raise ToolFailure(
-                    "no_progress",
-                    f"Repeated {name} with the same arguments returned unchanged evidence",
-                )
-            ctx.last_actions[key] = stamp
-        self.on_reused_read(ctx, result)
-        self.check(ctx)
-        ctx.trace.append({"arguments": arguments, "result": result.model_dump()})
-        return result
+        return self.call(ctx, name, arguments)
 
     def on_reused_read(self, ctx, result):
-        """Durable tasks record reuse separately from an executed tool."""
+        """Persistent task runtimes record reuse without duplicating scientific artifacts."""
 
-    def call(self, ctx, name, arguments, *, track_action=True):
+    def execute_handler(self, ctx, name, arguments, handler, parsed):
+        return handler(ctx, parsed)
+
+    def on_tool_completed(self, ctx, name, arguments, result, started):
+        """Persistent task runtimes journal the outcome of an executed tool."""
+
+    def call(self, ctx, name, arguments):
+        started = time.monotonic()
         base = dict(
             input=arguments,
             tool=name,
@@ -376,25 +336,25 @@ class ResearchTools(
             if name == "literature.read" and parsed.source_ref:
                 base["resource_versions"] = {}
             self.check_source(name, arguments)
-            reused = (
-                self.reused_read(ctx, name, arguments, track_action=track_action)
-                if name in REUSABLE_READS
-                else None
-            )
-            if reused is not None:
-                return reused
-            key = digest([name, parsed.model_dump()])
-            raw = tool.handler(ctx, parsed)
+            if name in REUSABLE_READS:
+                reused = self.saved_read(ctx, name, arguments)
+                if reused is not None:
+                    self.check_saved_source(ctx, name, arguments, reused)
+                    if ctx.cancelled.is_set():
+                        raise ToolFailure("cancelled", "Task stopped during read")
+                    self.on_reused_read(ctx, reused)
+                    ctx.trace.append({"arguments": arguments, "result": reused.model_dump()})
+                    return reused
+            raw = self.execute_handler(ctx, name, arguments, tool.handler, parsed)
+            if tool.effect == "read" and ctx.cancelled.is_set():
+                raise ToolFailure("cancelled", "Task stopped during read")
             identity_input = parsed.model_dump(mode="json")
             if name == "evidence.result":
                 reference, value = original_read(parsed.result_ref, raw["value"])
                 base["input"] = identity_input = {"result_ref": reference}
                 raw = {"value": value}
             data = public(tool.output.model_validate(raw).model_dump(mode="json"))
-            if tool.effect == "research_action" and (
-                data["value"].get("continuation_task_id")
-                or (data["value"].get("preparation") or {}).get("analysis_requested")
-            ):
+            if tool.effect == "research_action" and handed_off(data["value"]):
                 receipt = data["value"]
                 if (
                     receipt["research_id"] != ctx.research_id
@@ -405,11 +365,9 @@ class ResearchTools(
                 # The authoritative transaction already stopped this task. No late artifact,
                 # model repair or second execution may be attempted on the old generation.
                 raise ActionHandoff(receipt)
-            research = self.check(ctx)  # Discard output from a cancelled or superseded read.
-            self.check_source(name, arguments)
             # Frozen reads retain their original identity across unrelated workspace edits.
             # The saved envelope still identifies the research, arguments and resource versions.
-            if name in FROZEN_IDENTITY_READS:
+            if name in FROZEN_IDENTITY_READS or (name == "code.read" and parsed.matching_file is not None):
                 identity = [base]
             elif name == "research.actions" and parsed.operation_id is None:
                 # Read live state every time. Its identity changes with the returned state,
@@ -421,31 +379,21 @@ class ResearchTools(
                     ctx.task_generation,
                     name,
                 ]
+            elif tool.effect == "read":
+                identity = [ctx.research_id, base["evidence"], name]
             else:
                 identity = [ctx.research_id, ctx.research, name]
             ref = "result:" + digest([*identity, identity_input, data])
-            scope = self.source_action_scope(research) if name in REUSABLE_READS else None
-            if (
-                track_action
-                and tool.effect in {"read", "research_action"}
-                and ctx.last_actions.get(key) == (ref, ctx.progress, scope)
-            ):
-                raise ToolFailure(
-                    "no_progress",
-                    f"Repeated {name} with the same arguments returned unchanged evidence",
-                )
-            if ref not in ctx.results:
-                ctx.progress += 1
-            if track_action:
-                ctx.last_actions[key] = (ref, ctx.progress, scope)
+            if name == "analysis.predictive" and data["value"].get("edition"):
+                from grammosaic.assistant.workflows.predictive_feedback import bind_predictive_readers
+
+                data = {"value": bind_predictive_readers(data["value"], ref)}
             result = c.ToolResult(
                 **base,
                 status="no_matches" if data.get("items") == [] else "ok",
                 result_ref=ref,
                 data=data,
             )
-            ctx.results[ref] = result.model_dump()
-            ctx.loaded_evidence_refs.discard(ref)
         except FrozenAccessError as e:
             message = "Owned frozen reading was rejected"
             if e.status_code == 422:
@@ -482,6 +430,13 @@ class ResearchTools(
                 status="error",
                 data={"public_error": AssetChangedError.code},
                 error=c.ToolError(code="invalid_reference", message=str(exc)),
+            )
+        except SemanticRetrievalUnavailable as exc:
+            result = c.ToolResult(
+                **base, status="error", error=c.ToolError(
+                    code="service_unavailable",
+                    message=f"{exc} Keyword lookup and reading a known source are independent capabilities.",
+                ),
             )
         except LiteratureUnavailableError as exc:
             result = c.ToolResult(
@@ -547,6 +502,17 @@ class ResearchTools(
                     message=f"Host tool failed ({type(exc).__name__}); inspect host diagnostics",
                 ),
             )
+        if self.on_tool_completed(ctx, name, arguments, result, started) is False:
+            ctx.cancel()
+            result = c.ToolResult(
+                **base, status="error",
+                error=c.ToolError(code="cancelled", message="Task stopped; late output discarded"),
+            )
+        elif result.result_ref:
+            if result.result_ref not in ctx.results:
+                ctx.progress += 1
+            ctx.results[result.result_ref] = IssuedObservation(result.model_dump())
+            ctx.loaded_evidence_refs.discard(result.result_ref)
         ctx.trace.append({"arguments": arguments, "result": result.model_dump()})
         return result
 

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from research_methods import execution as storage
 from research_methods.models.binary import (
     decomposition_probabilities,
     posterior,
@@ -22,7 +23,6 @@ from research_methods.models.binary.probabilities import (
 )
 
 from . import additive_contracts as c
-from . import relationship_runtime as storage
 
 VERSION = "sample-category-probabilities-v1"
 FILES = (
@@ -31,11 +31,22 @@ FILES = (
 )
 
 
-def _bindings(input_directory, result_directory, input_id, result_id):
-    from .additive_service import read_input, read_result
+def _bindings(input_directory, result_directory, input_id, result_id, *, for_summary=False):
+    from .additive_service import read_input, read_result, read_result_probability_binding
 
-    meta = read_input(input_directory, expected_input_id=input_id)
-    result = read_result(result_directory, expected_input_id=input_id, expected_result_id=result_id)
+    meta = read_input(
+        input_directory, expected_input_id=input_id, for_comparison_scores=for_summary
+    )
+    if for_summary:
+        result, manifest = read_result_probability_binding(
+            result_directory, expected_input_id=input_id, expected_result_id=result_id
+        )
+        fit_sha256 = manifest["files"]["fit.rds"]
+    else:
+        result = read_result(
+            result_directory, expected_input_id=input_id, expected_result_id=result_id
+        )
+        fit_sha256 = storage.digest(Path(result_directory) / "fit.rds")
     contributions = json.loads((Path(input_directory) / "contributions.json").read_text())
     return (
         meta,
@@ -44,7 +55,7 @@ def _bindings(input_directory, result_directory, input_id, result_id):
             input_manifest_sha256=storage.digest(Path(input_directory) / "manifest.json"),
             result_manifest_sha256=storage.digest(Path(result_directory) / "manifest.json"),
             contributions_sha256=storage.digest(Path(input_directory) / "contributions.json"),
-            fit_sha256=storage.digest(Path(result_directory) / "fit.rds"),
+            fit_sha256=fit_sha256,
         ),
         result,
     )
@@ -155,7 +166,7 @@ def produce_category_probabilities(
                 },
             ),
         )
-        storage._seal(output, VERSION)
+        storage.seal(output, VERSION)
         state.update(status="complete")
         storage.save(output / "state.json", state)
     except BaseException as error:
@@ -169,11 +180,12 @@ def produce_category_probabilities(
         result_directory,
         expected_input_id=expected_input_id,
         expected_result_id=expected_result_id,
+        for_summary=False,
     )
 
 
 def read_category_probabilities(
-    input_directory, result_directory, *, expected_input_id, expected_result_id
+    input_directory, result_directory, *, expected_input_id, expected_result_id, for_summary=True
 ):
     output = Path(result_directory) / "category-probabilities"
     if not (output / "state.json").is_file():
@@ -185,11 +197,19 @@ def read_category_probabilities(
         return c.CategoryProbabilityAvailability(
             reason=state.get("error") or "样本参照类别概率尚未完成。"
         )
-    manifest = storage._verify(output, VERSION)
+    if for_summary:
+        # Older sidecars only store their input/result bindings in state.
+        sealed_id = json.loads((output / "manifest.json").read_text())["id"]
+        manifest = storage.verify_consumed_files(
+            output, VERSION, sealed_id, {"request.json", "probabilities.json"}
+        )
+    else:
+        manifest = storage.verify(output, VERSION)
     if not {"request.json", "joint-draws.json", "probabilities.json"} <= set(manifest["files"]):
         raise ValueError("Saved category probability artifacts are incomplete")
     meta, rows, binding, result = _bindings(
-        input_directory, result_directory, expected_input_id, expected_result_id
+        input_directory, result_directory, expected_input_id, expected_result_id,
+        for_summary=for_summary,
     )
     value = c.CategoryProbabilityResult.model_validate_json(
         (output / "probabilities.json").read_text()
@@ -271,7 +291,7 @@ def read_category_probabilities(
         )
         or [(v.variable_id, v.code_id) for v in value.categories] != categories
         or [(v.variable_id, v.from_code_id, v.to_code_id) for v in value.differences] != differences
-        or value.provenance.get("joint_draws_sha256") != storage.digest(output / "joint-draws.json")
+        or value.provenance.get("joint_draws_sha256") != manifest["files"]["joint-draws.json"]
         or any(not 0 <= p.posterior.q025 <= p.posterior.q975 <= 1 for p in value.categories)
         or any(not -1 <= p.posterior.q025 <= p.posterior.q975 <= 1 for p in value.differences)
     ):

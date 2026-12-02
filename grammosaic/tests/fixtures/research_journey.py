@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 from tests.fixtures.modeling.additive_saved import fake_bm, mock_fit_files, mock_prepare_files
 from tests.fixtures.workspace import op
 
@@ -21,9 +22,10 @@ def native_journey(clients, code_foundation, monkeypatch, tmp_path):
 
 
 def build_journey(clients, prepared, monkeypatch, tmp_path):
+    from research_methods import execution as runtime
+
     from grammosaic.data.exploration.measurement_reading import load_measurement
     from grammosaic.data.samples.frozen_review import FrozenPreparationReader
-    from grammosaic.modeling.methods import relationship_runtime as runtime
 
     a, b, config = clients
     assets, variables, catalog = prepared
@@ -50,24 +52,22 @@ def build_journey(clients, prepared, monkeypatch, tmp_path):
         monkeypatch.setattr(
             research.preparations.assets, "area_directory", lambda: tmp_path / "area"
         )
-        for module in (
-            "grammosaic.data.samples.catalog_context_store",
-            "grammosaic.data.samples.analysis_wide_reader",
+        for factory in (
+            "grammosaic.data.samples.catalog_context_store.CatalogContextReader",
+            "grammosaic.data.samples.analysis_wide_reader.open_analysis_context",
         ):
-            monkeypatch.setattr(module + ".CatalogContextReader", lambda *args, **kwargs: catalog)
+            monkeypatch.setattr(factory, lambda *args, **kwargs: catalog)
     queued = []
     actions = []
     monkeypatch.setattr(a.app.state.assistant, "submit", lambda *args: queued.append(args))
     monkeypatch.setattr(research.preparations, "dispatch", queued.append)
     monkeypatch.setattr(service.executor, "submit", lambda *args: queued.append(args))
-    types = tmp_path / "synthetic-types.ini"
-    types.write_text("synthetic classification stub")
 
-    def phylogeny(reader, *args, **kwargs):
+    def phylogeny(catalog, rows):
         # The scientific producer is replaced; all sample/design construction remains real.
-        return fake_bm(NS(source=reader)), {}, types
+        return fake_bm(NS(source=NS(rows=rows))), {}
 
-    monkeypatch.setattr(runtime, "build_phylogeny", phylogeny)
+    monkeypatch.setattr(source_binding, "build_phylogeny", phylogeny)
 
     def run(action, source, directory, **kwargs):
         actions.append(action)
@@ -77,7 +77,7 @@ def build_journey(clients, prepared, monkeypatch, tmp_path):
         else:
             mock_fit_files(source, directory)
 
-    monkeypatch.setattr(runtime, "_run_r", run)
+    monkeypatch.setattr(runtime, "run_r", run)
     monkeypatch.setattr(
         "grammosaic.modeling.methods.category_probabilities.produce_category_probabilities",
         lambda *args, **kwargs: None,

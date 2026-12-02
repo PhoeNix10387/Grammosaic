@@ -7,13 +7,14 @@ import io
 import json
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import AliasChoices, Field, model_validator
 
 from grammosaic.data.exploration.sampling import coverage_stages
 from grammosaic.data.exploration.types import ExplorationQuery, MatchingLanguageSource
+from grammosaic.data.samples.analysis_wide import VERSION as WIDE_VERSION
 from grammosaic.data.samples.analysis_wide_reader import WideQuery
 from grammosaic.data.sources.domain_files import PublicSource
-from grammosaic.errors import ConflictError, InvalidInputError
+from grammosaic.errors import AssetChangedError, ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import PlanScope
 
@@ -78,8 +79,40 @@ class PhylogenyInput(NamedInput):
 
 class PreparationInput(NamedInput):
     kind: Literal["preparation"]
-    preparation_id: str = Field(min_length=1)
-    query: WideQuery = Field(default_factory=WideQuery)
+    preparation_job_id: str = Field(
+        min_length=1,
+        validation_alias=AliasChoices("preparation_job_id", "preparation_id"),
+        description="Owned preparation work ID from a saved code_input reference.",
+    )
+    content_digest: str | None = Field(
+        default=None, min_length=1, description="Optional assertion of the original frozen content."
+    )
+    query: WideQuery | None = Field(
+        default=None, description="Omit or use null for the complete original frozen rows."
+    )
+
+
+def preparation_code_input(preparation_job_id: str, content_digest: str) -> dict:
+    return PreparationInput(
+        kind="preparation",
+        name=f"preparation-{preparation_job_id}.csv",
+        preparation_job_id=preparation_job_id,
+        content_digest=content_digest,
+    ).model_dump(mode="json")
+
+
+def preparation_mount(job):
+    return {
+        "preparation_job_id": job["id"],
+        "content_digest": job.get("source_preparation_id"),
+        "code_input": preparation_code_input(job["id"], job["source_preparation_id"])
+        if (
+            job["status"] == "ready"
+            and job.get("ordinary_version") == WIDE_VERSION
+            and job.get("source_preparation_id")
+        )
+        else None,
+    }
 
 
 class ArtifactInput(NamedInput):
@@ -535,37 +568,64 @@ def resolve_files(service, owner, research_id, requests, directory):
             }
         elif item.kind == "preparation":
             from grammosaic.app.preparations.read_requests import WideRead
-            from grammosaic.app.preparations.review import FrozenReviewService
+            from grammosaic.app.preparations.review import FrozenAccessError, FrozenReviewService
 
-            owned = service.preparations.get(owner, research_id, item.preparation_id)
+            identity = item.preparation_job_id
+            mount = f"Preparing code input {item.name!r} for preparation_job_id={identity!r}"
+            try:
+                owned = service.preparations.get(owner, research_id, identity)
+            except NotFoundError as error:
+                raise NotFoundError(
+                    f"{mount}: no owned preparation job found. "
+                    "Copy the saved code_input or use its preparation_job_id. "
+                    "The frozen content digest identifies the data."
+                ) from error
+            if owned["status"] != "ready":
+                raise ConflictError(
+                    f"{mount}: preparation job is {owned['status']}; expected ready."
+                )
+            if not owned.get("source_preparation_id"):
+                raise ConflictError(f"{mount}: preparation job has no frozen content binding.")
+            if item.content_digest and item.content_digest != owned["source_preparation_id"]:
+                raise ConflictError(f"{mount}: frozen content_digest does not match this job.")
+            query = item.query or WideQuery()
             command = WideRead(
                 source_preparation_id=owned["source_preparation_id"],
                 preparation_id=owned.get("preparation_id"),
                 expected_generation=owned["generation"],
-                query=item.query,
+                query=query,
             )
             reader = FrozenReviewService(service.preparations, None)
 
-            def export(r, query=item.query):
+            def export(r, frozen_query=query):
                 return {
-                    "csv": r.export_csv(query),
+                    "csv": r.export_csv(frozen_query),
                     "binding": r.binding().model_dump(mode="json"),
                     "schema": r.schema(),
                 }
 
-            value = reader._read(
-                owner,
-                research_id,
-                item.preparation_id,
-                command,
-                export,
-                lambda value, **fields: {**fields, **value},
-                invalid_query=True,
-            )
+            try:
+                value = reader._read(
+                    owner,
+                    research_id,
+                    identity,
+                    command,
+                    export,
+                    lambda value, **fields: {**fields, **value},
+                    invalid_query=True,
+                )
+            except FrozenAccessError as error:
+                issue = error.issues[0]
+                detail = f"{issue.stage} ({error.code}). {issue.message}"
+                raise ConflictError(f"{mount}: {detail}") from error
             data = value.pop("csv").encode()
             rows = sum(1 for _ in csv.DictReader(io.StringIO(data.decode())))
             fmt = "csv"
-            provenance = {**value, "query": item.query.model_dump(mode="json")}
+            provenance = {
+                **value,
+                "content_digest": owned["source_preparation_id"],
+                "query": query.model_dump(mode="json"),
+            }
         elif item.kind in {"model_input", "posterior"}:
             payload, provenance, rows = scientific_file(service, owner, research_id, item)
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
@@ -708,9 +768,12 @@ def scientific_file(service, owner, research_id, item):
         owner, research_id, item.result_id, input_id, result_id
     )
     directory = relationships._path(binding["directory"])
-    result = additive_service.read_result(
-        directory, expected_input_id=input_id, expected_result_id=result_id
-    )
+    try:
+        result = additive_service.read_result(
+            directory, expected_input_id=input_id, expected_result_id=result_id
+        )
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        raise AssetChangedError("原拟合结果未通过完整性校验，无法导出后验样本。") from error
     contributions = json.loads((directory / "input-contributions.json").read_text())
     posterior = read_shared_posterior(
         directory,

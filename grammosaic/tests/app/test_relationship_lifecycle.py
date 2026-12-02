@@ -307,6 +307,7 @@ def test_empty_study_transform_save_select_prepare_compile_run_report(journey, d
         "content_result_id": run["content_result_id"],
         "contrast_index": None,
         "family_comparison": None,
+        "category_difference_selection": None,
     }
     queued_delivery = [
         args[-1]

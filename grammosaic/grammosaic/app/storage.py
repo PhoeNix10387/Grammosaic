@@ -1,5 +1,6 @@
 from sqlalchemy import (
     JSON,
+    LargeBinary,
     ForeignKey,
     Index,
     Integer,
@@ -133,6 +134,14 @@ class EventRow(Base):
     payload: Mapped[dict] = mapped_column(JSON)
 
 
+class ModelRequestRow(Base):
+    __tablename__ = "workspace_model_requests"
+    event_id: Mapped[int] = mapped_column(
+        ForeignKey("workspace_task_events.id", ondelete="CASCADE"), primary_key=True
+    )
+    compressed: Mapped[bytes] = mapped_column(LargeBinary)
+
+
 class AttemptRow(Base):
     __tablename__ = "workspace_task_attempts"
     task_id: Mapped[str] = mapped_column(ForeignKey("workspace_tasks.id"), primary_key=True)
@@ -197,7 +206,19 @@ PATH_ARTIFACT_INDEX = Index(
 )
 
 
-TASK_TABLES = [TaskRow.__table__, EventRow.__table__, AttemptRow.__table__, ArtifactRow.__table__]
+ARTIFACT_READING_INDEX = Index(
+    "ix_workspace_task_artifacts_reading", ArtifactRow.task_id,
+    literal_column("json_extract(payload, '$.tool')"),
+    literal_column("json_extract(payload, '$.status')"),
+)
+PROPOSAL_START_FILTER = """json_extract(payload, '$.kind') = 'tool_started'
+    AND json_extract(payload, '$.data.tool') = 'workspace.proposal.create'"""
+PROPOSAL_START_INDEX = Index(
+    "ix_workspace_proposal_starts", EventRow.task_id, EventRow.id,
+    sqlite_where=text(PROPOSAL_START_FILTER),
+)
+
+TASK_TABLES = [TaskRow.__table__, EventRow.__table__, ModelRequestRow.__table__, AttemptRow.__table__, ArtifactRow.__table__]
 
 
 TABLES += TASK_TABLES

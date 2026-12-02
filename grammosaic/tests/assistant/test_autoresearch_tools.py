@@ -36,12 +36,15 @@ def test_autoresearch_native_tools_distinguish_execution_from_report_writing(too
         "expected_version",
         "operation_basis",
     }
-    assert set(ReportGenerate.model_json_schema()["properties"]) == {
+    report_schema = ReportGenerate.model_json_schema()
+    assert set(report_schema["properties"]) == {
         "report",
         "complete",
         "closure_record_id",
         "report_id",
+        "text_edits",
     }
+    assert set(report_schema["$defs"]["ReportTextEdit"]["required"]) == {"before", "after"}
 
 
 def test_start_uses_persistent_authorization_and_exact_task_context(monkeypatch):
@@ -52,7 +55,7 @@ def test_start_uses_persistent_authorization_and_exact_task_context(monkeypatch)
     host = WorkspaceTools()
     host.service = SimpleNamespace(
         start_plan=Mock(return_value={"pending": True}),
-        get=Mock(return_value={"id": "research", "evidence": None}),
+        assistant_state=Mock(return_value={"id": "research", "evidence": None}),
     )
     ctx = SimpleNamespace(owner="owner", research_id="research", task_id="task", task_generation=3)
     args = PlanStart(plan_id="p", operation_id="operation", expected_version=2)

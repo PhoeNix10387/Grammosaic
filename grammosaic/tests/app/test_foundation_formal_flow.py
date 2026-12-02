@@ -103,7 +103,7 @@ def test_owned_preparation_and_frozen_input_share_native_sources(foundation_app,
         mock_prepare_files(output)
 
     monkeypatch.setattr(
-        "grammosaic.modeling.methods.relationship_runtime._run_r", synthetic_backend
+        "research_methods.execution.run_r", synthetic_backend
     )
     plan = service.relationships.save(
         owner,

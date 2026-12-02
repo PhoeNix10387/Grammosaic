@@ -32,7 +32,10 @@ def library_tools(tools, monkeypatch):  # noqa: F811
                         "reason": "Core definition",
                     },
                 },
-                "context": {"hit": {"id": "chunk", "text": "Source definition"}},
+                "context": {
+                    "hit": {"id": "chunk", "text": "Source definition"},
+                    "adjacent_blocks": [{"id": "nearby", "text": "An adjacent qualification."}],
+                },
             }
         ]
 
@@ -95,8 +98,16 @@ def test_installed_hit_retained_as_exact_activity_source(library_tools, monkeypa
         {"tool": search.tool, "status": search.status, "result_ref": search.result_ref},
         artifact=search.model_dump(mode="json"),
     )
-    retain = compact(search.model_dump())["data"]["items"][0]["retain"]
-    retained = call(worker, ctx, retain["tool"], **retain["arguments"])
+    source_ref = compact(search.model_dump())["data"]["items"][0]["source_ref"]
+    original_item = search.data["items"][0]
+    exact = call(worker, ctx, "evidence.result", result_ref=source_ref)
+    assert compact(exact.model_dump(), result_lookup=ctx.results.__getitem__)["data"]["value"] == original_item
+    reading = call(worker, ctx, "literature.read", source_ref=source_ref)
+    shown = compact(reading.model_dump())["data"]
+    assert shown["source"]["release"] == "test-v1"
+    assert shown["content"]["hit"] == original_item["context"]["hit"]
+    assert shown["content"]["adjacent_blocks"] == original_item["context"]["adjacent_blocks"]
+    retained = call(worker, ctx, "workspace.literature.add", source_ref=source_ref)
     receipt = retained.data["value"]["retained_source"]
     assert receipt["activity_source"] == {"kind": "literature", "id": "work"}
     reader = receipt["read"]
@@ -119,7 +130,7 @@ def test_search_scope_priority_feedback_and_distinct_reuse(library_tools, name):
         == LiteratureQuery(query="possession", categories=["linguistic-concepts"]).model_dump()
     )
     assert (
-        compact(result.model_dump())["data"]["items"][0]["source"]["classification"]["priority"]
+        compact(result.model_dump())["data"]["sources"][0]["priority"]
         == "P1"
     )
     assert worker.saved_read(ctx, name, result.input) == result

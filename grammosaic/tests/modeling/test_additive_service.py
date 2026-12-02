@@ -3,11 +3,11 @@
 import json
 
 import pytest
+from research_methods import execution as storage
 
 from grammosaic.modeling.methods import additive_contracts as c
 from grammosaic.modeling.methods import additive_service
 from grammosaic.modeling.methods import additive_service as service
-from grammosaic.modeling.methods import relationship_runtime as storage
 from tests.fixtures.modeling.additive import COMBINATIONS
 from tests.fixtures.modeling.additive_saved import (
     frozen,
@@ -193,14 +193,14 @@ def test_all_original_observations_expansion_and_native_adopted_evidence_remain_
     assert page.total == 16 and page.rows[0].weight == 1 / 2
     assert page.rows[0].society_native_point["state"] == "missing"
     assert page.rows[0].society_point["state"] == "valid"
-    verify = storage._verify
+    verify = storage.verify
     verifications = []
 
     def counted_verify(*args, **kwargs):
         verifications.append(args[0])
         return verify(*args, **kwargs)
 
-    monkeypatch.setattr(storage, "_verify", counted_verify)
+    monkeypatch.setattr(storage, "verify", counted_verify)
     sources = service.read_contribution_sources(
         directory, reader, expected_input_id=view.input_id, contribution_index=0
     )
@@ -427,7 +427,7 @@ def test_saved_result_does_not_attach_to_another_input_and_result_audits_are_che
         0.05,
     )  # Same sum, different actual contribution weights.
     storage.save(tmp_path / "run" / "weights-audit.json", audit)
-    manifest = storage._seal(tmp_path / "run", c.RESULT_VERSION)
+    manifest = storage.seal(tmp_path / "run", c.RESULT_VERSION)
     storage.save(
         tmp_path / "run" / "state.json",
         dict(status="complete", input_id=view.input_id, result_id=manifest["id"]),
@@ -458,3 +458,29 @@ def test_actual_r_prepare_checks_stack_constraints_priors_and_joint_lincomb_api_
     assert all(block["constraint"] for block in audit["backend"]["category_blocks"])
     assert view.sample.languages == 8 and view.sample.contributions == 16
     assert not (directory / "fit.rds").exists()
+
+
+def test_codebook_reads_hash_only_the_material_they_use(tmp_path, monkeypatch):
+    directory, view, _, _ = frozen(tmp_path, monkeypatch, ("nominal",))
+    args = {"expected_input_id": view.input_id}
+    variable = view.outcome.variable_id
+    expected = service.read_measurement(directory, variable, **args)
+    expected_all = service.read_fit_measurements(directory, **args)
+    digest = storage.digest
+    hashed = []
+
+    def track(path):
+        hashed.append(path.name)
+        return digest(path)
+
+    monkeypatch.setattr(storage, "digest", track)
+    for name in ("prepared.rds", "contributions.json"):
+        (directory / name).write_bytes(b"deliberately invalid original unconsumed by codebooks")
+    assert service.read_measurement(directory, variable, **args) == expected
+    assert service.read_fit_measurements(directory, **args) == expected_all
+    assert set(hashed) == {"input.json", "codebooks.json"}
+    with pytest.raises(ValueError, match="contributions.json"):
+        service.read_input(directory, **args)
+    (directory / "codebooks.json").write_bytes(b"invalid consumed codebook")
+    with pytest.raises(ValueError, match="codebooks.json"):
+        service.read_measurement(directory, variable, **args)

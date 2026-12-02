@@ -1,17 +1,13 @@
 """Read Glottolog classification for a frozen wide view; never a numerical BM tree."""
 
-from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
 
 from grammosaic.data.samples.analysis_wide_reader import WideQuery
 from grammosaic.data.samples.frozen_review_types import FrozenBinding, ReviewModel
-from grammosaic.data.samples.preparation import _identity
 from grammosaic.data.samples.preparation_types import SourceIdentity
 from grammosaic.data.samples.readable_utils import key
-from grammosaic.data.sources.database import SourceDatabase
-from grammosaic.data.sources.frozen import FrozenFiles
 
 VERSION = "glottolog-classification-topology-v1"
 
@@ -62,7 +58,7 @@ def _id(code):
 
 
 def read_classification_topology(
-    reader, query=None, *, language_ids=None, data_root=None
+    reader, query=None, *, language_ids=None
 ) -> ClassificationTopology:
     """Return only current wide languages and their actual ancestor closure.
 
@@ -88,72 +84,17 @@ def read_classification_topology(
     if language_ids is not None:
         selected.intersection_update(language_ids)
     catalog = reader.catalog.header
-    if catalog.get("version") == "foundation-analysis-context-v1":
-        nodes = {n["glottocode"]: n for n in catalog["classification_nodes"]}
-        contexts = reader.catalog_contexts()
-        language_keys = {o.object_id: o.object_key for o in reader.source.population.languages}
-        closure = classification_closure(
-            nodes, {lid: contexts[language_keys[lid]] for lid in selected}
-        )
-        reader.check()
-        return ClassificationTopology(
-            binding=binding,
-            glottolog_source=SourceIdentity.model_validate(catalog["sources"]["glottolog"]),
-            glottolog_table_content_id=key(
-                "foundation-classification", catalog["classification_nodes"]
-            ),
-            query=query,
-            language_ids=language_ids,
-            reference_languages=reader.header.language_count,
-            **closure,
-        )
-    expected_source = catalog.get("sources", {}).get("glottolog")
-    expected_content = (
-        catalog.get("source_table_content_ids", {}).get("glottolog", {}).get("languoids")
-    )
-    if expected_source is None or not expected_content:
-        raise ValueError("Original catalog has no bound Glottolog node table")
-    if data_root is None:
-        from grammosaic.config import ResourceConfig
-
-        data_root = ResourceConfig().data_root
-    database = SourceDatabase(Path(data_root) / "databases/prepared/glottolog")
-    guard = FrozenFiles({}, extra=(database.path,))
-    report = database.description()
-    identity = _identity(report)
-    if report["database"] != "glottolog" or identity.model_dump(mode="json") != expected_source:
-        raise ValueError("Installed Glottolog source differs from the original catalog")
-    # The catalog binds this existing table's ordered content, not a new release
-    # or a current-code version. Read it once and expose only selected topology.
-    records = list(database.records("languoids"))
-    guard.check()
-    if (
-        len(records) != report["tables"]["languoids"]
-        or key("languoids", records) != expected_content
-    ):
-        raise ValueError("Installed Glottolog node content differs from the original catalog")
-    nodes = {node["ID"]: node for node in records}
-    if len(nodes) != len(records):
-        raise ValueError("Repeated original Glottolog node ID")
+    nodes = {n["glottocode"]: n for n in catalog["classification_nodes"]}
     contexts = reader.catalog_contexts()
-    language_keys = {obj.object_id: obj.object_key for obj in reader.source.population.languages}
-    closure = classification_closure(
-        nodes,
-        {
-            lid: {
-                **contexts[language_keys[lid]],
-                "object_key": language_keys[lid],
-                "classification_path": contexts[language_keys[lid]].get("classification_path"),
-            }
-            for lid in selected
-        },
-    )
+    language_keys = {o.object_id: o.object_key for o in reader.source.population.languages}
+    closure = classification_closure(nodes, {lid: contexts[language_keys[lid]] for lid in selected})
     reader.check()
-    guard.check()
     return ClassificationTopology(
         binding=binding,
-        glottolog_source=identity,
-        glottolog_table_content_id=expected_content,
+        glottolog_source=SourceIdentity.model_validate(catalog["sources"]["glottolog"]),
+        glottolog_table_content_id=key(
+            "foundation-classification", catalog["classification_nodes"]
+        ),
         query=query,
         language_ids=language_ids,
         reference_languages=reader.header.language_count,

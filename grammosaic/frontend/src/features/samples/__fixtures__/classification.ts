@@ -3,7 +3,7 @@ type S = components["schemas"];
 
 /** Synthetic contract fixture: shared node, internal language, absent ancestor and unknown records. */
 export function classificationFixture(
-  query: S["WideQuery"] = {
+  query: S["WideQuery-Output"] = {
     variable_ids: ["Y", "X"],
     scope: { family_roots: null, society_areas: null },
   },

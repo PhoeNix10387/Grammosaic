@@ -133,11 +133,11 @@ it("shows saved probabilities as percent, differences as percentage points, pres
   fireEvent.click(reverse);
   expect(onSelect).toHaveBeenCalledWith(1);
   const readAll = screen.getByRole("button", { name: "参照与数值" });
-  expect(readAll.closest("p")?.textContent).toContain("每语言等权");
+  expect(readAll.closest("p")?.textContent).toContain("每一行都用同一批 5 种语言");
   readAll.focus();
   fireEvent.click(readAll);
   const dialog = screen.getByRole("dialog", { name: "概率条件与保存数值" });
-  expect(within(dialog).getByText(/不是预测区间/)).toBeTruthy();
+  expect(within(dialog).getByText(/各次后验抽样中的中位数/)).toBeTruthy();
   expect(
     within(dialog).getByRole("table", { name: "全部保存概率差" }),
   ).toBeTruthy();

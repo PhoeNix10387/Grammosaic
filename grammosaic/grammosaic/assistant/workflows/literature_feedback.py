@@ -1,5 +1,8 @@
 """Model-facing projections of literature searches, locations and saved passages."""
 
+import json
+import re
+
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 
 
@@ -21,10 +24,12 @@ def literature_units_view(result):
         "data": {**result["data"], "value": {
             **page, "units": projected, "shared_unit_metadata": shared,
             "full_units_ref": result["result_ref"] + "#/data/value/units",
+            "locate_text": {"tool": "evidence.find_passages", "result_ref": result["result_ref"]},
         }},
         "reading_note": "All requested units retain their saved text and order. Shared "
         "metadata applies to every unit. Append /INDEX to full_units_ref for its "
-        "complete extraction record, including raw content and segments.",
+        "complete extraction record, including raw content and segments. "
+        "Use locate_text with the terms needed to find wording in these saved units.",
     }
 
 
@@ -57,9 +62,9 @@ def source_context(value):
 
 def literature_search_view(result):
     """Show why each passage was found; keep the complete contextual read addressable."""
-    import re
-
     terms = set(re.findall(r"\w+", (result.get("input") or {}).get("query", "").casefold()))
+    sources = []
+    source_indexes = {}
     items = []
     for index, item in enumerate(result["data"]["items"]):
         hit = item["context"]["hit"]
@@ -69,25 +74,41 @@ def literature_search_view(result):
             sentences,
             key=lambda line: len(terms.intersection(re.findall(r"\w+", line.casefold()))),
         )
-        source = item.get("source") or {}
+        original_source = item.get("source") or {}
+        source = {
+            key: original_source[key]
+            for key in ("work_id", "document_id", "title", "authors", "year", "doi")
+            if original_source.get(key)
+        }
+        priority = (original_source.get("classification") or {}).get("priority")
+        if priority:
+            source["priority"] = priority
+        source_key = json.dumps(source, ensure_ascii=False, sort_keys=True)
+        source_index = source_indexes.setdefault(source_key, len(sources))
+        if source_index == len(sources):
+            sources.append(source)
         items.append({
-            "source": {
-                key: source[key]
-                for key in ("work_id", "document_id", "title", "authors", "year", "doi", "classification")
-                if source.get(key)
-            },
+            "source_index": source_index,
             "pages": hit.get("pages") or item["hit"].get("pages"),
             "section": hit.get("section_path") or item["hit"].get("section_path"),
-            "excerpt": excerpt.strip(),
-            "context_evidence_ref": result["result_ref"] + f"#/data/items/{index}/context",
-            "retain": {
-                "tool": "workspace.literature.add",
-                "arguments": {"source_ref": result["result_ref"] + f"#/data/items/{index}"},
+            **{
+                key: hit[key]
+                for key in ("page", "chapter", "anchor", "precision", "location_precision")
+                if hit.get(key) is not None
             },
+            "excerpt": excerpt.strip(),
+            "source_ref": result["result_ref"] + f"#/data/items/{index}",
         })
     return {
+        "view": "passage_matches",
+        "sources": sources,
         "items": items,
-        "reading_note": "Discovery excerpts are drawn from the source passage. Open the exact context_evidence_ref to verify a claim, its attribution and its scope before citing.",
+        "reading_note": (
+            "Each source_index selects a zero-based entry in sources. Excerpts are for discovery. "
+            "Before citing, pass source_ref to literature.read for the full saved passage and available context. "
+            "Use the same source_ref with workspace.literature.add to retain the work. "
+            "Use it as result_ref with evidence.result for the exact saved hit and context record."
+        ),
     }
 
 
@@ -101,8 +122,8 @@ def literature_catalogue_view(result):
     note = (
         "Catalogue entries describe holdings, not source-text support. Filter with query, "
         "categories or priority to discover complete bibliography matches; supply work_ids "
-        "for full selected metadata, including available abstracts. Exact item metadata and "
-        "curation records remain readable through evidence.result."
+        "for full selected metadata, including available abstracts and curation rationale. "
+        "Pass metadata_read or classification_read as result_ref to evidence.result for exact detail."
     )
     if not narrowed:
         categories, priorities = {}, {}
@@ -160,7 +181,11 @@ def literature_catalogue_view(result):
         metadata = item.get("metadata") or {}
         rows.append(
             {
-                **item,
+                **{
+                    key: value
+                    for key, value in item.items()
+                    if key != "canonical_work_id" or value not in (None, item["work_id"])
+                },
                 "metadata": (
                     dict(metadata)
                     if selected
@@ -171,10 +196,10 @@ def literature_catalogue_view(result):
                 "classification": {
                     key: value
                     for key, value in (item.get("classification") or {}).items()
-                    if key in {"categories", "priority", "reason"}
+                    if key in {"categories", "priority"} or (selected and key == "reason")
                 },
-                "metadata_read": evidence_read(base + "/metadata"),
-                "classification_read": evidence_read(base + "/classification"),
+                "metadata_read": base + "/metadata",
+                "classification_read": base + "/classification",
             }
         )
     return {
@@ -191,8 +216,12 @@ def literature_reading(value, reference):
     if not isinstance(source, dict):
         return {}
     content = value.get("content") or {}
-    location = content.get("hit", content)
+    location = content.get("hit", content) if isinstance(content, dict) and content else value
     reading = value.get("reading") or {"scope": "located_source_text"}
+    if source.get("kind") == "web":
+        from grammosaic.app.evidence.references import web_reading_metadata
+
+        reading = web_reading_metadata(value)
     if "units" in value:
         units = value["units"]
         reading = {
@@ -216,7 +245,7 @@ def literature_reading(value, reference):
             if source.get(key) not in (None, [], "")
         },
         "reading": {
-            **{key: reading[key] for key in ("scope", "full_text_available") if key in reading},
+            **{key: reading[key] for key in ("scope", "work_coverage", "text_origins") if key in reading},
             "location": reading.get("location")
             or {
                 key: location[key]
@@ -227,6 +256,9 @@ def literature_reading(value, reference):
                     "page",
                     "pages",
                     "anchor",
+                    "unit_id",
+                    "start",
+                    "end",
                     "precision",
                     "limitations",
                 )

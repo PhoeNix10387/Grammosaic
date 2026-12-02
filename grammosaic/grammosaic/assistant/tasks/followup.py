@@ -1,0 +1,591 @@
+"""Build an ordinary user turn around the message, its referent and the preceding exchange."""
+
+
+def ordinary_turn(frame):
+    return (frame.get("current_request") or {}).get("source") == "actual_user_message" and not any(
+        frame.get(key)
+        for key in (
+            "delegation",
+            "delegated_request",
+            "autoresearch",
+            "comparison_delivery",
+            "preparation_overview",
+            "background_delivery_scope",
+            "fit_explanation",
+            "saved_report_draft",
+            "report_review_resume",
+            "worker_task",
+            "review_stage",
+        )
+    )
+
+
+def conversation_index(history, parent_id=None):
+    """Keep adjacent wording; index earlier exchanges by original event, including branches."""
+    by_turn = {}
+    extra = []
+    for entry in history:
+        task = entry.get("task_id")
+        if not task or "native_web_output" in entry or entry.get("text_from"):
+            extra.append(entry)
+            continue
+        turn = by_turn.setdefault((task, entry.get("generation")), {})
+        if entry.get("kind") == "message" and entry.get("source") in {
+            "initial_question",
+            "user_request",
+        }:
+            turn.setdefault("user_events", []).append(entry["event_id"])
+            turn["question"] = entry
+        elif entry.get("source") == "assistant" and entry.get("kind") in {
+            "result",
+            "model_completed",
+        }:
+            turn["answer"] = entry
+        elif entry.get("kind") == "task_history_index":
+            turn["index"] = entry
+        elif entry.get("status") == "error" or entry.get("kind") == "error":
+            turn["error"] = entry
+    dialogue = [
+        (key, turn) for key, turn in by_turn.items() if "question" in turn or "answer" in turn
+    ]
+    adjacent = [item for item in dialogue if item[0][0] == parent_id] or dialogue
+    latest = (
+        max(
+            adjacent,
+            key=lambda item: max(
+                item[1].get(role, {}).get("event_id", 0) for role in ("question", "answer")
+            ),
+        )[0]
+        if adjacent
+        else None
+    )
+    adjacent_keys = {latest}
+    if latest and not parent_id and "question" not in by_turn[latest]:
+        earlier = [
+            (turn["question"]["event_id"], key)
+            for key, turn in dialogue
+            if "question" in turn
+            and turn["question"]["event_id"] < by_turn[latest]["answer"]["event_id"]
+        ]
+        if earlier:
+            adjacent_keys.add(max(earlier)[1])
+    directory = []
+    for key, turn in by_turn.items():
+        fields = {
+            role: turn[role]["event_id"] for role in ("question", "answer", "error") if role in turn
+        }
+        index = turn.get("index", {})
+        if fields or index:
+            directory.append(
+                {
+                    "task_id": key[0],
+                    "generation": key[1],
+                    **fields,
+                    **(
+                        {"other_user_events": turn["user_events"][:-1]}
+                        if len(turn.get("user_events", [])) > 1
+                        else {}
+                    ),
+                    **(
+                        {"delivery": index["latest_delivery"]["event_id"]}
+                        if "latest_delivery" in index and "answer" not in fields
+                        else {}
+                    ),
+                    **({"first_indexed_event": index["event_id"]} if index else {}),
+                }
+            )
+        if key in adjacent_keys:
+            for role in ("question", "answer"):
+                if role in turn:
+                    entry = turn[role]
+                    extra.append(
+                        {
+                            k: entry[k]
+                            for k in (
+                                "task_id",
+                                "event_id",
+                                "generation",
+                                "kind",
+                                "source",
+                                "text",
+                                "candidates",
+                                "next_steps",
+                                "question",
+                                "status",
+                                "historical_context_only",
+                                "wording_source",
+                                "research_record_links",
+                                "record_relation",
+                                "gaps",
+                            )
+                            if k in entry
+                        }
+                    )
+            failure = turn.get("error")
+            if failure and failure["event_id"] > turn.get("answer", {}).get("event_id", 0):
+                original = failure.get("error") or failure.get("data") or {}
+                if isinstance(original, str):
+                    original = {"message": original}
+                extra.append(
+                    {
+                        **{
+                            k: failure[k]
+                            for k in (
+                                "event_id",
+                                "task_id",
+                                "generation",
+                                "kind",
+                                "tool",
+                                "result_ref",
+                            )
+                            if k in failure
+                        },
+                        "historical_context_only": True,
+                        "error": {
+                            k: original[k]
+                            for k in ("code", "message", "user_message")
+                            if k in original
+                        },
+                    }
+                )
+    return extra, directory, latest
+
+
+def focus_ids(refs):
+    identities = set()
+    for ref in refs:
+        for k in (
+            "material_id",
+            "variable_id",
+            "plan_id",
+            "run_id",
+            "visualization_id",
+            "result_handle",
+            "content_result_id",
+            "input_id",
+            "input_job_id",
+            "report_id",
+            "activity_id",
+            "calculation_id",
+            "work_id",
+            "measurement_id",
+        ):
+            if isinstance(ref.get(k), str):
+                identities.add(ref[k])
+        for side in ("left", "right", "source"):
+            obj = ref.get(side) or {}
+            if isinstance(obj, dict):
+                identities.update(
+                    obj[k] for k in ("id", "result_id") if isinstance(obj.get(k), str)
+                )
+        if isinstance(ref.get("measurement"), dict) and ref["measurement"].get("id"):
+            identities.add(ref["measurement"]["id"])
+        query = ref.get("query") or {}
+        if not isinstance(query, dict):
+            continue
+        identities.update(
+            v
+            for v in [*(query.get("variables") or []), *(query.get("sample_variables") or [])]
+            if isinstance(v, str)
+        )
+    return identities
+
+
+def _matches_focus(target, identities, requested, *, evidence=False):
+    """Use the full address when the send-time reference identifies a particular object."""
+    from grammosaic.research.objects import RecordTarget
+
+    candidates = [ref for ref in requested if ref.id == target.get("id")]
+    if candidates and target.get("kind"):
+        actual = RecordTarget.model_validate(target)
+        matches = actual.evidence_for if evidence else actual.overlaps
+        return any(matches(ref) for ref in candidates)
+    return target.get("id") in identities
+
+
+def _target_relation(targets, identities, requested):
+    if any(_matches_focus(target, identities, requested) for target in targets):
+        return "matches"
+    # The same parent run contains different saved files, and the same chart
+    # may have reasoning attached to disjoint marks.
+    if any(
+        target.get("kind") == ref.kind and target.get("id") == ref.id and ref.artifact_name
+        for target in targets for ref in requested
+    ):
+        return "different_part"
+    return None
+
+
+def relevant_memory(entries, identities, record_ids, task_ids, scoped_requirements, requested):
+    """Follow actual correction and dependency edges in both directions as appropriate."""
+    from grammosaic.research.memory_contracts import study_wide_guidance
+
+    anchors = set(record_ids) | set(identities)
+    by_id = {row["id"]: row for row in entries}
+    adjacent = {}
+    for row in entries:
+        rid = row["id"]
+        targets = row.get("targets", [])
+        bindings = {
+            v for binding in row.get("bindings", []) for v in binding.values() if isinstance(v, str)
+        }
+        bindings.update(
+            dep["adoption"]["id"]
+            for dep in row.get("material_dependencies", [])
+            if dep.get("adoption", {}).get("id")
+        )
+        global_guidance = rid not in scoped_requirements and study_wide_guidance(row)
+        relation = _target_relation(targets, identities, requested)
+        nearby = row.get("source_task") in task_ids and relation != "different_part"
+        cites_focus = any(_matches_focus(obj, identities, requested, evidence=True)
+                         for obj in row.get("evidence_objects", []))
+        if global_guidance or relation == "matches" or cites_focus or bindings & identities or (
+            nearby and rid not in scoped_requirements
+        ):
+            anchors.add(rid)
+        # Replacement versions belong to the same judgment. Review triggers may
+        # be shared by several unrelated judgments and must not join their branches.
+        review = row.get("judgment_review") or {}
+        for other in (
+            row.get("supersedes"),
+            row.get("superseded_by"),
+            review.get("reviewed_record_id"),
+            review.get("resulting_record_id"),
+            *row.get("challenges_record_ids", []),
+        ):
+            if other in by_id:
+                adjacent.setdefault(other, set()).add(rid)
+                adjacent.setdefault(rid, set()).add(other)
+        if (row.get("concern") or {}).get("status") == "open":
+            for other in row.get("related_record_ids", []):
+                adjacent.setdefault(other, set()).add(rid)
+        if (
+            row.get("record_type") == "expert_guidance"
+            or (row.get("origin") or {}).get("actor") == "user"
+        ):
+            for other in row.get("related_record_ids", []):
+                adjacent.setdefault(other, set()).add(rid)
+    selected = anchors.intersection(by_id)
+    pending = list(selected)
+    while pending:
+        rid = pending.pop()
+        row = by_id[rid]
+        triggers = {i.get("trigger_record_id") for i in row.get("pending_impacts", [])}
+        triggers.update((row.get("judgment_review") or {}).get("trigger_record_ids", []))
+        added = (adjacent.get(rid, set()) | triggers).intersection(by_id) - selected
+        selected.update(added)
+        pending.extend(added)
+    return [row for row in entries if row["id"] in selected]
+
+
+def object_ids(frame, *, include_frozen=False):
+    references = [item.get("request", item) for item in frame.get("references", [])]
+    screen = frame["current_request"].get("screen_focus_at_send")
+    if not references and screen:
+        references = [screen]
+    identities = focus_ids(references)
+    trial = (frame["current_request"].get("original_message") or {}).get("trial_focus") or {}
+    if trial:
+        identities.update(focus_ids([{"query": trial["read_query"]}]))
+    identities.update(frame.get("current_measurements", []))
+    for context in frame.get("object_readings", []):
+        if include_frozen:
+            identities.update(context.get("frozen_measurements", []))
+        identities.update(context.get("related_ids", []))
+    return identities
+
+
+def scoped_state(state, identities, requested=()):
+    scoped = {
+        k: state[k] for k in ("question", "requirements", "goal_origin", "version") if k in state
+    }
+    if "requirements" in scoped:
+        # Attachments locate the original discussion. Declared targets govern
+        # which views get the rule, including its wording and source selection.
+        scoped["requirements"] = [
+            req for req in state["requirements"]
+            if not req.get("targets") or any(
+                _matches_focus(target, identities, requested) for target in req["targets"]
+            )
+        ]
+    materials = [
+        m
+        for m in (state.get("materials") or [])
+        if m["id"] in identities or (m.get("measurement") or {}).get("id") in identities
+    ]
+    if materials:
+        scoped["materials"] = materials
+        scoped["measurement_readings"] = {
+            m["id"]: state["measurement_readings"][m["id"]]
+            for m in materials
+            if m["id"] in (state.get("measurement_readings") or {})
+        }
+    exclusions = [
+        choice for choice in state.get("exclusions") or [] if choice.get("id") in identities
+    ]
+    if exclusions:
+        scoped["exclusions"] = exclusions
+    for key in ("plans", "files", "products", "reductions", "literature", "analyses"):
+        selected = [
+            x
+            for x in (state.get(key) or [])
+            if x.get("id") in identities
+            or x.get("work_id") in identities
+            or (x.get("measurement") or {}).get("id") in identities
+        ]
+        if selected:
+            scoped[key] = (
+                [
+                    {k: x[k] for k in ("id", "title", "question", "read", "version") if k in x}
+                    for x in selected
+                ]
+                if key == "plans"
+                else selected
+            )
+    return scoped
+
+
+def followup_frame(frame, history, parent_id=None):
+    """Only the model-facing view changes. All readers retain their normal owned scope."""
+    frame = dict(frame)
+    dialogue, turns, latest = conversation_index(history, parent_id)
+    frame["recent_conversation"] = dialogue
+    frame["previous_turns"] = turns
+    frame["on_demand"] = (
+        "Use the current message and its attached readings first. The send-time page is "
+        "reading context, not an explicit selection or authorization. Earlier dialogue: "
+        "research.history(task_id, after=event_id-1, limit=1). Other materials, plans and "
+        "products: workspace.read. Other judgments and their scope: research.memory. "
+        "Study organization: workspace.activity.read. Each saved_evidence result_ref opens its "
+        "original receipt with evidence.result; append #/input for its full arguments. "
+        "The opening is scoped; absence here does not mean absence from the study."
+    )
+    from grammosaic.assistant.tasks.memory import discussion_targets
+
+    references = frame.get("references") or []
+    if not references and frame["current_request"].get("screen_focus_at_send"):
+        references = [frame["current_request"]["screen_focus_at_send"]]
+    targets, explicit_records = discussion_targets(
+        references, object_readings=frame.get("object_readings", [])
+    )
+    identities = object_ids(frame)
+    all_requirements = (frame.get("research_state") or {}).get("requirements", [])
+    scoped_requirements = {
+        req["record_id"]: {"targets": req["targets"]}
+        for req in all_requirements
+        if req.get("record_id") and req.get("targets")
+    }
+    frame["research_state"] = scoped_state(
+        frame.get("research_state") or {}, object_ids(frame, include_frozen=True), targets
+    )
+    activities = frame.get("research_activities") or {}
+    current = set(activities.get("current_activity_ids", []))
+    current.add(activities.get("primary_activity_id"))
+    records = {
+        r["record_id"]
+        for r in frame["research_state"].get("requirements", [])
+        if r.get("record_id")
+    }
+    if activities:
+        relevant = [x for x in activities.get("activities", []) if x["id"] in current | identities]
+        for activity in relevant:
+            if activity["id"] in identities:
+                records.update(r["id"] for r in activity.get("key_records", []))
+        frame["research_activities"] = {
+            k: activities[k]
+            for k in ("current_activity_ids", "primary_activity_id")
+            if k in activities
+        }
+        frame["research_activities"]["activities"] = [
+            {k: a[k] for k in ("id", "parent_id", "title", "question", "read") if k in a}
+            for a in relevant
+        ]
+    records.update(explicit_records)
+    records.update(
+        link["id"]
+        for item in dialogue
+        for link in item.get("research_record_links", [])
+        if link.get("id") and item.get("source") == "assistant"
+    )
+    memory = frame.get("research_memory") or {}
+    cited_refs = set()
+    if "entries" in memory:
+        tasks = {(frame["current_request"].get("original_message") or {}).get("task_id")} - {None}
+        if latest:
+            tasks.add(latest[0])
+        selected = relevant_memory(
+            memory["entries"],
+            object_ids(frame, include_frozen=True) | {t.id for t in targets},
+            records,
+            tasks,
+            scoped_requirements,
+            targets,
+        )
+        previous_ids = {r for entry in selected for r in entry.get("related_record_ids", [])}
+        previous_ids.difference_update(entry["id"] for entry in selected)
+        # Keep what was concluded, its limits, authorship and review status up front.
+        # The record reader serves the complete provenance behind that conclusion.
+        projected = []
+        for record in selected:
+            cited_refs.update(
+                ref for ref in record.get("evidence_refs", []) if isinstance(ref, str)
+            )
+            item = dict(record)
+            relation = _target_relation(record.get("targets", []), identities, targets)
+            if relation != "matches" and any(
+                _matches_focus(obj, identities, targets, evidence=True)
+                for obj in record.get("evidence_objects", [])
+            ):
+                item["focus_relation"] = (
+                    "cites this object as evidence; the claim retains its own scope"
+                )
+            elif relation == "different_part":
+                item["focus_relation"] = "linked record addressing a different file or selection"
+            if record["id"] in scoped_requirements and not any(
+                req.get("record_id") == record["id"]
+                for req in frame["research_state"].get("requirements", [])
+            ):
+                item["requirement_scope"] = scoped_requirements[record["id"]]
+            if item.get("read_by_id") or item.get("read"):
+                for key in ("evidence_refs", "material_dependencies", "judgment_checks"):
+                    if key == "evidence_refs" and item.get("basis") == "source":
+                        continue  # Source-based claims retain their exact citations.
+                    if item.get(key):
+                        item[key + "_count"] = len(item.pop(key))
+            projected.append(item)
+        frame["research_memory"] = {**memory, "entries": projected}
+        if previous_ids:
+            frame["research_memory"]["supporting_records"] = [
+                {k: record[k] for k in ("id", "title", "reading_role", "status") if k in record}
+                for record in memory["entries"]
+                if record["id"] in previous_ids
+            ]
+    # A receipt can always be reopened by its original handle. In the directory
+    # keep identities, scientific reading scope, and exact citation locations.
+    if "saved_evidence" in frame:
+        from collections import Counter
+
+        entries = []
+        scopes = Counter((i.get("reading_kind"), i.get("answers")) for i in frame["saved_evidence"])
+        shared = {
+            scope: "S" + str(n)
+            for n, (scope, count) in enumerate(scopes.items(), 1)
+            if count > 1 and scope[0] and scope[1]
+        }
+        if shared:
+            frame["evidence_scopes"] = {
+                key: {"kind": kind, "answers": answers} for (kind, answers), key in shared.items()
+            }
+        cited_roots = {ref.partition("#")[0] for ref in cited_refs}
+        directory = frame["saved_evidence"]
+        for item in directory:
+            entry = dict(item)
+            if scope_key := shared.get((entry.get("reading_kind"), entry.get("answers"))):
+                entry["scope_key"] = scope_key
+                del entry["answers"]
+            args = entry.get("input")
+            if entry.get("status") == "error" and isinstance(args, dict):
+                # A failed write may contain the entire program, file bindings or report.
+                # Reopen its exact arguments for a retry; scope and status stay in the index.
+                entry.pop("input")
+                entry["failed_input_read"] = entry["result_ref"] + "#/input"
+            elif isinstance(args, dict):
+                entry["input"] = {k: v for k, v in args.items() if v is not None}
+                if not entry["input"] or entry["input"] == {
+                    "result_ref": entry.get("original_ref")
+                }:
+                    del entry["input"]
+            pointer = entry["result_ref"] + "#/input"
+            if entry.get("input_read") == pointer:
+                entry.pop("input_read")
+            if entry.get("read") == {
+                "tool": "evidence.result",
+                "arguments": {"result_ref": entry.get("original_ref", entry["result_ref"])},
+            }:
+                del entry["read"]
+            args = entry.get("input") or {}
+            source = entry.get("source") or {}
+            # Artifact and study IDs are stable. Compare literal identities, never
+            # infer that two results belong together from a shared label.
+            owners = focus_ids([args, entry.get("artifact") or {}, source])
+            if isinstance(args.get("result_id"), str):
+                owners.add(args["result_id"])
+            root = entry["result_ref"].partition("#")[0]
+            directly_cited = root in cited_roots
+            if not (owners & identities or directly_cited or entry.get("status") == "error"):
+                entry = {
+                    k: entry[k]
+                    for k in (
+                        "result_ref",
+                        "original_ref",
+                        "tool",
+                        "status",
+                        "scope_key",
+                        "reading_kind",
+                        "answers",
+                        "available_for_writing",
+                        "artifact",
+                        "supplied_in_call",
+                        "current_overview",
+                    )
+                    if k in entry
+                }
+                locator = {
+                    k: args[k]
+                    for k in (
+                        "result_id",
+                        "input_job_id",
+                        "run_id",
+                        "variable_id",
+                        "work_id",
+                        "document_id",
+                        "matching_file",
+                        "society_object_id",
+                        "file_id",
+                        "reading",
+                        "name",
+                        "url",
+                    )
+                    if isinstance(args.get(k), str)
+                }
+                query = args.get("query")
+                if isinstance(query, str):
+                    locator["query"] = query
+                elif isinstance(query, dict):
+                    locator.update(
+                        {k: query[k] for k in ("variables", "sample_variables") if query.get(k)}
+                    )
+                # These are frozen inputs, not output artifacts. Keep the exact
+                # read addresses already issued by the evidence directory.
+                frozen = [
+                    row["example_read"]["arguments"]
+                    for group in item.get("bound_matching_rules", {}).values()
+                    for row in group["inputs"]
+                ]
+                if frozen:
+                    entry["frozen_assignment_reads"] = {"tool": "code.read", "inputs": frozen}
+                if locator and not entry.get("artifact"):
+                    entry["locator"] = locator
+                if reading := item.get("reading"):
+                    entry["reading"] = {k: v for k, v in reading.items() if k != "location"}
+                if source:
+                    entry["source"] = {
+                        k: source[k]
+                        for k in ("title", "work_id", "document_id", "doi", "url")
+                        if source.get(k)
+                    }
+            entries.append(entry)
+        frame["saved_evidence"] = entries
+    if "tools" in frame:
+        # Native functions already describe their parameters and effects. Other
+        # registered names can be exposed together in one discovery call.
+        frame["tool_discovery"] = (
+            "Use exposed functions directly. The tools index lists additional permitted names. "
+            "Open related names together with tools(names=[...]) for descriptions and parameters. "
+            "Skill functions describe their individual parts. Opening tools grants no authority."
+        )
+        frame["tools"] = [
+            {"name": item["name"]} for item in frame["tools"] if item.get("description")
+        ]
+    frame.pop("current_measurements", None)
+    return frame

@@ -184,9 +184,9 @@ def test_runner_reuses_meaning_and_directory_then_restores_full_next_segment(loo
                     "fields": ["measurement", "interpretation_summary"],
                 }
                 assert column["effective_category_rules"] and column["selected_units"] == 7
-                saved = directory(messages, self.exploration_ref)
-                assert saved["supplied_in_call"] == "exploration"
-                assert not {"saved_columns", "saved_scope", "saved_counts", "input"} & saved.keys()
+                assert self.exploration_ref not in {
+                    item["result_ref"] for item in current_frame(messages)["saved_evidence"]
+                }
                 return {"output": [finish("stage")]}, {}
             if self.count == 4:
                 assert list(feedback) == ["stage"]
@@ -297,8 +297,11 @@ def test_worker_retains_complete_feedback_without_segment_projection(loop_agent)
             assert "meaning_from" not in column
             assert "supplied_context_fields" not in feedback["workspace"]
             assert feedback["workspace"]["data"]["value"]["title"] == agent.ctx.research["title"]
-            saved = directory(messages, feedback["exploration"]["result_ref"])
-            assert "saved_columns" in saved and "supplied_in_call" not in saved
+            scope = feedback["exploration"]["evidence_scope"]
+            assert "saved_columns" in scope and "supplied_in_call" not in scope
+            assert feedback["exploration"]["result_ref"] not in {
+                item["result_ref"] for item in current_frame(messages)["saved_evidence"]
+            }
             raise Observed
 
     frame = {
@@ -357,10 +360,88 @@ def test_memory_context_reference_survives_stage_boundary_and_expert_update(
             assert self.count == 3
             assert list(feedback) == ["clean"]
             assert "completed_work" in current_frame(messages)
-            assert current_frame(messages)["research_memory"] == state
+            restored = deepcopy(current_frame(messages)["research_memory"])
+            for record in restored["entries"]:
+                assert record.pop("read_by_id") is True
+                record["read"] = {
+                    "tool": "research.record.read",
+                    "arguments": {"record_id": record["id"]},
+                }
+            assert restored == state
             return answer()
 
     assert (
         asyncio.run(loop_agent.run(Client(), {"memory_reader": "research.memory"}))["text"]
         == "Checked."
     )
+
+
+def test_retained_frozen_schemas_keep_scope_and_differences_after_native_decision():
+    from types import SimpleNamespace
+
+    from grammosaic.assistant.tasks.session import SessionPrompt
+
+    shared_columns = [{"name": f"source_field_{i}", "datatype": "string"} for i in range(8)]
+    source_note = "Independent frozen provenance for input columns. " * 5
+
+    def schema(identity, scope, columns):
+        return {
+            "tool": "data.wide_schema",
+            "status": "ok",
+            "result_ref": identity,
+            "input": {"query": {"scope": scope}},
+            "data": {"value": {
+                "preparation_job_id": identity,
+                "generation": 1,
+                "read_only": True,
+                "execution_authorized": False,
+                "value": {
+                    "columns": columns,
+                    "column_sources": {"coordinates": source_note},
+                    "scope_exclusions": scope,
+                },
+            }},
+        }
+
+    first = schema("E1", {"family_roots": ["other"]}, shared_columns)
+    changed_columns = shared_columns[:4] + [
+        {"name": "source_field_4", "datatype": "number"},
+    ] + shared_columns[5:]
+    second = schema("E2", {"family_roots": ["one"]}, changed_columns)
+    registry = SimpleNamespace(catalogue=lambda: [])
+    surface = SessionPrompt({}, [], registry)
+
+    def packet():
+        return surface.messages([], [], [])
+
+    opening = packet()
+    surface.extend([native("first", "data.wide_schema"), native("second", "data.wide_schema")])
+    surface.append_output("first", first)
+    surface.append_output("second", second)
+    before = packet()
+    assert outputs(before) == {"first": first, "second": second}
+    surface.extend([finish("stage")])
+    surface.append_output("stage", {"status": "ok"})
+    retained = outputs(packet())
+    assert retained["first"] == first
+    assert retained["second"]["input"] == second["input"]
+    schema_value = retained["second"]["data"]["value"]["value"]
+    assert schema_value["scope_exclusions"] == {"family_roots": ["one"]}
+    assert schema_value["columns"] == [
+        {"exact_rows_from": "E1#/data/value/value/columns", "offset": 0, "count": 4},
+        changed_columns[4],
+        {"exact_rows_from": "E1#/data/value/value/columns", "offset": 5, "count": 3},
+    ]
+    assert schema_value["exact_fields_from"] == {
+        "column_sources": "E1#/data/value/value/column_sources",
+    }
+    assert outputs(before)["second"] == second
+    assert outputs(opening) == {}
+
+    surface.handoff(len(surface.exchanges) - 2, [], "task", 1)
+    assert set(outputs(packet())) == {"stage"}
+    surface.extend([native("reopened", "data.wide_schema")])
+    surface.append_output("reopened", second)
+    surface.extend([{"type": "message"}])
+    assert outputs(packet())["reopened"] == second
+    assert outputs(packet())["reopened"]["data"]["value"]["value"]["columns"] == changed_columns

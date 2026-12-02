@@ -55,7 +55,9 @@ def test_web_receipt_descendants_retain_only_actual_bibliography(scope, pointer)
         resolved = resolved[token]
     reference = "web-receipt#" + pointer
     evidence = report_evidence(reference, artifact, resolved)
-    assert report_source_reading(evidence) == (scope != "citation_only")
+    assert report_source_reading(evidence) == (scope == "search_snippet")
+    if pointer.endswith("/source/title"):
+        assert evidence.reading_scope == "citation_only"
     assert literature_sources([evidence]) == [
         ([reference], ["Typology overview", "https://example.org/typology"])
     ]
@@ -113,6 +115,7 @@ def test_web_report_lists_only_cited_sources_with_native_return_links():
     assert "Unused source" not in html and "https://example.org/unused" not in html
     assert "private-provider" not in html and "Observed search excerpt" not in html
     assert "saved-web" not in html
+    assert "文献 1（检索所得）" in html
 
 
 def test_page_range_keeps_its_meaning_in_report_bibliography():
@@ -124,3 +127,65 @@ def test_page_range_keeps_its_meaning_in_report_bibliography():
     entries = literature_sources([evidence])[0][1]
     assert "页码：3–7" in entries
     assert "3" not in entries and "7" not in entries
+
+@pytest.mark.parametrize("tool", ["web.search", "literature.read"])
+def test_search_service_wording_remains_attributed_after_freezing_and_rendering(tool):
+    url = "https://example.org/identified"
+    if tool == "web.search":
+        artifact = {"tool": tool, "status": "ok", "data": {"items": [{
+            "url": url, "title": "Identified work", "summary": "Search service wording",
+            "snippet": "A distinct excerpt",
+        }]}}
+        ref = "saved#/data/items/0/summary"
+    else:
+        artifact = web_receipt(url)
+        artifact["tool"] = tool
+        artifact["data"]["value"]["content"]["summary"] = "Search service wording"
+        artifact["data"]["value"]["reading"]["text_origins"] = {
+            "summary": "search_service_summary", "snippet": "search_result_excerpt",
+        }
+        ref = "saved#/data/value/content/summary"
+    evidence = report_evidence(ref, artifact, "Search service wording")
+    assert evidence.reading_scope == "search_snippet"
+    assert evidence.value["text_origins"] == {"summary": "search_service_summary"}
+    draft = ReportDraft(title="Report", answer=Claim(
+        text="This search identifies a possible source.", basis="source", evidence_refs=[ref], qualification="",
+    ))
+    materials = SimpleNamespace(narrative=draft, evidence=[evidence], code_artifacts=[],
+                                research=SimpleNamespace(question="Question"))
+    html = render_narrative(materials, {}, "today", "")
+    assert "文献 1（检索服务概述）" in html
+    assert f'href="{url}"' in html
+
+
+@pytest.mark.parametrize(("pointer", "expected"), [
+    ("", "located_source_text"), ("/data/value/content/hit", "located_source_text"),
+    ("/data/value/content/hit/source_text", "located_source_text"),
+    ("/data/value/content/hit/id", "citation_only"), ("/data/value/source/title", "citation_only"),
+])
+def test_cited_part_has_the_same_scope_in_memory_directory_and_report(pointer, expected):
+    from grammosaic.app.evidence.references import resolve, selected_source_observation
+    from grammosaic.assistant.workflows.evidence_directory import evidence_reading
+
+    artifact = {"tool": "literature.read", "status": "ok", "result_ref": "source", "data": {
+        "value": {"source": {"title": "Book", "work_id": "book"},
+                  "content": {"hit": {"source_text": "An attested construction.", "id": "block-1"}}}}}
+    ref = "source#" + pointer if pointer else "source"
+    resolved = resolve({"source": artifact}, ref)
+    wrapper = {"tool": "evidence.result", "result_ref": "selection", "status": "ok",
+               "input": {"result_ref": ref}, "data": {"value": resolved}}
+    directory = evidence_reading(wrapper, {"source": artifact})
+    assert directory["reading"]["scope"] == expected
+    assert selected_source_observation(artifact, pointer)["scope"] == expected
+    evidence = report_evidence(ref, artifact, resolved)
+    assert evidence.reading_scope == expected
+    assert report_source_reading(evidence) == (expected == "located_source_text")
+
+
+def test_unrecorded_web_acquisition_cannot_establish_a_page_read():
+    from grammosaic.app.evidence.references import selected_source_observation, web_reading_purpose
+    artifact = web_receipt("https://example.org/source")
+    reading = artifact["data"]["value"]
+    reading.pop("reading")
+    assert web_reading_purpose(reading)[0] == "located_receipt"
+    assert selected_source_observation(artifact, "") == {"scope": "undetermined_source_text"}

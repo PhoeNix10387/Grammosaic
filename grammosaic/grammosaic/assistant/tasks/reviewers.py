@@ -9,6 +9,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import load_only
 
 from grammosaic import assistant
+from grammosaic.app.report_publication import report_body_read
 from grammosaic.app.research.user_messages import bound_user_message
 from grammosaic.app.storage import (
     ArtifactRow,
@@ -388,24 +389,6 @@ def _reviewed_edition(task, editions):
     return None
 
 
-REPORT_BODY_REQUIRED = "Read the rendered body of this saved report before publication."
-
-
-def _report_body_read(session, task_id, report_id):
-    reading = ArtifactRow.payload["input"]["reading"].as_string()
-    return session.scalar(
-        select(ArtifactRow.ref)
-        .where(
-            ArtifactRow.task_id == task_id,
-            ArtifactRow.payload["tool"].as_string() == "workspace.report.read",
-            ArtifactRow.payload["status"].as_string() == "ok",
-            ArtifactRow.payload["input"]["report_id"].as_string() == report_id,
-            or_(reading.in_(["body", "details", "html"]), reading.is_(None)),
-        )
-        .limit(1)
-    )
-
-
 def report_review_node(session, research_id, report_id=None):
     """Select an exact authored document, or the latest; progress exports are excluded."""
     row = session.execute(
@@ -452,33 +435,10 @@ def report_review_node(session, research_id, report_id=None):
     )
 
 
-def require_report_covered(session, research, report_id, *, task_context=None):
-    """Require review of this actual document, with ordinary recorded disagreement allowed."""
+def require_independent_report_review(session, research, saved, reader_id):
     from grammosaic.research.records import read_records
 
-    saved = session.get(ReportRow, report_id)
-    if saved is None or saved.research_id != research.id:
-        raise ToolFailure("invalid_reference", "Report does not belong to this research")
-    reader_id = (
-        task_context["task_id"]
-        if task_context and saved.payload.get("publication") == "draft"
-        else None
-    )
-    checked_caption = saved.payload.get("checked_caption_changes") or {}
-    previous_read = (
-        checked_caption.get("base_report_id")
-        if task_context
-        and saved.payload.get("source_task_id") == reader_id
-        and saved.payload.get("source_task_generation") == task_context["generation"]
-        else None
-    )
-    if reader_id and not (
-        _report_body_read(session, reader_id, report_id)
-        or (previous_read and _report_body_read(session, reader_id, previous_read))
-    ):
-        raise ToolFailure("review_pending", REPORT_BODY_REQUIRED)
-    if not assistant.MULTI_AGENT_ENABLED:
-        return []
+    report_id = saved.id
     editions, _ = _report_editions(session, saved)
     review = TaskRow.payload["worker"]["review"]
     exact_key = "report:" + report_id
@@ -533,7 +493,7 @@ def require_report_covered(session, research, report_id, *, task_context=None):
                 "Read this terminal independent review with research.worker.read before publication.",
             )
         output = (row.payload.get("result") or {}).get("worker_output") or {}
-        read = _report_body_read(session, row.id, identity)
+        read = report_body_read(session, row.id, identity)
         succeeded = (
             row.status == "succeeded"
             and bool(output)
@@ -1438,7 +1398,7 @@ def refresh(runtime, ctx, *, request=None, research=None, saved=None, stage_base
             missing_report_read = False
             if request.report_id and retry and retry["id"] in report_matches:
                 with runtime.store.database.session() as session:
-                    missing_report_read = not _report_body_read(
+                    missing_report_read = not report_body_read(
                         session, retry["id"], report_matches[retry["id"]]
                     )
             if (

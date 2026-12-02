@@ -13,11 +13,9 @@
 | [Glottolog](docs/glottolog.md) | 完整节点属性、分类边、祖先和子树 | 27,254 个节点、26,827 条边 |
 | [EDGE](docs/edge.md) | 两棵来源汇总树、叶标签、注释、精确枝长和根路径 | 每棵 6,636 叶、13,271 节点 |
 
-原发布快照已归入各来源的 `original/`，预处理库在 `prepared/`。新项目自己的附件和章节引用直接指向本项目。Grammosaic 已安装新包并直接读取本项目。旧研究仅作为开发材料，不要求为旧结果扩展兼容。
+来源快照位于各数据库的 `original/`，预处理库位于 `prepared/`。表中规模对应各自固定的发布快照。
 
-[语言—社会配对](docs/language-society.md)已完成独立核心、真实资产及 Python／Agent／CLI 读取，提供 Grambank／WALS × 七个社会集共 14 组。旧十组的 3,700 条逐社会决定保持一致，新增 Binford／CCMC；dataset 的观察复用原社会配对。Grammosaic 已接入这些关联读取。[地理 Area 补充](docs/geographic-areas.md)已接通独立预处理、Python 读取及 Agent／CLI，保留来源坐标、原 Area 与最近点赋值；使用 `database="geographic-areas"` 获取概览、对象与按需匹配明细。来源对象与 Glottolog／EDGE 的[对应设计](docs/language-references.md)已完成真实资料梳理和统一规则确认，已生成关联索引并提供默认谱系参照与 Python 读取。默认保留 10,758 条分析对象，包含 412 个不同缺叶码的平均路径补枝；对应的 Agent 工具／CLI 已接通，使用 `database="language-references"` 读取概览、方法、参照、候选与完整补充树。AUTOTYP 目前只提供 Register／Area，未加入其主题测量。来源代码、分类、覆盖与参照点都作为数据开放，具体研究的解释、选择和重编码由消费者处理。
-
-真实资料的完整消费链已核查：变量发现、定义和观察读取、固定配对、Area／谱系附加与分析表导出均可组合使用。GB059 × EA066、补入 BirdRichness、WALS 81A × SCCS72 的对象和值已核对。具体连接方式与实测结果见[消费指南](docs/consumption.md)。
+[语言—社会配对](docs/language-society.md)提供 Grambank、WALS 与七个社会集的 14 组对应。[地理 Area](docs/geographic-areas.md)保留来源坐标及最近参照点的赋值依据。[谱系参照](docs/language-references.md)分别提供 Glottolog 分类和 EDGE 建模参照，支持回读候选及补充树。如何将三种资料用于同一组观察，见[消费指南](docs/consumption.md)。
 
 ## 目录
 
@@ -31,18 +29,14 @@
 | `research_data/discovery.py` | 测量、编码、正文分节及关联的只读投影 |
 | `research_data/tools.py` | Agent 工具定义与调用入口 |
 | `research_data/cli.py` | 命令行入口 |
-| `docs/design.md` | 职责、数据组织与实施顺序 |
+| `docs/design.md` | 来源、关联与研究采用的边界 |
 | `tests/` | 来源保留与读取行为检查，包括可选真实快照核对 |
 
 数据库入口：[D-PLACE](databases/dplace/README.md)、[Grambank](databases/grambank/README.md)、[WALS](databases/wals/README.md)、[AUTOTYP](databases/autotyp/README.md)、[Glottolog](databases/glottolog/README.md)、[EDGE](databases/edge/README.md)。
 
 关系入口：[对象谱系参照](associations/language-references/README.md)、[语言—社会](associations/language-society/README.md)、[地理 Area](associations/geographic-areas/README.md)。
 
-项目目录与发行名为 `research-data`，Python 导入名为 `research_data`。Grammosaic 当前开发环境已安装 0.2.0，来源生产仍由本项目维护。
-
-## 与旧目录的关系
-
-本项目持有六源原件、当前预处理和三类关联资料。旧包已卸载并删除。旧研究的数据依赖归入 Grammosaic 的 runtime/data/retained-foundation，旧项目路径别名已移除，保留资料直接从上述目录读取；原始资料链接到本项目原件。当前设计和接口以本项目文档为准。
+项目发行名为 `research-data`，Python 导入名为 `research_data`。
 
 ## 开发验证
 
@@ -63,7 +57,7 @@ Agent 工具注册、完整导出和命令行使用见[接口说明](docs/agent-
 
 [适用于变量发现的结构化资料](docs/measurement-discovery.md)已接通 D-PLACE、Grambank、WALS 的3,728项测量、17,699条编码及8,941个正文分节。新 `prepared/discovery.sqlite` 仅保存位置、分节与关联，定义、编码和正文直接复用原库。原有三个 Agent 工具及 CLI 支持简短目录、按需正文和完整导出。
 
-编码模型、token分片、向量和排序由消费者维护。Grammosaic 已接入当前结构化资料，采用基础测量说明检索，完整来源保留供按需核查；检索资产 `basic-definition-20261113` 已准备，运行与发布状态见 [Grammosaic 状态](../grammosaic/docs/status.md)。当前数据基础进入维护阶段，原数据、关联和发现资料的职责边界见[设计](docs/design.md)。
+编码、分片、向量与排序由消费者维护。Grammosaic 的选择见[变量检索设计](../grammosaic/docs/implementation/variable-retrieval.md)。数据包的取数与关联规则见[设计](docs/design.md)。
 
 ## 新环境重建
 

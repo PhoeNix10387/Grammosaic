@@ -39,7 +39,7 @@ def test_registration_is_durable_before_numerical_child_release(tmp_path, monkey
         assert os.getpgid(pid) == pid
         (tmp_path / "registered").write_text(str(pid))
 
-    domain._run_r(
+    domain.run_r(
         "prepare",
         tmp_path,
         tmp_path,
@@ -65,7 +65,7 @@ def test_rejected_or_failed_registration_never_releases_child(tmp_path, monkeypa
 
     error = InterruptedError if rejected else OSError
     with pytest.raises(error, match="registration"):
-        domain._run_r(
+        domain.run_r(
             "fit",
             tmp_path,
             tmp_path,
@@ -102,7 +102,7 @@ def test_stop_kills_descendants_even_if_they_ignore_sigterm(tmp_path, monkeypatc
         "(pathlib.Path(sys.argv[1])/'descendant').write_text(str(p.pid)); time.sleep(30)",
     )
     with pytest.raises(InterruptedError):
-        domain._run_r(
+        domain.run_r(
             "fit",
             tmp_path,
             tmp_path,

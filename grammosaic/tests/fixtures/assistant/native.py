@@ -1,6 +1,7 @@
 """Author concise synthetic scenarios as native Responses output items."""
 
 import json
+from copy import deepcopy
 from uuid import uuid4
 
 
@@ -17,6 +18,8 @@ def _apply_field_updates(frame, update):
             if identity not in removed:
                 entries[identity] = entry
         entries.update({tuple(entry.get(key) for key in keys): entry for entry in delta["upsert"]})
+        for patch in delta.get("entry_updates", []):
+            _apply_field_updates(entries[tuple(patch["key"])], patch["changes"])
         frame[field] = [entries[tuple(key)] for key in delta.get("order", entries)]
 
 
@@ -73,6 +76,21 @@ def current_frame(messages):
                 memory["entries"] = [entries[key] for key in delta.get("order", entries)]
                 frame["research_memory"] = memory
     return frame
+
+
+def expanded_memory(memory):
+    """Resolve model-facing record reader and origin aliases to their exact fields."""
+    memory = deepcopy(memory)
+    for record in memory["entries"]:
+        if record.pop("read_by_id", False):
+            record["read"] = {
+                "tool": "research.record.read",
+                "arguments": {"record_id": record["id"]},
+            }
+        origin = record.get("origin")
+        if origin and origin.pop("same_task", False):
+            origin["task_id"] = record["source_task"]
+    return memory
 
 
 def response(value):

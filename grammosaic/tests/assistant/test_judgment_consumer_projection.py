@@ -1,5 +1,8 @@
 """Current check outcomes carry the same scope into memory and object readers."""
 
+from types import SimpleNamespace
+
+from grammosaic.assistant.workflows.delivery import ResearchDelivery
 from grammosaic.research.memory_contracts import MemoryEntry
 from grammosaic.research.record_views import project_findings
 from grammosaic.research.records import current_judgment_checks
@@ -85,10 +88,6 @@ def test_closure_is_not_an_extra_result_finding_and_pending_is_explicit():
 
 
 def test_stopping_assessment_does_not_satisfy_result_explanation(monkeypatch):
-    from types import SimpleNamespace
-
-    from grammosaic.assistant.workflows.delivery import ResearchDelivery
-
     binding = {"analysis_result": "result"}
     finding = entry("saved", record_type="finding", bindings=[binding],
                     targets=[{"kind": "result", "id": "result"}])
@@ -110,3 +109,101 @@ def test_stopping_assessment_does_not_satisfy_result_explanation(monkeypatch):
         outcome="evidence_limited", answer="Limited answer", stop_reason="Deliver current scope"
     )
     assert ResearchDelivery.saved_record_deliveries(delivery, {"result"}) == (set(), [])
+
+
+def test_result_delivery_groups_exact_readings_of_each_current_finding(monkeypatch):
+    def binding(identity):
+        return {
+            "analysis_contract": "binary-model",
+            "analysis_plan": "saved-plan",
+            "analysis_revision": 1,
+            "analysis_input_job": "frozen-input-job",
+            "analysis_input_id": "frozen-input",
+            "analysis_result": identity,
+            "analysis_content_result_id": f"content-{identity}",
+        }
+
+    result_a, result_b = binding("result-a"), binding("result-b")
+    current = entry(
+        "current",
+        record_type="finding",
+        bindings=[result_a, result_b],
+        targets=[
+            {"kind": "result", "id": "result-a"},
+            {"kind": "result", "id": "content-result-b"},
+        ],
+    )
+    old = current.model_copy(
+        update={"id": "old", "status": "superseded", "superseded_by": current.id}
+    )
+    pending = current.model_copy(update={"id": "pending", "status": "needs_review"})
+    findings = {item.id: item for item in (current, old, pending)}
+    reads = []
+
+    def read(_service, owner, research, identity):
+        assert owner == "owner" and research == "study"
+        reads.append(identity)
+        return findings[identity]
+
+    def record(tool, identity):
+        return {"status": "ok", "tool": tool, "data": {"value": {"id": identity}}}
+
+    def result(value):
+        return {
+            "status": "ok",
+            "tool": "analysis.result",
+            "input": {"result_id": value["analysis_result"]},
+            "data": {"binding": value},
+        }
+
+    monkeypatch.setattr("grammosaic.research.records.read", read)
+    delivery = ResearchDelivery()
+    delivery.tools = SimpleNamespace(service=None)
+    delivery.ctx = SimpleNamespace(
+        owner="owner",
+        research_id="study",
+        results={
+            "record-save": record("research.record.save", "current"),
+            "result-a-one": result(result_a),
+            "result-a-two": result(result_a),
+            "record-read": record("research.record.read", "current"),
+            "result-b": result(result_b),
+            "changed": result({**result_b, "analysis_input_id": "replacement-input"}),
+            "superseded-record": record("research.record.read", "old"),
+            "pending-record": record("research.record.read", "pending"),
+        },
+    )
+    covered, items = delivery.saved_record_deliveries({"result-a", "result-b"})
+    assert covered == {"result-a", "result-b"}
+    assert [item.id for item in items] == ["record:current"]
+    assert set(items[0].evidence_refs) == {
+        "record-save", "record-read", "result-a-one", "result-a-two", "result-b",
+    }
+    assert len(items[0].evidence_refs) == 5
+    assert reads == ["current", "old", "pending"]
+
+
+
+def test_linked_chart_concerns_use_the_same_run_file_and_mark_scope_as_memory():
+    def target(run, file=None, marks=None):
+        return {"kind": "code", "id": run, "artifact_name": file, "selection_ids": marks}
+
+    finding = entry("finding", record_type="finding", targets=[target("one", "sample.view.json", ["A", "B"])])
+    scope = {
+        "selected": target("one", "sample.view.json", ["B", "C"]),
+        "other-marks": target("one", "sample.view.json", ["D"]),
+        "whole-file": target("one", "sample.view.json"),
+        "run-wide": target("one"),
+        "other-file": target("one", "other.view.json"),
+        "same-name-other-run": target("two", "sample.view.json", ["B"]),
+    }
+    concerns = [
+        entry(identity, record_type="reason", challenges_record_ids=["finding"], targets=[where],
+              concern={"question": "Does the finding hold here?", "why_it_matters": "Sample scope",
+                       "status": "open", "conclusion_impact": "Check support", "next_step_or_reason": "Read original rows"})
+        for identity, where in scope.items()
+    ]
+    # The reader may admit several runs in an analysis; applicability is determined
+    # using the finding's own address, independently of the page showing it.
+    (shown,) = project_findings([finding, *concerns], lambda item: item.kind == "code", "code")
+    assert {row.id for row in shown.linked_concerns} == {"selected", "whole-file", "run-wide"}

@@ -100,7 +100,7 @@ Agent 沿原有三个工具读取：
 
 版本1验收时全套检查170项通过、9项可选来源检查跳过，14项发现检查全部通过。角色校准版本2全套检查171项通过、9项可选来源检查跳过，15项发现检查全部通过；修改文件的ruff静态检查通过。验证记录在 `runtime/development/discovery-20261113/`，开发输出不进入版本库。
 
-Grammosaic 当前以每变量一份基础测量说明进行检索，已经准备 `basic-definition-20261113` 向量资产并完成定向查询评测与自主变量发现试验。完整来源保留供按需阅读和关键词补查，不再为全篇分节逐项打重要性标签或要求生成全篇向量。来源结构版本与消费者检索表示分别维护，具体策略与验证范围见[变量检索设计](../../grammosaic/docs/design/variable-retrieval.md)，运行与发布状态见 [Grammosaic 状态](../../grammosaic/docs/status.md)。
+每个资料包提供原字段与来源分节。消费者可以只索引基础定义，按需打开完整来源；排序与模型版本由消费者决定。[Grammosaic 检索策略](../../grammosaic/docs/implementation/variable-retrieval.md)
 
 ## 角色校准批次（2026-11-13）
 

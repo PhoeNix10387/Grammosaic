@@ -17,7 +17,13 @@ from grammosaic.assistant.tools.worker_scope import (
     review_saved_source_allowed,
     stage_tools,
 )
-from grammosaic.assistant.workflows.tool_feedback import compact, evidence_reading, segment_feedback
+from grammosaic.assistant.workflows.segment_supply import (
+    segment_feedback,
+)
+from grammosaic.assistant.workflows.tool_feedback import (
+    compact,
+    evidence_reading,
+)
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import create
 

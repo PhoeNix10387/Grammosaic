@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 
 
+from grammosaic.app.report_publication import require_report_covered
 from grammosaic.app.storage import (
     ArtifactRow,
     CodeRunRow,
@@ -139,7 +140,7 @@ def test_report_review_covers_actual_saved_document_not_closure_or_draft(case):
     with runtime.store.database.session() as session:
         research = runtime.store.service.owned(session, ctx.owner, ctx.research_id)
         with pytest.raises(ToolFailure, match="actual body"):
-            reviewers.require_report_covered(session, research, "report-one")
+            require_report_covered(session, research, "report-one")
         session.add(
             ArtifactRow(
                 task_id=child["id"],
@@ -153,7 +154,7 @@ def test_report_review_covers_actual_saved_document_not_closure_or_draft(case):
             )
         )
         session.flush()
-        assert reviewers.require_report_covered(session, research, "report-one") == []
+        assert require_report_covered(session, research, "report-one") == []
         session.commit()
     consultation = reviewers.refresh(
         runtime,
@@ -168,7 +169,7 @@ def test_report_review_covers_actual_saved_document_not_closure_or_draft(case):
     with runtime.store.database.session() as session:
         research = runtime.store.service.owned(session, ctx.owner, ctx.research_id)
         with pytest.raises(ToolFailure, match="actual body"):
-            reviewers.require_report_covered(session, research, "report-one")
+            require_report_covered(session, research, "report-one")
     # A progress export is not a replacement authored document or new review event.
     with runtime.store.database.session() as session:
         session.add(
@@ -202,7 +203,7 @@ def test_report_review_covers_actual_saved_document_not_closure_or_draft(case):
         session.commit()
         research = runtime.store.service.owned(session, ctx.owner, ctx.research_id)
         with pytest.raises(ToolFailure, match="actual body"):
-            reviewers.require_report_covered(session, research, "report-two")
+            require_report_covered(session, research, "report-two")
     assert "report:report-two" in reviewers.snapshot(runtime, ctx)["nodes"]
     assert key not in reviewers.snapshot(runtime, ctx)["nodes"]
 
@@ -261,7 +262,7 @@ def test_report_editions_share_manual_and_automatic_scientific_review(case):
     with runtime.store.database.session() as session:
         research = runtime.store.service.owned(session, ctx.owner, ctx.research_id)
         with pytest.raises(ToolFailure, match="actual body"):
-            reviewers.require_report_covered(session, research, edition["id"])
+            require_report_covered(session, research, edition["id"])
         session.add(ArtifactRow(
             task_id=child["id"], ref="read-original",
             payload={
@@ -270,7 +271,7 @@ def test_report_editions_share_manual_and_automatic_scientific_review(case):
             },
         ))
         session.commit()
-        assert reviewers.require_report_covered(session, research, edition["id"]) == []
+        assert require_report_covered(session, research, edition["id"]) == []
     assert len(submitted) == 1
 
     changes = (
@@ -284,7 +285,7 @@ def test_report_editions_share_manual_and_automatic_scientific_review(case):
         research = runtime.store.service.owned(session, ctx.owner, ctx.research_id)
         for document in changes:
             with pytest.raises(ToolFailure, match="actual body"):
-                reviewers.require_report_covered(session, research, document["id"])
+                require_report_covered(session, research, document["id"])
     manual = reviewers.refresh(runtime, ctx, request=request(changes[-1]["id"]))
     assert len(submitted) == 2
     assert {item["id"] for item in reviewers.refresh(runtime, ctx)} == {

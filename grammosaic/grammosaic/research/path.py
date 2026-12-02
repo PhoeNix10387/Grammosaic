@@ -40,10 +40,11 @@ PATH_ARTIFACT_QUERY = text(f"""
 class PathTarget(Model):
     kind: Literal[
         "analysis", "plan", "code", "visualization", "material", "report", "task", "job",
-        "preparation",
+        "preparation", "comparison_group",
     ]
     id: str
     artifact_name: str | None = None
+    result_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     visualization_reading: VisualizationReference | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

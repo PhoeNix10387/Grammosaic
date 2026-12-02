@@ -61,7 +61,7 @@ def owned(clients, saved, monkeypatch):
     a, b, config = clients
     input_dir, run_dir, input_id, result_id = saved
     monkeypatch.setattr(
-        domain.storage, "_run_r", lambda *a, **k: pytest.fail("No R in read/lifecycle checks")
+        domain.storage, "run_r", lambda *a, **k: pytest.fail("No R in read/lifecycle checks")
     )
     r = a.post("/api/researches", json=op(question="Does the frozen Y relate to X?")).json()
     owner = a.get("/api/auth/me").json()["id"]

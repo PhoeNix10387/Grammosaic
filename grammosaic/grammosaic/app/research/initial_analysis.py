@@ -13,6 +13,7 @@ from grammosaic.app.relationships.contracts import StartRelationshipAnalysis, St
 from grammosaic.app.research import action_contracts as c
 from grammosaic.app.storage import PreparationRow, ReceiptRecord, RelationshipJobRow, TaskRow
 from grammosaic.errors import ConflictError, StaleVersionError
+from grammosaic.research.materials import same_plan_inputs
 from grammosaic.research.objects import WorkspacePlan
 from grammosaic.research.workspace import now
 
@@ -40,12 +41,7 @@ def read_prepared_start(actions, owner, research_id, command):
             (p for p in research.payload["plans"] if p["id"] == command.context.workspace_plan_id),
             None,
         )
-        if (
-            plan is None
-            or plan["version"] != command.context.workspace_plan_version
-            or plan["analysis_plan_id"]
-            or not plan["preparation_job_id"]
-        ):
+        if plan is None or plan["analysis_plan_id"] or not plan["preparation_job_id"]:
             return None
         actions._origin(
             session,
@@ -81,9 +77,10 @@ def start_prepared(actions, session, research, task, origin, message, command, o
     row = actions.relationships.preparations._owned(
         session, research.owner_id, research.id, original.preparation_job_id
     )
+    current = original.model_dump(mode="json")
     binding = read.bound.preparation
     if (
-        original.model_dump(mode="json") != read.plan
+        not same_plan_inputs(current, read.plan)
         or binding.preparation_job_id != row.id
         or read.bound.generation != read.generation
         or row.status != "ready"
@@ -107,17 +104,15 @@ def start_prepared(actions, session, research, task, origin, message, command, o
         ),
         authorization_note=f"用户请求开始分析（原消息 {message.event_id}）",
         user_message_event_id=message.event_id,
-        workspace_plan=read.plan,
+        workspace_plan=current,
     )
-    actions.research.replace_plan(
-        research, {**read.plan, "analysis_plan_id": started["plan"]["id"]}
-    )
+    actions.research.replace_plan(research, {**current, "analysis_plan_id": started["plan"]["id"]})
     from grammosaic.research.delegations import begin as begin_delegation
 
     begin_delegation(
         session,
         research,
-        read.plan,
+        current,
         session.get(RelationshipJobRow, started["job"]["id"]),
         "input",
         source=task,
@@ -139,21 +134,8 @@ def start_prepared(actions, session, research, task, origin, message, command, o
 
 
 def begin(actions, session, research, task, origin, message, command, original):
-    """Prepare the exact original or same-generation saved plan validated by the caller."""
-    current = next(
-        (
-            p
-            for p in research.payload.get("plans", [])
-            if p["id"] == command.context.workspace_plan_id
-        ),
-        None,
-    )
-    if (
-        original is None
-        or original.version != command.context.workspace_plan_version
-        or current != original.model_dump(mode="json")
-    ):
-        raise ConflictError("开始需要原附件方案的完整设计及相同版本。")
+    """Prepare the scientific target already validated by the host transaction."""
+    current = original.model_dump(mode="json")
     definition = original.definition
     preparations = actions.relationships.preparations
     job, _ = preparations.create_in_session(

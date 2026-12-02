@@ -1,0 +1,309 @@
+"""Summarize elapsed work and token receipts in a saved task journal, read-only."""
+
+import argparse
+import hashlib
+import json
+import sqlite3
+import zlib
+from collections import Counter, defaultdict
+from contextlib import closing
+from datetime import datetime
+from itertools import pairwise
+from os.path import commonprefix
+from pathlib import Path
+
+from grammosaic.platform.deepseek import reported_input_cache
+
+CANONICAL_REQUEST_FIELDS = ("tools", "schema", "input")
+
+
+def read_tasks(database, users):
+    # Extract diagnostic fields in SQLite. Research text, model prompts and responses stay local.
+    filters = "WHERE u.username COLLATE NOCASE IN (" + ",".join("?" for _ in users) + ")"
+    rows = database.execute(
+        f"""
+        SELECT t.id, e.generation, json_extract(e.payload,'$.kind'),
+          json_extract(e.payload,'$.data.call_id'), json_extract(e.payload,'$.data.model_call_id'),
+          json_extract(e.payload,'$.data.metrics'), json_extract(e.payload,'$.data.response.usage'),
+          json_extract(e.payload,'$.data.decision.step.kind'),
+          json_extract(e.payload,'$.data.feedback.status'),
+          json_extract(e.payload,'$.data.duration_ms'), json_extract(e.payload,'$.data.status'),
+          json_extract(e.payload,'$.data.outcome'), json_extract(e.payload,'$.at')
+        FROM users u JOIN workspace_researches r ON r.owner_id=u.id
+        JOIN workspace_tasks t ON t.research_id=r.id JOIN workspace_task_events e ON e.task_id=t.id
+        {filters if users else ""}
+        {"AND" if users else "WHERE"} json_extract(e.payload,'$.kind') IN
+          ('model_started','model_completed','late_model_completed','model_failed','late_model_failed',
+           'tool_completed','decision','message','result')
+        ORDER BY e.id
+        """,
+        users,
+    )
+    tasks = defaultdict(lambda: (Counter(), defaultdict(set), {}))
+    first_message = {}
+    for (
+        task,
+        generation,
+        kind,
+        call,
+        decision_call,
+        raw,
+        used,
+        step,
+        feedback,
+        duration,
+        status,
+        outcome,
+        at,
+    ) in rows:
+        stats, decisions, inputs = tasks[(task, generation)]
+        if kind == "message":
+            if at:
+                first_message.setdefault((task, generation), at)
+        elif kind == "model_started":
+            stats["model_started"] += 1
+        elif kind == "tool_completed":
+            stats["tool_completed"] += 1
+            stats["tool_errors"] += status == "error"
+            if duration is not None:
+                stats["tools_timed"] += 1
+                stats["tool_ms"] += duration
+        elif kind == "decision":
+            if decision_call:
+                decisions[decision_call].add(step or feedback or "other")
+        elif kind == "result":
+            stats["deliveries"] += 1
+            start = first_message.pop((task, generation), None)
+            if start and at and not stats["message_to_result_observations"]:
+                elapsed = datetime.fromisoformat(at) - datetime.fromisoformat(start)
+                if elapsed.total_seconds() >= 0:
+                    stats["message_to_result_ms"] = round(elapsed.total_seconds() * 1000)
+                    stats["message_to_result_observations"] = 1
+        elif outcome == "not_sent":
+            stats["not_sent"] += 1
+        else:
+            metrics = json.loads(raw or "{}")
+            usage = json.loads(used or "{}")
+            stats["model_terminal_events"] += 1
+            if call:
+                inputs[call] = metrics.get("input_tokens", usage.get("input_tokens"))
+            if kind.endswith("failed"):
+                stats["model_failed"] += 1
+            for key in ("input_tokens", "output_tokens", "latency_ms", "queue_ms"):
+                value = metrics.get(key)
+                if value is None:
+                    value = usage.get(key)
+                if value is not None:
+                    stats[key] += value
+                    stats[key + "_observations"] += 1
+            hit, miss = reported_input_cache(
+                usage.get("input_tokens", metrics.get("input_tokens")),
+                (usage.get("input_tokens_details") or {}).get("cached_tokens"),
+                usage.get("prompt_cache_hit_tokens", metrics.get("cache_hit_tokens")),
+                usage.get("prompt_cache_miss_tokens", metrics.get("cache_miss_tokens")),
+            )
+            if hit is not None and miss is not None:
+                stats["cache_split_observations"] += 1
+                stats["cache_hit_tokens"] += hit
+                stats["cache_miss_tokens"] += miss
+    result = {}
+    for (task, generation), (stats, decisions, inputs) in tasks.items():
+        for call, steps in decisions.items():
+            if steps <= {"tools", "skill"}:
+                stats["only_contract_or_skill"] += 1
+                if inputs.get(call) is not None:
+                    stats["only_contract_or_skill_inputs"] += inputs[call]
+            if steps & {"unknown_tool", "error", "invalid_parameters"}:
+                stats["model_steps_with_tool_feedback_error"] += 1
+                if inputs.get(call) is not None:
+                    stats["inputs_on_steps_with_tool_feedback_error"] += inputs[call]
+        result[f"{task}/{generation}"] = stats
+    return result
+
+
+def request_components(request):
+    """Serialized components of the application request, excluding outer JSON punctuation."""
+    for index, item in enumerate(request["input"]):
+        kind = item.get("type")
+        if kind is None:
+            role = item.get("role", "unknown")
+            kind = "opening_" + role if index < 3 else role + "_message"
+        yield kind, item
+    for spec in request.get("tools") or []:
+        yield "tool_contract", spec
+    if request.get("schema") is not None:
+        yield "response_schema", request["schema"]
+
+
+def canonical_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def canonical_request(request):
+    """Analysis order: declared tools, response schema, then input. Arrays keep their order."""
+    contents = ",".join(
+        f'"{field}":{canonical_json(request.get(field))}' for field in CANONICAL_REQUEST_FIELDS
+    )
+    return "{" + contents + "}"
+
+
+def saved_request(compressed, inline):
+    try:
+        request = json.loads(
+            zlib.decompress(compressed) if compressed is not None else inline or "{}"
+        )
+    except (TypeError, ValueError, zlib.error):
+        return None
+    if not isinstance(request, dict) or not isinstance(request.get("input"), list):
+        return None
+    if not all(isinstance(item, dict) for item in request["input"]):
+        return None
+    if request.get("tools") is not None and not isinstance(request["tools"], list):
+        return None
+    return request
+
+
+def request_carryover(database, users):
+    """Measure unordered complete-item matches and a separate canonical ordered prefix."""
+    condition = (
+        " AND u.username COLLATE NOCASE IN (" + ",".join("?" for _ in users) + ")" if users else ""
+    )
+    rows = database.execute(
+        """SELECT e.task_id, e.generation, r.compressed,
+                  CASE WHEN r.event_id IS NULL THEN json_extract(e.payload,'$.data') END
+           FROM workspace_task_events e JOIN workspace_tasks t ON t.id=e.task_id
+           JOIN workspace_researches s ON s.id=t.research_id JOIN users u ON s.owner_id=u.id
+           LEFT JOIN workspace_model_requests r ON r.event_id=e.id
+           WHERE json_extract(e.payload,'$.kind')='model_started'"""
+        + condition
+        + " ORDER BY e.task_id,e.generation,e.id",
+        users,
+    )
+    generations = database.execute(
+        """SELECT DISTINCT e.task_id, e.generation
+           FROM workspace_task_events e JOIN workspace_tasks t ON t.id=e.task_id
+           JOIN workspace_researches s ON s.id=t.research_id JOIN users u ON s.owner_id=u.id
+           WHERE 1=1"""
+        + condition
+        + " ORDER BY e.task_id,e.generation",
+        users,
+    ).fetchall()
+    missing_generation_numbers = 0
+    noncontiguous_transitions = 0
+    for (task, generation), (next_task, next_generation) in pairwise(generations):
+        if task == next_task and next_generation > generation + 1:
+            noncontiguous_transitions += 1
+            missing_generation_numbers += next_generation - generation - 1
+    report = {
+        "available": 0,
+        "unavailable": 0,
+        "adjacent_pairs": 0,
+        "comparable_pairs": 0,
+        "pairs_with_unavailable_requests": 0,
+        "components": {},
+        "canonical_forward_prefix": {
+            "field_order": list(CANONICAL_REQUEST_FIELDS),
+            "scope": "canonical application JSON characters",
+            "characters": 0,
+            "comparable_characters": 0,
+            "retained_characters": 0,
+        },
+    }
+    request_generations = set()
+    available_generations = set()
+    unavailable_generations = set()
+    previous_key = None
+    previous = Counter()
+    previous_payload = None
+    prefix = report["canonical_forward_prefix"]
+    for task, generation, compressed, inline in rows:
+        key = task, generation
+        same_generation = key == previous_key
+        report["adjacent_pairs"] += same_generation
+        if not same_generation:
+            previous_payload = None
+        previous_key = key
+        request_generations.add(key)
+        request = saved_request(compressed, inline)
+        if request is None:
+            report["unavailable"] += 1
+            unavailable_generations.add(key)
+            previous_payload = None
+            continue
+        report["available"] += 1
+        available_generations.add(key)
+        payload = canonical_request(request)
+        comparable = previous_payload is not None
+        prefix["characters"] += len(payload)
+        if comparable:
+            report["comparable_pairs"] += 1
+            prefix["comparable_characters"] += len(payload)
+            prefix["retained_characters"] += len(commonprefix((previous_payload, payload)))
+        current = Counter()
+        for kind, item in request_components(request):
+            encoded = canonical_json(item)
+            fingerprint = (kind, hashlib.sha256(encoded.encode()).digest())
+            counts = report["components"].setdefault(
+                kind, {"characters": 0, "comparable_characters": 0, "carried_characters": 0}
+            )
+            counts["characters"] += len(encoded)
+            if comparable:
+                counts["comparable_characters"] += len(encoded)
+                if current[fingerprint] < previous[fingerprint]:
+                    counts["carried_characters"] += len(encoded)
+            current[fingerprint] += 1
+        previous = current
+        previous_payload = payload
+    report["pairs_with_unavailable_requests"] = (
+        report["adjacent_pairs"] - report["comparable_pairs"]
+    )
+    component_totals = Counter(
+        {"characters": 0, "comparable_characters": 0, "carried_characters": 0}
+    )
+    for counts in report["components"].values():
+        component_totals.update(counts)
+    report["component_totals"] = component_totals
+    report["generation_coverage"] = {
+        "recorded": len(generations),
+        "with_model_start": len(request_generations),
+        "without_model_start": len(generations) - len(request_generations),
+        "with_available_request": len(available_generations),
+        "with_unavailable_request": len(unavailable_generations),
+        "noncontiguous_transitions": noncontiguous_transitions,
+        "missing_generation_numbers": missing_generation_numbers,
+    }
+    return report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("database", type=Path)
+    parser.add_argument("--user", action="append", default=[])
+    parser.add_argument(
+        "--tasks", action="store_true", help="Include totals by task and generation"
+    )
+    parser.add_argument(
+        "--wire",
+        action="store_true",
+        help=(
+            "Measure unordered component reuse and ordered canonical prefixes in characters. "
+            "These are application-side counts, not provider HTTP bytes or cached tokens."
+        ),
+    )
+    args = parser.parse_args(argv)
+    with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        tasks = read_tasks(db, args.user)
+        wire = request_carryover(db, args.user) if args.wire else None
+    total = Counter()
+    for stats in tasks.values():
+        total.update(stats)
+    report = {"task_generations": len(tasks), "totals": total}
+    if wire is not None:
+        report["wire"] = wire
+    if args.tasks:
+        report["tasks"] = tasks
+    print(json.dumps(report, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

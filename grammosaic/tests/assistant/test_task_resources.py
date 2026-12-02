@@ -16,8 +16,8 @@ def test_task_resources_read_without_write_lock_and_keep_current_identities(
     research = create(client)
     store = client.app.state.assistant.store
     owner = client.get("/api/auth/me").json()["id"]
-    store.config = store.config.model_copy(update={"data_root": tmp_path / "sources"})
-    pointer = store.config.data_root / "databases/search/current.json"
+    store.config = store.config.model_copy(update={"variable_search_root": tmp_path / "search"})
+    pointer = store.config.variable_search_root / "current.json"
     pointer.parent.mkdir(parents=True)
     pointer.write_text(json.dumps({"manifest_sha256": "first-installed-identity"}))
     original = store.resources

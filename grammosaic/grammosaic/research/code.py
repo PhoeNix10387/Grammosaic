@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections import Counter
 from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Annotated, Literal
@@ -229,9 +230,9 @@ def list_runs(service, owner, research_id):
 
 
 def pairing_directory(service, owner, research_id):
-    """Read only the small frozen summaries for a new turn, never the observation table."""
+    """Read only the small frozen summaries of current pairing tables, without loading observations."""
     with service.database.session() as session:
-        service.owned(session, owner, research_id)
+        service.require_owner(session, owner, research_id)
         rows = session.execute(text("""
             SELECT r.id, json_extract(r.payload,'$.title'), json_extract(r.payload,'$.science_choices.sample_selection'),
                    json_extract(a.value,'$.name') AS name,
@@ -280,7 +281,7 @@ def artifact_replacements(service, owner, research_id, run_ids=None, *, session=
     )
     context = service.database.session() if session is None else nullcontext(session)
     with context as session:
-        service.owned(session, owner, research_id)
+        service.require_owner(session, owner, research_id)
         declared = {
             (run_id, name): ArtifactReplacement.model_validate(value)
             for run_id, replacements in session.execute(statement)
@@ -399,7 +400,7 @@ def replace_artifact(service, owner, research_id, command, *, task_context=None)
 def stop(service, owner, research_id, run_id):
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
-        service.owned(session, owner, research_id)
+        service.require_owner(session, owner, research_id)
         row = _row(session, research_id, run_id)
         payload = dict(row.payload)
         if payload["status"] in {"queued", "running"}:
@@ -651,7 +652,7 @@ def execute(service, owner, research_id, command, task_context=None):
     try:
         with service.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
-            service.owned(session, owner, research_id)
+            service.require_owner(session, owner, research_id)
             _check_execution_task(service, session, research_id, task_context, run.background)
             row = _row(session, research_id, run.id)
             if row.payload["status"] == "stopped":
@@ -726,7 +727,7 @@ def _work(service, owner, research_id, run, args, task_context):
     try:
         with service.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
-            service.owned(session, owner, research_id)
+            service.require_owner(session, owner, research_id)
             row = _row(session, research_id, run.id)
             if row.payload["status"] == "stopped":
                 return _output(service.owned(session, owner, research_id), row.payload)
@@ -746,7 +747,7 @@ def _work(service, owner, research_id, run, args, task_context):
             deadline = time.monotonic() + run.timeout_seconds
             while True:
                 with service.database.session() as session:
-                    service.owned(session, owner, research_id)
+                    service.require_owner(session, owner, research_id)
                     current = _row(session, research_id, run.id)
                     if current.payload["status"] == "stopped":
                         run.status, run.error = "stopped", current.payload["error"]
@@ -937,8 +938,117 @@ def read_artifact(service, owner, research_id, run_id, name):
     return path, artifact.media_type
 
 
+def _bound_assignment_summary(payload, run_id, name):
+    matches = payload["matches"]
+    matched = [row for row in matches if row.get("state") == "matched"]
+    candidates = payload.get("candidates")
+    by_candidate = {
+        row["candidate_id"]: row
+        for row in candidates or []
+        if row.get("candidate_id") is not None and row.get("selected") is True
+    }
+
+    def selected_reason(row):
+        candidate = by_candidate.get(row.get("selected_candidate_id"))
+        if candidate and all(
+            row.get(key) == candidate.get(key)
+            for key in ("society_object_id", "language_object_id")
+        ):
+            return candidate.get("reason")
+        return None
+
+    # A single observed decision can illustrate several counts. Expose its
+    # endpoints once; the existing readers still return every candidate.
+    example_decisions = {}
+    societies = {row["object_id"]: row for row in payload["societies"]}
+    language_objects = {row["object_id"]: row for row in payload["languages"]}
+
+    def endpoint(objects, identity):
+        row = objects.get(identity)
+        return {key: row.get(key) for key in ("object_id", "name", "glottocode")} if row else None
+
+    def groups(rows, category, common=()):
+        counts = Counter(dict.fromkeys(common, 0))
+        examples = {}
+        unknown = 0
+        for row in rows:
+            value = category(row)
+            if value is None:
+                unknown += 1
+                continue
+            counts[value] += 1
+            society_id = row.get("society_object_id")
+            if society_id and value not in examples:
+                if society_id not in example_decisions:
+                    example_decisions[society_id] = {
+                        "society": endpoint(societies, society_id),
+                        "language": endpoint(language_objects, row.get("language_object_id")),
+                        "state": row.get("state"),
+                        "qualification": row.get("qualification"),
+                        "selection_reason": selected_reason(row),
+                        "distance_km": row.get("distance_km"),
+                    }
+                examples[value] = society_id
+        return {"counts": dict(counts), "unknown_records": unknown, "example_ids": examples}
+
+    languages = Counter(row["language_object_id"] for row in matched if row.get("language_object_id"))
+    reasons = groups(
+        matched,
+        selected_reason,
+        ("selected_unique_eligible", "selected_nearest", "selected_random_tie"),
+    )
+    reason_counts = reasons["counts"]
+    used_distance = sum(
+        reason_counts.get(reason, 0) for reason in ("selected_nearest", "selected_random_tie")
+    )
+    no_distance = reason_counts.get("selected_unique_eligible", 0)
+    unmatched_languages = payload.get("unmatched_languages")
+    return {
+        "society_records": len(payload["societies"]),
+        "language_records": len(payload["languages"]),
+        "assignment_records": len(matches),
+        "candidate_pairs": len(candidates) if candidates is not None else None,
+        "matched_society_records": len(matched),
+        "distinct_selected_language_objects": len(languages),
+        "language_objects_selected_by_multiple_societies": sum(n > 1 for n in languages.values()),
+        "matched_records_with_unknown_language": len(matched) - languages.total(),
+        "unmatched_language_records": (
+            len(unmatched_languages) if unmatched_languages is not None else None
+        ),
+        "assignment_states": groups(
+            matches, lambda row: row.get("state"),
+            ("matched", "no_eligible_candidate", "coordinate_unresolved"),
+        ),
+        "selected_candidate_reasons": reasons,
+        "selected_qualifications": groups(
+            matched, lambda row: row.get("qualification"), ("exact_glottocode", "language_to_dialect")
+        ),
+        "example_decisions": example_decisions,
+        "candidate_detail": {
+            "tool": "code.read",
+            "arguments": {"run_id": run_id, "matching_file": name},
+            "additional_argument": "society_object_id",
+            "returns": "The original decision and competing candidates for that society.",
+        },
+        "distance_in_matched_selection": {
+            "used": used_distance,
+            "not_used": no_distance,
+            "unknown": len(matched) - used_distance - no_distance,
+        },
+        "reading_note": (
+            "The denominators are frozen source records before any measurement filter. "
+            "Candidate pairs are alternatives and may outnumber assignment records. "
+            "example_ids point to observed rows in example_decisions, including both endpoints, "
+            "the selected reason and distance. candidate_detail adds the alternatives. "
+            "Zero counts are zero recorded cases; unknown records and null totals identify "
+            "unavailable information. A saved distance can be present even when it did not "
+            "decide the match. Coordinate-unresolved assignments are counted by state."
+        ),
+    }
+
+
 def read_bound_assignment(service, run, name, society_id=None):
-    """Read one assignment from this authorized run's original immutable input."""
+    """Read a frozen assignment overview or one named original decision."""
     from grammosaic.data.sources.connections import explain_assignment, selection_rule
 
     item = next((f for f in run.resolved_files if f.name == name and f.kind == "matching"), None)
@@ -961,11 +1071,17 @@ def read_bound_assignment(service, run, name, society_id=None):
         "profile": payload["profile"], "matching_rule": rule["matching_rule"],
         "selection_rule": selection_rule(rule), "decision_example": None,
     }
+    if society_id is None:
+        result["summary"] = _bound_assignment_summary(payload, run.id, name)
     if match:
         society = match["society_object_id"]
-        candidates = [r for r in payload["candidates"] if r["society_object_id"] == society]
+        snapshot = payload.get("candidates")
+        candidates = (
+            [row for row in snapshot if row["society_object_id"] == society]
+            if snapshot is not None else None
+        )
         result["decision_example"] = explain_assignment({
-            "match": match, "candidates": candidates,
+            "match": match, "candidates": candidates or [],
             "society": next(r for r in payload["societies"] if r["object_id"] == society),
             "selected_language": next((r for r in payload["languages"]
                                        if r["object_id"] == match["language_object_id"]), None),

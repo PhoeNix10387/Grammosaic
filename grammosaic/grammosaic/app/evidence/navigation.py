@@ -11,7 +11,7 @@ from grammosaic.app.evidence.frozen_reviews import (
     validate_review_artifact,
 )
 from grammosaic.app.evidence.navigation_contracts import NavigationOut
-from grammosaic.app.evidence.references import resolve, resolve_source, source_reference
+from grammosaic.app.evidence.references import resolve, resolve_owned, resolve_source, source_reference
 from grammosaic.app.research.contracts.continuity import (
     CodePosition,
     DataPosition,
@@ -102,7 +102,7 @@ class NavigationService:
         ):
             raise ConflictError("Original evidence is not a successful bound artifact")
         try:
-            value = resolve({root: row.payload}, reference)
+            value = resolve_owned(self.research, owner, research_id, row.payload, reference)
         except (KeyError, ValueError, IndexError, TypeError) as error:
             raise ConflictError("Original canonical reference cannot be resolved") from error
         return task, row.payload, value

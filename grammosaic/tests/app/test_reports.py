@@ -6,8 +6,8 @@ from unittest.mock import Mock
 import pytest
 
 from grammosaic.app.relationships.contracts import OwnedPredictiveReview
-from grammosaic.app.reports import (
-    ReportMaterials,
+from grammosaic.app.report_contracts import ReportMaterials
+from grammosaic.app.report_rendering import (
     render_decomposition,
     render_probabilities,
     render_records,
@@ -117,7 +117,7 @@ def test_predictive_risks_stay_visible_and_generic_guidance_stays_in_details():
     from research_methods.models.binary.predictive_types import PredictiveCheck
 
     from grammosaic.app.report_narrative import ReportDraft, render_narrative
-    from grammosaic.app.reports import predictive_section
+    from grammosaic.app.report_rendering import predictive_section
 
     reviews = [
         OwnedPredictiveReview(
@@ -830,7 +830,7 @@ def test_narrative_does_not_present_incomplete_or_invalid_closure_as_finished(st
 def test_result_overview_keeps_scientific_warnings_and_folds_variable_details():
     from html.parser import HTMLParser
 
-    from grammosaic.app.reports import render_result
+    from grammosaic.app.report_rendering import render_result
 
     example = json.loads(
         (

@@ -1035,7 +1035,7 @@ def test_saved_record_targets_keep_plural_bindings_and_code_without_reading_unne
 
 
 def test_target_descriptors_cannot_classify_another_task_or_research_alias(tools, active):
-    from grammosaic.app.storage import EventRow, TaskRow
+    from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
     from grammosaic.research.records import _target_references
 
     ctx, _, _ = active
@@ -1070,6 +1070,14 @@ def test_target_descriptors_cannot_classify_another_task_or_research_alias(tools
                     },
                 )
             )
+        # A completion event alone cannot certify the type of an existing receipt.
+        requested = {(ctx.task_id, ref), ("other-task", ref), ("foreign-task", ref)}
+        session.flush()
+        assert _target_references(session, ctx.research_id, requested) == requested
+        for task_id in ["other-task", "foreign-task"]:
+            session.add(ArtifactRow(task_id=task_id, ref=ref, payload={
+                "tool": "analysis.predictive", "status": "ok", "result_ref": ref,
+            }))
         session.flush()
         # Even an accidentally requested foreign task cannot exclude evidence
         # through an event outside the owned research.

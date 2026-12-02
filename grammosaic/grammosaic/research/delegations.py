@@ -26,7 +26,7 @@ from grammosaic.errors import (
 )
 from grammosaic.platform.contracts import Model
 from grammosaic.platform.time import utc_now
-from grammosaic.research.materials import plan_input_materials, same_materials
+from grammosaic.research.materials import same_plan_materials
 from grammosaic.research.objects import (
     Material,
     Operation,
@@ -277,14 +277,14 @@ def begin(session, record, plan, job, kind, *, source=None, message=None, delive
             record,
             {
                 **automatic,
-                "plan": plan,
+                "plan": plan if plan is not None else automatic["plan"],
                 "result": None,
                 "targets": list(
                     {
                         (target["kind"], target["id"]): target
                         for target in [
                             *automatic.get("targets", []),
-                            {"kind": "plan", "id": plan["id"]},
+                            *([{"kind": "plan", "id": plan["id"]}] if plan is not None else []),
                         ]
                     }.values()
                 ),
@@ -318,7 +318,7 @@ def begin(session, record, plan, job, kind, *, source=None, message=None, delive
         message_event_id=message.event_id if message else None,
         source_task_id=source.id if source else None,
         plan=plan,
-        targets=[ResearchTarget(kind="plan", id=plan["id"])],
+        targets=[ResearchTarget(kind="plan", id=plan["id"])] if plan is not None else [],
         deliverable=deliverable,
         status="waiting",
         waiting=BackgroundWork(kind=kind, id=job.id, generation=job.generation),
@@ -401,12 +401,16 @@ def same_direction(record, value):
         )
     original = value.get("plan")
     if original is None:
-        return value.get("deliverable") == "research"
+        return value.get("deliverable") == "research" or (
+            value.get("deliverable") == "analysis_result"
+            and value.get("origin") == "user_message"
+            and value.get("source_task_id") is not None
+        )
     current = next((p for p in record.payload["plans"] if p["id"] == original["id"]), None)
     return (
         current is not None
         and all(current[key] == original[key] for key in ("question", "objective", "definition"))
-        and same_materials(plan_input_materials(current), plan_input_materials(original))
+        and same_plan_materials(current, original)
     )
 
 
@@ -760,6 +764,37 @@ def complete_fit_in_discussion(session, service, row, expected):
     )
 
 
+
+def completed_comparison_delivery(session, research_id, delegation):
+    """Read the verified delivery state of a model comparison left open by older tasks."""
+    if (
+        delegation["deliverable"] != "model_comparison"
+        or delegation["status"] != "needs_input"
+        or not delegation.get("task_id")
+    ):
+        return False
+    query = select(
+        TaskRow.generation,
+        TaskRow.payload["comparison_delivery"],
+        TaskRow.payload["result"],
+    ).where(
+        TaskRow.id == delegation["task_id"],
+        TaskRow.research_id == research_id,
+        TaskRow.status == "succeeded",
+        TaskRow.payload["delegation_id"].as_string() == delegation["id"],
+    )
+    current = session.execute(query).one_or_none()
+    if current is None:
+        return False
+    generation, group, result = current
+    if not group or not result or result.get("disposition") != "deliver":
+        return False
+
+    from grammosaic.assistant.tasks.store import project_comparison_result
+
+    outcome = project_comparison_result(session, delegation["task_id"], generation, group, result)
+    return (outcome.get("delivery") or {}).get("status") == "complete"
+
 def update_from_task(session, service, row, status):
     """Only the task actually delivering this request may finish it."""
     group = row.payload.get("preparation_delivery_group") or {}
@@ -906,6 +941,8 @@ def control(service, owner, research_id, identity, command, *, resume=False):
         if previous is not None:
             return previous
         value = find(record, identity)
+        if completed_comparison_delivery(session, record.id, value):
+            raise ConflictError("原交付已经完成。")
         if resume:
             research = value["deliverable"] == "research"
             current_task = session.get(TaskRow, value["task_id"]) if value["task_id"] else None

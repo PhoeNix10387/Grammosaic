@@ -8,7 +8,7 @@ from pathlib import Path
 from sqlalchemy.schema import CreateIndex
 
 from grammosaic.app.accounts.initialization import initialize_accounts
-from grammosaic.app.storage import PATH_ARTIFACT_INDEX, TABLES
+from grammosaic.app.storage import ARTIFACT_READING_INDEX, PATH_ARTIFACT_INDEX, PROPOSAL_START_INDEX, TABLES
 from grammosaic.config import ResourceConfig
 from grammosaic.platform.database import Base, Database
 
@@ -37,7 +37,8 @@ def initialize(config):
         Base.metadata.create_all(database.engine, tables=TABLES, checkfirst=True)
         # create_all skips indexes on an existing table.
         with database.engine.begin() as connection:
-            connection.execute(CreateIndex(PATH_ARTIFACT_INDEX, if_not_exists=True))
+            for index in (PATH_ARTIFACT_INDEX, ARTIFACT_READING_INDEX, PROPOSAL_START_INDEX):
+                connection.execute(CreateIndex(index, if_not_exists=True))
     finally:
         database.dispose()
     print(f"Workspace tables ready; recovery snapshot: {backup or 'new empty installation'}")

@@ -877,10 +877,10 @@ export function ModelComparison({
     try {
       const result = await workspaceApi.startCommonSample(study.server.id, {
         operation_id: operationId(),
-        left_plan_id: plans[0].id,
-        right_plan_id: plans[1].id,
-        left_expected_version: plans[0].version,
-        right_expected_version: plans[1].version,
+        plans: [
+          { plan_id: plans[0].id, expected_version: plans[0].version },
+          { plan_id: plans[1].id, expected_version: plans[1].version },
+        ],
       });
       setPreparation(result.preparation);
       setMessage("共同样本任务已提交，原结果保留。");

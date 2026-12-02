@@ -6,6 +6,7 @@ import math
 from collections import Counter
 from pathlib import Path
 
+from research_methods import execution as storage
 from research_methods.models.binary.execution import RUNNER as BINARY_RUNNER
 
 from grammosaic.data.samples.foundation_context import open_analysis_context
@@ -13,8 +14,8 @@ from grammosaic.data.samples.frozen_review_types import FrozenLocation
 from grammosaic.data.samples.language_area import language_area_options, read_language_areas
 from grammosaic.data.samples.readable_utils import key
 from grammosaic.data.sources.frozen import FrozenFiles
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 
-from . import relationship_runtime as storage
 from .inclusion_types import (
     INPUT_VERSION,
     RESULT_VERSION,
@@ -269,7 +270,7 @@ class SavedInclusionReader:
                 source_preparation_id=self.source_preparation_id,
                 catalog_context_id=self.catalog.id,
                 artifact="catalog",
-                pointer="/objects/" + row["language_object_key"] + "/area",
+                pointer="/objects/" + row["language_object_key"] + "/geography",
             ),
             phylogeny_reference_id=row["phylogeny_reference_id"],
             latitude=float(row["latitude"]),
@@ -530,11 +531,11 @@ class SavedInclusionReader:
             if (
                 len(parts) != 3
                 or parts[0] != "objects"
-                or parts[2] != "area"
+                or parts[2] != "geography"
                 or parts[1] not in self.areas
             ):
                 raise ValueError("Unsupported language Area source pointer")
-            value = self.catalog.by_key(parts[1])["area"]
+            value = self.catalog.by_key(parts[1])["geography"]
             self.check()
             return json.loads(json.dumps(value))
         location = InclusionLocation.model_validate(location)
@@ -624,7 +625,7 @@ def fit_inclusion_saved(
 ):
     """Host supplies the explicit run intent; code changes do not block saved reads."""
     inp, output = Path(input_directory), Path(result_directory)
-    storage._verify(inp, INPUT_VERSION, expected_input_id)
+    storage.verify(inp, INPUT_VERSION, expected_input_id)
     meta = json.loads((inp / "input.json").read_text())
     read_inclusion_input_view(
         inp,
@@ -637,7 +638,7 @@ def fit_inclusion_saved(
         inp,
         output,
         expected_input_id=expected_input_id,
-        run_r=storage._run_r,
+        run_r=storage.run_r,
         stop_requested=stop_requested,
         on_process_started=on_process_started,
         seal=False,
@@ -646,7 +647,7 @@ def fit_inclusion_saved(
     try:
         if stop_requested():
             raise InterruptedError("Inclusion fit stopped before completion")
-        manifest = storage._seal(output, RESULT_VERSION)
+        manifest = storage.seal(output, RESULT_VERSION)
         if stop_requested():
             raise InterruptedError("Inclusion fit stopped before commit")
         state.update(status="complete", result_id=manifest["id"])
@@ -747,9 +748,7 @@ def prepare_inclusion_saved(
         )
     if stop_requested():
         raise InterruptedError("Inclusion preparation stopped before numerical construction")
-    bm, _, _ = storage.build_phylogeny(
-        reader.source, reader.catalog, rows, resources, original["bindings"]["tree_sha256"]
-    )
+    bm, _ = source_binding.build_phylogeny(reader.catalog, rows)
     reader.check()
     output = Path(output_directory)
     definition = dict(
@@ -782,7 +781,7 @@ def prepare_inclusion_saved(
     if stop_requested():
         raise InterruptedError("Inclusion preparation stopped before saving")
     reader.check()
-    manifest = storage._seal(output, INPUT_VERSION)
+    manifest = storage.seal(output, INPUT_VERSION)
     return read_inclusion_input_view(
         output,
         expected_input_id=manifest["id"],

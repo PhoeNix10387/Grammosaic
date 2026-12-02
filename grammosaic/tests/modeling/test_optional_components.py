@@ -6,12 +6,13 @@ import subprocess
 
 import pytest
 from pydantic import ValidationError
+from research_methods import execution as storage
 from research_methods.models.binary.execution import RUNNER
 from research_methods.models.binary.posterior import component_coverage
 
 from grammosaic.modeling.methods import additive_contracts as c
 from grammosaic.modeling.methods import additive_service as service
-from grammosaic.modeling.methods import relationship_runtime as storage
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 from grammosaic.modeling.methods.additive_support import collect_support
 from tests.fixtures.modeling.additive import reader_and_spec
 
@@ -149,20 +150,16 @@ def test_disabled_assets_not_read_or_frozen(tmp_path, monkeypatch, bm, spatial, 
     source = tmp_path / "source"
     write_analysis_wide(reader.header, reader.table, source)
     monkeypatch.setattr(FrozenPreparationReader, "open", lambda *a, **k: reader)
-    types = tmp_path / "types.ini"
-    types.write_text("Synthetic classification placeholder")
 
-    def build(*args, **kwargs):
+    def build(catalog, rows):
         if not bm:
             pytest.fail("disabled BM asset read")
-        rows = args[2]
         return (
             dict(shape=[len(rows), 2], entries=[(i, i % 2, 1.0) for i in range(len(rows))]),
             {},
-            types,
         )
 
-    monkeypatch.setattr(storage, "build_phylogeny", build)
+    monkeypatch.setattr(source_binding, "build_phylogeny", build)
     output = tmp_path / "input"
     view = service.prepare_saved(source, tmp_path / "catalog", spec, output, resources=None)
     sources = service.read_contribution_sources(
@@ -215,7 +212,7 @@ def test_disabled_assets_not_read_or_frozen(tmp_path, monkeypatch, bm, spatial, 
             capture_output=True,
             text=True,
         )
-        storage._run_r("calculate", output, ess, runner=RUNNER, state={})
+        storage.run_r("calculate", output, ess, runner=RUNNER, state={})
         value = ConditionalLocalESS.model_validate_json((ess / "ess.json").read_text())
         assert value.conditions.hyperparameters == {}
         assert value.estimates == []

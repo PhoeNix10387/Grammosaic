@@ -109,7 +109,7 @@ def test_code_failure_timeout_and_stop(coding):
 
 
 def test_code_run_keeps_declared_science_with_original_execution(coding):
-    from grammosaic.assistant.tools.handlers.code import CodeRead, CodeTools
+    from grammosaic.assistant.tools.handlers.code import CodeRunRead, CodeTools
     from grammosaic.assistant.tools.types import Invocation
 
     service, owner, research_id, client, _, _ = coding
@@ -131,7 +131,7 @@ def test_code_run_keeps_declared_science_with_original_execution(coding):
     reader = CodeTools()
     reader.service = service
     context = Invocation(owner, research_id, {}, worker_scope={"review": {"nodes": ["scope"]}})
-    independent = reader.code_read(context, CodeRead(run_id=run["id"]))["value"]
+    independent = reader.code_read(context, CodeRunRead(run_id=run["id"]))["value"]
     assert independent["science_choices_declared"] is True
     assert independent["science_choices"] == choices.model_dump(exclude={"rationale"})
     assert code.execute(service, owner, research_id, request).id == run["id"]

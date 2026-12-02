@@ -13,7 +13,7 @@ from sqlalchemy import text
 from grammosaic.errors import ConflictError
 from grammosaic.platform.deepseek import DeepSeekResponseError, MODEL_INPUT_LIMIT_MESSAGE
 
-RESEARCH_TOKEN_LIMIT = 4_000_000
+RESEARCH_TOKEN_LIMIT = 10_000_000
 OUTPUT_WEIGHT = 4
 
 

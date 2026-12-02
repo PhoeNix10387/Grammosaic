@@ -1,14 +1,16 @@
-# Grammosaic 文档导航
+# Grammosaic 文档
 
-Grammosaic 让语言类型学专家与助手共用研究材料、可视化和研究记录。阅读入口按手头的任务选择。
-
-| 要回答的问题 | 从哪里读 |
+| 当前要做什么 | 阅读入口 |
 |---|---|
-| 专家如何指向图中样本、修正解释并接续研究？ | [系统设计](design/system-design.md)与[前端交互设计](design/frontend-design.md)说明设计理由。其他专题见[设计目录](design/README.md)。 |
-| 一个研究操作由谁写入、谁读取，改动应落到哪个项目？ | [职责索引](implementation/project-boundaries.md)按维护任务定位，[代码地图](implementation/architecture.md)与[实现参考](implementation/README.md)对应源码。 |
-| 如何安装、开发、测试或恢复服务？ | 新安装从[部署指南](operations/install.md)开始；已有环境查[开发命令](operations/commands.md)或[运行与恢复](operations/operations.md)。 |
-| 如何理解领域数据、统计方法和研究工作流？ | [科研基础](foundations.md)连接三个子项目，[技术手册](technical-manual/README.md)展开科学含义和实现。 |
+| 理解系统怎样支持语言类型学研究 | [五章技术手册](technical-manual/README.md)。从研究问题、材料和样本，读到共同工作台上的操作以及结论如何复核。 |
+| 修改实现 | [代码地图](implementation/architecture.md#按维护任务找源码)定位负责对象和行为的模块，[研究对象的接口契约](implementation/research-contracts.md)提供具体读写约定。 |
+| 安装、开发或恢复服务 | [操作指南](operations/README.md)提供部署步骤、隔离测试命令与恢复方法。 |
+| 了解设计依据及验证范围 | [第一章的设计取舍与评价](technical-manual/research-framework.md#设计取舍与评价)给出可检验的问题，后四章在相应案例中说明观察条件及证据。 |
 
-## 文档维护
+来源资料的处理、共享文献的生产和统计计算的接口分别由 [research-data](../../research-data/README.md)、[research-literature](../../research-literature/README.md) 和 [research-methods](../../research-methods/README.md) 维护。应用怎样采用这些能力，见[科研基础接合说明](technical-manual/research-framework.md#研究应用与三个科研基础项目)。
 
-设计决定写入相应设计书，代码行为和调用入口写入实现参考，可执行步骤写入操作指南。历史实验保留当时的数据版本、验证范围和结果。服务器本地的研究记录、体检和交接资料单独保存，仓库内可复查的方法实验见[历史 Area 实验](../scripts/experiments/geographic_areas/README.md)。
+## 更新文档时
+
+改变研究者可依赖的行为，在手册的对应问题下说明设计理由与实际行为。改变接口、命令或资产位置，在相应维护入口更新精确约定。一次试用得到的读数、失败及验证条件进入验证记录。发布基线只登记已确认的交付范围与仍待回答的问题。
+
+本机的验证记录、研究资料和发布基线统一从应用目录的 `runtime/development/project-records/README.md` 查阅。

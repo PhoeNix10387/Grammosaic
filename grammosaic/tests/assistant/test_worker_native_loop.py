@@ -2,13 +2,14 @@
 
 import asyncio
 import json
+from uuid import uuid4
 
 import pytest
-
 
 from grammosaic.app.storage import EventRow, MemoryRow, TaskRow
 from grammosaic.assistant.tasks.context import bounded_worker_context
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+from grammosaic.research.choices import SaveRequirement
 from tests.fixtures.assistant.native import current_frame
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
@@ -18,7 +19,7 @@ pytestmark = pytest.mark.usefixtures("archived_multi_agent")
 
 @pytest.mark.parametrize("reviewer", [False, True])
 def test_worker_reads_original_evidence_receives_live_guidance_and_returns_candidate(
-    tools, monkeypatch, reviewer
+    tools, reviewer
 ):
     ctx = begin(tools)
     with tools.service.database.session() as session:
@@ -80,15 +81,9 @@ def test_worker_reads_original_evidence_receives_live_guidance_and_returns_candi
         ctx.worker_scope["user_input_cursor"] = latest_research_user_event(session, ctx.research_id)
         assert ctx.worker_scope["user_input_cursor"] == old.id
         session.commit()
-    original = tools.service.get
-    guidance = []
-    monkeypatch.setattr(
-        tools.service,
-        "get",
-        lambda *a, **kw: {**original(*a, **kw), "requirements": list(guidance)},
-    )
     agent = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=["research.record.read"]))
     agent.activate("research", "worker")
+    expert_text = "Keep norms distinct from observations."
 
     class Client:
         calls = 0
@@ -101,11 +96,13 @@ def test_worker_reads_original_evidence_receives_live_guidance_and_returns_candi
             fields = finish["parameters"]["properties"]
             assert "next_steps" not in fields
             assert fields["report"]["required"] == ["worker_output"]
-            assert "report=null" not in finish["parameters"]["properties"]["disposition"]["description"]
+            assert "report=null" not in fields["disposition"]["description"]
             names = {tool["name"] for tool in kwargs["tools"]}
+            assert "research__record__read" in names
             assert "research__worker__start" not in names
             assert "workspace__requirement__save" not in names
             if self.calls == 1:
+                assert current_frame(kwargs["input"])["expert_guidance"] == []
                 with tools.service.database.session() as session:
                     for task_id, source, text in (
                         (
@@ -142,19 +139,17 @@ def test_worker_reads_original_evidence_receives_live_guidance_and_returns_candi
                             )
                         )
                     session.commit()
-                guidance.append(
-                    {
-                        "id": "expert",
-                        "version": 1,
-                        "status": "active",
-                        "text": "Keep norms distinct from observations.",
-                    }
+                tools.service.save_requirement(
+                    ctx.owner,
+                    ctx.research_id,
+                    SaveRequirement(operation_id=str(uuid4()), text=expert_text),
                 )
                 name, arguments = "research__record__read", {"record_id": "source-definition"}
             else:
                 assert self.calls == 2, kwargs["input"][-1]
                 frame = current_frame(kwargs["input"])
-                assert "Keep norms distinct from observations." in str(frame["expert_guidance"])
+                assert [item["text"] for item in frame["expert_guidance"]] == [expert_text]
+                assert frame["expert_guidance"][0]["origin"]["actor"] == "user"
                 assert "research_memory" not in frame and "delegation" not in frame
                 pending = frame["pending_expert_inputs"]
                 assert "not adopted or executed" in pending["meaning"]
@@ -206,7 +201,7 @@ def test_worker_reads_original_evidence_receives_live_guidance_and_returns_candi
     assert result["disposition"] == "answer"
 
 
-def test_readability_loop_does_not_reinsert_hidden_guidance(tools, monkeypatch):
+def test_readability_loop_does_not_reinsert_hidden_guidance(tools):
     from grammosaic.assistant.tasks.actions import read_discussion
 
     ctx = begin(tools)
@@ -219,14 +214,10 @@ def test_readability_loop_does_not_reinsert_hidden_guidance(tools, monkeypatch):
         "allow_computation": False,
         "allowed_tools": [],
     }
-    original = tools.service.get
-    monkeypatch.setattr(
-        tools.service,
-        "get",
-        lambda *a, **kw: {
-            **original(*a, **kw),
-            "requirements": [{"text": "Hidden expert explanation"}],
-        },
+    tools.service.save_requirement(
+        ctx.owner,
+        ctx.research_id,
+        SaveRequirement(operation_id=str(uuid4()), text="Hidden expert explanation"),
     )
     ctx.references = [
         {

@@ -2,24 +2,20 @@
 
 语言类型学专家和研究助手在这里共同选择材料、检查样本、运行分析和讨论结果。当前目录包含应用的 Python 服务和浏览器前端。
 
-- 了解设计思路，从[系统设计](docs/design/system-design.md)开始。
-- 修改某项功能，从[职责索引](docs/implementation/project-boundaries.md)和[实现参考](docs/implementation/README.md)定位源码。
+- 研究助手的委托范围、证据读取与成果交付见[研究助手的任务执行与接续](docs/technical-manual/shared-workbench.md#请求的执行范围与等待状态)。
+- 了解研究问题、设计取舍和实际实现，从[五章技术手册](docs/technical-manual/README.md)开始。
+- 修改某项功能，从[代码地图](docs/implementation/architecture.md#按维护任务找源码)定位源码。
 - 第一次运行请按[部署指南](docs/operations/install.md)准备环境；开发时查[隔离测试与常用命令](docs/operations/commands.md)。
 
-## 目录地图
+## 应用目录
 
-| 目录 | 内容 |
+| 位置 | 维护的内容 |
 |---|---|
-| [research-data](../research-data/README.md) | 来源预处理、测量发现资料与跨库关联 |
-| `grammosaic/data` | 应用对资料、研究测量和样本的读取与适配 |
-| `grammosaic/modeling` | 研究中的模型采用、方法适配、执行绑定和结果读取 |
-| `grammosaic/assistant` | 研究流程、工具、技能、任务、记忆和变量发现 |
-| [`../research-literature`](../research-literature/README.md) | 独立文献目录、来源读取、检索与显式生产 |
-| [`../research-methods`](../research-methods/README.md) | 独立描述、加工、降维、模型设计与执行、后验、检查和比较 |
-| `grammosaic/research` | 材料采用、方案执行、研究活动与操作回执 |
-| `grammosaic/app` | 账户、研究决定、共享证据、报告与 HTTP 装配 |
-| `grammosaic/platform` | 数据库和模型客户端等通用支持 |
-| `frontend/src/features` | 按材料、具体分析和研究对象组织的界面与交互 |
-| `scripts` / `tests` | 明确执行的工具入口 / 按领域组织的测试 |
-| `docs` | 设计、实现参考、开发运行、研究依据及技术手册 |
-| `data` / `runtime` | 本地安装资源 / 运行状态；不属于源码 |
+| [grammosaic/](grammosaic/) | Python 应用。研究对象和采用在 `research/`，助手执行在 `assistant/`，数据接合与估计执行分别在 `data/`、`modeling/`，HTTP 入口在 `app/`。 |
+| [frontend/](frontend/) | 浏览器工作台。前端的包声明、锁文件和本机安装的依赖均在此目录。 |
+| [scripts/](scripts/) 和 [tests/](tests/) | 显式运行的开发、数据与发布命令，以及验证应用行为的测试。 |
+| [docs/](docs/README.md) | 技术手册、实现参考和运行指南。设计理由随相应行为或算法说明。 |
+| [data/](data/README.md) | 应用读取的本机科研资源。各来源的生产与科学规则由相应基础项目维护。 |
+| [runtime/](runtime/README.md) | 账户、研究产物、发布、备份及开发验证。持久研究资料和可再生成的缓存按用途管理。 |
+
+独立的数据、文献和统计库与应用并列，各自提供通用接口。四个项目的职责见[仓库首页](../README.md#四个项目的分工)。

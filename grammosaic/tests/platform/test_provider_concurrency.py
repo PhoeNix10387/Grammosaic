@@ -160,6 +160,10 @@ def test_provider_rate_limit_is_local_and_capacity_is_reusable():
         with pytest.raises(DeepSeekResponseError, match="HTTP 429") as caught:
             await call("alice")
         assert caught.value.code == "provider_rate_limit"
+        assert caught.value.metrics["http_status"] == 429
+        assert caught.value.metrics["latency_ms"] >= 0
+        assert caught.value.metrics["queue_ms"] >= 0
+        assert "input_tokens" not in caught.value.metrics
         await asyncio.wait_for(call("bob"), 2)
 
     asyncio.run(check())

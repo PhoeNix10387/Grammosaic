@@ -95,6 +95,32 @@ Path('outputs/records.view.json').write_text(json.dumps(payload['manifest']))
 def test_visual_objects_groups_and_original_csv_order(visual):
     _, _, research, service, owner, _, _, run, ref, _, _ = visual
     frozen = freeze_reference(service, owner, research["id"], CodeReference(**ref))
+    from types import SimpleNamespace
+
+    from grammosaic.assistant.tasks.object_readings import object_readings
+    from grammosaic.assistant.workflows.tool_feedback import compact
+
+    context = SimpleNamespace(owner=owner, research_id=research["id"], references=[])
+    (passive,) = object_readings(service, context, ref)
+    assert {m["id"]: m["values"] for m in passive["selected_marks"]["items"]} == {
+        "b": [["Same", "2"]],
+        "a": [["Same", "1"]],
+    }
+    context.references = [frozen]
+    (attached,) = object_readings(service, context, None)
+    assert attached["source"] == "attachment" and attached["y_range"] == [1, 3]
+    receipt = compact(
+        {"tool": "workspace.reference", "result_ref": "E1", "data": {"value": frozen}}
+    )
+    assert [a["name"] for a in receipt["data"]["value"]["execution"]["artifacts"]] == [
+        ref["artifact_name"]
+    ]
+    assert (
+        receipt["data"]["value"]["visual_selection"]["items"][0]["sources"][0]["selection"]["rows"][
+            0
+        ][-1]
+        == "2"
+    )
     selected = frozen["visual_selection"]
     assert selected["title"] == "Synthetic records"
     assert [item["id"] for item in selected["items"]] == ["b", "a"]

@@ -145,18 +145,13 @@ def test_classification_owned_route(frozen, tmp_path, monkeypatch):
     from grammosaic.data.samples.classification_topology import read_classification_topology
 
     f = frozen
-    reader, root, _ = topology_example.__wrapped__(tmp_path / "topology")
+    reader = topology_example.__wrapped__(tmp_path / "topology")
     monkeypatch.setattr(f.service, "_open", lambda *args: reader)
-    monkeypatch.setattr(
-        f.service.preparations,
-        "config",
-        f.service.preparations.config.model_copy(update={"data_root": root}),
-    )
     body = {**f.ref, "language_ids": ["a"]}
     response = f.a.post(f.base + "/wide/classification", json=body)
     assert response.status_code == 200, response.text
     assert response.json()["value"] == read_classification_topology(
-        reader, language_ids=["a"], data_root=root
+        reader, language_ids=["a"]
     ).model_dump(mode="json")
     assert f.b.post(f.base + "/wide/classification", json=body).status_code == 404
     assert (

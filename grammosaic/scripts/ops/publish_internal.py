@@ -1,6 +1,6 @@
 """Build an isolated 9019 release, back up SQLite and switch the internal PM2 service.
 
-Authorized internal updates restart directly; they do not wait for user inactivity.
+With --if-idle the handover is deferred while research work is active.
 Credentials remain in the external secrets file loaded by the process launcher.
 """
 
@@ -11,6 +11,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import time
 import urllib.request
 from datetime import UTC, datetime
@@ -26,36 +27,59 @@ from grammosaic.config import PROJECT_ROOT, ResourceConfig
 NAME = "grammosaic-internal"
 
 
-def require_idle(path):
+def require_idle(path, uploads):
     """Check the same store used by the running release just before handover."""
     with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
-        active = db.execute(
+        row = db.execute(
             """SELECT
-               (SELECT count(*) FROM workspace_tasks WHERE status IN ('queued','running','stopping')),
-               (SELECT count(*) FROM workspace_relationship_jobs WHERE status IN ('queued','running')),
-               (SELECT count(*) FROM workspace_code_runs
-                WHERE json_extract(payload, '$.status') IN ('queued','running'))"""
+               EXISTS(SELECT 1 FROM workspace_tasks WHERE status IN ('queued','running','stopping')),
+               EXISTS(SELECT 1 FROM workspace_preparations WHERE status IN ('queued','running')),
+               EXISTS(SELECT 1 FROM workspace_relationship_jobs WHERE status IN ('queued','running')
+                      OR json_extract(payload,'$.ess_status')='running'
+                      OR json_extract(payload,'$.predictive.prior')='running'
+                      OR json_extract(payload,'$.predictive.posterior')='running'),
+               EXISTS(SELECT 1 FROM workspace_code_runs
+                      WHERE json_extract(payload,'$.status') IN ('queued','running'))"""
         ).fetchone()
-    if any(active):
-        raise SystemExit(f"Release deferred: active tasks/jobs/code runs = {active}")
+    busy = [label for label, active in zip(
+        ("assistant", "preparation", "model or diagnostic", "code"), row, strict=True
+    ) if active]
+    if any(not all((marker.parent / f"{kind}.json").is_file() for kind in ("text", "metadata"))
+           for marker in uploads.glob("*/*/prepare")):
+        busy.append("document preparation")
+    if busy:
+        raise SystemExit("Release deferred: active " + ", ".join(busy))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex-sol", action="store_true", help="Use the local GPT-6.2 Sol substitute")
     parser.add_argument("--if-idle", action="store_true", help="Defer handover while research work is active")
+    parser.add_argument("--build-only", action="store_true", help="Save a complete release and recovery backup without switching or starting the service")
     args = parser.parse_args()
     if args.codex_sol and not shutil.which("codex"):
         raise RuntimeError("Codex CLI is required for the requested substitute")
     config = ResourceConfig()
-    release = config.runtime_root / "releases" / datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    release.mkdir(parents=True)
-    for name in ("grammosaic", "scripts", "frontend", "tests/fixtures"):
-        shutil.copytree(
-            PROJECT_ROOT / name,
-            release / name,
-            ignore=shutil.ignore_patterns("node_modules", "dist", "__pycache__", "*.tsbuildinfo"),
-        )
+    releases = config.runtime_root / "releases"
+    releases.mkdir(parents=True, exist_ok=True)
+    name = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
+    with tempfile.TemporaryDirectory(dir=releases, prefix=".build-") as scratch:
+        publish(config, args, Path(scratch), releases / name)
+
+
+def publish(config, args, scratch, destination):
+    release = scratch / "software"
+    release.mkdir()
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
+    shutil.copytree(PROJECT_ROOT / "grammosaic", release / "grammosaic", ignore=ignore)
+    for name in ("scripts/__init__.py", "scripts/ops/__init__.py", "scripts/dev/env.sh",
+                 "scripts/ops/serve_workspace.py", "scripts/ops/codex_surrogate.py"):
+        target = release / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(PROJECT_ROOT / name, target)
+    local_env = PROJECT_ROOT / "scripts/dev/env.local.sh"
+    if local_env.is_file():
+        shutil.copy2(local_env, release / "scripts/dev")
     skills = SkillRegistry(release / "grammosaic/assistant/skills/packages")
     for skill in skills.catalogue():
         for part in skill["parts"]:
@@ -86,8 +110,23 @@ def main():
         set(config.extra_browser_origins) | {"http://localhost:9019", "http://127.0.0.1:9019"}
     )
     (release / "deployment.json").write_text(json.dumps(settings, indent=2))
+    build = release / "frontend"
+    shutil.copytree(PROJECT_ROOT / "frontend", build, ignore=shutil.ignore_patterns(
+        "node_modules", "dist", "*.tsbuildinfo",
+    ))
     for command in (["npm", "ci", "--offline"], ["npm", "run", "build"]):
-        subprocess.run(command, cwd=release / "frontend", check=True)
+        subprocess.run(command, cwd=build, check=True)
+    if not (build / "dist/index.html").is_file():
+        raise RuntimeError("Frontend build is missing index.html")
+    build = build.rename(scratch / "frontend-build")
+    (release / "frontend").mkdir()
+    (build / "dist").rename(release / "frontend/dist")
+    # Reports read the same cartography locally as the browser downloads.
+    public = release / "frontend/public"
+    public.mkdir()
+    (public / "world-reference.topo.json").hardlink_to(
+        release / "frontend/dist/world-reference.topo.json"
+    )
     launcher = release / "launch.sh"
     launcher.write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
@@ -97,6 +136,34 @@ def main():
         + "exec python -m uvicorn scripts.ops.serve_workspace:create_published_app "
         "--factory --host 0.0.0.0 --port 9019 --workers 1\n"
     )
+    # Hash immutable software while the current service is still available.
+    files = [release / "deployment.json", release / "pyproject.toml", launcher]
+    for directory in (
+        "grammosaic",
+        "research_data",
+        "research_literature",
+        "research_methods",
+        "scripts",
+        "frontend/dist",
+        "frontend/public",
+    ):
+        files.extend(p for p in (release / directory).rglob("*") if p.is_file())
+    hashes = {}
+    for file in files:
+        if "__pycache__" not in file.parts:
+            with file.open("rb") as stream:
+                hashes[str(file.relative_to(release))] = hashlib.file_digest(
+                    stream, "sha256"
+                ).hexdigest()
+    path = Path(config.database_url.removeprefix("sqlite+pysqlite:///"))
+    if not config.database_url.startswith("sqlite+pysqlite:///") or not path.is_file():
+        raise RuntimeError("Expected existing SQLite account store; no initialization is performed")
+    if args.build_only:
+        if args.if_idle:
+            require_idle(path, config.runtime_root / "uploads")
+        save_release(release, destination, path, hashes)
+        print(f"Prepared release {destination.name} with verified SQLite recovery backup")
+        return
     # Do not store the current shell's credentials in PM2's process definition.
     clean = {
         k: os.environ[k]
@@ -117,9 +184,6 @@ def main():
     def manage(*args, check=True):
         return subprocess.run([pm2, *args], env=clean, capture_output=True, text=True, check=check)
 
-    path = Path(config.database_url.removeprefix("sqlite+pysqlite:///"))
-    if not config.database_url.startswith("sqlite+pysqlite:///") or not path.exists():
-        raise RuntimeError("Expected existing SQLite account store; no initialization is performed")
     current = config.runtime_root / "current-release"
     previous = current.resolve() if current.is_symlink() else None
     staged = config.runtime_root / "next-release"
@@ -148,47 +212,17 @@ def main():
             ]
         }
     )
-    # Hash immutable software while the current service is still available.
-    files = [release / "deployment.json", release / "pyproject.toml", launcher]
-    for directory in (
-        "grammosaic",
-        "research_data",
-        "research_literature",
-        "research_methods",
-        "scripts",
-        "frontend/dist",
-    ):
-        files.extend(p for p in (release / directory).rglob("*") if p.is_file())
-    hashes = {}
-    for file in files:
-        if "__pycache__" not in file.parts:
-            with file.open("rb") as stream:
-                hashes[str(file.relative_to(release))] = hashlib.file_digest(
-                    stream, "sha256"
-                ).hexdigest()
     exists = manage("describe", NAME, check=False).returncode == 0
     if args.if_idle:
-        require_idle(path)
+        require_idle(path, config.runtime_root / "uploads")
     switched = False
     definition_changed = False
     try:
         if exists:
             manage("stop", NAME)
-        backup = release / "accounts-before.sqlite3"
-        with (
-            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as source,
-            sqlite3.connect(backup) as target,
-        ):
-            source.backup(target)
-            if target.execute("pragma integrity_check").fetchone()[0] != "ok":
-                raise RuntimeError("Recovery backup failed integrity check")
-        with backup.open("rb") as stream:
-            hashes[backup.name] = hashlib.file_digest(stream, "sha256").hexdigest()
-        (release / "manifest.json").write_text(
-            json.dumps({"release": release.name, "files": hashes}, indent=2)
-        )
+        save_release(release, destination, path, hashes)
         staged.unlink(missing_ok=True)
-        staged.symlink_to(release.resolve(), target_is_directory=True)
+        staged.symlink_to(destination.resolve(), target_is_directory=True)
         staged.replace(current)
         switched = True
         definition_changed = True
@@ -196,7 +230,7 @@ def main():
         from sqlalchemy.schema import CreateIndex
 
         from grammosaic.app.accounts.initialization import initialize_accounts
-        from grammosaic.app.storage import PATH_ARTIFACT_INDEX, TABLES
+        from grammosaic.app.storage import ARTIFACT_READING_INDEX, PATH_ARTIFACT_INDEX, PROPOSAL_START_INDEX, TABLES
         from grammosaic.platform.database import Base, Database
 
         database = Database(config.database_url)
@@ -207,7 +241,8 @@ def main():
             Base.metadata.create_all(database.engine, tables=TABLES, checkfirst=True)
             # create_all skips indexes on an existing table.
             with database.engine.begin() as connection:
-                connection.execute(CreateIndex(PATH_ARTIFACT_INDEX, if_not_exists=True))
+                for index in (PATH_ARTIFACT_INDEX, ARTIFACT_READING_INDEX, PROPOSAL_START_INDEX):
+                    connection.execute(CreateIndex(index, if_not_exists=True))
         finally:
             database.dispose()
         if exists:
@@ -243,7 +278,24 @@ def main():
                 manage("delete", NAME)
             manage("start", str(definition), "--only", NAME)
         raise
-    print(f"Published on port 9019 · release {release.name} · SQLite recovery verified")
+    print(f"Published on port 9019 · release {destination.name} · SQLite recovery verified")
+
+
+def save_release(release, destination, path, hashes):
+    backup = release / "accounts-before.sqlite3"
+    with (
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as source,
+        sqlite3.connect(backup) as target,
+    ):
+        source.backup(target)
+        if target.execute("pragma integrity_check").fetchone()[0] != "ok":
+            raise RuntimeError("Recovery backup failed integrity check")
+    with backup.open("rb") as stream:
+        hashes[backup.name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    (release / "manifest.json").write_text(
+        json.dumps({"release": destination.name, "files": hashes}, indent=2)
+    )
+    release.rename(destination)
 
 
 if __name__ == "__main__":

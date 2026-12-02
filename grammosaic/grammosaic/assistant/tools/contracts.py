@@ -238,6 +238,15 @@ class ResultInput(Model):
     )
 
 
+class PassageLookup(Model):
+    result_ref: str = Field(description="Original saved web.fetch or literature.contents result_ref.")
+    text: str = Field(min_length=1, description="Literal text to locate, case insensitive.")
+    include_text: bool = Field(
+        default=False,
+        description="Return the complete matching source units alongside their references.",
+    )
+
+
 class FactExplanation(Model):
     fact_refs: list[str] = Field(min_length=1)
     explanation: str = Field(min_length=1)

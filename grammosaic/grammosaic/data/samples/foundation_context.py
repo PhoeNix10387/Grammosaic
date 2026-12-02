@@ -68,9 +68,4 @@ def freeze_foundation_context(
 
 
 def open_analysis_context(path, expected_id=None):
-    directory = Path(path)
-    if directory.is_dir() and (directory / "context.json").exists():
-        return FrozenFoundationContext(directory, expected_id=expected_id)
-    from grammosaic.data.samples.catalog_context_store import CatalogContextReader
-
-    return CatalogContextReader(directory, expected_id=expected_id)
+    return FrozenFoundationContext(path, expected_id=expected_id)

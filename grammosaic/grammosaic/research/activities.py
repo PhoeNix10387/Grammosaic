@@ -51,6 +51,8 @@ class ActivityRelation(Model):
 
 
 class ReviewedChange(Model):
+    record_id: str | None = None
+    previous_title: str | None = None
     title: str
     previous: str
     current: str
@@ -495,14 +497,100 @@ def _summary(
     )
 
 
-def _catalog(session, record):
+def _task_source_rows(session, research_id, *, include_parents=False):
+    task = s.TaskRow
+    columns = [
+        task.id,
+        task.status,
+        task.payload["question"].as_string().label("title"),
+        task.payload["created_at"].as_string().label("created"),
+    ]
+    if include_parents:
+        columns.append(task.payload["parent_id"].as_string().label("parent_id"))
+    return session.execute(select(*columns).where(task.research_id == research_id))
+
+
+def _task_sources(record, tasks):
+    for task in tasks:
+        yield _summary(
+            record,
+            "task",
+            task.id,
+            task.title or "研究工作",
+            status=task.status,
+            task_id=task.id,
+            created=task.created,
+        )
+
+
+def _stored_sources(session, record, kinds):
+    from grammosaic.app.reports import visible_report
+
+    for kind, model in kinds.items():
+        identity = model.variable_id if kind == "transform" else model.id
+        for row in session.execute(
+            select(
+                identity.label("id"),
+                func.coalesce(
+                    model.payload["title"].as_string(),
+                    model.payload["name"].as_string(),
+                    model.payload["definition"]["name"].as_string(),
+                ).label("title"),
+                func.coalesce(
+                    model.payload["created_at"].as_string(),
+                    model.payload["updated_at"].as_string(),
+                    model.payload["research"]["updated_at"].as_string(),
+                ).label("created"),
+                (
+                    model.status
+                    if hasattr(model, "status")
+                    else model.payload["status"].as_string()
+                ).label("status"),
+                func.coalesce(
+                    model.payload["source_task"].as_string(),
+                    model.payload["source_task_id"].as_string(),
+                    model.payload["origin"]["task_id"].as_string(),
+                    model.payload["execution_origin"]["task_id"].as_string(),
+                    model.payload["task_context"]["task_id"].as_string(),
+                ).label("task_id"),
+            ).where(
+                model.research_id == record.id,
+                *([visible_report()] if kind == "report" else []),
+            )
+        ):
+            yield _summary(
+                record,
+                kind,
+                row.id,
+                row.title or kind,
+                status=row.status,
+                task_id=row.task_id,
+                created=row.created,
+            )
+
+
+def _guidance_sources(record):
+    from grammosaic.research.records import _guidance
+
+    for entry in _guidance(record):
+        yield _summary(
+            record,
+            "record",
+            entry.id,
+            entry.title or "专业指导",
+            task_id=entry.source_task,
+            created=entry.created_at,
+            status=entry.status,
+        )
+
+
+def _catalog(session, record, *, links=None, messages=None, include_operations=True):
     """Read identity projections, not code, source rows or full task receipts."""
     values = {}
 
     def add(item):
         values[(item.ref.kind, item.ref.id)] = item
 
-    from grammosaic.app.reports import visible_report
     from grammosaic.research.analyses import owner_of
 
     # Both are plan sources, but a working plan and its saved numerical
@@ -553,43 +641,24 @@ def _catalog(session, record):
             )
         )
 
-    tasks = list(
-        session.execute(
+    for item in _task_sources(record, _task_source_rows(session, record.id)):
+        add(item)
+    if messages is None:
+        messages = session.execute(
             select(
-                s.TaskRow.id,
-                s.TaskRow.status,
-                s.TaskRow.payload["question"].as_string().label("title"),
-                s.TaskRow.payload["created_at"].as_string().label("created"),
-            ).where(s.TaskRow.research_id == record.id)
-        )
-    )
-    for task in tasks:
-        add(
-            _summary(
-                record,
-                "task",
-                task.id,
-                task.title or "研究工作",
-                status=task.status,
-                task_id=task.id,
-                created=task.created,
+                s.EventRow.id,
+                s.EventRow.task_id,
+                s.EventRow.payload["kind"].as_string().label("kind"),
+                s.EventRow.payload["at"].as_string().label("at"),
+                s.EventRow.payload["data"]["source"].as_string().label("source"),
+            )
+            .join(s.TaskRow)
+            .where(
+                s.TaskRow.research_id == record.id,
+                _discussion_events(),
             )
         )
-    events = session.execute(
-        select(
-            s.EventRow.id,
-            s.EventRow.task_id,
-            s.EventRow.payload["kind"].as_string().label("kind"),
-            s.EventRow.payload["at"].as_string().label("at"),
-            s.EventRow.payload["data"]["source"].as_string().label("source"),
-        )
-        .join(s.TaskRow)
-        .where(
-            s.TaskRow.research_id == record.id,
-            _discussion_events(),
-        )
-    )
-    for event in events:
+    for event in messages:
         add(
             _summary(
                 record,
@@ -605,49 +674,8 @@ def _catalog(session, record):
                 details={"source": event.source, "event_kind": event.kind},
             )
         )
-    for kind, model in ROW_SOURCES.items():
-        identity = model.variable_id if kind == "transform" else model.id
-        for row in session.execute(
-            select(
-                identity.label("id"),
-                func.coalesce(
-                    model.payload["title"].as_string(),
-                    model.payload["name"].as_string(),
-                    model.payload["definition"]["name"].as_string(),
-                ).label("title"),
-                func.coalesce(
-                    model.payload["created_at"].as_string(),
-                    model.payload["updated_at"].as_string(),
-                    model.payload["research"]["updated_at"].as_string(),
-                ).label("created"),
-                (
-                    model.status
-                    if hasattr(model, "status")
-                    else model.payload["status"].as_string()
-                ).label("status"),
-                func.coalesce(
-                    model.payload["source_task"].as_string(),
-                    model.payload["source_task_id"].as_string(),
-                    model.payload["origin"]["task_id"].as_string(),
-                    model.payload["execution_origin"]["task_id"].as_string(),
-                    model.payload["task_context"]["task_id"].as_string(),
-                ).label("task_id"),
-            ).where(
-                model.research_id == record.id,
-                *([visible_report()] if kind == "report" else []),
-            )
-        ):
-            add(
-                _summary(
-                    record,
-                    kind,
-                    row.id,
-                    row.title or kind,
-                    status=row.status,
-                    task_id=row.task_id,
-                    created=row.created,
-                )
-            )
+    for item in _stored_sources(session, record, ROW_SOURCES):
+        add(item)
     for key, kind in [
         ("materials", "material"),
         ("analyses", "analysis"),
@@ -663,20 +691,8 @@ def _catalog(session, record):
                     item.get("name") or item.get("title") or kind,
                 )
             )
-    from grammosaic.research.records import _guidance
-
-    for entry in _guidance(record):
-        add(
-            _summary(
-                record,
-                "record",
-                entry.id,
-                entry.title or "专业指导",
-                task_id=entry.source_task,
-                created=entry.created_at,
-                status=entry.status,
-            )
-        )
+    for item in _guidance_sources(record):
+        add(item)
     for row in session.execute(
         select(
             s.RelationshipResultRow.id,
@@ -702,24 +718,26 @@ def _catalog(session, record):
                 details={"job_id": row.run_id},
             )
         )
-    links = _links(session, record.id)
-    for row in links:
-        if row.kind == "operation":
-            original = values.get(("record", f"operation:{record.id}:{row.source_id}"))
-            add(
-                _summary(
-                    record,
-                    "operation",
-                    row.source_id,
-                    row.payload["operation"],
-                    status=row.payload["outcome"],
-                    task_id=row.task_id,
-                    created=original.created_at
-                    if original and original.created_at
-                    else row.created_at,
-                    details=row.payload,
+    if links is None:
+        links = _links(session, record.id)
+    if include_operations:
+        for row in links:
+            if row.kind == "operation":
+                original = values.get(("record", f"operation:{record.id}:{row.source_id}"))
+                add(
+                    _summary(
+                        record,
+                        "operation",
+                        row.source_id,
+                        row.payload["operation"],
+                        status=row.payload["outcome"],
+                        task_id=row.task_id,
+                        created=original.created_at
+                        if original and original.created_at
+                        else row.created_at,
+                        details=row.payload,
+                    )
                 )
-            )
     products = operation_outputs(
         session,
         record,
@@ -747,63 +765,106 @@ def _discussion_events():
     )
 
 
-def activity_readings(session, research_id):
-    """Project a treated review onto the activity that owns the affected interpretation."""
-    activities = {
+def _stored_activities(session, research_id):
+    return {
         row.id: Activity.model_validate(row.payload)
         for row in session.scalars(select(s.ResearchActivityRow).where(
             s.ResearchActivityRow.research_id == research_id
         ))
     }
+
+
+def activity_readings(session, research_id):
+    """Project a treated review onto the activity that owns the affected interpretation."""
+    activities = _stored_activities(session, research_id)
     if not activities:
         return []
     task = s.TaskRow
-    resolutions = session.scalars(select(task.payload["review_resolution"]).where(
+    reviewed = {}
+    for resolution in session.scalars(select(task.payload["review_resolution"]).where(
         task.research_id == research_id,
         task.payload["review_resolution"].as_string().is_not(None),
-    ).order_by(task.payload["updated_at"].as_string().desc(), task.id))
-    for resolution in resolutions:
-        if not resolution or not any(
-            item.get("disposition") == "revised" for item in resolution.get("responses", [])
+    ).order_by(task.payload["updated_at"].as_string().desc(), task.id)):
+        if resolution and any(r.get("disposition") == "revised" for r in resolution.get("responses", [])):
+            for identity in resolution.get("record_ids", []):
+                reviewed.setdefault(identity, resolution.get("summary") or "")
+
+    # Read the small fields of real replacement pairs, including author corrections.
+    from sqlalchemy.orm import aliased
+
+    new, old = s.MemoryRow, aliased(s.MemoryRow)
+    def field(row, name):
+        return row.payload[name].as_string()
+
+    candidates = session.execute(select(
+        new.id, old.id, field(old, "source_task"), field(new, "source_task"),
+        field(new, "title"), field(old, "title"),
+        func.coalesce(field(old, "summary"), field(old, "text")),
+        func.coalesce(field(new, "summary"), field(new, "text")),
+    ).join(old, (old.id == field(new, "supersedes")) & (old.research_id == new.research_id))
+      .where(new.research_id == research_id, field(new, "status") == "active",
+             field(new, "superseded_by").is_(None),
+             ((field(new, "record_type") == "finding") & field(new, "closure_review").is_(None))
+             | new.id.in_(reviewed))
+      .order_by(field(new, "created_at").desc(), new.revision.desc(), new.id)).all()
+    if candidates:
+        keys = {key for row in candidates for key in row[:4] if key}
+        memberships = {}
+        for link in session.execute(
+            select(s.ActivitySourceRow.kind, s.ActivitySourceRow.source_id,
+                   s.ActivitySourceRow.activity_id, s.ActivitySourceRow.primary, s.ActivitySourceRow.explicit)
+            .where(s.ActivitySourceRow.research_id == research_id,
+                   s.ActivitySourceRow.source_id.in_(keys),
+                   s.ActivitySourceRow.kind.in_(("record", "task")))
         ):
-            continue
-        for identity in resolution.get("record_ids", []):
-            row = session.get(s.MemoryRow, identity)
-            if not row or row.research_id != research_id:
-                continue
-            revised = row.payload
-            if revised.get("status") != "active" or not revised.get("supersedes"):
-                continue
-            old = session.get(s.MemoryRow, revised["supersedes"])
-            if not old or old.research_id != research_id:
-                continue
-            for kind, key in (("record", old.id), ("task", old.payload.get("source_task")),
-                              ("record", row.id), ("task", revised.get("source_task"))):
-                if key:
-                    _, primary = _membership(_links(session, research_id, kind, key))
-                    activity = activities.get(primary)
-                    if activity:
-                        if activity.reviewed_change is None:
-                            activity.reviewed_change = ReviewedChange(
-                                title=revised.get("title") or revised.get("summary") or revised["text"],
-                                previous=old.payload.get("summary") or old.payload["text"],
-                                current=revised.get("summary") or revised["text"],
-                                reason=resolution.get("summary") or "",
-                            )
-                        break
+            memberships.setdefault((link.kind, link.source_id), []).append(link)
+        owners = {}
+        for key, links in memberships.items():
+            ids, primary = _membership([link for link in links if link.explicit] or links)
+            owners[key] = primary or (ids[0] if len(ids) == 1 else None)
+        for identity, previous, old_task, new_task, title, old_title, before, after in candidates:
+            for key in (("record", previous), ("task", old_task), ("record", identity), ("task", new_task)):
+                activity = activities.get(owners.get(key))
+                if activity:
+                    if activity.reviewed_change is None and before and after:
+                        activity.reviewed_change = ReviewedChange(
+                            record_id=identity, previous_title=old_title, title=title or after,
+                            previous=before, current=after, reason=reviewed.get(identity) or "",
+                        )
+                    break
     return list(activities.values())
 
 
-def _overview(session, record, *, activity_id=None, offset=0, limit=100, ungrouped=False):
+def _overview(
+    session, record, *, activity_id=None, offset=0, limit=100, ungrouped=False,
+    messages=None, include_operations=True, turn_records_only=False,
+):
     if activity_id is not None:
         _activity(session, record.id, activity_id)
-    activities = activity_readings(session, record.id)
-    links = _links(session, record.id)
+    parents = None
+    if turn_records_only:
+        activities = list(_stored_activities(session, record.id).values())
+        links = list(session.scalars(select(s.ActivitySourceRow).where(
+            s.ActivitySourceRow.research_id == record.id,
+            s.ActivitySourceRow.kind.in_(("task", "record")),
+        )))
+        # Only turn membership and record links select the current scientific judgments.
+        tasks = _task_source_rows(session, record.id, include_parents=True).all()
+        parents = {row.id: row.parent_id for row in tasks}
+        sources = (*_task_sources(record, tasks),
+                   *_stored_sources(session, record, {"record": s.MemoryRow}),
+                   *_guidance_sources(record))
+        values = {(item.ref.kind, item.ref.id): item for item in sources}
+    else:
+        activities = activity_readings(session, record.id)
+        links = _links(session, record.id)
+        values = _catalog(
+            session, record, links=links, messages=messages, include_operations=include_operations
+        )
     by_source = {}
     for row in links:
         by_source.setdefault((row.kind, row.source_id), []).append(row)
-    values = _catalog(session, record)
-    memberships = task_memberships(session, record.id, links=links)
+    memberships = task_memberships(session, record.id, parents=parents, links=links)
 
     for key, item in values.items():
         own = by_source.get(key, [])

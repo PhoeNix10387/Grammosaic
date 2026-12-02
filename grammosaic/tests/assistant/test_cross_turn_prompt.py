@@ -456,6 +456,38 @@ def test_original_request_text_shared_only_for_exact_persisted_message():
         )
 
 
+def test_history_index_reuses_only_the_same_delivered_recommendations():
+    recommendations = [{"message": "Compare the frozen samples"}]
+    event = {
+        "event_id": 11,
+        "task_id": "source",
+        "generation": 1,
+        "kind": "result",
+        "source": "assistant",
+        "text": "The samples differ in coverage.",
+        "next_steps": recommendations,
+    }
+    index = {
+        "event_id": 10,
+        "task_id": "source",
+        "generation": 1,
+        "kind": "task_history_index",
+        "latest_delivery": {"event_id": 11},
+        "continuation_context": {"next_steps": recommendations, "gaps": ["Coverage"]},
+    }
+    old_generation = {**index, "event_id": 12, "generation": 2}
+    changed = {
+        **index,
+        "event_id": 13,
+        "continuation_context": {"next_steps": [{"message": "Read the records"}]},
+    }
+    prompt = SessionPrompt({}, [index, event, old_generation, changed], registry())
+    displayed = current_frame(prompt.messages("guide", [], []))["recent_conversation"]
+    assert displayed[0]["continuation_context"] == {"gaps": ["Coverage"], "next_steps_event": 11}
+    assert displayed[1:] == [event, old_generation, changed]
+    assert index["continuation_context"]["next_steps"] == recommendations
+
+
 def test_worker_corrections_append_exact_words_and_selectors_but_revisions_replace():
     first = {
         "event_id": 10,

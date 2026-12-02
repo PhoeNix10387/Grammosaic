@@ -23,7 +23,7 @@ def test_publication_calls_shared_service_and_is_not_plan_save():
     class Tools(_MaterialWorkspaceTools):
         service = SimpleNamespace(
             scope_materials=lambda *args, **kwargs: calls.append((args, kwargs)) or {"materials": []},
-            get=lambda *_: research,
+            assistant_state=lambda *_: research,
         )
 
     ctx = SimpleNamespace(owner="owner", research_id="research", task_id="task", task_generation=2)

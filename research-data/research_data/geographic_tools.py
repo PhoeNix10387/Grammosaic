@@ -4,6 +4,7 @@ from collections import Counter
 
 from . import reference_tools
 from .linking.geographic_areas import SOURCES, open_geographic_areas
+from .tool_response import ENCODING, continuation, json_safe, next_offset
 
 FORMS = ("objects", "reference_points", "areas")
 METHOD = {
@@ -63,8 +64,6 @@ def _source_filter(value):
 def catalog(
     kind, query, dataset_id, collection, offset, limit, source_filter, excluded, **location
 ):
-    from .tools import json_safe
-
     if dataset_id is not None or excluded:
         raise ValueError("dataset_id/include_excluded do not apply to geographic-areas")
     _source_filter(source_filter)
@@ -104,16 +103,14 @@ def catalog(
             limit=limit,
         )
         total = len(items)
-        next_offset = offset + limit if offset + limit < total else None
+        following_offset = next_offset(offset, limit, total)
         return json_safe(
             dict(
                 ok=True,
                 items=items[offset : offset + limit],
                 total=total,
-                next_offset=next_offset,
-                read_again={"tool": "data_catalog", "arguments": {**request, "offset": next_offset}}
-                if next_offset is not None
-                else None,
+                next_offset=following_offset,
+                read_again=continuation("data_catalog", request, following_offset),
                 details={
                     "tool": "data_describe",
                     "database": "geographic-areas",
@@ -133,8 +130,6 @@ def catalog(
 
 
 def describe(kind, identifier, excluded, **location):
-    from .tools import ENCODING, json_safe
-
     if excluded:
         raise ValueError("include_excluded does not apply to geographic-areas")
     with open_resource(**location) as data:

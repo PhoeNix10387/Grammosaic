@@ -185,6 +185,18 @@ def saved_prediction(prediction, kind, status, *, bad_binding=False):
     return directory
 
 
+def assert_published_check(prediction, overview, original):
+    assert overview["status"] == "complete"
+    assert [row["dimension"] for row in overview["value"]["groups"]] == ["overall"]
+    assert overview["deferred_evidence_refs"]
+    restored = prediction.service.predictive_review(
+        "owner", "research", overview["input_job_id"], overview["input_id"],
+        original.kind, overview["result_handle"], overview["content_result_id"],
+        edition=overview["edition"],
+    )
+    assert restored == original.model_dump(mode="json")
+
+
 @pytest.mark.parametrize("kind", ["prior", "posterior"])
 @pytest.mark.parametrize(
     "status,expected",
@@ -205,8 +217,7 @@ def test_predictive_reads_actual_incomplete_state_and_recovers_without_refitting
     value = request(kind=kind, result_id="original-result" if kind == "posterior" else None)
     (directory / "review.json").write_text(value.model_dump_json())
     completed = prediction.read(kind)
-    assert completed["status"] == "complete"
-    assert completed["value"] == value.model_dump(mode="json")
+    assert_published_check(prediction, completed, value)
     prediction.service._input_binding.assert_called_with(
         "owner", "research", "input-job", "frozen-input"
     )
@@ -247,8 +258,7 @@ def test_prediction_published_between_file_and_job_reads_is_available(prediction
 
     prediction.service.job.side_effect = publish
     review = prediction.read("prior")
-    assert review["status"] == "complete"
-    assert review["value"] == value.model_dump(mode="json")
+    assert_published_check(prediction, review, value)
 
 
 @pytest.mark.parametrize("kind", ["prior", "posterior"])

@@ -79,7 +79,7 @@ def test_contrary_scoring_support_and_unknown_diagnostics_reach_native_model(
         [
             lambda: {"step": {"kind": "skill", "name": "analysis", "part": "binary-results"}},
             lambda: {"step": {"kind": "tools", "names": ["analysis.model_comparison"]}},
-            lambda: step("analysis.model_comparison", left=baseline, right=alternative),
+            lambda: step("analysis.model_comparison", left=baseline, right=alternative, reading="detail"),
             lambda: {
                 "step": {
                     "kind": "answer",

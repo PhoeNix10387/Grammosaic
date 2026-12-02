@@ -22,6 +22,7 @@ export function useResearchActions(
   research: string,
   task?: Task,
   beforeReply?: () => Promise<void>,
+  pollTag?: string,
 ) {
   const [state, setState] = useState<{
     key: string;
@@ -38,6 +39,8 @@ export function useResearchActions(
   const scope = useRef(research);
   scope.current = research;
   const alive = useRef(true);
+  const observed = useRef(pollTag);
+  observed.current = pollTag;
   const reads = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const origins = useRef(new Map<string, Schema["ActionContext"]>());
@@ -192,12 +195,19 @@ export function useResearchActions(
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     setLoading(true);
+    let lastSuccessfulTag: string | undefined;
     const poll = async () => {
+      const tag = observed.current;
+      if (tag && tag === lastSuccessfulTag) {
+        timer = setTimeout(poll, document.hidden ? 10000 : 1500);
+        return;
+      }
       const value = await refresh();
+      if (value) lastSuccessfulTag = tag;
       if (!stopped) {
         const delay = !value
           ? 5000
-          : task && activeTask(task)
+          : tag || (task && activeTask(task))
             ? document.hidden
               ? 10000
               : 1500

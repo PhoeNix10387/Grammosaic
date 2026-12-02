@@ -12,4 +12,4 @@
 python -m scripts.data.build_variable_index /absolute/path/to/new-release --source /absolute/path/to/lexical.sqlite
 ```
 
-当前`runtime/data/foundation-search/current.json`已选择`releases/basic-definition-20261113/`，3,858个基础定义向量均复用实际输入一致的编码。源码与资产选择的更新不会自动发布服务。完整策略见[变量检索](../../docs/design/variable-retrieval.md)。
+当前`runtime/data/foundation-search/current.json`已选择`releases/basic-definition-20261113/`，3,858个基础定义向量均复用实际输入一致的编码。源码与资产选择的更新不会自动发布服务。完整策略见[变量检索](../../docs/implementation/variable-retrieval.md)。

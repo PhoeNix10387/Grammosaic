@@ -5,6 +5,8 @@ import math
 
 import numpy as np
 import pytest
+from research_methods import execution as storage
+from research_methods.models.binary.posterior import component_coverage
 from scipy.io import mmwrite
 from scipy.sparse import csr_matrix
 
@@ -12,8 +14,7 @@ from grammosaic.data.samples.analysis_wide import write_analysis_wide
 from grammosaic.data.samples.frozen_review import FrozenPreparationReader
 from grammosaic.modeling.methods import additive_contracts as c
 from grammosaic.modeling.methods import additive_service as service
-from grammosaic.modeling.methods import relationship_runtime as storage
-from research_methods.models.binary.posterior import component_coverage
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 from tests.fixtures.modeling.additive import reader_and_spec
 
 
@@ -160,10 +161,8 @@ def frozen(
         )
     source = tmp_path / "source"
     write_analysis_wide(reader.header, reader.table, source)
-    types = tmp_path / "types.ini"
-    types.write_text("synthetic, not classification evidence\n")
     monkeypatch.setattr(FrozenPreparationReader, "open", lambda *a, **k: reader)
-    monkeypatch.setattr(storage, "build_phylogeny", lambda *a, **k: (fake_bm(reader), {}, types))
+    monkeypatch.setattr(source_binding, "build_phylogeny", lambda *a, **k: (fake_bm(reader), {}))
     if not run_r:
 
         def run(action, input_dir, output_dir, **kwargs):
@@ -174,7 +173,7 @@ def frozen(
             else:
                 mock_fit_files(input_dir, output_dir)
 
-        monkeypatch.setattr(storage, "_run_r", run)
+        monkeypatch.setattr(storage, "run_r", run)
     view = service.prepare_saved(
         source, tmp_path / "catalog", spec, tmp_path / "input", resources=None
     )

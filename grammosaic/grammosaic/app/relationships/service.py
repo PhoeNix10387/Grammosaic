@@ -102,7 +102,7 @@ class RelationshipService:
         return research, plan
 
     def _job(self, session, owner, research_id, job_id, kind=None):
-        self.research.owned(session, owner, research_id)
+        self.research.require_owner(session, owner, research_id)
         job = session.get(RelationshipJobRow, job_id)
         if job is None or job.research_id != research_id or kind and job.kind != kind:
             raise NotFoundError
@@ -199,10 +199,10 @@ class RelationshipService:
             raise ConflictError("此历史准备没有补充目录，不能据此生成当前模型输入。")
         return row
 
-    def plans(self, owner, research_id):
+    def plans(self, owner, research_id, *, include_jobs=False):
         with self.database.session() as session:
-            self.research.owned(session, owner, research_id)
-            return [
+            self.research.require_owner(session, owner, research_id)
+            plans = [
                 PlanOut.model_validate(r.payload).model_dump(mode="json")
                 for r in session.scalars(
                     select(RelationshipPlanRow).where(
@@ -210,6 +210,20 @@ class RelationshipService:
                     )
                 )
             ]
+            if include_jobs:
+                jobs = {plan["id"]: [] for plan in plans}
+                if jobs:
+                    rows = session.execute(
+                        select(RelationshipJobRow.plan_id, RelationshipJobRow.payload).where(
+                            RelationshipJobRow.research_id == research_id
+                        )
+                    )
+                    for plan_id, payload in rows:
+                        if plan_id in jobs:
+                            jobs[plan_id].append(payload)
+                for plan in plans:
+                    plan["jobs"] = jobs[plan["id"]]
+            return plans
 
     def plan(self, owner, research_id, identity, revision=None):
         with self.database.session() as session:
@@ -287,7 +301,7 @@ class RelationshipService:
     ):
         """Use the same saved specification and autorun queue within a host transaction."""
         digest = request_digest or self._digest("start", research_id, command.plan_id, command)
-        self.research.owned(session, owner, research_id)
+        self.research.require_owner(session, owner, research_id)
         previous = read_receipt(session, owner, command.operation_id, digest)
         if previous is not None:
             return previous, False
@@ -621,6 +635,23 @@ class RelationshipService:
                 )
             return value
 
+    @staticmethod
+    def ready_run_input(session, research_id, plan_id, revision):
+        """Find the saved ready input for this specific compiled execution."""
+        return session.scalar(
+            select(RelationshipJobRow)
+            .where(
+                RelationshipJobRow.research_id == research_id,
+                RelationshipJobRow.plan_id == plan_id,
+                RelationshipJobRow.kind == "input",
+                RelationshipJobRow.status == "ready",
+                RelationshipJobRow.payload["revision"].as_integer() == revision,
+            )
+            .order_by(
+                RelationshipJobRow.payload["created_at"].as_string().desc(), RelationshipJobRow.id
+            )
+        )
+
     def read_run_input(self, owner, research_id, input_job_id, input_id):
         """Verify frozen bytes before acquiring the queue's write transaction."""
         job, binding, _ = self._input_binding(owner, research_id, input_job_id, input_id)
@@ -639,6 +670,35 @@ class RelationshipService:
             value,
         )
 
+    @staticmethod
+    def verify_run_input(input_job, plan_id, input_id, prepared_input, expected_revision=None):
+        """Recheck the persisted job binding after reading its frozen content."""
+        frozen = input_job.binding["plan"]
+        revision = input_job.payload["revision"]
+        if (
+            input_job.status != "ready"
+            or input_job.plan_id != plan_id
+            or frozen["id"] != plan_id
+            or frozen["research_id"] != input_job.research_id
+            or frozen["revision"] != revision
+            or (expected_revision is not None and revision != expected_revision)
+            or input_job.payload["input_id"] != input_id
+        ):
+            raise ConflictError("所选冻结输入与其原规格或输入身份不一致。")
+        if (
+            prepared_input is None
+            or prepared_input.job_id != input_job.id
+            or prepared_input.generation != input_job.generation
+            or prepared_input.input_id != input_id
+            or prepared_input.directory != input_job.binding["directory"]
+            or any(
+                prepared_input.plan[key] != frozen[key]
+                for key in ("id", "research_id", "revision", "preparation", "specification")
+            )
+        ):
+            raise ConflictError("冻结模型输入在读取期间已改变，请读取当前输入后继续。")
+        return frozen, revision
+
     def enqueue_in_session(
         self, session, owner, research_id, plan_id, command, *, kind, prepared_input=None
     ):
@@ -648,71 +708,17 @@ class RelationshipService:
         previous = read_receipt(session, owner, command.operation_id, digest)
         if previous is not None:
             return previous, False
-        if plan.revision != command.expected_revision:
-            raise ConflictError("规格版本已改变，请检查当前输入后再继续。")
-        guard_jobs(
-            session,
-            research_id,
-            plan_id=plan_id,
-            revision=plan.revision,
-            kind=kind,
-            input_id=command.input_id if kind == "run" else None,
-        )
-        from grammosaic.app.relationships.contracts import PreparationBinding
-
-        specification = frozen_specification(plan.payload["specification"])
-        preparation = self._preparation(
-            session,
-            owner,
-            research_id,
-            PreparationBinding.model_validate(plan.payload["preparation"]),
-            specification,
-        )
-        identity = str(uuid4())
-        binding = {
-            "plan": plan.payload,
-            "owner": owner,
-            "ordinary": preparation.binding["ordinary"],
-            "catalog": preparation.binding["catalog"],
-        }
-        fixed = preparation.binding.get("common_sample", {})
-        if kind == "input" and fixed.get("fixed_observations"):
-            member = preparation.binding.get("fixed_input_plans", {}).get(plan_id)
-            if member is None or member["revision"] != plan.revision:
-                raise ConflictError("此规格不属于冻结方案版本，请重新冻结共同观察。")
-            binding["common_sample"] = {
-                "member_index": member["index"],
-                "preparation_job_id": preparation.id,
-                "sample_id": fixed["sample"]["id"],
-            }
         input_job = None
         if kind == "run":
             input_job = self._job(session, owner, research_id, command.input_job_id, "input")
-            if (
-                input_job.status != "ready"
-                or input_job.plan_id != plan_id
-                or input_job.payload["revision"] != plan.revision
-                or input_job.payload["input_id"] != command.input_id
-            ):
-                raise ConflictError("执行输入不属于当前规格修订。")
-            if (
-                prepared_input is None
-                or prepared_input.job_id != input_job.id
-                or prepared_input.generation != input_job.generation
-                or prepared_input.input_id != command.input_id
-                or prepared_input.directory != input_job.binding["directory"]
-                or prepared_input.plan != input_job.binding["plan"]
-            ):
-                raise ConflictError("冻结模型输入在读取期间已改变，请读取当前输入后继续。")
-            view = prepared_input.value
-            if (
-                view["contract"] != specification.version
-                or view["specification"] != plan.payload["specification"]
-            ):
-                raise AssetChangedError("模型输入与当前规格的实际选择不一致。")
-            binding.update(
-                input_directory=input_job.binding["directory"],
-                authorization={
+            frozen, revision = self.verify_run_input(
+                input_job, plan_id, command.input_id, prepared_input, command.expected_revision
+            )
+            binding = {
+                "plan": frozen,
+                "owner": owner,
+                "input_directory": prepared_input.directory,
+                "authorization": {
                     "owner": owner,
                     "operation_id": command.operation_id,
                     "note": command.authorization_note.strip() or "用户请求运行当前输入",
@@ -720,12 +726,51 @@ class RelationshipService:
                     "input_id": command.input_id,
                     "authorized": True,
                 },
+            }
+        else:
+            if plan.revision != command.expected_revision:
+                raise ConflictError("规格版本已改变，请检查当前输入后再继续。")
+            from grammosaic.app.relationships.contracts import PreparationBinding
+
+            revision = plan.revision
+            specification = frozen_specification(plan.payload["specification"])
+            preparation = self._preparation(
+                session,
+                owner,
+                research_id,
+                PreparationBinding.model_validate(plan.payload["preparation"]),
+                specification,
             )
+            binding = {
+                "plan": plan.payload,
+                "owner": owner,
+                "ordinary": preparation.binding["ordinary"],
+                "catalog": preparation.binding["catalog"],
+            }
+            fixed = preparation.binding.get("common_sample", {})
+            if fixed.get("fixed_observations"):
+                member = preparation.binding.get("fixed_input_plans", {}).get(plan_id)
+                if member is None or member["revision"] != revision:
+                    raise ConflictError("此规格不属于冻结方案版本，请重新冻结共同观察。")
+                binding["common_sample"] = {
+                    "member_index": member["index"],
+                    "preparation_job_id": preparation.id,
+                    "sample_id": fixed["sample"]["id"],
+                }
+        guard_jobs(
+            session,
+            research_id,
+            plan_id=plan_id,
+            revision=revision,
+            kind=kind,
+            input_id=command.input_id if kind == "run" else None,
+        )
+        identity = str(uuid4())
         value = JobOut(
             id=identity,
             research_id=research_id,
             plan_id=plan_id,
-            revision=plan.revision,
+            revision=revision,
             kind=kind,
             status="queued",
             generation=1,
@@ -773,7 +818,7 @@ class RelationshipService:
             if row is None or row.generation != generation or row.status != "running":
                 return True
             if directory is not None and not row.binding.get("process"):
-                from grammosaic.modeling.methods.relationship_runtime import process_identity
+                from research_methods.execution import process_identity
 
                 state_path = directory / "state.json"
                 if state_path.exists():
@@ -795,7 +840,7 @@ class RelationshipService:
         insufficient for recovery: retain boot and process-start identities.
         """
         from grammosaic.app.storage import ResearchRecord
-        from grammosaic.modeling.methods.relationship_runtime import process_identity
+        from research_methods.execution import process_identity
 
         if type(pid) is not int or pid <= 0:
             raise ValueError("Invalid relationship child PID")
@@ -896,14 +941,7 @@ class RelationshipService:
                 view = self._read(
                     additive_service.read_input_view, directory, expected_input_id=manifest["id"]
                 )
-                if (
-                    view["bindings"]["source_preparation_id"]
-                    != frozen["preparation"]["source_preparation_id"]
-                    or view["bindings"]["catalog_context_id"]
-                    != frozen["preparation"]["catalog_context_id"]
-                    or view["specification"] != frozen["specification"]
-                ):
-                    raise ValueError("Numerical input belongs to another frozen preparation")
+                self.check_input_binding(view, frozen)
                 content_id = view["input_id"]
             else:
                 additive_service.fit_saved(
@@ -929,7 +967,7 @@ class RelationshipService:
                     row = session.get(RelationshipJobRow, identity)
                     if row is None or row.status != "running" or row.generation != generation:
                         return
-                    self.research.owned(session, binding["owner"], row.research_id)
+                    self.research.require_owner(session, binding["owner"], row.research_id)
                     result_id = str(uuid4())
                     session.add(
                         RelationshipResultRow(
@@ -1003,7 +1041,7 @@ class RelationshipService:
                 row = session.get(RelationshipJobRow, identity)
                 if row is None or row.status != "running" or row.generation != generation:
                     return
-                self.research.owned(session, binding["owner"], row.research_id)
+                self.research.require_owner(session, binding["owner"], row.research_id)
                 row.binding = {
                     **binding,
                     "directory": str(directory.relative_to(self.config.runtime_root)),
@@ -1014,6 +1052,16 @@ class RelationshipService:
                         # Keep the valid input if its original target no longer permits running.
                         try:
                             with session.begin_nested():
+                                _, current = self._plan(
+                                    session, binding["owner"], row.research_id, row.plan_id
+                                )
+                                if any(
+                                    current.payload[key] != frozen[key]
+                                    for key in ("preparation", "specification")
+                                ):
+                                    raise ConflictError(
+                                        "原规格的科学选择已改变，请确认冻结输入后运行。"
+                                    )
                                 request = dict(binding["run_request"])
                                 request.pop("start_operation_id")
                                 command = AuthorizeRun(
@@ -1198,7 +1246,7 @@ class RelationshipService:
         return row.payload
 
     def recover(self):
-        from grammosaic.modeling.methods.relationship_runtime import terminate_owned
+        from research_methods.execution import terminate_owned
 
         with self.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -1300,7 +1348,7 @@ class RelationshipService:
             return
         from grammosaic.app.relationships.assistance import freeze_focus
 
-        self.research.owned(session, owner, research_id)
+        self.research.require_owner(session, owner, research_id)
         freeze_focus(session, research_id, view)
 
     @staticmethod
@@ -1332,7 +1380,7 @@ class RelationshipService:
 
     def _input_binding(self, owner, research_id, identity, input_id):
         with self.database.session() as session:
-            self.research.owned(session, owner, research_id)
+            self.research.require_owner(session, owner, research_id)
             row = self._ready_input(session, research_id, identity, input_id)
             plan = session.get(RelationshipPlanRow, row.plan_id)
             if plan is None or plan.research_id != research_id:
@@ -1345,6 +1393,8 @@ class RelationshipService:
         if (
             value["bindings"]["source_preparation_id"]
             != plan["preparation"]["source_preparation_id"]
+            or value["bindings"]["catalog_context_id"]
+            != plan["preparation"]["catalog_context_id"]
             or value["contract"] != plan["specification"]["version"]
             or frozen_specification(value["specification"])
             != frozen_specification(plan["specification"])
@@ -1368,7 +1418,7 @@ class RelationshipService:
 
     def _result_binding(self, owner, research_id, result_id, input_id, content_result_id):
         with self.database.session() as session:
-            self.research.owned(session, owner, research_id)
+            self.research.require_owner(session, owner, research_id)
             result = session.get(RelationshipResultRow, result_id)
             if result is None:
                 raise NotFoundError
@@ -1409,6 +1459,7 @@ class RelationshipService:
             self._path(binding["directory"]),
             expected_input_id=input_id,
             expected_result_id=content_result_id,
+            for_summary=True,
         )
         if (
             value["input"]["bindings"]["source_preparation_id"]
@@ -1430,7 +1481,7 @@ class RelationshipService:
     def owned_result_reference(self, owner, research_id, result_id):
         """Resolve owned stored identities without loading numerical artifacts."""
         with self.database.session() as session:
-            self.research.owned(session, owner, research_id)
+            self.research.require_owner(session, owner, research_id)
             row = session.get(RelationshipResultRow, result_id)
             if row is None:
                 raise NotFoundError
@@ -1478,6 +1529,30 @@ class RelationshipService:
                 "冻结输入、结果或来源版本不匹配，不能替换为其他产物。"
             ) from error
         return value.model_dump(mode="json")
+
+    def comparison_member(self, owner, research_id, reference):
+        from grammosaic.modeling.methods.model_comparison import read_comparison_member
+
+        _, binding, _, _ = self._result_binding(
+            owner, research_id, reference.result_id, reference.input_id, reference.content_result_id
+        )
+        member = self._read(
+            read_comparison_member,
+            self._path(binding["input_directory"]),
+            self._path(binding["directory"]),
+            input_id=reference.input_id,
+            result_id=reference.content_result_id,
+        )
+        self.check_input_binding(member.input.model_dump(mode="json"), binding["plan"])
+        return member
+
+    def comparison_scores(self, owner, research_id, command):
+        from grammosaic.modeling.methods.model_comparison import compare_prediction_scores
+
+        old = self.comparison_member(owner, research_id, command.left)
+        new = self.comparison_member(owner, research_id, command.right)
+        value = self._read(compare_prediction_scores, old, new)
+        return {**command.model_dump(mode="json"), "value": value}
 
     def comparison(self, owner, research_id, command):
         from grammosaic.modeling.methods.model_comparison import compare_saved_results
@@ -1601,6 +1676,8 @@ class RelationshipService:
         content_result_id=None,
         *,
         verified_result=None,
+        overview=False,
+        edition=None,
     ):
         # Paths come exclusively from owned bindings, never from a client path.
         input_job, binding, _ = self._input_binding(owner, research_id, input_job_id, input_id)
@@ -1619,7 +1696,7 @@ class RelationshipService:
                     "先验检查只绑定原输入；result_handle 和 content_result_id 必须为 null。"
                     '使用 JSON null，而不是字符串 "null"、空字符串或结果标识。'
                 )
-            if verified_result is None:
+            if verified_result is None and not overview and edition is None:
                 bound_input = self._read(
                     additive_service.read_input_view,
                     self._path(binding["directory"]),
@@ -1638,7 +1715,7 @@ class RelationshipService:
             if saved["input_job_id"] != input_job_id:
                 raise ConflictError("后验检查与原输入不一致。")
             result_directory = self._path(run_binding["directory"])
-            if verified_result is None:
+            if verified_result is None and not overview and edition is None:
                 bound_input = self._read(
                     additive_service.read_result_input,
                     self._path(run_binding["input_directory"]),
@@ -1647,7 +1724,7 @@ class RelationshipService:
                     expected_result_id=content_result_id,
                 )
                 self.check_input_binding(bound_input, run_binding["plan"])
-            elif (
+            elif verified_result is not None and (
                 verified_result["id"] != result_handle
                 or verified_result["run_id"] != run_id
                 or verified_result["value"]["result_id"] != content_result_id
@@ -1662,7 +1739,16 @@ class RelationshipService:
             expected_input_id=input_id,
             expected_result_id=content_result_id,
         )
-        status, value = self._read(predictive_service.read_saved_predictive, directory, **expected)
+        if edition is not None:
+            return self._read(predictive_service.read_predictive_edition, directory, edition,
+                              kind, input_id, content_result_id)
+        reader = predictive_service.read_saved_predictive
+        if overview:
+            from grammosaic.assistant.workflows.predictive_feedback import predictive_overview
+
+            reader = predictive_service.read_predictive_overview
+            expected["projection"] = predictive_overview
+        status, value = self._read(reader, directory, **expected)
         if status == "not_performed" and run_id:
             run = self.job(owner, research_id, run_id)
             if run["input_job_id"] != input_job_id or run["input_id"] != input_id:
@@ -1675,12 +1761,25 @@ class RelationshipService:
                 elif progress == "available":
                     # Publication can finish between the file read and the job read.
                     status, value = self._read(
-                        predictive_service.read_saved_predictive, directory, **expected
+                        reader, directory, **expected
                     )
                     if status != "complete":
                         raise AssetChangedError("已完成的预测检查缺少原保存产物。")
                 elif kind == "posterior" and run["status"] in {"queued", "running"}:
                     status = "not_ready"
+        if overview and value is not None:
+            from grammosaic.app.relationships.contracts import OwnedPredictiveOverview
+
+            choices = value["value"]["report_figure_choices"]
+            if result_handle:
+                choices.pop("binding_note", None)
+                choices.pop("input_job_id", None)
+                choices.pop("input_id", None)
+                choices["result_handle"] = result_handle
+            else:
+                choices.update(input_job_id=input_job_id, input_id=input_id)
+            return OwnedPredictiveOverview(**value, status=status, input_job_id=input_job_id,
+                input_id=input_id, result_handle=result_handle, content_result_id=content_result_id)
         return OwnedPredictiveReview(
             input_job_id=input_job_id,
             input_id=input_id,

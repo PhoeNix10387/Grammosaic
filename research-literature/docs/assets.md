@@ -18,26 +18,10 @@
 
 ## 生产与验证记录
 
-2026-11-17将Grammosaic中17个文献专属工作目录原位归入本项目。保持内容与文件身份，不重建资产。
+`runtime/production/` 保存各次处理的输入计划与输出日志，`runtime/evaluations/` 保存解析、分块和检索评测。封存候选可能与正式馆藏通过硬链接共享文件。新的生产任务从明确的输入与独立输出目录开始，按[维护命令](commands.md)验收后选择发布。
 
-| 位置 | 内容 |
-|---|---|
-| `runtime/production/literature-embedding-20260928/` | 已完成编码的运行日志 |
-| `runtime/production/literature-embedding-plan-v4-20260928/` | 当时的冻结编码计划、行映射及摘要 |
-| `runtime/production/literature-catalog-cleanup-20261113/` | 书目维护前状态及核查记录 |
-| `runtime/production/literature-wals-20261113/` | WALS原生导入、增量向量和候选发布的工作记录 |
-| `runtime/evaluations/` | 分块、解析质量、后处理、文献检索对照、资料盘点与定向阅读检查 |
-| `runtime/maintenance/asset-organization-20261117/` | 本轮移动清单与读取核验 |
+维护核对记录归入 `runtime/maintenance/<工作名>/`。需要复核的评测随输入说明、命令和结果保存在同一评测目录。一次性测试输出写入 `runtime/cache/`，例如 `pytest --junitxml=runtime/cache/tests.xml`。本机构建的安装包写入 `runtime/wheels/`，可以从对应版本的源码重建；生产选择由馆藏的发布清单确定。
 
-WALS工作目录含旧候选库，与正式库有硬链接共享，不代表额外复制了一份全部资料。这里只保留已有记录，不继续向已封存候选写入。
+## 研究内资料
 
-历史计划保存当时的绝对路径、模型与代码信息，不当作当前待运行队列。需要新的处理时，从当前明确输入生成新计划并使用当前资源位置，不修改旧计划或伪装成原任务接续。
-
-## 保留在Grammosaic的内容
-
-- `runtime/development/literature-boundaries-20261113/`和`literature-independent-20261113/`是HTTP、Agent及应用接合验收，继续由应用保存。
-- 真实研究的文献收藏、读取记录、知识判断、专家意见、报告及科学产物不迁移。
-- `data/research-inputs/`中的研究提供资料和未登记候选仍按原研究资料边界保留，不因本次整理自动进入共享馆藏。
-- 变量检索的结构化资料由research-data提供，变量向量与索引仍归Grammosaic。
-
-当前生产与验证使用[维护命令](commands.md)。13份已登记但未处理的资料保持未处理；普通读取不启动解析、编码或资产选择。
+用户上传的参考文献及其阅读位置、实际采用的论据、专家意见和报告由相应研究保存。共享馆藏通过目录与发布流程登记作品。两种来源都可以引用，引用身份及读取权限随各自的来源确定。[文献读取](reading.md)

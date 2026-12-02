@@ -1,6 +1,7 @@
 """Research adoption freezes meanings across shelf, scope and expert changes."""
 
 from grammosaic.app.storage import ResearchRecord
+from grammosaic.assistant.tasks.context import model_research_state
 from grammosaic.data.measurements.models import CategoryInterpretation, Interpretation
 from grammosaic.data.measurements.store import content_reference
 from grammosaic.research.measurement_interpretations import store_for
@@ -45,6 +46,11 @@ def test_adoption_uses_definition_not_identifier_and_scope_keeps_local_reading(
         },
     )
     assert changed.status_code == 200, changed.text
+    research_id = root.rsplit("/", 1)[-1]
+    research = service.get("user_a", research_id)
+    original_context = model_research_state(service, "user_a", research_id, research)[
+        "measurement_readings"
+    ][material["id"]]
     scoped = client.post(
         root + "/materials/scope",
         json=op(material_ids=[material["id"]], scope={"kind": "society", "society_areas": ["A"]}),
@@ -77,6 +83,19 @@ def test_adoption_uses_definition_not_identifier_and_scope_keeps_local_reading(
         )
         session.commit()
     assert client.get(url).json()["interpretation_refs"] == changed.json()["interpretation_refs"]
+    research = service.get("user_a", research_id)
+    scoped_context = model_research_state(service, "user_a", research_id, research)[
+        "measurement_readings"
+    ][scoped_material["id"]]
+    assert original_context["measurement"] == scoped_context["measurement"]
+    assert scoped_context["scope"]["society_areas"] == ["A"]
+    assert original_context["scope"] != scoped_context["scope"]
+    assert original_context["adoption"] != scoped_context["adoption"]
+    assert scoped_context["interpretations"] == original_context["interpretations"]
+    assert [item["statement"] for item in scoped_context["interpretations"]] == [
+        "Known presence, unspecified type"
+    ]
+    assert scoped_context["read"]["arguments"] == {"material_id": scoped_material["id"]}
     new_root = "/api/researches/" + create(client)["id"]
     fresh = client.post(new_root + "/bag", json={"variables": [material["measurement"]]}).json()[
         "materials"

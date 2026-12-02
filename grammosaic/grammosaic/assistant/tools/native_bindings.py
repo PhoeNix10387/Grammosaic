@@ -35,12 +35,12 @@ def opening_tools(permitted, references=(), *, saved_fit=False, saved_code=False
     if saved_code:
         names.update(CODE_READERS)
     readers = {
-        "report": {"workspace.report.read"},
+        "report": {"workspace.report.read", "evidence.sources"},
         "upload": {"research.files"},
         "comparison": {"analysis.model_comparison", "analysis.result"},
         "reduction": {"workspace.reduction.read"},
         "transform": {"workspace.transform.read"},
-        "literature": {"literature.contents", "literature.read"},
+        "literature": {"literature.contents", "literature.read", "evidence.sources"},
         "material": {"measurement.read", "variables.read"},
         "variable": {"variables.read"},
         "plan": {"workspace.plan.read"},
@@ -144,8 +144,13 @@ class NativeBindings:
                     jobs[value["job"]["id"]] = value["job"]
                 elif result["tool"] == "analysis.job" and value.get("kind") == "inclusion":
                     jobs[value["id"]] = value
-            if jobs.get(args.get("job_id"), {}).get("status") != "succeeded":
-                raise ValueError("Select a read, succeeded inclusion job")
+            job_id = args.get("job_id")
+            attached = any(
+                reference["kind"] == "inclusion" and reference["request"]["job_id"] == job_id
+                for reference in self.ctx.references
+            )
+            if not attached and jobs.get(job_id, {}).get("status") != "succeeded":
+                raise ValueError("Select an attached or read, succeeded inclusion job")
         if name == "workspace.plan.save":
             materials = args.get("variables", [])
             if isinstance(args.get("objective"), dict):
@@ -593,7 +598,9 @@ class NativeBindings:
 
     def tool_schema(self, name):
         tool = self.tools.tools[name]
-        arguments = tool.input.model_json_schema()
+        from grammosaic.assistant.tools.native_schema import model_parameters
+
+        arguments = model_parameters(tool.input)
         if name == "research.ask":
             arguments["required"] = list(
                 dict.fromkeys([*arguments["required"], "options", "evidence_refs", "gaps"])
@@ -668,6 +675,12 @@ class NativeBindings:
                     ],
                 }
         arguments = self.model_arguments(name, arguments)
+        job = arguments["properties"].get("preparation_job_id")
+        ids = getattr(self.tools, "overview_job_ids", ())
+        if job is not None and isinstance(ids, tuple) and ids:
+            for variant in job.get("anyOf", [job]):
+                if variant.get("type") == "string":
+                    variant["enum"] = list(ids)
         if name == "analysis.location":
             definitions = {}
         if "ResearchChoiceOption" in definitions:

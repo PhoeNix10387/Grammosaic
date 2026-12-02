@@ -36,7 +36,10 @@ const curve = {
 const saved = (item = curve) =>
   ({
     result_id: "result",
-    input: { input_id: "input", sample: { languages: 5 } },
+    input: {
+      input_id: "input", sample: { languages: 5 },
+      measurements: [{ variable_id: "x", name: "Distance to coast" }],
+    },
     category_probabilities: {
       status: "complete",
       result: { input_id: "input", result_id: "result", continuous: [item] },
@@ -48,6 +51,7 @@ it("draws saved grid and interval band on original units and uses saved differen
   const view = render(
     <ContinuousProbabilityExplorer value={saved()} variable="x" />,
   );
+  expect(screen.getByRole("heading", { name: "Distance to coast · 预测概率" })).toBeTruthy();
   expect(
     screen
       .getByRole("img", { name: /原单位连续概率曲线/ })
@@ -104,7 +108,7 @@ it.each(["input", "result"])("rejects mismatched %s identity", (identity) => {
 });
 it("keeps absent continuous output explicit", () => {
   render(<ContinuousProbabilityExplorer value={saved()} variable="missing" />);
-  expect(screen.getByText(/此 X 未保存连续概率曲线/)).toBeTruthy();
+  expect(screen.getByText(/此项测量尚无已保存的概率曲线/)).toBeTruthy();
   expect(screen.queryByRole("img")).toBeNull();
 });
 

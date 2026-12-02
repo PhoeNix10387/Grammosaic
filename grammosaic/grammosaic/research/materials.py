@@ -125,6 +125,20 @@ def plan_input_materials(plan):
     return [item for item in plan["variables"] if item["measurement"]["id"] in selected]
 
 
+def same_plan_materials(left, right):
+    """Compare material adoptions selected by the model roles."""
+
+    def selected(plan):
+        return sorted(plan_input_materials(plan), key=lambda material: material["id"])
+
+    return same_materials(selected(left), selected(right))
+
+
+def same_plan_inputs(left, right):
+    """Compare executable design and its selected material adoptions."""
+    return left["definition"] == right["definition"] and same_plan_materials(left, right)
+
+
 def excluded(exclusion, material):
     return exclusion["id"] == (
         material["id"] if exclusion["kind"] == "material" else material["measurement"]["id"]

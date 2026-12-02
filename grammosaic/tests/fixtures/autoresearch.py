@@ -40,7 +40,12 @@ def run_observed(f, row, decisions, *, automatic, before_response=None):
         async def respond(self, **args):
             requests.append(deepcopy(args["input"]))
             frame = current_frame(args["input"])
-            frames.append(frame)
+            frames.append({
+                **frame,
+                "native_functions": {
+                    tool["name"] for tool in args["tools"] if tool.get("type") == "function"
+                },
+            })
             if before_response is not None:
                 await before_response(frame)
             active = {(item["id"], item["part"]) for item in frame["active_skills"]}

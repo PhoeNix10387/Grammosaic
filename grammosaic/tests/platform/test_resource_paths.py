@@ -8,7 +8,6 @@ def test_shared_weights_are_independent_of_data_root_and_cwd(tmp_path, monkeypat
         _env_file=None, data_root=tmp_path / "data", runtime_root=tmp_path / "runtime"
     )
     assert config.models_root == PROJECT_ROOT.parent / "model-assets/huggingface/hub"
-    assert config.prepared_root == tmp_path / "data/databases/prepared"
     assert config.literature_root == PROJECT_ROOT.parent / "research-literature/library"
     assert config.database_url.endswith("/runtime/state/accounts.sqlite3")
 

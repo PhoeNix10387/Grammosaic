@@ -78,6 +78,14 @@ def test_create_list_read_and_frozen_original_selection(saved, clients):
     summaries = client.get(root + "/visualizations").json()
     assert [v["id"] for v in summaries] == [value["id"]]
     assert "data" not in summaries[0]
+    from grammosaic.research.visualizations import saved_reading
+
+    opening = saved_reading(service, _owner(service, research), research["id"], value["id"])
+    assert opening["material_ids"] == command["material_ids"]
+    assert (
+        opening["whole_view_sample"]["common_units"] == value["data"]["descriptive"]["common_units"]
+    )
+    assert "observations" not in opening
     keys = list(dict.fromkeys(row.object_key for row in data.observations))
     request = VisualizationReference(visualization_id=value["id"], object_keys=keys, reading="map")
     frozen = freeze_reference(service, _owner(service, research), research["id"], request)

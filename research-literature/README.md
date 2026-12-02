@@ -24,9 +24,9 @@ research-literature/
 
 库提供作品、文件、原文与位置。某项研究的文献收藏、阅读记录、解释和报告继续由消费者保存。库不加载研究状态，不接受Agent自动回写分类或来源文字。
 
-## 当前资料
+## 已安装馆藏示例
 
-当前选择为`2026-11-13-wals-book-v1`：1,458项书目、1,496份文件记录、1,450项active文件选择、1,437份可读资料。包括1,436份PDF和整部WALS Online的152个章节／贡献单元。13份未处理文件保持原状。
+服务器馆藏的选择为`2026-11-13-wals-book-v1`：1,458项书目、1,496份文件记录、1,450项active文件选择、1,437份可读资料。包括1,436份PDF和整部WALS Online的152个章节／贡献单元。13份未处理文件保持原状。
 
 库有725,124个源单元、98,948个可检索prose块与152,182个上下文块。WALS按一本参考书收录，HTML直接提取结构，和其他文献共用分块及检索。分类中的P1为当前馆藏的质量／阅读优先级，具体论断仍须核对原文。
 
@@ -70,9 +70,9 @@ python -m research_literature.commands.verify_knowledge_base --help
 python -m research_literature.commands.import_wals --help
 ```
 
-命令可使用`--root`／`--library`，默认本项目`library`，也可设置`RESEARCH_LITERATURE_LIBRARY`。模型缓存默认使用相邻[model-assets](../model-assets/README.md)的`huggingface/hub`，可用`--cache`或`RESEARCH_LITERATURE_MODEL_CACHE`覆盖，不依赖Grammosaic目录。MinerU权重在该资源目录的`mineru/`，软件环境继续由本项目维护。新解析、分块和索引写新输出，生产与选择分开。
+命令可使用`--root`／`--library`，默认本项目`library`，也可设置`RESEARCH_LITERATURE_LIBRARY`。模型缓存默认使用相邻`model-assets/`的`huggingface/hub`，可用`--cache`或`RESEARCH_LITERATURE_MODEL_CACHE`覆盖，不依赖Grammosaic目录。MinerU权重在该资源目录的`mineru/`，软件环境继续由本项目维护。新解析、分块和索引写新输出，生产与选择分开。
 
-付费后处理需显式设置`RESEARCH_LITERATURE_MODEL`、`RESEARCH_LITERATURE_API_KEY`，可另设`RESEARCH_LITERATURE_BASE_URL`。其客户端使用Responses strict schema及关闭思考配置；不读取Grammosaic密钥或模型选择。只读命令、`--help`和回归测试不调用模型。本轮只以假客户端验证后处理契约，没有实测供应商连接。
+付费后处理需显式设置`RESEARCH_LITERATURE_MODEL`、`RESEARCH_LITERATURE_API_KEY`，可另设`RESEARCH_LITERATURE_BASE_URL`。其客户端使用Responses strict schema及关闭思考配置；不读取Grammosaic密钥或模型选择。只读命令、`--help`和回归测试不调用模型。
 
 - [维护命令](docs/commands.md)
 - [资产位置](docs/assets.md)
@@ -81,17 +81,9 @@ python -m research_literature.commands.import_wals --help
 - [分类标准](docs/classification-standard.md)与[分类背景](docs/classification-context.md)
 - [维护与恢复](docs/maintenance.md)
 
-## 验证与当前边界
+## 读取与验证
 
-2026-11-17：文献生产／评测17个目录归位，库内容与当前选择保持不变。历史缺失的批量解析执行器已从Git恢复并接入当前包，后处理监控按现有状态文件实现；默认入口不再要求外部配套程序。196项独立回归及Grammosaic 12项接合检查通过，真实文献目录、关键词、全文和WALS引文回读通过。新解析使用模拟任务验证，未实际运行解析或付费后处理，模型安装缺口见[共用权重说明](../model-assets/README.md)。
-
-第三批通用接口整理完成：默认按相关性检索，等级为显式范围，P1优先策略交由Grammosaic。统一Qwen编码与重排实现，并提供来源绑定的可选重排接口与CLI开关。218项子项目回归通过；真实词汇查询、原文和WALS引文核查通过，模型侧使用替身验证，未重建资产。
-
-第四批安装收尾：全量220项回归及Grammosaic接合／开发／发布58项通过。标准构建隔离下离线wheel构建及独立读取成功，打包内资源与外部资产路径已核对。资产和当前选择保持不变，本轮整理转入维护。
-
-独立测试从本目录运行`python -m pytest`，使用隔离文件。当前目录、阅读、关键词索引可在禁止导入Grammosaic的环境下运行。应用集成测试保留在Grammosaic。
-
-PDF标题目录来自已有提取结果，可能包含误识别标题，不宣称完整层级。首页作者／版权信息仍可能参与搜索；本次未修改检索资格。13份待处理文件和这些解析质量问题按实际需要处理，不由普通读取自动触发重建。
+从本目录运行 `python -m pytest` 使用隔离测试资料。PDF 标题目录取自已解析的文本，可能含误识别的标题；有无段落和可以引用的内容应以实际读件为准。查询返回的候选与研究中的文献采用分别保存。
 
 ## 空库部署
 

@@ -115,7 +115,7 @@ def test_saved_probabilities_match_http_assistant_and_source(
     def no_sampling(*args, **kwargs):
         pytest.fail("Saved probability production must not start another sampler")
 
-    monkeypatch.setattr("grammosaic.modeling.methods.relationship_runtime._run_r", no_sampling)
+    monkeypatch.setattr("research_methods.execution.run_r", no_sampling)
 
     produce_category_probabilities(
         o.input_dir,
@@ -133,7 +133,7 @@ def test_saved_probabilities_match_http_assistant_and_source(
     assert response.status_code == 200, response.text
     value = response.json()["value"]
     if posterior_source == "saved":
-        from grammosaic.app.reports import render_probabilities
+        from grammosaic.app.report_rendering import render_probabilities
 
         probabilities = value["category_probabilities"]["result"]
         sampling = probabilities["provenance"]["sampling"]
@@ -449,7 +449,7 @@ def test_v3_preflight_options_and_original_contribution_sources_are_owned_reads(
 def test_started_process_registration_is_durable_and_rejects_obsolete_generation(
     additive_owned, monkeypatch
 ):
-    from grammosaic.modeling.methods import relationship_runtime as runs
+    from research_methods import execution as runs
 
     o = additive_owned
     expected = {"pid": 12345, "start": "test-start", "boot": "test-boot"}

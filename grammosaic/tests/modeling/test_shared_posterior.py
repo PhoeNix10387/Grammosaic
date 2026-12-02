@@ -4,6 +4,7 @@ import copy
 
 import numpy as np
 import pytest
+from research_methods import execution as storage
 from research_methods.models.binary.execution import RUNNER
 from research_methods.models.binary.posterior import (
     PosteriorBinding,
@@ -12,7 +13,7 @@ from research_methods.models.binary.posterior import (
     standardization_joint_draws,
 )
 
-from grammosaic.modeling.methods import relationship_runtime as storage
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 
 
 @pytest.fixture
@@ -81,7 +82,7 @@ def test_material_boundary_rejects_mismatch(material, change):
 
 def test_missing_and_tampered_material_never_samples(material, monkeypatch):
     directory, rows, value, binding = material
-    monkeypatch.setattr(storage, "_run_r", lambda *a, **k: pytest.fail("must not sample"))
+    monkeypatch.setattr(storage, "run_r", lambda *a, **k: pytest.fail("must not sample"))
     with pytest.raises(ValueError, match="material_unavailable"):
         read_shared_posterior(directory, input_id="input", binding=None, contributions=rows)
     storage.save(directory / binding.file, {**value, "input_id": "tampered"})
@@ -145,7 +146,7 @@ def test_missing_probability_coefficients_are_unavailable_never_sample(
     material, monkeypatch, missing
 ):
     _, rows, value, binding = material
-    monkeypatch.setattr(storage, "_run_r", lambda *a, **k: pytest.fail("Must not sample"))
+    monkeypatch.setattr(storage, "run_r", lambda *a, **k: pytest.fail("Must not sample"))
     meta = dict(
         specification=dict(family_heterogeneity=dict(coefficient=dict(focal_variable_id="x"))),
         terms=[dict(variable_id="x", kind="continuous", parameter="beta:x")],
@@ -257,7 +258,7 @@ def test_posterior_service_reuses_saved_material_without_r(tmp_path, monkeypatch
         authorization_note="Synthetic fixture, no INLA",
     )
     monkeypatch.setattr(
-        storage, "_run_r", lambda *a, **k: pytest.fail("posterior PPC must not sample")
+        storage, "run_r", lambda *a, **k: pytest.fail("posterior PPC must not sample")
     )
     args = dict(
         kind="posterior",
@@ -276,7 +277,7 @@ def test_posterior_service_reuses_saved_material_without_r(tmp_path, monkeypatch
         for seed in (5, 6)
     ]
     code = "research_methods/predictive.py"
-    assert raws[0]["sampling"]["consumer_code"][code] == storage.digest(storage.code_path(code))
+    assert raws[0]["sampling"]["consumer_code"][code] == storage.digest(source_binding.code_path(code))
     assert raws[0]["probabilities"] == raws[1]["probabilities"]
     assert checks[0].draw_count == 2000
     with pytest.raises(ValueError, match="all saved joint draws"):

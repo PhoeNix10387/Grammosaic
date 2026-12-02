@@ -304,6 +304,24 @@ def test_preparation_delivery_can_publish_question_without_scientific_write_acce
     assert overview["wide_schema"]["status"] == "error"
     assert overview["wide_schema"]["error"]["code"] == "service_unavailable"
     assert overview["data_gaps"]
+    full = next(
+        item for item in runtime.store.list(f.owner, f.research["id"])
+        if item["id"] == delivery["id"]
+    )
+    summary = next(
+        item for item in runtime.store.summaries(f.owner, f.research["id"], workbench=True)
+        if item.id == delivery["id"]
+    ).model_dump(mode="json")
+    assert full["result"]["data_overview"] == overview
+    assert full["partial_data_overview"] == waiting["partial_data_overview"]
+    assert summary == {
+        **full,
+        "partial_data_overview": None,
+        "result": {
+            **full["result"],
+            "data_overview": {**overview, "wide_schema": None, "wide_summary": None, "availability": None},
+        },
+    }
     state = actions.state(
         f.owner,
         f.research["id"],
@@ -1061,6 +1079,49 @@ def test_explicit_history_reads_late_events_complete_reply_and_failed_call(tools
                 foreign["id"],
                 HistoryRead(task_id=source["id"], include_later=True),
             )
+    finally:
+        runtime.close()
+
+
+def test_ordinary_error_index_defers_failed_inputs_until_original_read(tools):
+    research = create(tools)
+    runtime = AssistantRuntime(tools.service, tools.config)
+    try:
+        source = start(runtime, research, "Inspect the saved table")
+        arguments = {"column": "value", "code": "ORIGINAL_FULL_SCRIPT", "inputs": ["large-source"]}
+        artifact = {
+            "tool": "code.execute",
+            "result_ref": "failed-program",
+            "status": "error",
+            "input": arguments,
+            "error": {"code": "invalid_column", "message": "Missing column"},
+        }
+        runtime.store.write(
+            source["id"], 1, "tool_started", {"tool": "code.execute", "arguments": arguments}
+        )
+        runtime.store.write(
+            source["id"],
+            1,
+            "tool_completed",
+            {k: v for k, v in artifact.items() if k != "input"},
+            artifact=artifact,
+        )
+        follow = start(runtime, research, "Which column failed?")
+        history = recent_history(
+            tools.service, "alice", research["id"], follow["id"], index_errors=True
+        )
+        failure = next(item for item in history if item.get("result_ref") == "failed-program")
+        assert failure["error"]["code"] == "invalid_column"
+        assert "observation" not in failure and "ORIGINAL_FULL_SCRIPT" not in json.dumps(history)
+        exact = read_history(
+            tools.service,
+            "alice",
+            research["id"],
+            HistoryRead(task_id=source["id"], after=failure["event_id"] - 1, limit=1),
+            current_task_id=follow["id"],
+        )
+        assert exact["items"][0]["original_call"]["arguments"] == arguments
+        assert saved_evidence(tools.service, "alice", research["id"], "failed-program") == artifact
     finally:
         runtime.close()
 

@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from grammosaic.data.exploration.types import CoverageSelection
+from grammosaic.assistant.workflows.tool_feedback import compact
 from tests.fixtures.assistant.advice import driver
 
 
@@ -119,3 +120,19 @@ def test_each_explicit_attachment_keeps_its_reader_available():
     }.items():
         assert reader in permitted
         assert reader in opening_tools(permitted, [{"kind": kind}])
+
+
+def test_empty_pairing_output_directory_points_to_frozen_run_inputs():
+    result = {
+        "tool": "code.list", "status": "no_matches",
+        "input": {"view": "pairings"}, "data": {"items": []},
+    }
+    projected = compact(result)
+    assert projected["data"] == result["data"]
+    assert projected["status"] == "no_matches"
+    assert "code.list(view='runs')" in projected["reading_note"]
+    assert "resolved_files" in projected["reading_note"]
+    assert "matching_file" in projected["reading_note"]
+
+    empty_runs = {**result, "input": {"view": "runs"}}
+    assert compact(empty_runs) == empty_runs

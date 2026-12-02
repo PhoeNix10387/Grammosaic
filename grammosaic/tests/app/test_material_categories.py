@@ -57,7 +57,7 @@ def test_category_selection_clone_history_receipt_and_plan(clients, monkeypatch)
     handler = Handler()
     handler.service = SimpleNamespace(
         select_material_categories=lambda *args, **kwargs: selected,
-        get=lambda *args: {"id": research["id"]},
+        assistant_state=service.assistant_state,
     )
     ctx = Invocation(
         owner=owner,
@@ -67,6 +67,7 @@ def test_category_selection_clone_history_receipt_and_plan(clients, monkeypatch)
         task_generation=1,
     )
     receipt = handler.material_categories(ctx, command)["value"]
+    assert ctx.research["materials"][0]["adoption"] == selected["materials"][0]["adoption"]
     assert receipt["change"]["before"]["included_codes"] is None
     assert receipt["change"]["after"]["included_codes"] == ["a"]
     assert "samples have not been recomputed" in receipt["effect"]

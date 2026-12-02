@@ -4,10 +4,13 @@ from copy import deepcopy
 
 import pytest
 
-from grammosaic.assistant.workflows.tool_feedback import (
-    compact,
+from grammosaic.assistant.workflows.segment_supply import (
+    memory_prompt,
     segment_evidence_index,
     segment_feedback,
+)
+from grammosaic.assistant.workflows.tool_feedback import (
+    compact,
 )
 
 
@@ -19,6 +22,44 @@ def receipt(tool, value, reference):
         "input": {},
         "data": {"value": value},
     }
+
+
+def test_memory_reuse_handles_default_readers_and_preserves_a_different_origin():
+    shared = {
+        "id": "record-id",
+        "source_task": "source",
+        "origin": {"actor": "assistant", "task_id": "source", "message_event_id": 4},
+        "summary": "An attested contrast",
+        "read": {"tool": "research.record.read", "arguments": {"record_id": "record-id"}},
+    }
+    custom = {
+        **shared,
+        "id": "other-record",
+        "origin": {**shared["origin"], "task_id": "earlier"},
+        "read": {"tool": "workspace.activity.source", "arguments": {"id": "other-record"}},
+    }
+    opening = memory_prompt({"entries": [shared, custom]})
+    assert opening["entries"][0] == {
+        "id": "record-id",
+        "source_task": "source",
+        "origin": {"actor": "assistant", "same_task": True, "message_event_id": 4},
+        "summary": "An attested contrast",
+        "read_by_id": True,
+    }
+    assert opening["entries"][1] == custom
+    changed = {**custom, "summary": "A qualified contrast"}
+    reader = {"tool": "evidence.result", "arguments": {"result_ref": "original"}}
+    explicit = receipt(
+        "research.memory",
+        {"entries": [{**shared, "entry_read": reader}, {**changed, "entry_read": reader}]},
+        "result:memory",
+    )
+    shown = segment_feedback(explicit, context={"research_memory": opening}, supplied={})
+    assert shown["data"]["value"]["entries"] == [
+        {"id": "record-id", "supplied_from": "research_memory.entries", "entry_read": reader},
+        {**changed, "entry_read": reader},
+    ]
+    assert "read" in explicit["data"]["value"]["entries"][0]
 
 
 def readings():
@@ -246,34 +287,31 @@ def test_memory_reuse_is_json_type_exact_and_does_not_hide_expert_corrections():
         )
 
 
-def test_native_argument_echo_has_one_representation_and_exact_saved_reader():
-    arguments = {"report": {"title": "Research", "sections": [{"body": "Scientific explanation"}]}}
-    result = receipt("workspace.report.generate", {"id": "saved-report"}, "report")
-    result["input"] = deepcopy(arguments)
-    original = deepcopy(result)
-    projected = segment_feedback(
-        result, context={}, supplied={}, call_id="save", arguments=arguments
-    )
-    assert "input" not in projected
-    assert projected["input_from_call"] == "save"
-    assert projected["input_read"] == {
-        "tool": "evidence.result",
-        "arguments": {"result_ref": "report#/input"},
-    }
-    assert projected["data"] == original["data"]
-    assert result == original
-    assert segment_feedback(result, context={}, supplied={}) == result
-    result["input"]["resolved_default"] = "main-analysis"
-    assert (
-        segment_feedback(result, context={}, supplied={}, call_id="save", arguments=arguments)
-        == result
-    )
-    result["status"] = "error"
-    result["input"] = deepcopy(arguments)
-    assert (
-        segment_feedback(result, context={}, supplied={}, call_id="save", arguments=arguments)
-        == result
-    )
+def test_native_call_input_projection_is_lossless_for_success_failure_and_host_defaults():
+    from grammosaic.assistant.tasks.session import reference_call_input
+
+    arguments = {"report": {"title": "Research", "sections": [{"body": "Scientific text " * 60}]},
+                 "retired_field": "old", "selection": True, "measure": "E1"}
+    for status in ("ok", "error", "no_matches"):
+        result = {**receipt("workspace.report.generate", {"id": "saved-report"}, "report"),
+                  "status": status, "input": dict(arguments)}
+        projected = reference_call_input(result, "save", arguments)
+        assert projected["input_from_call"] == "save"
+        assert "input" not in projected and "input_overrides" not in projected
+        effective = dict(arguments, selection=1, measure="E2", operation_id="host-bound")
+        del effective["retired_field"]
+        result["input"] = deepcopy(effective)
+        projected = reference_call_input(result, "save", arguments)
+        assert projected["input_overrides"] == {"selection": 1, "measure": "E2", "operation_id": "host-bound"}
+        assert projected["omitted_input_fields"] == ["retired_field"]
+        rebuilt = {k: v for k, v in arguments.items() if k not in projected["omitted_input_fields"]}
+        rebuilt.update(projected["input_overrides"])
+        assert type(rebuilt["selection"]) is int and rebuilt == effective
+        assert result["input"] == effective
+        assert reference_call_input(result, None, arguments) is result
+        assert reference_call_input(result, "save", None) is result
+    small = {"input": {}, "status": "error"}
+    assert reference_call_input(small, "save", {}) is small
 
 
 def test_evidence_directory_omits_only_successfully_supplied_same_exploration():
@@ -311,3 +349,30 @@ def test_evidence_directory_omits_only_successfully_supplied_same_exploration():
     assert shown[1:] == entries[1:]
     assert segment_evidence_index(entries, {}) == entries
     assert (entries, supplied) == saved
+
+
+def test_retained_plan_shares_exact_fields_while_versions_and_scopes_stay_inline():
+    from grammosaic.assistant.workflows.segment_supply import share_retained_fields
+
+    analysis = {"id": "analysis", "title": "Common research analysis title. " * 8}
+    reasons = [{"reason": "Original decision rationale. " * 8}]
+    first = receipt("workspace.plan.read", {
+        "id": "p", "version": 1, "variables": [],
+        "scope": {"families": ["original"]},
+        "choice_reasons": reasons,
+        "definition": {"parameters": {"phylogeny": None}},
+    }, "E1")
+    first["data"]["analysis"] = analysis
+    second = deepcopy(first)
+    second["result_ref"] = "E2"
+    second["data"]["value"].update(version=2, scope={"families": ["changed"]})
+    second["data"]["value"]["definition"]["parameters"]["phylogeny"] = {"sigma": 1.0}
+    anchors = {}
+    assert share_retained_fields(first, anchors) == first
+    projected = share_retained_fields(second, anchors)
+    assert projected["data"]["exact_fields_from"] == {"analysis": "E1#/data/analysis"}
+    plan = projected["data"]["value"]
+    assert plan["exact_fields_from"] == {"choice_reasons": "E1#/data/value/choice_reasons"}
+    assert (plan["id"], plan["version"], plan["scope"]) == ("p", 2, {"families": ["changed"]})
+    assert plan["definition"]["parameters"]["phylogeny"] == {"sigma": 1.0}
+    assert second["data"]["value"]["choice_reasons"] == reasons

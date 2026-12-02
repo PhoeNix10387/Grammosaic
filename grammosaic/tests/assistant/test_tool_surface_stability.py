@@ -1,11 +1,14 @@
 """Native definitions describe capabilities; current objects live in tool feedback."""
 
+import asyncio
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
 
 from tests.fixtures.assistant.advice import driver
+from tests.fixtures.assistant.native import response
 
 
 def test_all_exposed_contracts_ignore_mutable_evidence_and_research_content():
@@ -26,7 +29,9 @@ def test_all_exposed_contracts_ignore_mutable_evidence_and_research_content():
     agent.handles.register(agent.ctx.results["result:new"])
     agent.ctx._discovery_batches = {"new-batch": {"numbers": {"variable": 1}}}
     agent.activate("analysis", "entry")
-    assert agent.native_surface()[0] == before
+    after = agent.native_surface()[0]
+    assert after[:-1] == before
+    assert after[-1]["name"] == "publish_candidates"
 
 
 def test_discovery_appends_without_rewriting_previously_exposed_functions():
@@ -103,7 +108,9 @@ def test_new_normal_and_background_turns_share_controls_and_read_prefix():
         "research__memory",
     } <= common_names
     assert any(name.startswith("skill__") for name in common_names)
-    assert {"search_variables", "publish_candidates"} <= normal_dispatch.keys()
+    assert "search_variables" in normal_dispatch and "publish_candidates" not in normal_dispatch
+    normal.ctx._discovery_batches = {"discovery-1": {"items": {}}}
+    assert "publish_candidates" in normal.native_surface()[2]
     assert (
         not {"search_variables", "publish_candidates", "chart__save"} & background_dispatch.keys()
     )
@@ -164,9 +171,76 @@ def test_unknown_action_outcome_preserves_previously_exposed_read_prefix():
 
 
 @pytest.mark.parametrize("can_chart", [False, True])
-def test_opening_computation_also_exposes_authorized_chart_creation(can_chart):
+def test_chart_can_be_selected_independently_of_computation(can_chart):
     agent = driver()
     permitted = ["code.execute"] + (["chart.save"] if can_chart else [])
     agent.requirements.discoverable_tools = permitted
     agent.open_tools(["code.execute"])
-    assert ("chart__save" in agent.native_surface()[2]) == can_chart
+    assert "chart__save" not in agent.native_surface()[2]
+    if can_chart:
+        agent.open_tools(["chart.save"])
+        assert "chart__save" in agent.native_surface()[2]
+
+
+def test_native_discovery_keeps_pending_actions_and_can_reopen_consumed_contracts():
+    agent = driver()
+    agent.requirements.discoverable_tools += ["code.execute", "chart.save"]
+    executed = []
+
+    def call(_ctx, name, arguments):
+        executed.append((name, arguments))
+        result = {"tool": name, "status": "ok"}
+        if name == "code.execute":
+            result["figure_from_table"] = "The saved run has values.csv."
+        return SimpleNamespace(error=None, model_dump=lambda: result)
+
+    agent.tools.call = call
+    agent.compact_tool_result = lambda result: result
+    initial_run = {
+        "kind": "tool", "name": "code.execute", "arguments": {
+            "title": "Example", "language": "python", "code": "print(1)",
+        },
+    }
+    stage = {"kind": "finish", "disposition": "continue", "text": "This stage is ready."}
+    steps = [
+        {"kind": "tools", "names": ["code__execute", "invented.tool"]},
+        initial_run,
+        {"kind": "tool", "name": "code.read", "arguments": {"run_id": "saved-run"}},
+        {**initial_run, "arguments": {**initial_run["arguments"], "code": "print(2)"}},
+        {"kind": "tools", "names": ["chart.save"]},
+        stage,
+        {"kind": "tool", "name": "chart.save", "arguments": {
+            "run_id": "saved-run", "title": "Comparison",
+            "chart": {"kind": "bar", "source": {"artifact_name": "values.csv"}, "x": "a", "y": "b"},
+        }},
+        stage,
+        {"kind": "tools", "names": ["chart__save"]},
+        {"kind": "answer", "text": "The comparison is ready."},
+    ]
+    requests = []
+
+    async def respond(**request):
+        functions = {tool["name"]: tool for tool in request["tools"]}
+        index = len(requests)
+        requests.append(functions)
+        if index == 1:
+            feedback = next(
+                json.loads(item["output"]) for item in request["input"]
+                if item.get("type") == "function_call_output"
+            )
+            assert "code.execute" in feedback["opened_tools"]
+            assert feedback["unavailable_tools"] == ["invented.tool"]
+        return response({"step": steps[index]}), {}
+
+    result = asyncio.run(agent.run(SimpleNamespace(respond=respond), {}))
+    assert result["text"] == "The comparison is ready."
+    assert [name for name, _ in executed] == [
+        "code.execute", "code.read", "code.execute", "chart.save",
+    ]
+    assert ["code__execute" in functions for functions in requests] == [
+        False, True, True, True, True, True, False, False, False, False,
+    ]
+    assert ["chart__save" in functions for functions in requests] == [
+        False, False, False, False, False, True, True, True, False, True,
+    ]
+    assert requests[5]["chart__save"] == requests[-1]["chart__save"]

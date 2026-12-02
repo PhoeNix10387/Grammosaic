@@ -3,24 +3,27 @@
   "skills": [
     {
       "id": "research",
-      "version": "1.1.6",
+      "version": "1.2.2",
       "summary": "Advance bounded requests and explicit investigations using domain knowledge, empirical evidence and expert guidance",
       "files": [
         "SKILL.md",
+        "delegation.md",
         "worker.md"
       ],
       "parts": {
+        "delegation": "delegation.md",
         "worker": "worker.md"
       },
       "part_summaries": {
         "entry": "Choose consequential reading or analysis within the current request, record its implications, and justify delivery",
-        "worker": "Perform a bounded independent reading or return its findings"
+        "worker": "Perform a bounded independent reading or return its findings",
+        "delegation": "Deliver an explicitly delegated study, retain requested materials, and decide whether the scientific investigation can stop"
       },
-      "sha256": "1695328a6853be0055e1c5c8122ced3031af83f364452d2455e4f02f7c621c76"
+      "sha256": "f33473f9346d3b2ec78c7115090455927e73814d52df17a137665e702ef10808"
     },
     {
       "id": "materials",
-      "version": "1.0.17",
+      "version": "1.0.19",
       "summary": "Connect constructs to interpretable materials, samples, scopes and derived measurements",
       "files": [
         "SKILL.md",
@@ -42,11 +45,11 @@
         "transforms": "Interpret recoding, derived scales, composite measures and reduction axes; reuse fitted parameters",
         "measurement-format": "Produce and save code-generated measurements using the actual file contract"
       },
-      "sha256": "3833ded41d1e4cd68154ea410b11ee740464be44eda1f8d1eef5e0d2e751b20c"
+      "sha256": "d4f87691d7bb146e7ada992c8872355000d10d7006cd5215b05c8bc3ddae0ba3"
     },
     {
       "id": "analysis",
-      "version": "1.1.14",
+      "version": "1.1.18",
       "summary": "Choose analyses from the question, substantive knowledge and actual data; use specialist tools or open code",
       "files": [
         "SKILL.md",
@@ -72,7 +75,7 @@
       "part_summaries": {
         "entry": "Analysis responsibilities and method choice; available implementations do not delimit research",
         "computation": "Code inputs, work ownership, sandbox scope, missing packages and actual failures",
-        "methods": "Compare actual support, investigate missingness and use open-code sensitivity calculations",
+        "methods": "Use reusable research_methods in open code: sample and dependent observations, Bayesian regression families, and predictive comparisons",
         "binary-design": "Choose estimands and dependence structures for binary language events and aligned predictors",
         "binary-settings": "Configure the current binary method, prepare inputs and respect actual execution boundaries",
         "binary-results": "Interpret binary probabilities, within/between effects, family comparisons, LOO and information ESS",
@@ -80,11 +83,11 @@
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "973e3686ee5665b93908de5af28d4aec5ca71b2562e60705baacb9e64c0be3fc"
+      "sha256": "19d12150b903b66917c0d634c64177a681be6646671b902cc32a79eaf5904e5c"
     },
     {
       "id": "workbench",
-      "version": "1.1.17",
+      "version": "1.1.20",
       "summary": "Make research visible, follow precise user selections and expert corrections, and share judgments and actual connections",
       "files": [
         "SKILL.md",
@@ -106,11 +109,11 @@
         "operations": "Explain current interface entry points and operation effects when directions are needed",
         "history": "Organize nested research questions, supported transitions, expert corrections and synthesis for readable retrospective and ongoing work"
       },
-      "sha256": "a0f2e6244e50a07c3582ad85b8435e451736a9978e27da0e1657ce154d68947f"
+      "sha256": "9d8f8f2b50c1199c5509acee307ae421b9eee83ef39f540aa0a1f6190b4ca9c3"
     },
     {
       "id": "reporting",
-      "version": "1.1.12",
+      "version": "1.2.1",
       "summary": "Explain substantive findings and uncertainty, correct interpretations and deliver evidence-based research narratives",
       "files": [
         "SKILL.md",
@@ -123,11 +126,11 @@
         "entry": "General interpretation, uncertainty, shared findings and final numerical-result delivery",
         "report": "Write a standalone report for a typologist new to the study: read definitions and sample context, explain comparisons, and connect original figures to supported findings"
       },
-      "sha256": "7f995dd984402088dd05874c53f2dec481b5aa4ca174767b685ea3418a7b0718"
+      "sha256": "43b1e5fcfdbe2eb0f2c5b9700b20755ce610a0b8fd0ca452e0ffc1c21e75d0d7"
     },
     {
       "id": "literature",
-      "version": "1.2.5",
+      "version": "1.3.0",
       "summary": "Resolve consequential knowledge gaps using saved readings, the installed library or the web",
       "files": [
         "SKILL.md"
@@ -136,7 +139,7 @@
       "part_summaries": {
         "entry": "Identify what reading can change, choose relevant sources, check applicability and retain useful attributed judgments"
       },
-      "sha256": "36285afba5d747b0be0d1ce6bbc5f20d93f1132c7f5dd3a8b5963dde71ec51f4"
+      "sha256": "75180e7d609c0d12002a955ea70b2e96f3e073670606898de6b03359c5369a61"
     }
   ]
 }

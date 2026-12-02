@@ -9,6 +9,7 @@ from grammosaic.assistant.tools.handlers.actions import (
     ACTION_COMMANDS,
     ACTION_WRITES,
     ActionHandoff,
+    handed_off,
     operation_receipt,
 )
 from grammosaic.assistant.tools.types import ToolFailure, digest
@@ -61,7 +62,22 @@ def recognized_start_context(message, target, plans=(), saved_plans=()):
         return None
     from grammosaic.app.research.action_contracts import HostStartContext
 
+    inputs = [ref.request for ref in message.references if ref.kind == "input"]
     attached = [ref.value for ref in message.references if ref.kind == "plan"]
+    if target is None:
+        if len(inputs) + len(attached) != 1:
+            return None
+    else:
+        inputs = [ref for ref in inputs if ref.input_job_id == target]
+    if len(inputs) == 1:
+        return HostStartContext(
+            task_id=message.task_id,
+            generation=message.generation,
+            user_message_event_id=message.event_id,
+            input_job_id=inputs[0].input_job_id,
+            input_id=inputs[0].input_id,
+        )
+
     candidates = (
         attached
         if target is None
@@ -71,8 +87,6 @@ def recognized_start_context(message, target, plans=(), saved_plans=()):
             if (plan.id if hasattr(plan, "id") else plan["id"]) == target
         ]
     )
-    if target is None and len(candidates) != 1:
-        return None
     if not candidates:
         return None
     plan = candidates[0]
@@ -93,13 +107,18 @@ def recognized_start_context(message, target, plans=(), saved_plans=()):
 
 
 def saved_plan_results(ctx, service=None):
-    """Actual plan saves and exact proposal adoption targets from this invocation."""
+    """Actual plan revisions and exact proposal adoption targets from this invocation."""
     plans = []
     for result in ctx.results.values():
         if result.get("status") != "ok":
             continue
         if result.get("tool") == "workspace.plan.save":
             plans.append(result["data"]["value"])
+        elif service is not None and result.get("tool") == "workspace.plan.update_dependence":
+            receipt = result["data"]["value"]
+            plan = service.plan(ctx.owner, ctx.research_id, receipt["id"])
+            if plan["version"] == receipt["version"]:
+                plans.append(plan)
         elif (
             service is not None
             and result.get("tool") == "workspace.proposal.resolve"
@@ -116,14 +135,24 @@ def saved_plan_results(ctx, service=None):
     return plans
 
 
-def check_start_binding(ctx, start, service=None):
-    plans = [ref["value"] for ref in ctx.references if ref["kind"] == "plan"] + ctx.research.get(
-        "plans", []
-    )
-    plans.extend(saved_plan_results(ctx, service))
+def check_start_binding(ctx, start, service=None, *, plans=None):
+    if start.input_job_id is not None:
+        if any(
+            ref["kind"] == "input"
+            and (ref["request"]["input_job_id"], ref["request"]["input_id"])
+            == (start.input_job_id, start.input_id)
+            for ref in ctx.references
+        ):
+            return
+        raise ToolFailure("invalid_reference", "Start must target the attached frozen input")
+    frozen_plans = [
+        *(ref["value"] for ref in ctx.references if ref["kind"] == "plan"),
+        *(ctx.research.get("plans", []) if plans is None else plans),
+        *saved_plan_results(ctx, service),
+    ]
     if not any(
         (plan["id"], plan["version"]) == (start.workspace_plan_id, start.workspace_plan_version)
-        for plan in plans
+        for plan in frozen_plans
     ):
         raise ToolFailure(
             "invalid_reference", "Start must target the original frozen workspace plan"
@@ -188,9 +217,7 @@ def recover_actions(tools, ctx, row):
             if command is not None:
                 ctx.unknown_requests[args["operation_id"]] = (command, action)
             continue
-        if value.get("continuation_task_id") or (value.get("preparation") or {}).get(
-            "analysis_requested"
-        ):
+        if handed_off(value):
             raise ActionHandoff(value)
         data = {"value": value}
         result = c.ToolResult(

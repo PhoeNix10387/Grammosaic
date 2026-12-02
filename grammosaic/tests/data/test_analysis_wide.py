@@ -8,6 +8,7 @@ import pytest
 
 from grammosaic.data.samples.analysis_wide import write_analysis_wide
 from grammosaic.data.samples.analysis_wide_reader import AnalysisWideReader
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 from tests.fixtures.data.derived_preparation import derived_preparation as derived_preparation
 from tests.fixtures.data.legacy_matching import match_languages
 from tests.fixtures.data.legacy_matching_population import read_matching_population
@@ -75,6 +76,11 @@ def test_selected_read_save_open_and_zero_are_preserved(sources, tmp_path, monke
                 area={"area": "A"},
                 glottocode=o.endpoint.glottocode if o.endpoint else None,
             )
+            if role == "language" and o.object_id == "l1":
+                objects[o.object_key]["phylogeny"] = {
+                    "reference_id": "opaque-reference",
+                    "match_kind": "parent_language_reference",
+                }
     catalog = NS(
         id="catalog-test",
         check=lambda: None,
@@ -82,6 +88,7 @@ def test_selected_read_save_open_and_zero_are_preserved(sources, tmp_path, monke
         header={
             "id": "catalog-test",
             "sources": {k: v.model_dump(mode="json") for k, v in pop.sources.items()},
+            "references": [{"reference_id": "opaque-reference", "kind": "grafted_leaf"}],
             "bindings": {},
         },
     )
@@ -102,7 +109,7 @@ def test_selected_read_save_open_and_zero_are_preserved(sources, tmp_path, monke
     import grammosaic.data.samples.analysis_wide_reader as module
     import grammosaic.data.sources.frozen as files
 
-    monkeypatch.setattr(module, "CatalogContextReader", lambda *args, **kwargs: catalog)
+    monkeypatch.setattr(module, "open_analysis_context", lambda *args, **kwargs: catalog)
     digest = files.digest
     source_reads = Counter()
 
@@ -113,7 +120,16 @@ def test_selected_read_save_open_and_zero_are_preserved(sources, tmp_path, monke
 
     monkeypatch.setattr(files, "digest", counted_digest)
     reader = AnalysisWideReader.open(output, tmp_path / "catalog", expected_preparation_id=h.id)
-    assert reader.summary().languages == 2
+    summary = reader.summary()
+    assert summary.languages == 2
+    assert summary.phylogeny_coverage.model_dump() == {
+        "denominator": 2,
+        "tree_languages": 1,
+        "by_reference_kind": {"grafted_leaf": 1, "unresolved": 1},
+        "by_match_kind": {"parent_language_reference": 1, "unresolved": 1},
+        "counting_unit": "distinct_prepared_language",
+        "distinct_reference_ids_by_kind": {"grafted_leaf": 1},
+    }
     schema = reader.schema()
     assert schema["preparation_id"] == h.id
     original_header = h.model_dump(mode="json")
@@ -123,6 +139,8 @@ def test_selected_read_save_open_and_zero_are_preserved(sources, tmp_path, monke
     schema["sources"].clear()
     assert reader.schema()["sources"] == original_header["sources"]
     assert "grambank:GB059__usable" in reader.export_csv().splitlines()[0]
+    assert "phylogeny_reference_kind" in reader.export_csv().splitlines()[0]
+    assert "phylogeny_reference_kind" not in (output / "wide.csv").read_text().splitlines()[0]
     assert "grambank:GB059__usable" not in (output / "wide.csv").read_text().splitlines()[0]
     assert [
         {k: row[k] for k in original}
@@ -130,6 +148,9 @@ def test_selected_read_save_open_and_zero_are_preserved(sources, tmp_path, monke
     ] == t.rows
     assert all(row["grambank:GB059__status"] == "usable" for row in reader.page().rows)
     assert all(row["grambank:GB059__usable"] for row in reader.page().rows)
+    row = next(row for row in reader.page().rows if row["language_id"] == "l1")
+    assert row["phylogeny_reference_kind"] == "grafted_leaf"
+    assert row["phylogeny_match_kind"] == "parent_language_reference"
     assert (
         reader.read_location(reader.location("/measurements/grambank:GB059"))["id"]
         == "grambank:GB059"
@@ -238,7 +259,7 @@ def test_saved_products_chain_original_and_frozen_reader(
     # Reading uses the preparation snapshot even when the live product object changes.
     final.observations[0].value = 99
     monkeypatch.setattr(
-        "grammosaic.data.samples.analysis_wide_reader.CatalogContextReader",
+        "grammosaic.data.samples.analysis_wide_reader.open_analysis_context",
         lambda *args, **kwargs: catalog,
     )
     reader = AnalysisWideReader.open(
@@ -325,11 +346,12 @@ def test_derived_cards_bind_and_freeze_actual_model_input(
     import json
     import math
 
+    from research_methods import execution as storage
+
     from grammosaic.app.relationships.design import ResearchDesign, bind_design
     from grammosaic.data.exploration.transforms import execute_transform
     from grammosaic.data.samples.frozen_review import FrozenPreparationReader
     from grammosaic.modeling.methods import additive_service as service
-    from grammosaic.modeling.methods import relationship_runtime as storage
     from grammosaic.modeling.methods.additive_support import collect_support
     from tests.fixtures.modeling.additive import reader_and_spec
     from tests.fixtures.modeling.additive_saved import fake_bm, mock_prepare_files
@@ -372,7 +394,7 @@ def test_derived_cards_bind_and_freeze_actual_model_input(
     source = tmp_path / "formal-preparation"
     write_analysis_wide(header, table, source)
     monkeypatch.setattr(
-        "grammosaic.data.samples.analysis_wide_reader.CatalogContextReader",
+        "grammosaic.data.samples.analysis_wide_reader.open_analysis_context",
         lambda *args, **kwargs: catalog,
     )
     reader = AnalysisWideReader.open(
@@ -437,17 +459,15 @@ def test_derived_cards_bind_and_freeze_actual_model_input(
     }
     # Only numerical resource construction/executor are synthetic; preparation,
     # codebook resolution, support, file freezing and all input readers run normally.
-    types = tmp_path / "types.ini"
-    types.write_text("synthetic types; no research tree\n")
     catalog.header["source_table_content_ids"] = {"glottolog": {"languoids": "synthetic"}}
     monkeypatch.setattr(FrozenPreparationReader, "open", lambda *a, **k: reader)
-    monkeypatch.setattr(storage, "build_phylogeny", lambda *a, **k: (fake_bm(reader), {}, types))
+    monkeypatch.setattr(source_binding, "build_phylogeny", lambda *a, **k: (fake_bm(reader), {}))
 
     def prepare_only(action, input_dir, output_dir, **kwargs):
         assert action == "prepare"
         mock_prepare_files(output_dir)
 
-    monkeypatch.setattr(storage, "_run_r", prepare_only)
+    monkeypatch.setattr(storage, "run_r", prepare_only)
     output = tmp_path / "model-input"
     view = service.prepare_saved(source, tmp_path / "catalog", spec, output, resources=None)
     saved = service.read_input(output, expected_input_id=view.input_id)
@@ -647,16 +667,17 @@ def test_environmental_pca_prepares_only_explicit_society_collection(
             products={product.variable_id: missing},
         )
 
+    from research_methods import execution as storage
+
     from grammosaic.app.relationships.design import ResearchDesign, bind_design
     from grammosaic.data.samples.frozen_review import FrozenPreparationReader
     from grammosaic.modeling.methods import additive_service as service
-    from grammosaic.modeling.methods import relationship_runtime as storage
     from tests.fixtures.modeling.additive_saved import mock_prepare_files
 
     source = tmp_path / "environmental-preparation"
     write_analysis_wide(header, table, source)
     monkeypatch.setattr(
-        "grammosaic.data.samples.analysis_wide_reader.CatalogContextReader",
+        "grammosaic.data.samples.analysis_wide_reader.open_analysis_context",
         lambda *a, **k: catalog,
     )
     reader = AnalysisWideReader.open(
@@ -704,7 +725,7 @@ def test_environmental_pca_prepares_only_explicit_society_collection(
         assert action == "prepare"
         mock_prepare_files(output_dir)
 
-    monkeypatch.setattr(storage, "_run_r", prepare_only)
+    monkeypatch.setattr(storage, "run_r", prepare_only)
     catalog.header["source_table_content_ids"] = {"glottolog": {"languoids": "synthetic"}}
     output = tmp_path / "environmental-model-input"
     view = service.prepare_saved(
@@ -768,7 +789,7 @@ def test_actual_adoption_scope_and_readings_stay_frozen(derived_preparation, tmp
     destination = tmp_path / "frozen-actual-reading"
     write_analysis_wide(header, table, destination)
     monkeypatch.setattr(
-        "grammosaic.data.samples.analysis_wide_reader.CatalogContextReader",
+        "grammosaic.data.samples.analysis_wide_reader.open_analysis_context",
         lambda *args, **kwargs: catalog,
     )
     monkeypatch.setattr(

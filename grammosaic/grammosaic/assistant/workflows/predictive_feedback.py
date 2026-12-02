@@ -104,8 +104,23 @@ def _predictive_check_directory(checks, base):
     return directory, kinds
 
 
+def bind_predictive_readers(item, root):
+    if isinstance(item, dict):
+        return {key: bind_predictive_readers(value, root) for key, value in item.items()}
+    if isinstance(item, list):
+        return [bind_predictive_readers(value, root) for value in item]
+    if isinstance(item, str) and item.startswith("@PPC/value/"):
+        return root + "#/original/" + item.removeprefix("@PPC/value/")
+    return item
+
+
 def predictive_overview(value, base):
     """Compact one bound PPC reader, with paths into its original saved artifact."""
+    if value.get("edition"):
+        root = base.partition("#")[0]
+        view = bind_predictive_readers(value, root)
+        view["original_read"] = evidence_read(root + "#/original")
+        return view
     owned = dict(value)
     check = owned.get("value")
     if check is not None:

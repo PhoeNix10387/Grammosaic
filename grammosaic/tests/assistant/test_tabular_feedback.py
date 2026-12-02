@@ -1,0 +1,61 @@
+import json
+
+from grammosaic.assistant.workflows.tool_feedback import compact
+
+
+def saved(tool, value):
+    return {"tool": tool, "status": "ok", "result_ref": "R1", "data": {"value": value}}
+
+
+def reread(original, path):
+    value = original
+    for piece in path.strip("/").split("/") if path else []:
+        value = value[int(piece)] if isinstance(value, list) else value[piece]
+    ref = "R1" + ("#" + path if path else "")
+    receipt = {**saved("evidence.result", value), "result_ref": "R2", "input": {"result_ref": ref}}
+    return compact(receipt, result_lookup=lambda _: original)["data"]["value"]
+
+
+def test_uploaded_page_keeps_identity_and_every_row_and_cell_addressable():
+    table = {
+        "file": {"id": "u"},
+        "format": "csv",
+        "columns": ["id", "value"],
+        "offset": 30,
+        "next_offset": 60,
+        "total_rows": 90,
+        "rows": [[str(i), "x" * 20000] for i in range(30)],
+    }
+    r = saved("research.files", table)
+    for view in (
+        compact(r)["data"]["value"],
+        reread(r, "")["data"]["value"],
+        reread(r, "/data/value"),
+    ):
+        assert view["page_rows"] == 30 and view["columns"] == table["columns"]
+        assert view["offset"] == 30 and view["total_rows"] == 90
+        assert view["complete_file"] == {"kind": "upload", "name": "source", "file_id": "u"}
+        assert len(json.dumps(view)) < 2000
+    assert reread(r, "/data/value/rows/29/1") == table["rows"][29][1]
+    assert reread(r, "/data/value/rows") == table["rows"]
+    pdf = saved("research.files", {"text": "unabridged source", "format": "pdf"})
+    assert compact(pdf)["data"] == pdf["data"]
+
+
+def test_large_csv_reopens_as_table_and_explicit_original_remains_exact():
+    content = "id,value\r\n" + "".join(f'{i},"two\nlines"\r\n' for i in range(1000))
+    r = saved("code.artifact", {"run_id": "run-a", "name": "result.csv", "content": content})
+    for view in (
+        compact(r)["data"]["value"],
+        reread(r, "")["data"]["value"],
+        reread(r, "/data/value"),
+    ):
+        assert view["row_count"] == 1000 and view["columns"] == ["id", "value"]
+        assert view["content_ref"] == "R1#/data/value/content"
+        assert view["complete_file"]["artifact_name"] == "result.csv"
+        assert "content" not in view
+    assert reread(r, "/data/value/content") == content
+    small = saved(
+        "code.artifact", {"run_id": "run-a", "name": "summary.csv", "content": "measure,n\nA,199\n"}
+    )
+    assert compact(small)["data"] == small["data"]

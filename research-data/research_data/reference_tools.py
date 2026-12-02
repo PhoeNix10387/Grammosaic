@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from .linking.language_references import open_language_references
+from .tool_response import ENCODING, continuation, json_safe, next_offset
 
 FORMS = (
     "objects",
@@ -91,8 +92,6 @@ def catalog(
     excluded,
     **location,
 ):
-    from .tools import json_safe
-
     if dataset_id is not None:
         raise ValueError(
             "language-references has no dataset_id; "
@@ -146,19 +145,14 @@ def catalog(
             "offset": offset,
             "limit": limit,
         }
-        next_offset = offset + limit if offset + limit < total else None
+        following_offset = next_offset(offset, limit, total)
         return json_safe(
             {
                 "ok": True,
                 "items": items[offset : offset + limit],
                 "total": total,
-                "next_offset": next_offset,
-                "read_again": {
-                    "tool": "data_catalog",
-                    "arguments": {**request, "offset": next_offset},
-                }
-                if next_offset is not None
-                else None,
+                "next_offset": following_offset,
+                "read_again": continuation("data_catalog", request, following_offset),
                 "details": {
                     "tool": "data_describe",
                     "database": "language-references",
@@ -187,8 +181,6 @@ def catalog(
 
 
 def describe(kind, identifier, excluded, **location):
-    from .tools import ENCODING, json_safe
-
     with open_resource(**location) as data:
         if excluded and kind != "object":
             raise ValueError("include_excluded applies only to kind=object")

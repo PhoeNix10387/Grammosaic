@@ -222,7 +222,10 @@ def test_provider_access_error_keeps_status_without_exposing_response_body(statu
     assert caught.value.code == code
     from grammosaic.platform.deepseek import check_model_input
 
-    assert caught.value.metrics == {
+    metrics = dict(caught.value.metrics)
+    assert metrics.pop("queue_ms") >= 0
+    assert metrics.pop("latency_ms") >= 0
+    assert metrics == {
         "model": "configured-model",
         "http_status": status,
         **check_model_input([]),

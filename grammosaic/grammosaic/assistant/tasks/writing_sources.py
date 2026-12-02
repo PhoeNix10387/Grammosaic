@@ -2,9 +2,17 @@
 
 import re
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal_column, or_, select
 
-from grammosaic.app.evidence.references import resolve, standalone_web_reading
+from grammosaic.app.evidence.references import (
+    has_source_wording,
+    resolve,
+    selected_source_observation,
+    selected_upload_hit,
+    standalone_web_reading,
+    web_reading_metadata,
+    web_reading_purpose,
+)
 from grammosaic.app.storage import ArtifactRow, TaskRow
 from grammosaic.assistant.workflows.literature_feedback import literature_reading
 
@@ -32,17 +40,16 @@ def _entry(reference, tool, reading):
     }
 
 
-def _has_passage(value):
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, list):
-        return any(map(_has_passage, value))
-    if not isinstance(value, dict):
-        return False
-    return any(
-        _has_passage(value.get(key))
-        for key in ("text", "source_text", "context", "hit", "content", "passages", "snippet")
-    )
+def _uploaded_reading(value, scope, hit=None):
+    source = value.get("source") or {}
+    location = {key: source[key] for key in ("passage_id", "page_start", "page_end") if key in source}
+    if hit:
+        location = {"passage_id": hit["passage_id"], "page_start": hit["page"], "page_end": hit["page"]}
+    return {
+        "source": {"title": source.get("title") or value["file"]["filename"],
+                   "upload_id": value["file"]["id"]},
+        "reading": {"scope": scope, "location": location},
+    }
 
 
 def source_entries(results):
@@ -82,27 +89,10 @@ def source_entries(results):
         elif tool == "research.files":
             if not value.get("file") or not value.get("text"):
                 continue
-            source = value.get("source") or {}
             if value.get("view") not in {None, "passage"}:
                 continue
-            entries[ref] = _entry(
-                ref,
-                tool,
-                {
-                    "source": {
-                        "title": source.get("title") or value["file"]["filename"],
-                        "upload_id": value["file"]["id"],
-                    },
-                    "reading": {
-                        "scope": "uploaded_passage" if value.get("passage") else "uploaded_preview",
-                        "location": {
-                            key: source[key]
-                            for key in ("passage_id", "page_start", "page_end")
-                            if key in source
-                        },
-                    },
-                },
-            )
+            scope = "uploaded_passage" if value.get("passage") else "uploaded_preview"
+            entries[ref] = _entry(ref, tool, _uploaded_reading(value, scope))
         elif tool == "evidence.result":
             original_ref = (receipt.get("input") or {}).get("result_ref", "")
             root, _, pointer = original_ref.partition("#")
@@ -110,12 +100,18 @@ def source_entries(results):
                 r"/data/items/([0-9]+)(?:/context(?:/hit(?:/(?:text|source_text))?)?)?", pointer
             )
             original = results.get(root)
+            if original and original.get("tool") == "research.files" and original["status"] == "ok":
+                parent = original["data"]["value"]
+                hit = selected_upload_hit(parent, pointer)
+                if hit and (parent.get("file") or {}).get("purpose") == "literature" and has_source_wording(value):
+                    entries[original_ref] = _entry(original_ref, tool, _uploaded_reading(parent, "uploaded_passage", hit))
+                continue
             if not (
                 match and original and original["tool"] in _SEARCH and original["status"] == "ok"
             ):
                 continue
             item = resolve({root: original}, f"{root}#/data/items/{match[1]}")
-            if not _has_passage(value):
+            if not has_source_wording(value):
                 continue
             reading = literature_reading(
                 {
@@ -131,50 +127,64 @@ def source_entries(results):
                 value = standalone_web_reading(receipt, "") or {}
             if not value.get("source"):
                 continue
-            scope = (value.get("reading") or {}).get("scope")
+            reading_scope = value.get("reading") or {}
+            if value["source"].get("kind") == "web":
+                reading_scope = web_reading_metadata(value)
+            scope = reading_scope.get("scope")
             if scope in {"title_only", "citation_only", "search_snippet"}:
                 continue
-            if not (_has_passage(value) or _has_passage(value.get("units"))):
+            if not has_source_wording(value):
                 continue
-            entries[ref] = _entry(ref, tool, literature_reading(value, ref))
+            reading = literature_reading(value, ref)
+            reading["reading"].update(selected_source_observation(receipt, "") or {})
+            if value["source"].get("kind") == "web":
+                kind, answers = web_reading_purpose(value)
+                if kind != "web_source":
+                    continue
+                reading.update(reading_kind=kind, answers=answers)
+            entries[ref] = _entry(ref, tool, reading)
     return entries
+
+
+def mark_retained_sources(entries, literature):
+    retained = {(item["work_id"], item.get("document_id")) for item in literature}
+    for entry in entries:
+        source = entry.get("source") or {}
+        if entry.get("available_for_writing") and source.get("work_id"):
+            entry["retained_in_workspace"] = (source["work_id"], source.get("document_id")) in retained
 
 
 def saved_source_entries(service, owner, research_id):
     """Find source receipts owned by this research across task boundaries."""
     with service.database.session() as session:
-        service.owned(session, owner, research_id)
-        tool = func.json_extract(ArtifactRow.payload, "$.tool")
+        service.require_owner(session, owner, research_id)
+        # Match the expression index on task, tool and status. Scope both sides
+        # of a cross-turn pointer to the same owned study.
+        tool = func.json_extract(ArtifactRow.payload, literal_column("'$.tool'"))
+        status = func.json_extract(ArtifactRow.payload, literal_column("'$.status'"))
         upstream = func.json_extract(ArtifactRow.payload, "$.input.result_ref")
-        base = (
-            select(ArtifactRow.ref, ArtifactRow.payload)
-            .join(TaskRow)
-            .where(
-                TaskRow.research_id == research_id,
-                func.json_extract(ArtifactRow.payload, "$.status") == "ok",
-            )
+        owned = select(ArtifactRow.ref, ArtifactRow.payload).join(TaskRow).where(
+            TaskRow.research_id == research_id, status == "ok"
         )
-        receipts = dict(
-            session.execute(
-                base.where(
-                    tool.in_(_DIRECT)
-                    | ((tool == "evidence.result") & upstream.like("%#/data/items/%"))
-                ).order_by(TaskRow.id)
-            )
-            .tuples()
-            .all()
-        )
-        roots = {
-            result["input"]["result_ref"].partition("#")[0]
-            for result in receipts.values()
-            if result["tool"] == "evidence.result"
-        } - receipts.keys()
-        if roots:
-            receipts.update(
-                session.execute(
-                    base.where(tool.in_(_SEARCH), ArtifactRow.ref.in_(roots)).order_by(TaskRow.id)
-                )
-                .tuples()
-                .all()
-            )
+        receipts = dict(session.execute(owned.where(tool.in_(_DIRECT)).order_by(TaskRow.id)).all())
+        # A generic row/figure/material selection can have the same JSON pointer
+        # shape as a passage. Resolve its root's tool before loading either body.
+        selected = session.execute(
+            owned.with_only_columns(ArtifactRow.ref, upstream)
+            .where(tool == "evidence.result", or_(upstream.like("%#/data/items/%"), upstream.like("%#/data/value/items/%")))
+        ).all()
+        parents = {ref: source.partition("#")[0] for ref, source in selected}
+        if parents:
+            roots = dict(session.execute(
+                owned.where(tool.in_(_SEARCH), ArtifactRow.ref.in_(set(parents.values())))
+                .order_by(TaskRow.id)
+            ).all())
+            upload_roots = {ref for ref in parents.values() if ref in receipts and receipts[ref]["tool"] == "research.files"}
+            located = [ref for ref, source in parents.items() if source in roots or source in upload_roots]
+            if located:
+                receipts.update(session.execute(
+                    owned.where(tool == "evidence.result", ArtifactRow.ref.in_(located))
+                    .order_by(TaskRow.id)
+                ).all())
+                receipts.update(roots)
     return source_entries(receipts)

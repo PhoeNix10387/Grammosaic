@@ -1,6 +1,6 @@
 # Analysis and calculation
 
-Select methods from the scientific question, estimand, design, and actual data. Domain tools and open Python/R are both research paths; the existing binary model is not the universe of methods. Do not turn every question into binary regression or require a plan or analysis object before exploration.
+Select methods from the scientific question, estimand, design, and actual data. Use open Python/R or a workbench method that supports the chosen outcome and design. The methods package supports Bernoulli, Gaussian and ordered language outcomes with shared predictor, lineage and spatial components. The workbench's named binary workflow applies to a declared binary event.
 
 Use the measurement's original definition, relevant expert guidance and available substantive or methodological knowledge when deciding what the analysis can answer. If an uncertain assumption or competing explanation would change the comparison, resolve it through targeted reading or an informative check before interpreting the result. Similar model scores do not settle such questions, and a published method still needs to fit this sample and estimand. Reuse already established reasoning when it remains applicable; consult `literature` for a knowledge gap that warrants source reading.
 

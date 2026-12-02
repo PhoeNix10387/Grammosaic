@@ -43,6 +43,14 @@ def test_artifact_only_updates_task_when_literature_source_changes(tools):
 
     event.listen(store.database.engine, "before_cursor_execute", capture)
     try:
+        assert store.live(task_id, 1)
+        assert not store.live(task_id, 2)
+        assert not store.live("absent", 1)
+        assert store.write(task_id, 1, "tool_started", {"name": "example"})
+        assert not store.write(task_id, 2, "tool_started", {"name": "example"})
+        assert task_reads
+        assert all("workspace_tasks.payload" not in sql for sql in task_reads)
+        task_reads.clear()
         predictive = {
             "tool": "analysis.predictive",
             "status": "ok",
@@ -240,3 +248,87 @@ def test_task_list_projects_public_fields_without_decoding_internal_transcript(t
     finally:
         event.remove(store.database.engine, 'before_cursor_execute', capture)
     assert store.get(ctx.owner, ctx.research_id, task["id"]) == expected
+
+
+def test_task_readers_authorize_by_identity_before_loading_the_requested_object(tools):
+    from grammosaic.errors import NotFoundError
+
+    ctx = begin(tools)
+    other = begin(tools)
+    store = TaskStore(tools.service, tools.config)
+    task_id, ref = str(uuid4()), "result:source"
+    artifact = {"tool": "variables.read", "status": "ok", "result_ref": ref, "data": {"items": []}}
+    with store.database.session() as session:
+        session.add(TaskRow(
+            id=task_id, research_id=ctx.research_id, kind="assistant", status="running",
+            version=1, generation=1, payload={"input": {"frozen": "x" * 100_000}},
+        ))
+        session.flush()
+        session.add(ArtifactRow(task_id=task_id, ref=ref, payload=artifact))
+        request_event = EventRow(task_id=task_id, generation=1, payload={
+            "kind": "model_started", "at": "2026-01-01T00:00:00Z", "data": {"input": ["original"]},
+        })
+        session.add(request_event)
+        session.flush()
+        event_id = request_event.id
+        session.commit()
+
+    queries = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.startswith("SELECT ") and "workspace_tasks" in statement:
+            queries.append(statement)
+
+    def readers(owner, research):
+        return [
+            lambda: store.check_poll_owner(owner, research, task_id),
+            lambda: store.model_request(owner, research, task_id, event_id),
+            lambda: store.events(owner, research, task_id),
+            lambda: store.artifacts(owner, research, task_id),
+            lambda: store.artifact(owner, research, task_id, ref),
+        ]
+
+    event.listen(store.database.engine, "before_cursor_execute", capture)
+    try:
+        poll, archived, events, all_items, item = (read() for read in readers(ctx.owner, ctx.research_id))
+        assert poll is None and archived == {"input": ["original"]}
+        assert [e["id"] for e in events] == [event_id]
+        assert all_items == {ref: artifact} and item == artifact
+        for owner, research in [("bob", ctx.research_id), (ctx.owner, other.research_id)]:
+            for read in readers(owner, research):
+                with pytest.raises(NotFoundError):
+                    read()
+        assert queries and all("workspace_tasks.payload" not in query for query in queries)
+    finally:
+        event.remove(store.database.engine, "before_cursor_execute", capture)
+
+
+def test_source_reads_do_not_query_research_state(tools):
+    from grammosaic.app.storage import ResearchRecord
+
+    ctx = begin(tools)
+    db = tools.service.database
+    with db.session() as session:
+        record = session.get(ResearchRecord, ctx.research_id)
+        record.payload = {**record.payload, "evidence": "new-selection"}
+        session.commit()
+
+    statements = []
+
+    def capture(_connection, _cursor, statement, *_):
+        statements.append(statement)
+
+    event.listen(db.engine, "before_cursor_execute", capture)
+    try:
+        arguments = {"ids": ["grambank:GB059"]}
+        first = tools.call(ctx, "variables.read", arguments)
+        assert first.status == "ok"
+        assert tools.call(ctx, "variables.read", arguments) == first
+        assert all("workspace_researches" not in statement for statement in statements)
+    finally:
+        event.remove(db.engine, "before_cursor_execute", capture)
+
+    assert tools.read_current(ctx)["evidence"] == "new-selection"
+    ctx.cancel()
+    stopped = tools.call(ctx, "variables.read", arguments)
+    assert stopped.status == "error" and stopped.error.code == "cancelled"

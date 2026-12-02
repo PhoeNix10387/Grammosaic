@@ -213,7 +213,8 @@ def test_report_previews_whole_predictive_evidence_and_preserves_exact_fragments
 
 @pytest.mark.parametrize("with_narrative", [False, True])
 def test_narrative_uses_current_answer_without_repeating_request_or_old_records(with_narrative):
-    from grammosaic.app.reports import ReportMaterials, render_report
+    from grammosaic.app.report_contracts import ReportMaterials
+    from grammosaic.app.report_rendering import render_report
     from grammosaic.research.memory_contracts import MemoryEntry
 
     answer = claim("Current reviewed scientific answer").model_copy(update={"evidence_refs": []})

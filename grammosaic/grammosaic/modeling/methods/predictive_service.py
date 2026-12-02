@@ -1,9 +1,14 @@
 """Optional joint predictive checks on saved inputs; never prepares or fits."""
 
+import hashlib
 import json
+import os
+import re
+import tempfile
 from pathlib import Path
 
 import numpy as np
+from research_methods import execution as storage
 from research_methods.models.binary.execution import RUNNER as BINARY_RUNNER
 from research_methods.models.binary.posterior import (
     posterior_probability_draws,
@@ -18,7 +23,8 @@ from research_methods.models.binary.predictive_types import (
     PredictiveReview,
 )
 
-from . import relationship_runtime as storage
+from grammosaic.modeling.methods import relationship_runtime as source_binding
+
 from .additive_contracts import frozen_specification
 from .additive_service import read_input, read_result
 from .relationship_types import PredictiveStatus
@@ -105,6 +111,7 @@ def calculate_predictive_review(
     seed=20261013,
     stop_requested=lambda: False,
     on_process_started=None,
+    overview_projection=None,
 ) -> PredictiveReview:
     """Host owns execution intent and ownership; stop registration uses existing guard."""
     if kind not in {"prior", "posterior"}:
@@ -197,7 +204,7 @@ def calculate_predictive_review(
             raw["sampling"]["consumer_code"] = {
                 "research_methods/posterior.py": storage.digest(Path(shared_draws.__file__)),
                 "research_methods/predictive.py": storage.digest(
-                    storage.code_path("research_methods/predictive.py")
+                    source_binding.code_path("research_methods/predictive.py")
                 ),
                 "grammosaic/modeling/methods/predictive_service.py": storage.digest(Path(__file__)),
                 "research_methods/models/binary/posterior.py": storage.digest(
@@ -215,7 +222,7 @@ def calculate_predictive_review(
             )
             storage.save(output_directory / "probability-draws.json", raw)
         else:
-            storage._run_r(
+            storage.run_r(
                 kind,
                 input_directory,
                 output_directory,
@@ -278,6 +285,10 @@ def calculate_predictive_review(
         if stop_requested():
             raise InterruptedError("Predictive check stopped before saving")
         storage.save(output_directory / "review.json", review.model_dump(mode="json"))
+        if overview_projection is not None:
+            _review_overview(
+                output_directory, [kind, expected_input_id, expected_result_id], request, overview_projection
+            )
         state.update(status="complete")
         storage.save(output_directory / "state.json", state)
         return review
@@ -290,6 +301,79 @@ def calculate_predictive_review(
         )
         storage.save(output_directory / "state.json", state)
         raise
+
+
+def _review_overview(directory, expected, request, projection):
+    """Pin the exact published inode. Legacy reviews build the sidecar on first access."""
+
+    directory = Path(directory)
+    source = directory / "review.json"
+    cache = directory / "assistant-overview-v1.json"
+    stat = source.stat()
+    binding = [*expected, request["draws"], request["seed"], request["replication_law"],
+               request["replication_version"]]
+    signature = [stat.st_ino, stat.st_size, stat.st_mtime_ns]
+    if cache.exists():
+        saved = json.loads(cache.read_bytes())
+        if saved["signature"] == signature and saved["binding"] == binding:
+            return saved["overview"]
+    # Link before reading: replacement of review.json cannot mix two editions.
+    with tempfile.TemporaryDirectory(dir=directory) as staging:
+        copy = Path(staging) / "review"
+        os.link(source, copy)
+        stat = copy.stat()
+        signature = [stat.st_ino, stat.st_size, stat.st_mtime_ns]
+        raw = copy.read_bytes()
+        review = PredictiveReview.model_validate_json(raw)
+        if [review.kind, review.input_id, review.result_id, review.draw_count, review.seed,
+            review.replication_law, review.replication_version] != binding:
+            raise ValueError("Predictive overview differs from its saved request")
+        edition = hashlib.sha256(raw).hexdigest()
+        pinned = directory / ("review-" + edition + ".json")
+        try:
+            os.link(copy, pinned)
+        except FileExistsError:
+            if pinned.stat().st_ino != stat.st_ino and storage.digest(pinned) != edition:
+                raise ValueError("Predictive review edition changed")
+    value = projection(
+        {"value": review.model_dump(mode="json"), "kind": review.kind}, "@PPC"
+    )
+    value["edition"] = edition
+    with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as stream:
+        try:
+            json.dump({"signature": signature, "binding": binding, "overview": value}, stream)
+            stream.close()
+            os.replace(stream.name, cache)
+        finally:
+            Path(stream.name).unlink(missing_ok=True)
+    return value
+
+
+def read_predictive_overview(
+    directory, *, projection, kind, expected_input_id, expected_result_id=None
+):
+    state, request = _read_predictive_execution(
+        directory, kind=kind, expected_input_id=expected_input_id,
+        expected_result_id=expected_result_id,
+    )
+    status = _status(state)
+    if status != "complete":
+        return status, None
+    return status, _review_overview(
+        directory, [kind, expected_input_id, expected_result_id], request, projection
+    )
+
+
+def read_predictive_edition(directory, edition, kind, input_id, result_id):
+    if not re.fullmatch(r"[0-9a-f]{64}", edition):
+        raise ValueError("Invalid predictive edition")
+    raw = (Path(directory) / ("review-" + edition + ".json")).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != edition:
+        raise ValueError("Predictive edition changed")
+    value = json.loads(raw)
+    if (value["kind"], value["input_id"], value["result_id"]) != (kind, input_id, result_id):
+        raise ValueError("Predictive edition binding differs")
+    return value
 
 
 def read_predictive_review(directory, *, expected_input_id, expected_result_id=None):
@@ -398,12 +482,12 @@ def derive_saved_predictive_summaries(
         result_id=review.result_id,
         draw_count=review.draw_count,
     )
-    from research_methods.models.binary.predictive import _distribution
+    from research_methods.models.binary.predictive import predictive_distribution
 
     groups = tuple(
         group.model_copy(
             update={
-                "event_fraction": _distribution(
+                "event_fraction": predictive_distribution(
                     np.asarray(group.event_fraction.draws), group.event_fraction.observed
                 )
             }

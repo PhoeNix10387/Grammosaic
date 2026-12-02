@@ -13,7 +13,9 @@ from grammosaic.assistant.tasks.context import worker_context
 from grammosaic.assistant.tasks.memory import current_memory
 from grammosaic.assistant.tasks.session import SessionPrompt, initialize_turn, new_turn
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+from grammosaic.errors import NotFoundError
 from grammosaic.research import activities
+from grammosaic.research.activity_organization import context_summary
 from grammosaic.research.choices import SaveRequirement
 from grammosaic.research.records import SaveResearchRecord, save
 from tests.fixtures.assistant.native import current_frame, response
@@ -83,6 +85,48 @@ def record(tools, ctx, task_id, summary, **changes):
             **changes,
         ),
     )
+
+
+def test_turn_activity_summary_reads_owned_guidance_versions(tools):
+    ctx = begin(tools)
+    task_id = turn(tools, ctx)
+    value = activity(tools, ctx, "Measurement work")
+    associate(tools, ctx, value, "task", task_id)
+
+    def summary():
+        current = context_summary(
+            tools.service, ctx.owner, ctx.research_id, task_id, turn_records_only=True
+        )
+        full = context_summary(tools.service, ctx.owner, ctx.research_id, task_id)
+        for entry in full["activities"]:
+            entry.pop("source_counts", None)
+        assert current == full
+        return [entry["id"] for entry in current["activities"][0]["key_records"]]
+
+    assert summary() == []
+    research = tools.service.save_requirement(
+        ctx.owner,
+        ctx.research_id,
+        SaveRequirement(operation_id=str(uuid4()), text="Check the current measure"),
+    )
+    requirement = research["requirements"][-1]
+    identity = f"requirement:{requirement['id']}"
+    associate(tools, ctx, value, "record", f"{identity}:1")
+    assert summary() == [f"{identity}:1"]
+    tools.service.save_requirement(
+        ctx.owner,
+        ctx.research_id,
+        SaveRequirement(
+            operation_id=str(uuid4()),
+            text="Use the revised measure",
+            requirement_id=requirement["id"],
+            expected_version=1,
+        ),
+    )
+    associate(tools, ctx, value, "record", f"{identity}:2")
+    assert summary() == [f"{identity}:1", f"{identity}:2"]
+    with pytest.raises(NotFoundError):
+        context_summary(tools.service, "bob", ctx.research_id, task_id, turn_records_only=True)
 
 
 def test_activity_records_refresh_science_across_turns_and_keep_explicit_objects(tools):
@@ -213,6 +257,56 @@ def test_bounded_workers_and_independent_review_do_not_receive_author_organizati
         )
         assert {"research_activities", "activity_context_note", "memory_reader"}.isdisjoint(frame)
         assert "Author's preferred answer" not in json.dumps(frame)
+
+
+def test_activity_update_patches_record_membership_without_echoing_the_directory():
+    records = [
+        {"id": str(index), "read": {"tool": "research.record.read", "record_id": str(index)}}
+        for index in range(25)
+    ]
+    organization = {
+        "activities": [
+            {"id": "work", "title": "Current work", "key_records": records},
+            {"id": "retired", "title": "Retired work"},
+        ],
+    }
+    prompt = SessionPrompt(
+        {"research_activities": organization}, [], SimpleNamespace(catalogue=lambda: [])
+    )
+    prompt.messages("Research guidance", [], [])
+    new_record = {"id": "new", "read": {"tool": "research.record.read", "record_id": "new"}}
+    records[2:] = records[3:] + [new_record]
+    custom_record = {"id": "custom", "read": {"tool": "workspace.activity.source", "id": "custom"}}
+    records.append(custom_record)
+    organization["activities"][0]["title"] = "Updated work"
+    organization["activities"][1] = {"id": "added", "title": "Additional work"}
+    messages = prompt.messages("Research guidance", [], [])
+    update = json.loads(messages[-1]["content"])["object_updates"]["research_activities"]
+    delta = update["directory_updates"]["activities"]
+    assert delta["upsert"] == [{"id": "added", "title": "Additional work"}]
+    assert delta["remove"] == [["retired"]]
+    assert delta["entry_updates"] == [
+        {
+            "key": ["work"],
+            "changes": {
+                "replace": {"title": "Updated work"},
+                "remove": [],
+                "directory_updates": {
+                    "key_records": {
+                        "key_fields": ["id"],
+                        "upsert": [{"id": "new"}, custom_record],
+                        "remove": [["2"]],
+                    }
+                },
+            },
+        }
+    ]
+    reading = current_frame(messages)
+    assert "research.record.read(record_id=entry.id)" in reading["context_update_protocol"]
+    assert reading["research_activities"]["activities"][0]["key_records"] == [
+        *({"id": item["id"]} for item in records[:-1]),
+        custom_record,
+    ]
 
 
 @pytest.mark.parametrize("background", [False, True])

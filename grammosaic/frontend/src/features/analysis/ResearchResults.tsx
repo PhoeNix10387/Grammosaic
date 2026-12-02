@@ -543,6 +543,7 @@ export function ResearchResults({
               selectionRequest={
                 requestedReading?.kind === "code" ? requestedReading : undefined
               }
+              runOverview={requestedReading?.kind === "code" && requestedReading.run_id === runId && !requestedReading.artifact_name && !code.reading?.artifact_name}
               reading={runId ? code.reading : undefined}
               emphasizedIds={activeFinding ? markIds(activeFinding) : undefined}
               figureFindings={selected === "code" ? inlineFindings : undefined}

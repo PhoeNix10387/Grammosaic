@@ -11,6 +11,10 @@ from grammosaic.assistant.relationship_versions import contrast_names as origina
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.handlers.analysis import FrozenInput
 from grammosaic.assistant.tools.types import ToolFailure
+from grammosaic.assistant.workflows.comparison_delivery import (
+    cited_comparison_refs,
+    comparison_items,
+)
 from grammosaic.assistant.workflows.contracts import NextStepRecommendation, NextStepText
 from grammosaic.assistant.workflows.frozen_reviews import support_item
 from grammosaic.errors import ConflictError, NotFoundError
@@ -72,7 +76,7 @@ class NextStepDraft(NextStepText):
             "Use attachment:1, attachment:2, etc. for exact current attachments in order, "
             "or an issued evidence result_ref with a JSON pointer to an exact research "
             "object reference, for example E1#/data/value/reference. A variables.read definition "
-            "handle also selects its exact versioned measurement. Use [] when no such "
+            "handle selects its exact versioned measurement. A whole analysis.result handle selects that saved fit. Use [] when no such "
             "reference applies. Do not construct new IDs, selectors or evidence paths."
         ),
     )
@@ -91,6 +95,7 @@ class TaskRequirements(Model):
     controlled_analysis_facts: bool = False
     """Host-owned acceptance criteria, never weakened by a model decision."""
 
+    comparison_group: dict | None = None
     result_ids: list[str] = Field(default_factory=list)
     plan_ids: list[str] = Field(default_factory=list)
     input_bindings: list[RequiredInput] = Field(default_factory=list)
@@ -99,6 +104,16 @@ class TaskRequirements(Model):
     measurements: list[str] = Field(default_factory=list)
     literature: bool = False
     allowed_tools: list[str] | None = None
+
+
+    @property
+    def structured_delivery(self) -> bool:
+        """Host-assigned scientific deliverables need their full contract from the first call."""
+        return any((
+            self.background_delivery, self.comparison_group, self.variable_read_ids,
+            self.controlled_analysis_facts, self.result_ids, self.plan_ids, self.input_bindings,
+            self.proposals, self.measurements, self.literature,
+        ))
 
 
 class ResearchDelivery:
@@ -116,7 +131,13 @@ class ResearchDelivery:
         ]
 
     def report_schema(self):
-        schema = Report.model_json_schema()
+        from grammosaic.assistant.tools.native_schema import model_parameters
+
+        schema = model_parameters(Report)
+        # Only the execution service can attest that a fit occurred.
+        schema["properties"].pop("fit_executed")
+        # The native reply already has a text channel; the host copies it into Report.
+        schema["properties"].pop("text")
         definitions = schema.setdefault("$defs", {})
         claim_schema = definitions["Claim"]
         for field in ("citation_status", "citation_issues"):
@@ -263,7 +284,19 @@ class ResearchDelivery:
                                 raise ValueError("Invalid located review fact reference") from exc
                     self.claim(claim)
             covered = saved_results if tool == "analysis.result" else set()
-            if set(required_ids) - set(seen) - covered:
+            if tool == "analysis.result" and required.comparison_group:
+                read_items.extend(
+                    comparison_items(
+                        required.comparison_group,
+                        cited_comparison_refs(report.model_dump()),
+                        {
+                            ref: value
+                            for ref, value in self.ctx.results.items()
+                            if ref not in self.ctx.loaded_evidence_refs
+                        },
+                    )
+                )
+            elif set(required_ids) - set(seen) - covered:
                 missing.append(field)
 
         input_items = read_items
@@ -351,7 +384,7 @@ class ResearchDelivery:
             DeliveryItem(id=f"artifact:{i}", description=m, state="missing")
             for i, m in enumerate(missing)
         )
-        if not missing:
+        if not missing and not required.comparison_group:
             items.insert(
                 0,
                 DeliveryItem(
@@ -451,6 +484,7 @@ class ResearchDelivery:
         covered, items = set(), []
         if not required_ids:
             return covered, items
+        record_receipts = {}
         for ref, observed in self.ctx.results.items():
             if observed.get("status") != "ok" or observed.get("tool") not in {
                 "research.record.save",
@@ -458,6 +492,8 @@ class ResearchDelivery:
             }:
                 continue
             identity = observed["data"]["value"]["id"]
+            record_receipts.setdefault(identity, []).append(ref)
+        for identity, record_refs in record_receipts.items():
             try:
                 entry = read(self.tools.service, self.ctx.owner, self.ctx.research_id, identity)
             except NotFoundError:
@@ -465,6 +501,7 @@ class ResearchDelivery:
             if record_reading(entry) != "current" or entry.superseded_by:
                 continue
             targets = {target.id for target in entry.targets if target.kind == "result"}
+            result_refs = []
             for result_ref, evidence in self.ctx.results.items():
                 if evidence.get("status") != "ok" or evidence.get("tool") != "analysis.result":
                     continue
@@ -489,12 +526,14 @@ class ResearchDelivery:
                 ):
                     continue
                 covered.add(result_id)
+                result_refs.append(result_ref)
+            if result_refs:
                 items.append(
                     DeliveryItem(
                         id="record:" + entry.id,
                         description="Shared finding explains the original read result",
                         state="fulfilled",
-                        evidence_refs=[ref, result_ref],
+                        evidence_refs=[*record_refs, *result_refs],
                     )
                 )
         return covered, items
@@ -538,9 +577,25 @@ class ResearchDelivery:
                 ),
                 None,
             )
-        reference = self.tools.result(self.ctx, c.ResultInput(result_ref=locator))["value"]
-        root, _, pointer = locator.partition("#")
+        root, separator, pointer = locator.partition("#")
         observed = self.ctx.results.get(root, {})
+        if (
+            not separator
+            and observed.get("tool") == "analysis.result"
+            and observed.get("status") == "ok"
+        ):
+            binding = observed["data"].get("binding") or {}
+            if all(
+                binding.get(k)
+                for k in ("analysis_result", "analysis_input_id", "analysis_content_result_id")
+            ):
+                return {
+                    "kind": "result",
+                    "result_handle": binding["analysis_result"],
+                    "input_id": binding["analysis_input_id"],
+                    "content_result_id": binding["analysis_content_result_id"],
+                }
+        reference = self.tools.result(self.ctx, c.ResultInput(result_ref=locator))["value"]
         # A host-issued definition handle selects its exact immutable measurement.
         if (
             observed.get("tool") == "variables.read"

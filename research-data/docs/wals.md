@@ -10,10 +10,10 @@
 
 依据：
 
-- [项目说明](../databases/wals/original/snapshot-f97440d6edba/upstream/README.md)与[版本说明](../databases/wals/original/snapshot-f97440d6edba/upstream/CHANGES.md)。
-- [CLDF 元数据](../databases/wals/original/snapshot-f97440d6edba/upstream/cldf/StructureDataset-metadata.json)与[表说明](../databases/wals/original/snapshot-f97440d6edba/upstream/cldf/README.md)。
-- [来源构建程序](../databases/wals/original/snapshot-f97440d6edba/upstream/cldfbench_wals.py)。
-- [5 章正文](../databases/wals/original/snapshot-f97440d6edba/upstream/cldf/docs/chapter_5.html)、[31 章正文](../databases/wals/original/snapshot-f97440d6edba/upstream/cldf/docs/chapter_31.html)、[分类说明](../databases/wals/original/snapshot-f97440d6edba/upstream/cldf/docs/chapter_s4.md)。
+- [项目说明](https://github.com/cldf-datasets/wals/blob/f97440d6edbaed0097d1bd307a5a20ea3f09e271/README.md)与[版本说明](https://github.com/cldf-datasets/wals/blob/f97440d6edbaed0097d1bd307a5a20ea3f09e271/CHANGES.md)。
+- [CLDF 元数据](https://github.com/cldf-datasets/wals/blob/f97440d6edbaed0097d1bd307a5a20ea3f09e271/cldf/StructureDataset-metadata.json)与[表说明](https://github.com/cldf-datasets/wals/blob/f97440d6edbaed0097d1bd307a5a20ea3f09e271/cldf/README.md)。
+- [来源构建程序](https://github.com/cldf-datasets/wals/blob/f97440d6edbaed0097d1bd307a5a20ea3f09e271/cldfbench_wals.py)。
+- [5 章正文](https://github.com/cldf-datasets/wals/blob/f97440d6edbaed0097d1bd307a5a20ea3f09e271/cldf/docs/chapter_5.html)、[31 章正文](https://github.com/cldf-datasets/wals/blob/f97440d6edbaed0097d1bd307a5a20ea3f09e271/cldf/docs/chapter_31.html)、[分类说明](https://github.com/cldf-datasets/wals/blob/f97440d6edbaed0097d1bd307a5a20ea3f09e271/cldf/docs/chapter_s4.md)。
 
 以 CLDF 为观察和目录入口，整个 upstream 原资料保留。此次不重新运行上游数据库发布流程、不补抓网络内容、不修订原作者的科学判断。
 

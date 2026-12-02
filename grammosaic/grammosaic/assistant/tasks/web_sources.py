@@ -4,6 +4,8 @@ import hashlib
 import json
 from urllib.parse import urlsplit
 
+from grammosaic.app.evidence.references import web_reading_metadata, web_reading_purpose
+
 
 def _hash(value):
     return hashlib.sha256(
@@ -55,13 +57,14 @@ def web_artifacts(response, *, research_id, evidence=None, resources=None):
             continue
         content = {
             key: source[key]
-            for key in ("snippet", "text", "content")
-            if isinstance(source.get(key), str)
+            for key in (("summary", "snippet", "text", "content") if scope == "search_snippet"
+                        else ("snippet", "text", "content"))
+            if isinstance(source.get(key), str) and source[key].strip()
         }
         if scope == "citation_only":
             content = {}
         reading = {
-            "scope": scope,
+            "scope": scope if content else "citation_only",
             # Returned text may be an excerpt. The native receipt does not certify
             # that a whole page body was delivered to this application.
             "full_text_available": False,
@@ -69,6 +72,11 @@ def web_artifacts(response, *, research_id, evidence=None, resources=None):
             "call_status": call.get("status") if call else None,
             "action": (call.get("action") or {}).get("type") if call else None,
         }
+        if scope == "search_snippet" and content:
+            reading["text_origins"] = {
+                key: "search_service_summary" if key == "summary" else "search_result_excerpt"
+                for key in content
+            }
         identity = {
             "response_id": response_identity,
             "call_id": reading["call_id"],
@@ -115,10 +123,12 @@ def web_artifacts(response, *, research_id, evidence=None, resources=None):
 
 def web_index(result):
     value = result["data"]["value"]
+    kind, answers = web_reading_purpose(value)
     return {
+        "reading_kind": kind, "answers": answers,
         "result_ref": result["result_ref"],
         "tool": "literature.web",
         "status": result["status"],
         "source": value["source"],
-        "reading": value["reading"],
+        "reading": web_reading_metadata(value),
     }

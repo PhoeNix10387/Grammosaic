@@ -14,7 +14,7 @@ def read_saved_evidence(service, owner, research_id, reference):
     from grammosaic.errors import NotFoundError
 
     with service.database.session() as session:
-        service.owned(session, owner, research_id)
+        service.require_owner(session, owner, research_id)
         artifact = session.scalar(
             select(ArtifactRow)
             .join(TaskRow)
@@ -26,7 +26,84 @@ def read_saved_evidence(service, owner, research_id, reference):
         )
         if artifact is None:
             raise NotFoundError("Saved research evidence not found")
-        return artifact.payload
+        saved = artifact.payload
+    return restore_predictive_selection(service, owner, research_id, saved)
+
+
+# The readers return source wording in these named fields. A title, hash,
+# page number or neighboring ID can locate that wording but cannot supply it.
+_TEXT_FIELDS = {"text", "source_text", "passages", "summary", "snippet", "content"}
+_PASSAGE_CONTAINERS = {"hit", "context", "units", "adjacent_blocks", "related_units",
+                       "fragments", "chunks"}
+
+
+def has_source_wording(value):
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return any(has_source_wording(item) for item in value)
+    if isinstance(value, dict):
+        return any(has_source_wording(item) for key, item in value.items()
+                   if key in _TEXT_FIELDS or key in _PASSAGE_CONTAINERS)
+    return False
+
+
+def web_observation(value):
+    reading = value.get("reading") or {}
+    scope = reading.get("scope")
+    content = value.get("content") or {}
+    if scope in {"citation_only", "title_only"} or not has_source_wording(content):
+        return {"scope": "title_only" if scope == "title_only" else "citation_only"}
+    if scope == "search_snippet":
+        origins = reading.get("text_origins") or {}
+        return {"scope": scope, **({"text_origins": origins} if origins else {})}
+    if scope == "page_read":
+        title = (value.get("source") or {}).get("title")
+        wording = []
+        if isinstance(content, dict):
+            for field in ("text", "snippet", "content", "passages"):
+                part = content.get(field)
+                parts = part if isinstance(part, list) else [part]
+                wording.extend(
+                    text.strip() for text in parts if isinstance(text, str) and text.strip()
+                )
+        if title and wording and all(text.lstrip("#").strip() == title.strip() for text in wording):
+            return {"scope": "title_only"}
+        return {"scope": scope}
+    # A saved source can contain text even when the acquisition was not recorded.
+    return {"scope": "undetermined_source_text"}
+
+
+def web_reading_metadata(value):
+    """Describe received wording separately from completeness of the publication."""
+    raw = value.get("reading") or {}
+    reading = {
+        **{
+            key: item for key, item in raw.items()
+            if key not in {"full_text_available", "work_coverage"}
+        },
+        **web_observation(value),
+    }
+    if reading["scope"] == "page_read":
+        reading["work_coverage"] = "unverified"
+    return reading
+
+
+def web_reading_purpose(value):
+    """The acquisition determines what a web reading establishes across entry points."""
+    scope = web_observation(value)["scope"]
+    if scope in {"citation_only", "title_only"}:
+        return "source_metadata", "Bibliographic identity and address only."
+    if scope == "search_snippet":
+        return (
+            "web_discovery",
+            "Search-result evidence identifies a lead. The snippet is a search excerpt and "
+            "the summary comes from the retrieval service. Direct wording or coverage "
+            "requires the original passage.",
+        )
+    if scope == "undetermined_source_text":
+        return "located_receipt", "The receipt contains wording; its acquisition is undocumented."
+    return "web_source", "Text actually returned by the page reader, at its recorded scope."
 
 
 def standalone_web_reading(artifact, pointer):
@@ -34,6 +111,7 @@ def standalone_web_reading(artifact, pointer):
     data = artifact.get("data") or {}
     if artifact.get("status") != "ok":
         return None
+    reading = {}
     if artifact["tool"] == "web.search":
         match = re.fullmatch(r"/data/items/(0|[1-9][0-9]*)(?:/(summary|snippet|title|url))?", pointer)
         if not match or int(match[1]) >= len(data["items"]):
@@ -42,6 +120,9 @@ def standalone_web_reading(artifact, pointer):
         fields = [match[2]] if match[2] else ["summary", "snippet"]
         content = {k: row[k] for k in fields if k in {"summary", "snippet"} and row.get(k)}
         scope = "search_snippet" if content else "citation_only"
+        origins = {"summary": "search_service_summary", "snippet": "search_result_excerpt"}
+        if content:
+            reading["text_origins"] = {key: origins[key] for key in content}
     elif artifact["tool"] == "web.fetch":
         match = re.fullmatch(r"(?:/data/value(?:/(title|url|content|passages)(?:/(0|[1-9][0-9]*))?)?)?", pointer)
         if not match:
@@ -71,12 +152,135 @@ def standalone_web_reading(artifact, pointer):
         valid = False
     if not valid:
         return None
-    return {
+    value = {
         "source": {"kind": "web", "work_id": "web:" + hashlib.sha256(url.encode()).hexdigest(),
                    "title": row.get("title") or url, "url": url},
-        "reading": {"scope": scope, "full_text_available": False},
+        "reading": {"scope": scope, **reading},
         "content": content,
     }
+    return {**value, "reading": web_reading_metadata(value)}
+
+
+def _encloses(pointer, position):
+    return position == pointer or position.startswith(pointer + "/")
+
+
+def selected_upload_hit(value, pointer):
+    """An exact selection in literal PDF search can already contain a whole original block."""
+    if value.get("view") != "search":
+        return None
+    match = re.fullmatch(r"/data/value/items/(0|[1-9][0-9]*)(?:/text)?", pointer)
+    items = value.get("items") or []
+    if not match or int(match[1]) >= len(items):
+        return None
+    item = items[int(match[1])]
+    if item.get("passage_id") and item.get("page") is not None and has_source_wording(item.get("text")):
+        return item
+    return None
+
+
+def _document_observation(artifact, pointer):
+    """Use the selected part's relation to the source text returned in this receipt."""
+    data = artifact.get("data") or {}
+    if artifact["tool"] == "research.files":
+        value = data.get("value") or {}
+        if (value.get("file") or {}).get("purpose") != "literature":
+            return None
+        if pointer and not _encloses(pointer, "/data/value") and not _encloses("/data/value", pointer):
+            return None
+        view = value.get("view")
+        if selected_upload_hit(value, pointer):
+            return {"scope": "uploaded_passage"}
+        if view in {"contents", "search", "status"}:
+            return {"scope": "search_results" if view == "search" else "catalogue"}
+        locations = {"/data/value/text": value.get("text"),
+                     "/data/value/passage/text": (value.get("passage") or {}).get("text")}
+        scope = "uploaded_passage" if view == "passage" else "uploaded_preview"
+    else:
+        items = data.get("items") or []
+        match = re.match(r"^/data/items/(0|[1-9][0-9]*)(?:/|$)", pointer)
+        if match and int(match[1]) < len(items):
+            index = int(match[1])
+        elif len(items) == 1 and pointer in {"", "/data", "/data/items"}:
+            index = 0
+        else:
+            return None
+        details = items[index].get("source_details") or {}
+        locations = {f"/data/items/{index}/source_details/{key}/text": body.get("text")
+                     for key in ("section", "document") if isinstance(body := details.get(key), dict)}
+        if not locations:  # Definitions and code lists have their own structured reading.
+            return None
+        scope = "published_source_text"
+    present = any(_encloses(pointer, location) and has_source_wording(text)
+                  for location, text in locations.items())
+    return {"scope": scope if present else "citation_only"}
+
+
+def selected_source_observation(artifact, pointer):
+    """Describe the text actually selected from a saved source, independent of its author."""
+    tool = artifact["tool"]
+    if tool in {"research.files", "variables.source"}:
+        return _document_observation(artifact, pointer)
+    if tool in {"web.search", "web.fetch"}:
+        value = standalone_web_reading(artifact, pointer)
+        if value:
+            return web_observation(value)
+        if tool == "web.search" and pointer in {"", "/data", "/data/items"}:
+            return {"scope": "search_results"}
+        return None
+    local_search = tool in {"literature.keyword", "literature.hybrid", "literature.search"}
+    if not local_search and tool not in {"literature.web", "literature.read", "literature.quote",
+                                         "literature.contents"}:
+        return None
+    data = artifact.get("data") or {}
+    if local_search:
+        match = re.fullmatch(r"/data/items/(0|[1-9][0-9]*)(/.*)?", pointer)
+        if not match or int(match[1]) >= len(data.get("items", [])):
+            return {"scope": "search_results"} if pointer in {"", "/data", "/data/items"} else None
+        value = data["items"][int(match[1])]
+        path = match[2] or ""
+    else:
+        value = data.get("value")
+        if pointer not in {"", "/data", "/data/value"} and not pointer.startswith("/data/value/"):
+            return None
+        path = pointer.removeprefix("/data/value") if pointer.startswith("/data/value/") else ""
+    if not isinstance(value, dict) or not value.get("source"):
+        return None
+    if tool == "literature.contents" and (artifact.get("input") or {}).get("view") == "overview":
+        return {"scope": "catalogue"}
+    piece = value
+    field = None
+    for token in path.strip("/").split("/") if path else ():
+        if isinstance(piece, list):
+            if not token.isdecimal() or int(token) >= len(piece):
+                return None
+            piece = piece[int(token)]
+        elif isinstance(piece, dict) and token in piece:
+            field = token
+            if field not in _TEXT_FIELDS and field not in _PASSAGE_CONTAINERS:
+                return {"scope": "citation_only"}
+            piece = piece[field]
+        else:
+            return None
+    if not has_source_wording(piece):
+        return {"scope": "citation_only"}
+    if value["source"].get("kind") == "web":
+        observation = web_observation(value)
+        if path.startswith("/content/") and observation.get("text_origins"):
+            observation["text_origins"] = {
+                k: origin for k, origin in observation["text_origins"].items()
+                if k == path.split("/")[2]
+            }
+        return observation
+    if local_search:
+        scope = "selected_search_passage"
+    elif tool == "literature.contents":
+        scope = "selected_source_unit" if path.startswith("/units/") else "selected_source_units"
+    elif tool == "literature.quote":
+        scope = "located_quotation"
+    else:
+        scope = (value.get("reading") or {}).get("scope") or "located_source_text"
+    return {"scope": scope}
 
 
 def saved_library_unit(artifact, pointer):
@@ -136,6 +340,8 @@ def saved_literature_context(service, owner, research_id, reference):
             value = (value.get("data") or {}).get("value")
         if not isinstance(value, dict) or not isinstance(value.get("source"), dict):
             raise ValueError("Select one source with its reading context")
+        if value["source"].get("kind") == "web":
+            value = {**value, "reading": web_reading_metadata(value)}
         return artifact, value
 
 
@@ -189,6 +395,61 @@ def original_read(reference, value):
         reference = value["input"]["result_ref"]
         value = value["data"]["value"]
     return reference, value
+
+
+def storable_selection(result, results):
+    """A selected PPC array already has an immutable source; persist just its location."""
+    if result.get("tool") != "evidence.result" or result.get("status") != "ok":
+        return result
+    root, _, pointer = result["input"]["result_ref"].partition("#")
+    original = results.get(root)
+    if original and original.get("tool") == "evidence.result" and (
+        pointer == "/data/value" or pointer.startswith("/data/value/")
+    ):
+        original, location = original_evidence_location(original, results.get, result["input"]["result_ref"])
+        pointer = location.partition("#")[2]
+    if not original or original.get("tool") != "analysis.predictive" or not (
+        pointer == "/original" or pointer.startswith("/original/")
+    ):
+        return result
+    owned = original["data"]["value"]
+    binding = {key: owned[key] for key in
+               ("edition", "kind", "input_id", "input_job_id", "result_handle", "content_result_id")}
+    return {**result, "data": {"predictive_selection": {**binding, "pointer": pointer}}}
+
+
+def _original_value(service, owner, research_id, owned, pointer):
+    original = service.relationships.predictive_review(
+        owner, research_id, owned["input_job_id"], owned["input_id"], owned["kind"],
+        result_handle=owned["result_handle"], content_result_id=owned["content_result_id"],
+        edition=owned["edition"],
+    )
+    from grammosaic.assistant.tools.types import public
+    return public(resolve({"source": {"status": "ok", "original": original}}, "source#" + pointer))
+
+
+def restore_predictive_selection(service, owner, research_id, artifact):
+    binding = (artifact.get("data") or {}).get("predictive_selection")
+    if artifact.get("tool") == "evidence.result" and binding:
+        if artifact["research_id"] != research_id:
+            raise ValueError("Predictive selection belongs to another research")
+        return {**artifact, "data": {"value": _original_value(
+            service, owner, research_id, binding, binding["pointer"])}}
+    return artifact
+
+
+def resolve_owned(service, owner, research_id, artifact, reference):
+    """Existing inline receipts keep their pointers; new PPC details pin an owned file edition."""
+    root, _, pointer = reference.partition("#")
+    if artifact.get("tool") == "analysis.predictive" and (
+        pointer == "/original" or pointer.startswith("/original/")
+    ):
+        owned = artifact["data"]["value"]
+        if artifact["status"] != "ok" or artifact["research_id"] != research_id or not owned.get("edition"):
+            raise ValueError("Missing owned predictive edition")
+        return _original_value(service, owner, research_id, owned, pointer)
+    artifact = restore_predictive_selection(service, owner, research_id, artifact)
+    return resolve({root: artifact}, reference)
 
 
 def resolve(results, reference):
@@ -258,14 +519,29 @@ class EvidenceHandles:
                 self.locations[f"{handle}.m{index + 1}.{suffix}"] = ref + "#" + base + path
 
     def encode(self, value):
-        if isinstance(value, str):
-            reverse = {ref: alias for alias, ref in self.locations.items()}
-            return reverse.get(value, self.references.get(value, value))
-        if isinstance(value, list):
-            return [self.encode(v) for v in value]
-        if isinstance(value, dict):
-            return {k: self.encode(v) for k, v in value.items()}
-        return value
+        # One snapshot per payload preserves alias precedence even when a new
+        # source alias was issued since the previous model request.
+        reverse = {ref: alias for alias, ref in self.locations.items()}
+
+        def visit(item):
+            if isinstance(item, str):
+                alias = reverse.get(item) or self.references.get(item)
+                if alias is not None:
+                    return alias
+                # The same root handle can address every JSON pointer, including
+                # a selected source fragment lacking a dedicated named alias.
+                if "#/" in item:
+                    root, _, fragment = item.partition("#")
+                    if root in self.references and fragment.startswith("/"):
+                        return self.references[root] + "#" + fragment
+                return item
+            if isinstance(item, list):
+                return [visit(entry) for entry in item]
+            if isinstance(item, dict):
+                return {key: visit(entry) for key, entry in item.items()}
+            return item
+
+        return visit(value)
 
     def decode(self, value):
         if isinstance(value, str):

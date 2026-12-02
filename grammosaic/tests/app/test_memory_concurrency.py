@@ -515,7 +515,7 @@ def test_original_artifact_shape_and_declared_input_binding_cannot_be_bypassed(c
 def test_saved_result_interpretation_uses_original_content_and_owned_run(current, wrong_content_id):
     o = current
     # Read existing saved numerical artifacts through the owned domain reader;
-    # the fixture's _run_r fails if any calculation is attempted.
+    # the fixture's run_r fails if any calculation is attempted.
     result = o.service.result(o.owner, o.research["id"], "saved-result", o.input_id, o.result_id)
     o.target.update(analysis_result="saved-result", analysis_content_result_id=o.result_id)
     o.entry_id = f"task:{o.task_id}:/result/result_interpretations/0/claims/0"

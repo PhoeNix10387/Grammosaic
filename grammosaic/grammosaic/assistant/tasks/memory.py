@@ -1,14 +1,16 @@
 """Current judgments, with object-based discovery and original detail readers."""
 
+import json
+from types import SimpleNamespace
 from typing import Literal
 
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from grammosaic.app.storage import TaskRow
 from grammosaic.errors import NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.memory_contracts import ResearchMemory, record_reading
+from grammosaic.research.memory_contracts import ResearchMemory, record_reading, study_wide_guidance
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.records import read_records, revision
 
@@ -19,7 +21,9 @@ class MemoryRead(Model):
     record_types: list[Literal["finding", "expert_guidance", "reason"]] = Field(
         default_factory=list
     )
-    include_global: bool = True
+    include_global: bool = Field(
+        default=True, description="Include study-wide guidance with a scoped reading."
+    )
     include_superseded: bool = False
 
 
@@ -29,17 +33,6 @@ def snapshot(session, research, *, discussion_target=None):
         version=revision(session, research.id),
         research_id=research.id,
         entries=read_records(session, research, discussion_target=discussion_target),
-    )
-
-
-def _matches(target, requested):
-    return (
-        target.kind == requested.kind
-        and target.id == requested.id
-        and (
-            requested.artifact_name is None
-            or target.artifact_name in {None, requested.artifact_name}
-        )
     )
 
 
@@ -61,7 +54,10 @@ def select_entries(
         for entry in entries
         if entry.id in record_ids
         or entry.source_task in task_ids
-        or any(_matches(target, requested) for target in entry.targets for requested in targets)
+        or any(target.overlaps(requested) for target in entry.targets for requested in targets)
+        or any(
+            source.evidence_for(requested) for source in entry.evidence_objects for requested in targets
+        )
     }
     by_id = {entry.id: entry for entry in entries}
     # Dissent is discoverable from the finding it questions. Shared supporting
@@ -87,7 +83,7 @@ def select_entries(
             if identity not in anchors:
                 anchors.add(identity)
                 pending.append(identity)
-    selected = anchors | {entry.id for entry in entries if include_global and not entry.targets}
+    selected = anchors | {entry.id for entry in entries if include_global and study_wide_guidance(entry)}
     pending = list(selected)
     while pending:
         entry = by_id[pending.pop()]
@@ -113,6 +109,14 @@ def select_entries(
     return [entry for entry in entries if entry.id in selected]
 
 
+def locate_cited_objects(session, research_id, entries, targets):
+    object_ids = {target.id for target in targets if target.kind in {"result", "code"}}
+    if object_ids:
+        from grammosaic.research.records import project_evidence_objects
+
+        project_evidence_objects(session, research_id, entries, object_ids=object_ids)
+
+
 def read_memory(session, research, query, *, discussion_target=None):
     tasks = set()
     if query.delegation_id is not None:
@@ -127,6 +131,7 @@ def read_memory(session, research, query, *, discussion_target=None):
             )
         )
     memory = snapshot(session, research, discussion_target=discussion_target)
+    locate_cited_objects(session, research.id, memory.entries, query.targets)
     entries = select_entries(
         memory.entries,
         targets=query.targets,
@@ -166,6 +171,8 @@ def directory(entries, *, include_superseded_content=False):
         "superseded_by",
         "basis",
         "evidence_refs",
+        "source_readings",
+        "evidence_objects",
         "key_comparisons",
         "evidence_scope",
         "qualification",
@@ -190,6 +197,11 @@ def directory(entries, *, include_superseded_content=False):
     for entry in entries:
         value = entry.model_dump(mode="json") if hasattr(entry, "model_dump") else entry
         item = {key: value[key] for key in fields if value.get(key) not in (None, [], "")}
+        if item.get("source_readings"):
+            item["source_readings"] = [
+                {k: v for k, v in reading.items() if v}
+                for reading in item["source_readings"]
+            ]
         item["reading_role"] = record_reading(value)
         if (item.get("record_type") == "finding" and item["reading_role"] != "history"
                 and item.get("basis") == "source" and not item.get("evidence_scope")):
@@ -206,6 +218,7 @@ def directory(entries, *, include_superseded_content=False):
                 "key_comparisons",
                 "qualification",
                 "evidence_scope",
+                "source_readings",
                 "limitations",
                 "applicability",
                 "applicability_note",
@@ -240,7 +253,7 @@ def directory(entries, *, include_superseded_content=False):
     return values
 
 
-def discussion_targets(references):
+def discussion_targets(references, *, object_readings=()):
     """Use send-time objects, never the current browser position."""
     targets, record_ids = [], set()
     for reference in references:
@@ -317,8 +330,19 @@ def discussion_targets(references):
                     kind={"input": "job", "predictive": "result"}.get(kind, kind),
                     id=identity,
                     artifact_name=request.get("artifact_name") if kind == "code" else None,
+                    selection_ids=request.get("selection_ids") if kind == "code" else None,
                 )
             )
+    for reading in object_readings:
+        # A plot and its backing table may have different runs. The chart
+        # declares that relationship; the enclosing run is not a join key.
+        if reading.get("kind") == "code" and reading.get("run_id"):
+            source = (reading.get("encoding") or {}).get("source") or {}
+            if source.get("artifact_name"):
+                targets.append(RecordTarget(
+                    kind="code", id=source.get("run_id") or reading["run_id"],
+                    artifact_name=source["artifact_name"],
+                ))
     return list({target.model_dump_json(): target for target in targets}.values()), record_ids
 
 
@@ -342,29 +366,75 @@ def activity_record_ids(activity_context):
     return selected, record_ids
 
 
-def current_memory(service, owner, research_id, task_id, references, *, activity_context=None):
+def _memory_inputs(session, owner, research_id, task_id):
+    """Read the owned research and selected delegation targets in one snapshot."""
+    row = session.execute(
+        text("""
+            WITH turn AS MATERIALIZED (
+                SELECT research_id, json_extract(payload, '$.parent_id') AS predecessor,
+                       json_extract(payload, '$.delegation_id') AS delegation_id
+                FROM workspace_tasks WHERE id=:task_id
+            )
+            SELECT r.id, r.owner_id, r.updated_at, json_extract(r.payload, '$.requirements'),
+                   turn.research_id, turn.predecessor, turn.delegation_id,
+                   CASE WHEN turn.research_id=r.id AND turn.delegation_id IS NOT NULL THEN (
+                       SELECT coalesce(json_extract(d.value, '$.targets'), '[]')
+                       FROM json_each(r.payload, '$.delegations') AS d
+                       WHERE json_extract(d.value, '$.id')=turn.delegation_id
+                       ORDER BY d.key LIMIT 1
+                   ) END
+            FROM workspace_researches AS r LEFT JOIN turn ON TRUE
+            WHERE r.id=:research_id AND r.owner_id=:owner
+        """),
+        {"owner": owner, "research_id": research_id, "task_id": task_id or None},
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError
+    identity, owner_id, updated_at, requirements, study, predecessor, delegation_id, targets = row
+    if study is not None and study != identity:
+        raise NotFoundError("Research turn not found")
+    if delegation_id and targets is None:
+        raise NotFoundError("Research delegation not found")
+    research = SimpleNamespace(
+        id=identity,
+        owner_id=owner_id,
+        updated_at=updated_at,
+        payload={"requirements": json.loads(requirements or "[]")},
+    )
+    return research, study is not None, predecessor, delegation_id, json.loads(targets or "[]")
+
+
+def current_memory(
+    service,
+    owner,
+    research_id,
+    task_id,
+    references,
+    *,
+    activity_context=None,
+    viewing=None,
+    focus_ids=None,
+    object_readings=(),
+):
     """Refresh related judgments, without storing a second research summary."""
     from grammosaic.assistant.tools.handlers.context import memory_discussion_target
 
     with service.database.session() as session:
-        research = service.owned(session, owner, research_id)
-        task = session.get(TaskRow, task_id) if task_id else None
-        if task is not None and task.research_id != research_id:
-            raise NotFoundError("Research turn not found")
+        research, task_found, predecessor, delegation_id, delegation_targets = _memory_inputs(
+            session, owner, research_id, task_id
+        )
         task_ids = set()
-        current = task
-        while (
-            current is not None
-            and current.research_id == research_id
-            and current.id not in task_ids
-        ):
-            task_ids.add(current.id)
-            parent = current.payload.get("parent_id")
-            current = session.get(TaskRow, parent) if parent else None
-        targets, record_ids = discussion_targets(references)
+        if task_found:
+            from grammosaic.assistant.tasks.session import parent_links
+
+            task_ids.add(task_id)
+            if predecessor and predecessor != task_id:
+                task_ids.update(parent_links(session, research_id, predecessor, task_id))
+        targets, record_ids = discussion_targets(
+            references or ([viewing] if viewing else []), object_readings=object_readings
+        )
         activity_ids, activity_records = activity_record_ids(activity_context)
         record_ids.update(activity_records)
-        delegation_id = task.payload.get("delegation_id") if task else None
         if delegation_id:
             task_ids.update(
                 session.scalars(
@@ -374,13 +444,26 @@ def current_memory(service, owner, research_id, task_id, references, *, activity
                     )
                 )
             )
-            delegation = next(
-                d for d in research.payload["delegations"] if d["id"] == delegation_id
-            )
-            targets.extend(RecordTarget.model_validate(t) for t in delegation.get("targets", []))
+            targets.extend(RecordTarget.model_validate(t) for t in delegation_targets)
         entries = read_records(
             session, research, discussion_target=memory_discussion_target(references)
         )
+        locate_cited_objects(session, research_id, entries, targets)
+        if focus_ids is not None:
+            record_ids.update(
+                entry.id
+                for entry in entries
+                if entry.record_type == "expert_guidance"
+                or (entry.origin and entry.origin.actor == "user")
+                or entry.status == "needs_review"
+                or (entry.concern and entry.concern.status == "open")
+                or any(t.id in focus_ids for t in entry.targets)
+                or any(
+                    identity in focus_ids
+                    for binding in entry.bindings
+                    for identity in binding.model_dump().values()
+                )
+            )
         # Current activity records can span several original turns. Their science
         # belongs here once, not in a second organization summary. Explicit object
         # references remain relevant even when the task has another primary activity.

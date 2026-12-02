@@ -59,7 +59,7 @@ def test_variable_search_keeps_every_candidate_and_unexpanded_original_cards(too
     view = compact(saved, candidate_read=True)
     assert len(view["data"]["items"]) == len(cards)
     assert "original definition" in view["data"]["reading_note"]
-    ctx = SimpleNamespace(results={saved["result_ref"]: saved}, worker_scope=None)
+    ctx = SimpleNamespace(owner="owner", research_id="research", results={saved["result_ref"]: saved}, worker_scope=None)
     for index, item in enumerate(view["data"]["items"]):
         card = cards[index]
         assert item["measurement"] == original["data"]["items"][index]["measurement"]
@@ -184,6 +184,7 @@ def test_literature_search_keeps_original_text_and_context_boundaries():
         "deferred_read_ids": ["other"],
     }
     context["chunks"].insert(0, context["hit"])
+    next_context = {**context, "hit": {"text": "Next passage", "page": 4}}
     for tool in ("literature.keyword", "literature.hybrid"):
         saved = {
             "tool": tool,
@@ -196,19 +197,25 @@ def test_literature_search_keeps_original_text_and_context_boundaries():
                         "source": {"document_id": "doc", "file_sha256": "original"},
                         "context": context,
                         "ranking": {"score": 2},
-                    }
+                    },
+                    {
+                        "hit": {"ordinal": 5},
+                        "source": {"document_id": "doc", "file_sha256": "original"},
+                        "context": next_context,
+                    },
                 ]
             },
         }
         original = deepcopy(saved)
-        item = compact(saved)["data"]["items"][0]
+        view = compact(saved)["data"]
+        item, following = view["items"]
         assert item["excerpt"] == "Original text"
-        assert item["source"]["document_id"] == "doc"
+        assert view["sources"] == [{"document_id": "doc"}]
+        assert item["source_index"] == following["source_index"] == 0
+        assert following["excerpt"] == "Next passage" and following["page"] == 4
         assert not {"ranking", "context", "hit"}.intersection(item)
-        assert resolve({saved["result_ref"]: saved}, item["context_evidence_ref"]) == context
-        assert resolve(
-            {saved["result_ref"]: saved}, item["retain"]["arguments"]["source_ref"]
-        )["source"] == saved["data"]["items"][0]["source"]
+        for index, shown in enumerate(view["items"]):
+            assert resolve({saved["result_ref"]: saved}, shown["source_ref"]) == saved["data"]["items"][index]
         assert saved == original
 
 

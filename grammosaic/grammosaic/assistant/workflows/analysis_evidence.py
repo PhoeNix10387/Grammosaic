@@ -19,8 +19,13 @@ class EvidenceHandles(SharedHandles):
                 self.register_history(item)
 
     def register(self, result):
+        # A saved receipt is immutable. Its child locations share that identity.
+        if result["result_ref"] in self.references:
+            return
         super().register(result)
-        if result.get("tool") == "research.history":
+        if result.get("status") != "ok":
+            return
+        if result.get("tool") in {"research.history", "evidence.sources"}:
             self.register_history(result["data"])
         if result.get("tool") in {"variables.keyword", "variables.semantic"}:
             ref = result["result_ref"]

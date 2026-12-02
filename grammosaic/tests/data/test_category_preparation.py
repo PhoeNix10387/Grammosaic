@@ -103,8 +103,6 @@ def test_selection_before_common_sample_and_numeric_freeze(tmp_path):
     assert facts["counts"].weight_sum == 8
     assert sum(r["weight"] == 1 for r in facts["rows"]) == 1
     assert sum(r["weight"] == 0.5 for r in facts["rows"]) == 14
-    types = tmp_path / "types.ini"
-    types.write_text("synthetic classification, not research evidence")
     n = len(facts["rows"])
     service._freeze_files(
         tmp_path,
@@ -114,7 +112,6 @@ def test_selection_before_common_sample_and_numeric_freeze(tmp_path):
             shape=[n, 1], entries=[(i, 0, 1.0) for i in range(n)], method="synthetic_not_research"
         ),
         {},
-        types,
     )
     assert len(json.loads((tmp_path / "contributions.json").read_text())) == 15
     write_analysis_wide(reader.header, reader.table, tmp_path / "wide")
@@ -200,8 +197,6 @@ def test_source_preparation_carries_exact_adoption(derived_preparation, sources,
     assert facts["counts"].weight_sum == 3
     from grammosaic.modeling.methods import additive_service as service
 
-    types = tmp_path / "actual-types.ini"
-    types.write_text("synthetic classification, not research evidence")
     n = len(facts["rows"])
     service._freeze_files(
         tmp_path,
@@ -211,6 +206,5 @@ def test_source_preparation_carries_exact_adoption(derived_preparation, sources,
             shape=[n, 1], entries=[(i, 0, 1.0) for i in range(n)], method="synthetic_not_research"
         ),
         {},
-        types,
     )
     assert len(json.loads((tmp_path / "contributions.json").read_text())) == 3

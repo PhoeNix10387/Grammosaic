@@ -34,6 +34,18 @@ def record_reading(entry):
     return "current" if record_type == "finding" else "context"
 
 
+def study_wide_guidance(entry):
+    """An unbound observation has no declared scope. Only guidance can apply by default."""
+    def field(key):
+        return entry.get(key) if isinstance(entry, dict) else getattr(entry, key)
+
+    return field("record_type") == "expert_guidance" and not any(
+        field(key) for key in (
+            "targets", "bindings", "material_dependencies", "related_record_ids", "challenges_record_ids"
+        )
+    )
+
+
 class ScientificConcern(Model):
     question: NonBlankText
     why_it_matters: NonBlankText = Field(
@@ -133,6 +145,12 @@ class MemoryBinding(Model):
     analysis_content_result_id: str | None = None
 
 
+class ObservedSourceReading(Model):
+    reference: str
+    scope: str
+    text_origins: dict[str, str] = Field(default_factory=dict)
+
+
 class MemoryEntry(Model):
     id: str
     kind: Literal["decision", "evidence", "open_question", "suggestion", "researcher_note"]
@@ -144,6 +162,9 @@ class MemoryEntry(Model):
     source_task: str | None = None
     source_revision: int | None = None
     evidence_refs: list[str] = Field(default_factory=list)
+    source_readings: list[ObservedSourceReading] = Field(
+        default_factory=list, description="Saved acquisition scope at each located source reference."
+    )
     supersedes: str | None = None
     superseded_by: str | None = None
     bindings: list[MemoryBinding] = Field(default_factory=list)
@@ -167,6 +188,10 @@ class MemoryEntry(Model):
     source_message_event_id: int | None = None
     operation: dict | None = None
     created_at: str | None = None
+    evidence_objects: list[RecordTarget] = Field(
+        default_factory=list, exclude_if=lambda objects: not objects,
+        description="Original research objects identified by cited readings. These links locate evidence; targets declare what the judgment concerns.",
+    )
     targets: list[RecordTarget] = Field(default_factory=list)
     related_record_ids: list[str] = Field(default_factory=list)
     challenges_record_ids: list[NonBlankText] = Field(default_factory=list)

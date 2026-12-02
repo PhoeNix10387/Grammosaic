@@ -18,6 +18,123 @@ def definition_summary(text):
     return summary[1].strip() if summary else text
 
 
+def adopted_definition(record):
+    """Carry the frozen source meaning and the interpretation actually used in the fit."""
+    return {
+        "definition": definition_summary(record["variable"].get("definition")),
+        "adopted_interpretations": [
+            {
+                **fields(reading, "statement", "known_information", "unresolved_information"),
+                "category_rules": [
+                    fields(
+                        rule,
+                        "code",
+                        "semantic",
+                        "basis",
+                        "known_information",
+                        "unresolved_information",
+                    )
+                    for rule in reading.get("category_rules", [])
+                ],
+            }
+            for reading in record.get("interpretations", [])
+        ],
+    }
+
+
+def saved_quantity_semantics(value, saved):
+    """Resolve the quantity contract attached to the saved result format."""
+    semantics = value.get("quantity_semantics") or {}
+    if not semantics and saved.get("version") == "sample-category-probabilities-v1":
+        from grammosaic.modeling.methods.result_semantics import result_quantity_semantics
+
+        semantics = result_quantity_semantics()
+    return semantics
+
+
+def category_probability_semantics(value, saved):
+    semantics = saved_quantity_semantics(value, saved)
+    probability = semantics.get("category_probability")
+    posterior = semantics.get("posterior_summary")
+    if probability and posterior:
+        setting = probability.get("setting")
+        if setting == "set_target_X_to_code_id_in_all_society_contributions":
+            setting = "Set the selected predictor to this category in every contribution."
+        return {
+            **fields(probability, "unit", "conditioning", "reading"),
+            "setting": setting,
+            **fields(posterior, "point_statistic", "interval"),
+        }
+    return None
+
+
+def probability_variables(value):
+    saved = (value.get("category_probabilities") or {}).get("result") or {}
+    return list(dict.fromkeys(row["variable_id"] for row in saved.get("categories", [])))
+
+
+def category_probability_chart(value, variable_id, result_ref):
+    """Read category probabilities alongside the estimand and original count support."""
+    probability = value.get("category_probabilities") or {}
+    saved = probability.get("result") or {}
+    frozen = value["input"]
+    terms = {term["variable_id"]: term for term in frozen.get("terms", [])}
+    available = probability_variables(value)
+    if variable_id is None:
+        if len(available) != 1:
+            return {
+                "status": "select_variable" if available else "unavailable",
+                "available_variable_ids": available,
+                **fields(probability, "reason"),
+            }
+        variable_id = available[0]
+    if variable_id not in available:
+        return {"status": "unavailable", "available_variable_ids": available}
+    term = terms.get(variable_id, {})
+    labels = {
+        level["code_id"]: level.get("label") or level["code_id"] for level in term.get("levels", [])
+    }
+    outcome = frozen["outcome"]
+    return {
+        "status": "complete",
+        "variable_id": variable_id,
+        "variable_label": term.get("label")
+        or next(
+            (
+                item["name"]
+                for item in frozen.get("measurements", [])
+                if item["variable_id"] == variable_id
+            ),
+            None,
+        ),
+        "outcome_name": outcome.get("name"),
+        "event": fields(outcome["event"], "code_id", "label", "definition"),
+        "reference_languages": frozen["sample"]["languages"],
+        "semantics": category_probability_semantics(value, saved),
+        "support_meaning": (
+            "Observed support counts describe the original observations in each category. "
+            "They are not the denominator of the common-reference model probability."
+        ),
+        "estimates": [
+            {
+                "code_id": row["code_id"],
+                "label": labels.get(row["code_id"], row["code_id"]),
+                **fields(row["posterior"], "median", "q025", "q975"),
+                "support": (row.get("observation_support") or {}).get("total"),
+                **(
+                    {
+                        "evidence_ref": f"{result_ref}/category_probabilities/result/categories/{index}"
+                    }
+                    if result_ref
+                    else {}
+                ),
+            }
+            for index, row in enumerate(saved["categories"])
+            if row["variable_id"] == variable_id
+        ],
+    }
+
+
 def fit_findings(value, frozen_definitions):
     frozen = value["input"]
     probability = value.get("category_probabilities") or {}
@@ -35,24 +152,7 @@ def fit_findings(value, frozen_definitions):
             "variable_id": identity,
             "role": "outcome" if identity == frozen["outcome"]["variable_id"] else "predictor",
             "name": definition["name"],
-            "definition": definition_summary(definition.get("definition")),
-            "adopted_interpretations": [
-                {
-                    **fields(reading, "statement", "known_information", "unresolved_information"),
-                    "category_rules": [
-                        fields(
-                            rule,
-                            "code",
-                            "semantic",
-                            "basis",
-                            "known_information",
-                            "unresolved_information",
-                        )
-                        for rule in reading.get("category_rules", [])
-                    ],
-                }
-                for reading in record.get("interpretations", [])
-            ],
+            **adopted_definition(record),
             "categories": [
                 fields(row, "code", "label", "description") for row in domain.get("categories", [])
             ],

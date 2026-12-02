@@ -174,7 +174,7 @@ def test_predictive_stop_retry_and_completed_read_do_not_refit(tmp_path, monkeyp
             ),
         )
 
-    monkeypatch.setattr(service.storage, "_run_r", run)
+    monkeypatch.setattr(service.storage, "run_r", run)
     output = tmp_path / "prior"
     args = dict(kind="prior", expected_input_id="input", draws=2, seed=42)
     with pytest.raises(InterruptedError):
@@ -218,7 +218,7 @@ def test_explicit_saved_summary_derivation_never_samples_and_preserves_original_
         raise AssertionError("Must not sample or call R")
 
     monkeypatch.setattr(service, "shared_language_replications", forbidden)
-    monkeypatch.setattr(service.storage, "_run_r", forbidden)
+    monkeypatch.setattr(service.storage, "run_r", forbidden)
     updated = service.derive_saved_predictive_summaries(
         input_directory,
         directory,
@@ -253,3 +253,41 @@ def test_continuous_frozen_codebook_has_explicit_empty_categories(tmp_path):
     )
     assert values["continuous_terms"]["X"] == dict(values=[3.0], transform="identity", unit="years")
     assert values["nominal_labels"] == {"X": {}}
+
+
+def test_overview_keeps_exact_prior_edition_and_reads_only_sidecar_on_reopen(tmp_path, monkeypatch):
+    from pathlib import Path
+    from tests.fixtures.modeling.predictive_review import request
+    from grammosaic.assistant.workflows.predictive_feedback import predictive_overview
+
+    review = request()
+    binding = {"kind": review.kind, "expected_input_id": review.input_id,
+               "expected_result_id": review.result_id}
+    service.storage.save(tmp_path / "request.json", {**binding, "result_directory": "frozen",
+        "draws": review.draw_count, "seed": review.seed, "replication_law": review.replication_law,
+        "replication_version": review.replication_version})
+    service.storage.save(tmp_path / "state.json", {"status": "complete", "input_id": review.input_id,
+                                                  "result_id": review.result_id})
+    source = tmp_path / "review.json"
+    service.storage.save(source, review.model_dump(mode="json"))
+    status, first = service.read_predictive_overview(tmp_path, projection=predictive_overview, **binding)
+    assert status == "complete"
+    archive = tmp_path / f"review-{first['edition']}.json"
+    assert source.samefile(archive)
+    original = Path.open
+
+    def check_open(path, *args, **kwargs):
+        assert path not in (archive, source)
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "open", check_open)
+        assert service.read_predictive_overview(tmp_path, projection=predictive_overview, **binding) == (status, first)
+    revised = review.model_copy(update={"provenance": {**review.provenance, "edition": 2}})
+    service.storage.save(source, revised.model_dump(mode="json"))
+    _, second = service.read_predictive_overview(tmp_path, projection=predictive_overview, **binding)
+    assert first["edition"] != second["edition"]
+    for receipt, expected in ((first, review), (second, revised)):
+        assert service.read_predictive_edition(
+            tmp_path, receipt["edition"], review.kind, review.input_id, review.result_id
+        ) == expected.model_dump(mode="json")

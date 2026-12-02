@@ -41,7 +41,7 @@ def fixture(monkeypatch):
         )
         for k in ("a", "b", "c")
     }
-    catalog = NS(select=lambda keys: context, header={"references": {"area_representatives": []}})
+    catalog = NS(select=lambda keys: context, header={"references": []})
     return source, catalog
 
 

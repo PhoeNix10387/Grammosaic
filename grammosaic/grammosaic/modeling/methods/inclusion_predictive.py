@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from research_methods import execution as storage
 from research_methods.models.binary import inclusion_predictive as scientific_predictive
 from research_methods.models.binary import predictive as scientific_relationship_predictive
 from research_methods.models.binary.execution import RUNNER as BINARY_RUNNER
@@ -15,7 +16,6 @@ from grammosaic.data.samples.language_area import language_area_options, read_la
 from grammosaic.data.samples.readable_utils import key
 from grammosaic.data.sources.frozen import FrozenFiles
 
-from . import relationship_runtime as storage
 from .inclusion_predictive_types import VERSION, InclusionPredictiveReview
 from .inclusion_types import InclusionLocation, InclusionPredictiveCheck
 from .relationship_types import LocatedFact
@@ -305,7 +305,7 @@ def calculate_inclusion_predictive(
     )
     guards.append(resource_guard)
     if not output.exists():
-        storage._new_directory(output)
+        storage.new_directory(output)
     request = dict(
         **intent,
         result_directory=str(Path(result_directory).resolve()) if result_directory else None,
@@ -327,7 +327,7 @@ def calculate_inclusion_predictive(
     state = dict(status="queued", input_id=expected_input_id, result_id=expected_result_id)
     storage.save(output / "state.json", state)
     try:
-        storage._run_r(
+        storage.run_r(
             kind,
             inp,
             output,
@@ -386,7 +386,7 @@ def calculate_inclusion_predictive(
         storage.save(output / "review.json", value.model_dump(mode="json"))
         # Retain plot distributions and member summaries, not a duplicate large matrix.
         raw_path.unlink()
-        storage._seal(output, VERSION)
+        storage.seal(output, VERSION)
         if stop_requested():
             raise InterruptedError("Inclusion predictive check stopped before commit")
         state.update(status="complete")

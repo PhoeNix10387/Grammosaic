@@ -53,7 +53,7 @@ def derive_checks(
     nominal_labels=None,
     stop_requested=lambda: False,
 ):
-    from .predictive import _distribution
+    from .predictive import predictive_distribution
 
     checks = []
     nominal_labels = nominal_labels or {}
@@ -71,7 +71,9 @@ def derive_checks(
         definition="",
     ):
         support = dict(support or {})
-        statistic = _distribution(np.asarray(draws), observed) if draws is not None else None
+        statistic = (
+            predictive_distribution(np.asarray(draws), observed) if draws is not None else None
+        )
         if statistic is not None:
             support["observed_minus_median"] = observed - statistic.median
         checks.append(
@@ -293,13 +295,18 @@ def derive_checks(
                 kind is None and reference.startswith("edge:")
             ):
                 eligible.append((li, ri))
-            if kind == "grafted_leaf":
-                grafted.add(k)
-            if kind is None and (
-                rows[ri].get("donor_glottocode")
-                and rows[ri].get("language_glottocode") != rows[ri].get("donor_glottocode")
-            ):
-                borrowed.add(k)
+                if kind == "grafted_leaf":
+                    grafted.add(k)
+                if (
+                    phylogeny.get("match_kind") == "parent_language_reference"
+                    or kind == "parent_language_reference"
+                    or (
+                        kind is None
+                        and rows[ri].get("donor_glottocode")
+                        and rows[ri].get("language_glottocode") != rows[ri].get("donor_glottocode")
+                    )
+                ):
+                    borrowed.add(k)
         for pair_index, ((li, ri), (lj, rj)) in enumerate(combinations(eligible, 2)):
             if pair_index % 4096 == 0 and stop_requested():
                 raise InterruptedError("Predictive summary derivation stopped")

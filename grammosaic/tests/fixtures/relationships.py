@@ -4,11 +4,11 @@ from concurrent.futures import Future
 from types import SimpleNamespace
 
 import pytest
+from research_methods import execution as domain
 
 from grammosaic.app.relationships.contracts import JobOut, SaveSpecification
 from grammosaic.app.storage import PreparationRow, RelationshipJobRow, RelationshipResultRow
 from grammosaic.modeling.methods import additive_service
-from grammosaic.modeling.methods import relationship_runtime as domain
 from tests.fixtures.modeling.additive_saved import saved as saved  # noqa: F401
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
@@ -28,7 +28,7 @@ def owned(clients, saved, monkeypatch):
     a, b, config = clients
     input_dir, run_dir, input_id, result_id = saved
     monkeypatch.setattr(
-        domain, "_run_r", lambda *a, **k: pytest.fail("No R in read/lifecycle checks")
+        domain, "run_r", lambda *a, **k: pytest.fail("No R in read/lifecycle checks")
     )
     r = a.post("/api/researches", json=op(question="Does the frozen Y relate to X?")).json()
     owner = a.get("/api/auth/me").json()["id"]

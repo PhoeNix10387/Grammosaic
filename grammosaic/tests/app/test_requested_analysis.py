@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.relationships.contracts import StopJob
+from grammosaic.app.relationships.contracts import ReviseSpecification, StopJob
 from grammosaic.app.research import action_contracts as c
 from grammosaic.app.storage import (
     AttemptRow,
@@ -97,7 +97,14 @@ def test_same_turn_saved_design_is_an_exact_start_source(requested, monkeypatch,
                 record = session.get(ResearchRecord, o.research["id"])
                 record.payload = {
                     **record.payload,
-                    "plans": [{**p, "version": p["version"] + 1} for p in record.payload["plans"]],
+                    "plans": [
+                        {
+                            **p,
+                            "version": p["version"] + 1,
+                            "definition": o.workspace_plan["definition"],
+                        }
+                        for p in record.payload["plans"]
+                    ],
                 }
             session.commit()
     queued = []
@@ -144,7 +151,12 @@ def test_start_uses_the_explicit_original_workspace_plan(requested, state):
                     {
                         **p,
                         "version": p["version"] + 1,
-                        "definition": {} if state == "incomplete" else p["definition"],
+                        "definition": {}
+                        if state == "incomplete"
+                        else {
+                            **p["definition"],
+                            "intercept_prior": {"center": 0.25, "sd": 1.5},
+                        },
                     }
                     if p["id"] == o.workspace_plan["id"]
                     else p
@@ -169,8 +181,10 @@ def test_requested_start_reuses_plan_runs_once_and_closes_original_generation(
     o = requested
     source = task(o)
     request = command(o, source)
-    # Benign title/view and current skill changes never redirect the frozen target.
+    # Exercise the path where a compiled design has no ready numerical input yet.
+    # Benign title/view and current skill changes never redirect that target.
     with o.service.database.session() as session:
+        o.service._update(session.get(RelationshipJobRow, "input-job"), "stopped")
         research = session.get(ResearchRecord, o.research["id"])
         research.version += 1
         research.payload = {**research.payload, "title": "Renamed"}
@@ -284,13 +298,31 @@ def test_requested_start_rejects_changed_or_missing_original_target_without_queu
             record.payload = {
                 **record.payload,
                 "plans": [
-                    {**p, "version": p["version"] + 1} if p["id"] == o.workspace_plan["id"] else p
+                    {
+                        **p,
+                        "version": p["version"] + 1,
+                        "definition": {
+                            **p["definition"],
+                            "intercept_prior": {"center": 0.25, "sd": 1.5},
+                        },
+                    }
+                    if p["id"] == o.workspace_plan["id"]
+                    else p
                     for p in record.payload["plans"]
                 ],
             }
         elif changed == "revision":
+            o.service._update(session.get(RelationshipJobRow, "input-job"), "stopped")
             plan = session.get(RelationshipPlanRow, o.plan["id"])
             plan.revision += 1
+            plan.payload = {
+                **plan.payload,
+                "revision": plan.revision,
+                "specification": {
+                    **plan.payload["specification"],
+                    "intercept_prior": {"center": 0.25, "sd": 1.5},
+                },
+            }
         session.commit()
     if changed in {"context", "missing"}:
         request.context.workspace_plan_id = "arbitrary-plan"
@@ -387,3 +419,110 @@ def test_natural_language_named_plan_can_start_without_an_attachment(requested):
     assert receipt["plan"]["id"] == o.plan["id"]
     assert receipt["user_message_event_id"] == message.event_id
     assert len(o.service.executor.calls) == 1
+
+
+@pytest.mark.parametrize("target", ["attached-input", "attached-plan"])
+def test_authorized_start_binds_original_frozen_input_after_unrelated_changes(
+    requested, monkeypatch, target
+):
+    from grammosaic.assistant.tasks.actions import check_start_binding, recognized_start_context
+    from grammosaic.assistant.tasks.store import StartTask
+
+    o = requested
+    source = task(o, attach=target == "attached-plan")
+    if target == "attached-input":
+        record = o.a.get(f"/api/researches/{o.research['id']}").json()
+        source = o.runtime.store.command(
+            o.owner,
+            record["id"],
+            "start",
+            StartTask(
+                **op(
+                    expected_version=record["version"],
+                    question="请按所附的冻结输入开始拟合。",
+                    references=[
+                        {"kind": "input", "input_job_id": "input-job", "input_id": o.input_id}
+                    ],
+                )
+            ),
+        )
+
+    message = o.actions.user_request(o.owner, o.research["id"], context(source))
+    start_context = recognized_start_context(message, None)
+    assert start_context is not None
+    check_start_binding(
+        SimpleNamespace(references=source["references"], research=source["input"], results={}),
+        start_context,
+    )
+    request = c.StartRequestedAnalysis(**op(context=start_context))
+
+    o.service.save(
+        o.owner,
+        o.research["id"],
+        ReviseSpecification(
+            **{
+                **o.command,
+                **op(expected_revision=1),
+                "specification": {
+                    **o.plan["specification"],
+                    "scope": {"family_roots": [], "society_areas": None},
+                },
+            }
+        ),
+        o.plan["id"],
+    )
+    with o.service.database.session() as session:
+        research = session.get(ResearchRecord, o.research["id"])
+        research.payload = {
+            **research.payload,
+            "title": "Renamed study",
+            "evidence": "changed unrelated study evidence",
+            "plans": [
+                {
+                    **plan,
+                    "title": "Renamed plan",
+                    "version": plan["version"] + 1,
+                    **(
+                        {"analysis_plan_id": None, "preparation_job_id": None}
+                        if target == "attached-input"
+                        else {}
+                    ),
+                }
+                for plan in research.payload["plans"]
+            ],
+        }
+        session.commit()
+
+    monkeypatch.setattr(
+        additive_service, "prepare_saved", lambda *a, **kw: pytest.fail("Rebuilt frozen input")
+    )
+
+    def fit(source_dir, output_dir, **kwargs):
+        assert source_dir == o.input_dir
+        assert kwargs["authorization_note"] == f"用户请求开始分析（原消息 {message.event_id}）"
+        shutil.copytree(o.run_dir, output_dir)
+
+    monkeypatch.setattr(additive_service, "fit_saved", fit)
+    monkeypatch.setattr("grammosaic.modeling.methods.loo.calculate_loo", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        "grammosaic.modeling.methods.category_probabilities.produce_category_probabilities",
+        lambda *a, **kw: None,
+    )
+    monkeypatch.setattr(o.service, "calculate_ess", lambda *a: None)
+    monkeypatch.setattr(
+        "grammosaic.app.relationships.predictive.calculate_for_run", lambda *a: None
+    )
+    receipt = start(o, request)
+    assert receipt["plan"] == o.plan
+    run = receipt["job"]
+    assert (run["kind"], run["revision"], run["input_job_id"], run["input_id"]) == (
+        "run",
+        1,
+        "input-job",
+        o.input_id,
+    )
+    assert start(o, request) == receipt
+    assert len(o.service.executor.calls) == 1
+    o.service.work(run["id"], run["generation"])
+    assert o.service.job(o.owner, o.research["id"], run["id"])["status"] == "succeeded"
+    assert o.submitted[0]["background_delivery"]

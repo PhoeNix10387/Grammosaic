@@ -83,7 +83,8 @@ def test_saved_reduction_tools_continue_with_ordinary_processing(journey, monkey
         f.owner, f.research["id"], calculation
     ).model_dump(mode="json")
     repeated = tools.call(ctx, "workspace.reduction.read", {"calculation_id": calculation})
-    assert repeated.error.code == "no_progress"
+    assert repeated.status == "ok"
+    assert repeated.result_ref == read["result_ref"]
     projected = compact(read)
     assert "scores" not in projected["data"]["value"]
     assert projected["data"]["value"]["components"] == read["data"]["value"]["components"]

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+from .source_tools import source_metadata
+from .tool_response import ENCODING, continuation, json_safe, next_offset
+
 KINDS = {"measurements", "codes", "documents", "sections", "links"}
 SOURCES = {"dplace", "grambank", "wals"}
 
@@ -94,9 +97,7 @@ def _discovery_metadata(reader):
 
 
 def _metadata(data):
-    from .tools import _source
-
-    return {**_source(data), "discovery": _discovery_metadata(data._discovery_reader)}
+    return {**source_metadata(data), "discovery": _discovery_metadata(data._discovery_reader)}
 
 
 def catalog(
@@ -113,8 +114,6 @@ def catalog(
     root=None,
     path=None,
 ):
-    from .tools import json_safe
-
     _reject(unsupported or {})
     request = dict(
         database=database,
@@ -186,25 +185,21 @@ def catalog(
             }
             for row in records
         ]
-        next_offset = offset + limit if offset + limit < len(records) else None
+        following_offset = next_offset(offset, limit, len(records))
         return json_safe(
             dict(
                 ok=True,
                 items=records[offset : offset + limit],
                 total=len(records),
-                next_offset=next_offset,
+                next_offset=following_offset,
                 query=request,
                 source=_metadata(data),
-                read_again={"tool": "data_catalog", "arguments": {**request, "offset": next_offset}}
-                if next_offset is not None
-                else None,
+                read_again=continuation("data_catalog", request, following_offset),
             )
         )
 
 
 def describe(database, kind, identifier, *, root=None, path=None):
-    from .tools import ENCODING, json_safe
-
     if not identifier:
         raise ValueError("identifier is required for measurement, document or section")
     with open_resource(database, root=root, path=path) as data:

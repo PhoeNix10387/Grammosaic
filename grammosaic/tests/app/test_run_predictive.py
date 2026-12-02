@@ -314,7 +314,7 @@ def test_recovery_handles_interrupted_predictive_sidecar(failed_check, monkeypat
         calls.append((kind, output))
         raise InterruptedError("Synthetic stop before launching the numerical runner")
 
-    monkeypatch.setattr(predictive_service.storage, "_run_r", worker)
+    monkeypatch.setattr(predictive_service.storage, "run_r", worker)
     assert o.a.post(retry_path, json=op(expected_generation=1)).status_code == 200
     function, args = o.service.executor.calls[-1]
     function(*args)

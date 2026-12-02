@@ -23,6 +23,10 @@ def tools():
             if ctx.cancelled.is_set():
                 raise ToolFailure("cancelled", "Stopped")
 
+        def read_current(self, ctx):
+            self.check(ctx)
+            return self.service.get(ctx.owner, ctx.research_id)
+
         def descriptors(self):
             return [tool.descriptor() for tool in self.tools.values()]
 

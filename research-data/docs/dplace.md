@@ -10,10 +10,10 @@
 
 来源文件：
 
-- [原项目说明](../databases/dplace/original/snapshot-d82fbb6e955d/upstream/README.md)
-- [原表说明](../databases/dplace/original/snapshot-d82fbb6e955d/upstream/cldf/README.md)
-- [CLDF schema](../databases/dplace/original/snapshot-d82fbb6e955d/upstream/cldf/StructureDataset-metadata.json)
-- [原聚合程序](../databases/dplace/original/snapshot-d82fbb6e955d/upstream/cldfbench_dplace.py)
+- [原项目说明](https://github.com/D-PLACE/dplace-cldf/blob/d82fbb6e955d3b33317b80ddc49455fe8a8b1b68/README.md)
+- [原表说明](https://github.com/D-PLACE/dplace-cldf/blob/d82fbb6e955d3b33317b80ddc49455fe8a8b1b68/cldf/README.md)
+- [CLDF schema](https://github.com/D-PLACE/dplace-cldf/blob/d82fbb6e955d3b33317b80ddc49455fe8a8b1b68/cldf/StructureDataset-metadata.json)
+- [原聚合程序](https://github.com/D-PLACE/dplace-cldf/blob/d82fbb6e955d3b33317b80ddc49455fe8a8b1b68/cldfbench_dplace.py)
 
 ## 2. 已核实的原始结构
 

@@ -67,10 +67,10 @@ def test_explicit_graft_reference_needs_no_donor_fiction():
     assert all(row["phylogeny_reference_kind"] == "independent" for row in facts["rows"])
 
 
-def test_saved_legacy_catalog_reference_directory_is_not_a_native_reference_list():
+def test_empty_reference_inventory_preserves_observation_counts():
     source, catalog, spec, _ = fixture(["continuous"])
     reader, spec = prepared(source, catalog, spec)
-    catalog.header["references"] = {"area_representatives": [], "phylogeny": {}}
+    catalog.header["references"] = []
     assert collect_support(reader, spec)["counts"].contributions == 16
     retained = {language.object_key for language in source.population.languages}
     assert (

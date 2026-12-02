@@ -44,7 +44,7 @@ def test_saved_ess_verifies_original_files_before_execution(tmp_path, monkeypatc
     if changed in {"prepared.rds", "fit.rds"}:
         ((inp if changed == "prepared.rds" else result) / changed).write_bytes(b"changed")
     calls = []
-    monkeypatch.setattr(storage, "_run_r", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(storage, "run_r", lambda *args, **kwargs: calls.append(args))
     sentinel = object()
     monkeypatch.setattr(ess, "read_saved_ess", lambda path: sentinel)
     if changed:

@@ -3,10 +3,12 @@
 import numpy as np
 import pytest
 from pydantic import ValidationError
+from research_methods.models.bayesian_regression import (
+    FamilyDecomposition as PredictorDecomposition,
+)
+from research_methods.models.bayesian_regression.family_decomposition import decompose_design
 
 from grammosaic.modeling.methods.additive_contracts import FamilyDecomposition, Specification
-from research_methods.models.bayesian_regression.family_decomposition import decompose_design
-from research_methods.models.bayesian_regression import FamilyDecomposition as PredictorDecomposition
 from tests.fixtures.modeling.additive import fixture
 
 
@@ -119,7 +121,8 @@ def test_real_r_prepare_and_prior_draws_without_fit(tmp_path, monkeypatch, kind,
     if not varying:
         import json
 
-        from grammosaic.modeling.methods import relationship_runtime as storage
+        from research_methods import execution as storage
+
         from tests.fixtures.modeling.additive_saved import mock_fit_files
 
         def fake_fit(action, source, destination, **kwargs):
@@ -131,7 +134,7 @@ def test_real_r_prepare_and_prior_draws_without_fit(tmp_path, monkeypatch, kind,
             value["spatial"] = None
             storage.save(path, value)
 
-        monkeypatch.setattr(storage, "_run_r", fake_fit)
+        monkeypatch.setattr(storage, "run_r", fake_fit)
         result = service.fit_saved(
             output, tmp_path / "fake-result", expected_input_id=view.input_id
         )

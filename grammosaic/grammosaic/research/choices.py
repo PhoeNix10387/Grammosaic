@@ -7,7 +7,7 @@ from uuid import uuid4
 from pydantic import Field, JsonValue, StrictInt, model_validator
 from sqlalchemy import select
 
-from grammosaic.app.evidence.references import resolve
+from grammosaic.app.evidence.references import resolve_owned
 from grammosaic.app.storage import ArtifactRow, EventRow, ProposalRecord, TaskRow
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
@@ -156,7 +156,7 @@ class ProposalOut(Model):
     adopted_plan_version: int | None = None
 
 
-def validate_references(session, research_id, references):
+def validate_references(session, research_id, references, *, service=None, owner=None):
     """Read only evidence already saved in this research, including earlier turns."""
     if not references:
         return {}
@@ -173,7 +173,7 @@ def validate_references(session, research_id, references):
         try:
             if records[reference.partition("#")[0]].get("status") != "ok":
                 raise ValueError("Not a successful read")
-            resolve(records, reference)
+            resolve_owned(service, owner, research_id, records[reference.partition("#")[0]], reference)
         except (KeyError, IndexError, TypeError, ValueError) as error:
             raise NotFoundError("引用在本研究的已保存证据中不存在或没有该位置。") from error
     return records
@@ -187,7 +187,7 @@ def choice_value(plan, field, variable_id=None):
         }
     value = plan
     for part in field.split("."):
-        value = value[part]
+        value = (value or {}).get(part)
     if field == "variables":
         # Display names do not change the scientific choice a proposal targets.
         return [{key: item[key] for key in ("id", "measurement", "scope")} for item in value]
@@ -235,7 +235,7 @@ CHOICE_FIELDS = (
 )
 
 
-def update_reasons(old, current, reason, references, origin):
+def update_reasons(old, current, reason, references, origin, *, fields=CHOICE_FIELDS):
     notes = (
         [
             note
@@ -248,7 +248,7 @@ def update_reasons(old, current, reason, references, origin):
     )
     if not reason.strip():
         return notes
-    keys = [(field, None) for field in CHOICE_FIELDS]
+    keys = [(field, None) for field in fields]
     keys += [("definition.terms", term["variable_id"]) for term in current["definition"]["terms"]]
     keys = [key for key in keys if old and choice_value(old, *key) != choice_value(current, *key)]
     # A reason entered without changing values describes the current whole plan.
@@ -304,7 +304,7 @@ def proposal_view(row, record):
 
 
 def create_proposal(service, session, record, command, origin):
-    validate_references(session, record.id, command.evidence_refs)
+    validate_references(session, record.id, command.evidence_refs, service=service, owner=record.owner_id)
     values = dict(
         id=str(uuid4()),
         research_id=record.id,

@@ -5,6 +5,7 @@ from grammosaic.assistant.tools.types import ToolFailure
 PRIVATE_READS = {
     "research.context",
     "research.history",
+    "evidence.sources",
     "research.memory",
     "research.actions",
     "workspace.read",

@@ -151,7 +151,7 @@ def joint_sample_summary(descriptive):
 
 def read(service, owner, research_id, visualization_id):
     with service.database.session() as session:
-        service.owned(session, owner, research_id)
+        service.require_owner(session, owner, research_id)
         row = session.get(VisualizationRow, visualization_id)
         if row is None or row.research_id != research_id:
             raise NotFoundError("本研究中没有该领域视图")
@@ -180,13 +180,44 @@ def read_payload(payload):
     return value
 
 
+def saved_reading(service, owner, research_id, visualization_id):
+    """Read the saved view identity and counting basis without loading observations or geometry."""
+    info = ("id", "title", "view", "material_ids", "color_variable_id")
+    counts = (
+        "basis",
+        "candidate_unit",
+        "candidate_units",
+        "common_units",
+        "language_count",
+        "society_count",
+        "contribution_count",
+        "sample_variables",
+        "missing_pattern_unit",
+    )
+    paths = [*(f"$.{k}" for k in info), *(f"$.data.descriptive.{k}" for k in counts)]
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        row = session.scalar(
+            select(func.json_extract(VisualizationRow.payload, *paths, type_=JSON)).where(
+                VisualizationRow.research_id == research_id, VisualizationRow.id == visualization_id
+            )
+        )
+    if row is None:
+        raise NotFoundError("本研究中没有该领域视图")
+    record = dict(zip((*info, *counts), row, strict=True))
+    return {
+        **{k: record[k] for k in info},
+        "whole_view_sample": {k: record[k] for k in counts if record[k] is not None},
+    }
+
+
 def list_visualizations(service, owner, research_id):
     fields = list(VisualizationSummary.model_fields)
     projection = func.json_extract(
         VisualizationRow.payload, *(f"$.{field}" for field in fields), type_=JSON
     )
     with service.database.session() as session:
-        service.owned(session, owner, research_id)
+        service.require_owner(session, owner, research_id)
         values = [
             VisualizationSummary.model_validate(dict(zip(fields, row, strict=True)))
             for row in session.scalars(

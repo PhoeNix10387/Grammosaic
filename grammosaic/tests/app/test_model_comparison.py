@@ -9,6 +9,7 @@ import pytest
 
 from grammosaic.app.relationships.comparison import resume_common_sample
 from grammosaic.app.storage import PreparationRow, RelationshipJobRow
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 from grammosaic.research.objects import WorkspacePlan
 from tests.fixtures.assistant.frozen_reviews import frozen as frozen  # noqa: F401
 from tests.fixtures.assistant.frozen_reviews import specification
@@ -117,27 +118,20 @@ def test_shared_start_preserves_plans_through_completion_or_stop(
         session.commit()
     root = f"/api/researches/{f.research['id']}"
     members = [dict(plan_id=plan["id"], expected_version=plan["version"]) for plan in plans]
-    body = (
-        op(plans=members)
-        if group
-        else op(
-            left_plan_id=plans[0]["id"],
-            right_plan_id=plans[1]["id"],
-            left_expected_version=plans[0]["version"],
-            right_expected_version=plans[1]["version"],
-        )
-    )
+    body = op(plans=members)
     assert f.b.post(root + "/plans/common-sample/start", json=body).status_code == 404
-    stale = {**body, "operation_id": "stale-comparison"}
-    if group:
-        stale["plans"] = [*members[:-1], {**members[-1], "expected_version": 99}]
-    else:
-        stale["left_expected_version"] = 99
+    stale = op(plans=[*members[:-1], {**members[-1], "expected_version": 99}])
     assert f.a.post(root + "/plans/common-sample/start", json=stale).status_code == 409
     response = f.a.post(root + "/plans/common-sample/start", json=body)
     assert response.status_code == 200, response.text
     prep = response.json()["preparation"]
     assert response.json()["plans"] == members
+    read_url = root + f"/common-sample/{prep['id']}"
+    assert f.b.get(read_url).status_code == 404
+    waiting = f.a.get(read_url)
+    assert waiting.status_code == 200, waiting.text
+    assert waiting.json()["sample_id"] is None
+    assert [branch["status"] for branch in waiting.json()["branches"]] == ["pending"] * len(plans)
     assert len(dispatched) == 1
     assert f.a.post(root + "/plans/common-sample/start", json=body).json() == response.json()
     assert len(dispatched) == 1
@@ -168,7 +162,14 @@ def test_shared_start_preserves_plans_through_completion_or_stop(
     assert len(service.executor.calls) == len(plans)
     if complete:
         _complete_common_sample(
-            f, monkeypatch, service, identities, root, plans, partial=complete == "partial"
+            f,
+            monkeypatch,
+            service,
+            identities,
+            root,
+            read_url,
+            plans,
+            partial=complete == "partial",
         )
         return
     stopped = f.a.post(root + f"/preparations/{prep['id']}/stop", json=op(expected_generation=1))
@@ -182,10 +183,11 @@ def test_shared_start_preserves_plans_through_completion_or_stop(
     assert len(service.executor.calls) == len(plans)  # Late continuation cannot enqueue again.
 
 
-def _complete_common_sample(f, monkeypatch, service, identities, root, plans, *, partial):
+def _complete_common_sample(f, monkeypatch, service, identities, root, read_url, plans, *, partial):
     """Run real host/domain persistence with synthetic numerical executor outputs."""
+    from research_methods import execution as storage
+
     from grammosaic.modeling.methods import category_probabilities
-    from grammosaic.modeling.methods import relationship_runtime as storage
     from grammosaic.research.delegations import feedback
     from tests.fixtures.modeling.additive_saved import fake_bm, mock_fit_files, mock_prepare_files
 
@@ -193,9 +195,7 @@ def _complete_common_sample(f, monkeypatch, service, identities, root, plans, *,
     monkeypatch.setattr(
         service.research.actions.runtime, "submit", lambda *args: deliveries.append(args)
     )
-    types = f.config.runtime_root / "synthetic-types.ini"
-    types.write_text("Synthetic classification only")
-    monkeypatch.setattr(storage, "build_phylogeny", lambda *a, **k: (fake_bm(f.reader), {}, types))
+    monkeypatch.setattr(source_binding, "build_phylogeny", lambda *a, **k: (fake_bm(f.reader), {}))
     monkeypatch.setitem(
         f.reader.catalog.header["source_table_content_ids"],
         "glottolog",
@@ -272,7 +272,7 @@ def _complete_common_sample(f, monkeypatch, service, identities, root, plans, *,
         )
 
     producer = category_probabilities.produce_category_probabilities
-    monkeypatch.setattr(storage, "_run_r", execute)
+    monkeypatch.setattr(storage, "run_r", execute)
     monkeypatch.setattr(
         category_probabilities,
         "produce_category_probabilities",
@@ -282,10 +282,32 @@ def _complete_common_sample(f, monkeypatch, service, identities, root, plans, *,
     monkeypatch.setattr(
         "grammosaic.app.relationships.predictive.calculate_for_run", lambda *a: None
     )
+
     references = []
+    observed_stages = []
+
+    def observe_loo(*args, **kwargs):
+        response = f.a.get(read_url)
+        assert response.status_code == 200, response.text
+        branches = response.json()["branches"]
+        published = [branch for branch in branches if branch["result"] is not None]
+        assert len(published) == len(references) + 1
+        awaiting_score = published[-1]
+        assert awaiting_score["status"] == "pending"
+        assert awaiting_score["comparison"] is None
+        assert awaiting_score["loo"] is None
+        observed_stages.append(kwargs["expected_result_id"])
+
+    monkeypatch.setattr("grammosaic.modeling.methods.loo.calculate_loo", observe_loo)
     for index, identity in enumerate(identities):
         if partial and index == len(identities) - 1:
             assert not deliveries  # Earlier results stay available while one member is pending.
+            waiting = f.a.get(read_url)
+            assert waiting.status_code == 200, waiting.text
+            members = waiting.json()["branches"]
+            assert [member["status"] for member in members] == ["ready", "ready", "pending"]
+            assert members[1]["result"]["result_handle"] == references[1]["result_id"]
+            assert members[1]["comparison"]["elpd_new_minus_old"] == pytest.approx(2.8)
             with service.database.session() as session:
                 row = session.get(RelationshipJobRow, identity)
                 service._update(row, "failed", error="Synthetic third branch failure")
@@ -321,6 +343,7 @@ def _complete_common_sample(f, monkeypatch, service, identities, root, plans, *,
                 ).exists()
         references.append(reference)
     assert references[0] != references[1]
+    assert observed_stages == [reference["content_result_id"] for reference in references]
     response = f.a.post(
         root + "/relationships/comparison",
         json=dict(zip(("left", "right"), references[:2], strict=True)),
@@ -334,6 +357,27 @@ def _complete_common_sample(f, monkeypatch, service, identities, root, plans, *,
     assert comparison["pointwise"][0]["new_pareto_k"] == 0.9
     assert comparison["differences"]
     assert len(comparison["pointwise"]) == comparison["old"]["loo"]["result"]["observations"]
+    grouping = f.a.get(read_url)
+    assert grouping.status_code == 200, grouping.text
+    group_read = grouping.json()
+    assert group_read["sample_id"]
+    assert group_read["languages"] == len(comparison["pointwise"])
+    assert group_read["contributions"] == comparison["new"]["input"]["sample"]["contributions"]
+    first, second = group_read["branches"][:2]
+    assert first["role"] == "baseline"
+    assert first["loo"]["reliable"] is True
+    assert first["comparison"] is None
+    assert second["role"] == "alternative"
+    assert second["loo"]["reliable"] is False
+    assert second["comparison"]["paired_se"] == comparison["paired_se"]
+    assert second["comparison"]["elpd_new_minus_old"] == comparison["elpd_new_minus_old"]
+    assert second["comparison"]["new_loo"]["bad_pareto_k_count"] == 1
+    assert "pointwise" not in second["comparison"]
+    if partial:
+        failed = group_read["branches"][-1]
+        assert failed["status"] == "failed"
+        assert failed["reason"] == "Synthetic third branch failure"
+        assert failed["result"] is None
     with service.database.session() as session:
         record = service.research.owned(session, f.owner, f.research["id"])
         assert [service.research.plan_from_record(record, p["id"]) for p in plans] == plans
@@ -360,7 +404,7 @@ def test_freeze_distinct_outcomes_returns_owned_run_ready_inputs(frozen, monkeyp
     from grammosaic.data.measurements.semantics import default_interpretation
     from grammosaic.data.samples.analysis_wide import write_analysis_wide
     from grammosaic.data.samples.frozen_review import FrozenPreparationReader
-    from grammosaic.errors import NotFoundError
+    from grammosaic.errors import InvalidInputError, NotFoundError
     from grammosaic.modeling.methods import additive_service
     from tests.fixtures.measurements import adopt_frozen_materials
     from tests.fixtures.modeling.additive import fixture, slim
@@ -452,6 +496,13 @@ def test_freeze_distinct_outcomes_returns_owned_run_ready_inputs(frozen, monkeyp
         session.commit()
 
     research_id = f.research["id"]
+    with pytest.raises(InvalidInputError, match=f"data.wide_schema.*{f.payload['id']}"):
+        research.frozen_plan_observations(f.owner, research_id, f.payload["id"])
+    with pytest.raises(NotFoundError):
+        research.frozen_plan_observations("other owner", research_id, f.payload["id"])
+    with pytest.raises(NotFoundError):
+        research.frozen_plan_observations(f.owner, research_id, "unknown-preparation")
+
     references = [{"plan_id": plan["id"], "expected_version": 1} for plan in plans]
     original_compare = f.a.post(
         f"/api/researches/{research_id}/plans/common-sample/start", json=op(plans=references)

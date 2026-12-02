@@ -7,11 +7,13 @@ import threading
 import time
 from pathlib import Path
 
+from research_literature.errors import SemanticRetrievalUnavailable
 from research_literature.search.profile import PROFILE as LITERATURE_PROFILE
 
 from grammosaic.assistant.variables.index import TEXT_POLICY, VariableIndex, sha256
 from grammosaic.assistant.variables.retrieval_profile import VARIABLE_PROFILE
 from grammosaic.assistant.variables.search import VariableSearch
+from grammosaic.config import variable_search_root
 
 logger = logging.getLogger(__name__)
 
@@ -20,9 +22,7 @@ class Retrieval:
     def __init__(self, config, *, catalog=None):
         self.config = config
         self.catalog = catalog
-        self.root = getattr(config, "variable_search_root", None) or (
-            config.runtime_root / "data/foundation-search"
-        )
+        self.root = variable_search_root(config)
         self.manifest = None
         self._index = self._encoder = self._reranker = self._literature_encoder = None
         self._status_lock = threading.Lock()
@@ -83,6 +83,13 @@ class Retrieval:
                 self._report("读取并核验现有变量索引")
                 if self._index is None:
                     self._index = VariableIndex(self.manifest_path.parent)
+            except SemanticRetrievalUnavailable:
+                with self._status_lock:
+                    self._state = "ready"
+                    self._semantic_state = "unavailable"
+                    self._stage = "关键词检索已就绪；语义检索环境未就绪"
+                    self._finished = time.monotonic()
+                return
             except Exception:
                 with self._status_lock:
                     self._state = "failed"

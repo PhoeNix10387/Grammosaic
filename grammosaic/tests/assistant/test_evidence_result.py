@@ -544,6 +544,37 @@ def test_earlier_proposal_remains_citable_without_fulfilling_current_proposal_de
         driver.validate_delivery(Report(proposals=[root]))
 
 
+@pytest.mark.parametrize(
+    "tool_name,arguments",
+    [
+        ("code.artifact", {"run_id": "frozen-run", "name": "rows.csv", "row_indices": [4]}),
+        ("code.read", {"run_id": "frozen-run", "matching_file": "save", "society_object_id": "society:4"}),
+    ],
+)
+def test_frozen_file_observation_identity_tracks_the_actual_reading(tools, tool_name, arguments):
+    from dataclasses import replace
+
+    ctx = begin(tools)
+    content = {"original": "row 4"}
+    tool = tools.tools[tool_name]
+    tools.tools[tool_name] = replace(tool, handler=lambda _ctx, _args: {"value": dict(content)})
+    first = tools.call(ctx, tool_name, arguments)
+    assert first.status == "ok"
+    edit(tools, ctx)
+    later = tools.begin(ctx.owner, ctx.research_id)
+    assert later.research["version"] != ctx.research["version"]
+    second = tools.call(later, tool_name, arguments)
+    assert second.result_ref == first.result_ref
+    assert second.data == first.data
+    content["superseded_by"] = "adopted-run"
+    updated = tools.call(later, tool_name, arguments)
+    assert updated.status == "ok" and updated.result_ref != first.result_ref
+    assert updated.data["value"]["superseded_by"] == "adopted-run"
+    assert "superseded_by" not in first.data["value"]
+    different = tools.call(later, tool_name, {**arguments, "run_id": "other-run"})
+    assert different.result_ref != updated.result_ref
+
+
 def test_frozen_read_identity_is_stable_across_workspace_edit_but_bound_to_original_input(tools):
     from dataclasses import replace
 
@@ -579,3 +610,38 @@ def test_reading_a_reader_reuses_its_original_fragment_and_identity(tools):
     assert reread.input == {"result_ref": ref}
     assert reread.data == {"value": "unaltered"}
     assert reread.result_ref == first.result_ref
+
+
+def test_nested_prediction_read_preserves_exact_original_location():
+    from grammosaic.app.evidence.references import storable_selection
+
+    binding = dict(edition="a" * 64, kind="posterior", input_id="i", input_job_id="j",
+                   result_handle="h", content_result_id="r")
+    source = {"tool": "analysis.predictive", "data": {"value": binding}}
+    group = {"tool": "evidence.result", "result_ref": "group",
+             "input": {"result_ref": "check#/original/groups"}, "data": {"value": []}}
+    output = {"tool": "evidence.result", "status": "ok",
+              "input": {"result_ref": "group#/data/value/2"}, "data": {"value": {}}}
+    stored = storable_selection(output, {"group": group, "check": source})
+    assert stored["data"] == {"predictive_selection": {**binding, "pointer": "/original/groups/2"}}
+
+
+@pytest.mark.parametrize(
+    ("status", "fields", "message"),
+    [
+        ("error", {"error": {"code": "page_unavailable"}}, "web.fetch failed (page_unavailable)"),
+        ("no_matches", {}, "web.fetch returned no matches within that query"),
+    ],
+)
+def test_missing_source_evidence_keeps_the_actual_read_outcome(tools, status, fields, message):
+    ctx = begin(tools)
+    root = "result:original-source-read"
+    ctx.results[root] = {"tool": "web.fetch", "status": status, "result_ref": root, **fields}
+    for read in (
+        lambda: tools.references(ctx, [root]),
+        lambda: tools._resolve_reference(ctx, root),
+    ):
+        with pytest.raises(ToolFailure) as raised:
+            read()
+        assert raised.value.code == "insufficient_evidence"
+        assert message in raised.value.message

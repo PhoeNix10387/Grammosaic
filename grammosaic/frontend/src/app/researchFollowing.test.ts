@@ -119,6 +119,20 @@ const select = (patch: Partial<ResearchFollowingInput> = {}) =>
   });
 
 describe("saved research presentations", () => {
+  it("opens one group presentation for its own frozen members while another model stays independent", () => {
+    const product = {
+      label: "查看共同样本比较图", target: {kind: "comparison_group" as const, id: "preparation"},
+      comparison_progress: {result_ids: ["original-result-handle", "candidate-result"], total: 5, presented_at: later, read_version: "first"},
+    };
+    const presentations = select({
+      tasks: [task({products: [product], partial_candidate_groups: []}),
+        task({id: "interpretation", products: [product], partial_candidate_groups: []})],
+      relationshipJobs: [job(), job({result_handle: "candidate-result"}), job({result_handle: "other"})],
+    });
+    expect(presentations.map(item => item.kind)).toEqual(["comparison_group", "model"]);
+    expect(presentations[0]).toMatchObject({preparationId: "preparation"});
+  });
+
   it("filters every inventory to the current research", () => {
     expect(
       select({

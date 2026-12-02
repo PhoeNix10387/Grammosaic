@@ -114,7 +114,7 @@ def run_saved_loo(
 
     from .execution import RUNNER
 
-    execution._run_r(
+    execution.run_r(
         "loo",
         Path(result_directory),
         Path(output_directory),

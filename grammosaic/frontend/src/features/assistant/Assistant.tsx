@@ -88,6 +88,7 @@ export function Assistant({
   onOpenJob,
   beforeReply,
   requestedTask,
+  deliveredTaskId,
   onResearchAction,
   variableNames = {},
   activityNames = {},
@@ -106,6 +107,7 @@ export function Assistant({
   variableNames?: Record<string, string>;
   activityNames?: Record<string, string>;
   requestedTask?: { id: string; questionId?: string };
+  deliveredTaskId?: string;
   onResearchAction?: () => void;
   beforeReply?: () => Promise<void>;
   onNavigate?: EvidenceNavigation;
@@ -157,6 +159,12 @@ export function Assistant({
   const dragOrigin = useRef<{ y: number; height: number } | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const handledAttachment = useRef<ResearchAttachment>(undefined);
+  useEffect(() => {
+    if (deliveredTaskId) {
+      setFocused(deliveredTaskId);
+      setReplyQuestionId(undefined);
+    }
+  }, [deliveredTaskId]);
   useEffect(() => {
     if (requestedTask) {
       setFocused(requestedTask.id);
@@ -215,6 +223,7 @@ export function Assistant({
     study.server.id,
     task,
     beforeReply,
+    assistance.pollTag,
   );
   useEffect(() => {
     if (researchActions.last) {

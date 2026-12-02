@@ -1,0 +1,60 @@
+"""Tabular upload previews and saved CSV products in model messages."""
+
+import csv
+import io
+
+
+def tabular_overview(receipt):
+    """Return a table's reading directory; leave small saved results and exact selections intact."""
+    value = (receipt.get("data") or {}).get("value")
+    if not isinstance(value, dict):
+        return None
+    base = receipt["result_ref"] + "#/data/value"
+    if receipt["tool"] == "research.files" and isinstance(value.get("rows"), list):
+        rows = value["rows"]
+        if len(rows) <= 1:
+            return None
+        return {
+            **{k: v for k, v in value.items() if k != "rows"},
+            "page_rows": len(rows),
+            "first_row_ref": base + "/rows/0",
+            "row_ref_template": base + "/rows/INDEX",
+            "page_rows_ref": base + "/rows",
+            "complete_file": {"kind": "upload", "name": "source", "file_id": value["file"]["id"]},
+            "reading_note": (
+                "INDEX is zero-based within this page. Use evidence.result for rows or cells. "
+                "For calculations mount complete_file with code.execute."
+            ),
+        }
+    if receipt["tool"] != "code.artifact" or not str(value.get("name", "")).lower().endswith(
+        ".csv"
+    ):
+        return None
+    content = value.get("content")
+    if not isinstance(content, str):
+        return None
+    # Preserve small scientific result tables in one read. A larger file is browsed
+    # by logical CSV record (including quoted multiline fields), never by text line.
+    reader = csv.reader(io.StringIO(content, newline=""))
+    try:
+        columns = next(reader, [])
+        count = sum(1 for _ in reader)
+    except csv.Error:
+        # Even an oversized or malformed CSV field can be read from the exact file.
+        columns = count = None
+    if count is not None and count <= 30 and len(content) <= 16_384:
+        return None
+    return {
+        **{k: v for k, v in value.items() if k != "content"},
+        "columns": columns,
+        "row_count": count,
+        "content_ref": base + "/content",
+        "complete_file": {
+            "kind": "artifact",
+            "name": "source",
+            "run_id": value["run_id"],
+            "artifact_name": value["name"],
+        },
+        "reading_note": "Use code.artifact with zero-based row_indices to read selected records, "
+        "or mount complete_file with code.execute to calculate across the whole table.",
+    }

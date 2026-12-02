@@ -4,9 +4,9 @@ import csv
 from types import SimpleNamespace
 
 import pytest
+from research_methods import execution as storage
 
 from grammosaic.modeling.methods import inclusion_service as service
-from grammosaic.modeling.methods import relationship_runtime as storage
 
 
 def write_csv(path, rows):
@@ -44,8 +44,9 @@ def saved(tmp_path):
     (inp / "phylogeny_basis.mtx").write_text("fixture")
     parameters = dict(
         phylogeny=dict(sigma=1.0, probability=0.05),
-        spatial=dict(mesh_globe=32, range_km=1000.0, range_probability=0.5,
-                     sigma=1.0, sigma_probability=0.05),
+        spatial=dict(
+            mesh_globe=32, range_km=1000.0, range_probability=0.5, sigma=1.0, sigma_probability=0.05
+        ),
     )
     storage.save(
         inp / "input.json",
@@ -73,7 +74,7 @@ def saved(tmp_path):
             parameters=parameters,
         ),
     )
-    im = storage._seal(inp, service.INPUT_VERSION)
+    im = storage.seal(inp, service.INPUT_VERSION)
     members = [
         dict(
             **row,
@@ -125,29 +126,24 @@ def saved(tmp_path):
     )
     (out / "fit.rds").write_text("fixture-only; no fit performed")
     storage.save(out / "request.json", dict(input_id=im["id"]))
-    rm = storage._seal(out, service.RESULT_VERSION)
+    rm = storage.seal(out, service.RESULT_VERSION)
     storage.save(out / "state.json", dict(status="complete", input_id=im["id"]))
     context = {
         row["language_object_key"]: dict(
-            object_role="language",
-            analysis_point=dict(
-                state="valid", latitude=1.0, longitude=2.0, point_id="point-" + row["language_id"]
-            ),
-            area=dict(
-                state="assigned",
-                area="A" if row["language_id"] == "a" else "B",
-                method="paper_nearest",
-                analysis_point_id="point-" + row["language_id"],
+            source="grambank",
+            geography=dict(
+                latitude=1.0, longitude=2.0, area="A" if row["language_id"] == "a" else "B"
             ),
         )
         for row in rows
     }
+    context["other"] = dict(source="wals", geography=dict(area="C"))
     catalog = SimpleNamespace(
         id="catalog",
         check=lambda: None,
         select=lambda keys: {k: context[k] for k in keys},
         by_key=lambda k: context[k],
-        header={"references": {"area_representatives": [{"area": a} for a in ["A", "B", "C"]]}},
+        _objects=context,
     )
     return (
         inp,

@@ -217,8 +217,8 @@ def test_evidence_parent_rereads_keep_overview_and_detail_pointers_exact(tool):
         shown = root_view["data"]["items"][0]
         assert shown["excerpt"] == (hit.get("source_text") or hit["text"])
         assert "context" not in shown
-        assert resolve(stored, shown["context_evidence_ref"]) == context
-        exact_pointers.append(shown["context_evidence_ref"].removeprefix(original_ref))
+        assert resolve(stored, shown["source_ref"])["context"] == context
+        exact_pointers.append(shown["source_ref"].removeprefix(original_ref) + "/context")
 
     exact_refs = [original_ref + pointer for pointer in exact_pointers]
     exact_refs.append(root["result_ref"] + "#/data/value" + exact_pointers[0][1:])

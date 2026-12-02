@@ -142,9 +142,9 @@ def test_accept_recommended_transform_and_scope_in_native_worker(
 ):
     f = native_journey
     if decomposition:
-        from grammosaic.modeling.methods import relationship_runtime as storage
+        from research_methods import execution as storage
 
-        synthetic_run = storage._run_r
+        synthetic_run = storage.run_r
 
         def run_with_family(action, source, directory, **kwargs):
             synthetic_run(action, source, directory, **kwargs)
@@ -219,7 +219,7 @@ def test_accept_recommended_transform_and_scope_in_native_worker(
                 value["joint_posterior"]["sha256"] = storage.digest(joint_path)
             storage.save(result_path, value)
 
-        monkeypatch.setattr(storage, "_run_r", run_with_family)
+        monkeypatch.setattr(storage, "run_r", run_with_family)
     f.runtime = f.a.app.state.assistant
     submitted = []
 
@@ -695,10 +695,13 @@ def compare_original_and_common_sample(f, original, original_run, submitted):
             ),
             lambda: step(
                 "workspace.plan.compare_start",
-                left_plan_id=original["id"],
-                right_plan_id=alternative()["id"],
-                left_expected_version=original["version"],
-                right_expected_version=alternative()["version"],
+                plans=[
+                    {"plan_id": original["id"], "expected_version": original["version"]},
+                    {
+                        "plan_id": alternative()["id"],
+                        "expected_version": alternative()["version"],
+                    },
+                ],
                 excerpt="fit both plans on the common sample",
             ),
             lambda: {"step": {"kind": "answer", "text": "Common-sample preparation queued."}},

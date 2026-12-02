@@ -90,7 +90,7 @@ def test_runner_uses_explicit_saved_draws_without_fit(tmp_path):
     )
     binding = dict(file="joint.json", sha256=execution.digest(directory / "joint.json"))
     execution.save(directory / "result.json", dict(input_id="input", joint_posterior=binding))
-    manifest = execution._seal(directory, "test-synthetic-result")
+    manifest = execution.seal(directory, "test-synthetic-result")
     execution.save(
         output / "request.json",
         dict(input_id="input", result_id=manifest["id"], joint_posterior=binding),

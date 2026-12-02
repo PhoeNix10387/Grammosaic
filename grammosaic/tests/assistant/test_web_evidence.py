@@ -71,11 +71,16 @@ def test_web_receipts_keep_snippet_and_opaque_page_separate():
         assert "Generated claims" not in json.dumps(result)
     snippet, page, citation = [r["data"]["value"] for r in results]
     assert snippet["content"] == {"snippet": "Actual returned snippet"}
-    assert page["reading"]["scope"] == "page_read"
+    assert page["reading"]["scope"] == "citation_only"
+    assert page["reading"]["action"] == "open_page"
     assert page["reading"]["full_text_available"] is False
     assert page["content"] == {}
     assert citation["reading"]["scope"] == "citation_only"
     assert citation["content"] == {}
+    assert [web_index(item)["reading_kind"] for item in results] == [
+        "web_discovery", "source_metadata", "source_metadata"
+    ]
+    assert snippet["reading"]["text_origins"] == {"snippet": "search_result_excerpt"}
     assert web_index(results[0])["source"]["url"] == "https://wals.info/"
 
 
@@ -293,3 +298,20 @@ def test_stage_event_uses_same_visible_citations_without_modifying_raw_event():
     original = deepcopy(event.payload)
     assert event_view(event)["text"] == visible_message(message)
     assert event.payload == original
+
+def test_page_evidence_keeps_returned_text_separate_from_work_completeness():
+    from grammosaic.app.evidence.references import web_reading_metadata
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+
+    page = {
+        "source": {"kind": "web", "title": "A title", "url": "https://example.org/paper"},
+        "reading": {"scope": "page_read", "full_text_available": False},
+        "content": {"text": "A genuine passage."},
+    }
+    receipt = {"tool": "literature.web", "status": "ok", "data": {"value": page}, "result_ref": "R"}
+    assert web_index(receipt)["reading"] == {"scope": "page_read", "work_coverage": "unverified"}
+    assert source_entries({"R": receipt})["R"]["reading"]["work_coverage"] == "unverified"
+    assert page["reading"]["full_text_available"] is False
+    page["content"] = {"passages": ["# A title"]}
+    assert web_reading_metadata(page) == {"scope": "title_only"}
+    assert not source_entries({"R": receipt})

@@ -880,3 +880,19 @@ it("retries an unavailable completed action context after five seconds", async (
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(result.current.readError).toBe("");
 });
+
+it("reads action context again only when the observed database changes", async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn().mockImplementation(async () => response(state([])));
+  vi.stubGlobal("fetch", fetch);
+  const current = { ...task, status: "running" } as Task;
+  const hook = renderHook(({ tag }) => useResearchActions("r", current, undefined, tag),
+    { initialProps: { tag: "original" } });
+  await act(async () => {});
+  await act(async () => { await vi.advanceTimersByTimeAsync(6100); });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  hook.rerender({ tag: "changed" });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  hook.unmount();
+});

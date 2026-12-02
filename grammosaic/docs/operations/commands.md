@@ -2,25 +2,29 @@
 
 在应用目录（仓库下的 `grammosaic/`）先执行 `source scripts/dev/env.sh`，复用维护中的 Python 3.12、Node 24 和 R。日常开发不重复安装依赖，不自动下载模型或重建科学资产。
 
+开发与验收以当前数据结构和接口为准。只有项目负责人明确提出时，才为旧版研究产物实现兼容读取或迁移。线上服务的运行状态不改变这一约定。历史请求可用作离线回放样本。
+
 ## 隔离开发环境
 
 每项检查选择自己的目录。以下设置将研究数据库与输出隔离，同时只读复用现有科学资产：
 
 ```bash
 source scripts/dev/env.sh
-export GRAMMOSAIC_RUNTIME_ROOT="$PWD/runtime/development/my-task"
+task_dir=$(bash scripts/dev/new_experiment.sh my-task) || exit 1
+export GRAMMOSAIC_RUNTIME_ROOT="$task_dir"
 export GRAMMOSAIC_DATABASE_URL_OVERRIDE="sqlite+pysqlite:///$GRAMMOSAIC_RUNTIME_ROOT/state/accounts.sqlite3"
 export GRAMMOSAIC_RESEARCH_DATA_ROOT="$PWD/../research-data"
 export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
 ```
 
-将 `my-task` 换成本次任务名。共享fixture通常自行选择 `tmp_path` 数据库；运行这类测试前不要设置全局 `GRAMMOSAIC_DATABASE_URL_OVERRIDE`，以免覆盖fixture的独立配置。需要应用数据库时执行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"`；不需要数据库的文档和类型检查无需初始化。测试自身提供临时数据库时使用测试 fixture。 初始化同时安装当前研究路径的回执投影索引，已有库只增加索引，原记录不变。切换当前源码读取旧开发库前执行同一初始化入口；正式发布在停止服务后安装索引，读取请求不临时建索引。
+将 `my-task` 换成任务名。每次执行都会创建独立目录。需要应用数据库时，执行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"` 初始化当前结构与索引。使用 pytest 临时库的测试直接运行，不设置上述环境变量。
 
 ## 按改动选择检查
 
 | 用途 | 命令 |
 |---|---|
-| 文档链接与锚点 | `python -m scripts.check.docs` |
+| 四项目当前文档链接与锚点 | `python -m scripts.check.docs` |
+| 本机历史验收记录的链接 | `python -m scripts.check.docs --records` |
 | 代码依赖与文档检查 | `python -m scripts.check.structure` |
 | 定向后端测试 | `python -m pytest tests/app/test_wide_bridge.py`，替换为受影响文件 |
 | 定向 Python lint | `ruff check path/to/changed.py` |
@@ -32,6 +36,8 @@ export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
 | 导出 HTTP 契约 | `python -m scripts.dev.export_openapi` |
 | 生成前端类型（HTTP 契约导出后） | `npm run generate:api --prefix frontend` |
 | 按需导出工具契约 | `python -m scripts.dev.export_tools "$GRAMMOSAIC_RUNTIME_ROOT/tool-contracts.json"` |
+
+四项目同级放置时，文档检查同时核对仓库首页、三个科研基础项目的维护文档、应用手册和接口说明。分发前在只含入库文件的干净副本中再运行同一命令，可发现依赖本机研究记录或资产的失效链接。
 
 相关测试命令接收源码路径；指定测试文件使用下一行命令。不默认全量检查、数据重建或拟合。契约导出应在上述隔离环境执行，生成的科学资源清单放在任务 runtime，不提交到 docs。
 

@@ -47,6 +47,9 @@ from grammosaic.research.objects import (
     SaveWorkspacePlan,
     StartWorkspacePlan,
 )
+from grammosaic.research.objects import (
+    UpdateWorkspacePlanDependence as UpdateWorkspacePlanDependence,
+)
 from grammosaic.research.shelf_delivery import ShelfDeliveryUpdate
 from grammosaic.research.visualizations import CreateVisualization, VisualizationView
 
@@ -315,7 +318,7 @@ class WorkspaceTools:
         )
         from grammosaic.research.analyses import analysis_for_object
 
-        ctx.research = backend_research(self.service.get(ctx.owner, ctx.research_id))
+        ctx.research = self.service.assistant_state(ctx.owner, ctx.research_id)
         return {
             "value": {
                 **summary(view).model_dump(mode="json"),
@@ -532,7 +535,7 @@ class WorkspaceTools:
             args.analysis_id,
             task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
         )
-        ctx.research = backend_research(self.service.get(ctx.owner, ctx.research_id))
+        ctx.research = self.service.assistant_state(ctx.owner, ctx.research_id)
         return {"value": value}
 
     def workspace_goal_save(self, ctx, args: SaveResearchGoal):
@@ -578,19 +581,11 @@ class WorkspaceTools:
             args,
             task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
         )
-        ctx.research = backend_research(self.service.get(ctx.owner, ctx.research_id))
+        ctx.research = self.service.assistant_state(ctx.owner, ctx.research_id)
         return {"value": value}
 
     def workspace_requirement_read(self, ctx, args: RequirementRead):
-        from grammosaic.errors import NotFoundError
-
-        research = self.service.get(ctx.owner, ctx.research_id)
-        requirement = next(
-            (item for item in research["requirements"] if item["id"] == args.requirement_id),
-            None,
-        )
-        if requirement is None:
-            raise NotFoundError("Research requirement not found")
+        requirement = self.service.read_requirement(ctx.owner, ctx.research_id, args.requirement_id)
         return {
             "value": {
                 **requirement,
@@ -602,17 +597,13 @@ class WorkspaceTools:
         from grammosaic.app.reports import list_reports
         from grammosaic.research.visualizations import list_visualizations
 
-        research = self.service.get(ctx.owner, ctx.research_id)
+        research = self.service.assistant_state(ctx.owner, ctx.research_id)
         return {
             **self._research_receipt(ctx, research, full=True),
             "analyses": research.get("analyses", []),
-            "relationship_plans": [
-                {
-                    **plan,
-                    "jobs": self.service.relationships.jobs(ctx.owner, ctx.research_id, plan["id"]),
-                }
-                for plan in self.service.relationships.plans(ctx.owner, ctx.research_id)
-            ],
+            "relationship_plans": self.service.relationships.plans(
+                ctx.owner, ctx.research_id, include_jobs=True
+            ),
             "reports": [
                 report.model_dump(mode="json")
                 for report in list_reports(self.service, ctx.owner, ctx.research_id)
@@ -691,7 +682,7 @@ class WorkspaceTools:
 
     def _report_evidence(self, ctx, reference):
         """Recover literature provenance through explicit evidence-reader wrappers."""
-        from grammosaic.app.evidence.references import resolve
+        from grammosaic.app.evidence.references import resolve, resolve_owned
 
         original = ctx.results[reference.partition("#")[0]]
         source_reference = reference
@@ -724,7 +715,7 @@ class WorkspaceTools:
                     update={"reference": reference, "source_reference": source_reference}
                 )
             return projected
-        return report_evidence(reference, original, resolve(ctx.results, reference))
+        return report_evidence(reference, original, resolve_owned(self.service, ctx.owner, ctx.research_id, original, reference))
 
     def workspace_generate_report(self, ctx, args):
         from grammosaic.app.reports import generate_report
@@ -1110,7 +1101,7 @@ class WorkspaceTools:
             command,
             task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
         )
-        ctx.research = backend_research(self.service.get(ctx.owner, ctx.research_id))
+        ctx.research = self.service.assistant_state(ctx.owner, ctx.research_id)
         return {
             "value": {
                 "material_id": result.material_id,
@@ -1143,7 +1134,7 @@ class WorkspaceTools:
             and any(key in value for key in ("materials", "bag", "plans", "trial"))
         ):
             return self._research_receipt(ctx, value)
-        ctx.research = backend_research(self.service.get(ctx.owner, ctx.research_id))
+        ctx.research = self.service.assistant_state(ctx.owner, ctx.research_id)
         return {"value": value}
 
     def literature_add(self, ctx, args: AddLiterature):
@@ -1248,3 +1239,6 @@ class WorkspaceTools:
         command = SaveWorkspacePlan.model_validate(args.model_dump(exclude={"plan_id"}))
         result = self._workspace_write(ctx, "save_plan", command, args.plan_id)
         return self._plan_receipt(ctx, result["value"])
+
+    def workspace_update_plan_dependence(self, ctx, args):
+        return self._workspace_write(ctx, "update_plan_dependence", args)

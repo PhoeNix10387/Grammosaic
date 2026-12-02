@@ -224,7 +224,7 @@ def test_runner_delivers_saved_record_and_report_only_at_explicit_stage_boundary
 ):
     ctx = active_task
     monkeypatch.setattr(
-        tools.service, "relationships", SimpleNamespace(plans=lambda *_: []), raising=False
+        tools.service, "relationships", SimpleNamespace(plans=lambda *_, **kw: []), raising=False
     )
     initial = call(tools, ctx, "research.context")
     store = TaskStore(tools.service, tools.config)
@@ -369,7 +369,7 @@ def test_runner_keeps_chain_when_a_successful_save_cannot_close_the_batch(
         batch.extend(
             [
                 native_call("failed", "research.record.read", record_id="missing"),
-                native_call("skipped", "research.record.read", record_id="unreached"),
+                native_call("other-source", "research.record.read", record_id="also-missing"),
                 native_call(
                     "undelivered", "finish", disposition="continue", text="Premature delivery."
                 ),
@@ -436,12 +436,12 @@ def test_runner_keeps_chain_when_a_successful_save_cannot_close_the_batch(
             }
             if blocked_by == "failed_sibling":
                 assert outputs["failed"]["error"]["code"] == "not_found"
-                assert outputs["skipped"]["status"] == "not_executed"
+                assert outputs["other-source"]["error"]["code"] == "not_found"
                 assert [
                     entry["arguments"]
                     for entry in ctx.trace
                     if entry["result"]["tool"] == "research.record.read"
-                ] == [{"record_id": "missing"}]
+                ] == [{"record_id": "missing"}, {"record_id": "also-missing"}]
                 return {"output": [clean_save]}, {}
             return {
                 "output": [
@@ -532,3 +532,190 @@ def test_stage_delivery_defers_handoff_when_batch_links_to_an_earlier_read(tools
 
     result = asyncio.run(agent.run(Client(), {"memory_reader": "research.memory"}))
     assert result["text"] == "Checked."
+
+
+def test_directory_details_are_visible_until_next_decision_and_original_evidence_survives():
+    prompt = SessionPrompt({}, [], SimpleNamespace(catalogue=lambda: []))
+    search = {"tool": "web.search", "status": "ok", "result_ref": "E1",
+              "input": {"query": "case"}, "data": {"items": [
+                  {"title": "Grammar", "url": "https://example.org", "snippet": "A search excerpt"}
+              ]}}
+    original = {"tool": "evidence.result", "status": "ok", "result_ref": "E2",
+                "data": {"value": "Verbatim source passage with a necessary qualification."}}
+    prompt.messages("guide", [], [])
+    prompt.extend([native_call("a", "web.search"), native_call("b", "evidence.result")])
+    prompt.append_output("a", search)
+    prompt.append_output("b", original)
+    first = prompt.messages("guide", [], [])
+    assert tool_outputs(first) == {"a": search, "b": original}
+    assert prompt.messages("guide", [], []) == first
+    prompt.extend([])
+    assert prompt.messages("guide", [], []) == first
+    prompt.extend([native_call("next", "evidence.result")])
+    retained = tool_outputs(prompt.messages("guide", [], []))
+    assert retained["a"]["input"] == search["input"]
+    assert retained["a"]["data"]["items"] == [{"title": "Grammar", "url": "https://example.org"}]
+    assert retained["a"]["result_ref"] == "E1"
+    assert retained["b"] == original
+    assert prompt.condensed_calls == {"a"}
+    assert tool_outputs(first)["a"] == search
+
+
+@pytest.mark.parametrize("method", ["keyword", "hybrid"])
+def test_consumed_passage_search_retains_every_source_location_and_explicit_read(method):
+    prompt = SessionPrompt({}, [], SimpleNamespace(catalogue=lambda: []))
+    rows = [
+        {"source_index": 0, "pages": [13], "section": ["Notes"], "source_ref": "E1.p1",
+         "excerpt": "The apparent generalization has an exception."},
+        {"source_index": 1, "pages": [78], "section": ["Notes"], "source_ref": "E1.p2",
+         "excerpt": "The second edition changes the classification."},
+    ]
+    works = [{"work_id": "grammar", "document_id": edition, "title": "Grammar"}
+             for edition in ("original", "revised")]
+    search = {"tool": "literature." + method, "status": "ok", "result_ref": "E1",
+              "data": {"view": "passage_matches", "sources": works, "items": rows}}
+    explicit = {"tool": "literature.read", "status": "ok", "result_ref": "E2",
+                "data": {"value": {"text": rows[0]["excerpt"]}}}
+    prompt.messages("guide", [], [])
+    prompt.extend([native_call("a", "literature." + method)])
+    prompt.append_output("a", search)
+    first = prompt.messages("guide", [], [])
+    prompt.extend([native_call("b", "literature.read")])
+    prompt.append_output("b", explicit)
+    prompt.extend([native_call("next", "research.context")])
+    retained = tool_outputs(prompt.messages("guide", [], []))
+    assert tool_outputs(first)["a"] == search
+    assert retained["a"]["data"]["sources"] == works
+    assert retained["a"]["data"]["items"] == [{k: v for k, v in row.items() if k != "excerpt"}
+                                               for row in rows]
+    assert retained["b"] == explicit
+    assert prompt.condensed_calls == {"a"}
+
+
+def test_receipts_identify_exact_resource_versions_without_confusing_them_with_observations():
+    from grammosaic.app.evidence.references import EvidenceHandles, resolve
+
+    prompt = SessionPrompt({}, [], SimpleNamespace(catalogue=lambda: []))
+    prompt.messages("guide", [], [])
+    originals = {}
+    handles = EvidenceHandles()
+    for i, release in enumerate(("A", "A", "B"), 1):
+        raw = {"status": "ok", "tool": "research.context", "result_ref": "result:" + str(i),
+               "resource_versions": {"literature": release, "variables": "fixed"},
+               "data": {"value": {"scope": i, "resource_versions": {"frozen_input": "original"}}}}
+        originals[raw["result_ref"]] = raw
+        handles.register(raw)
+        prompt.extend([native_call(str(i), "research.context")])
+        prompt.append_output(str(i), handles.encode(raw))
+    feedback = tool_outputs(prompt.messages("guide", [], []))
+    assert [r["resource_versions_ref"] for r in feedback.values()] == [
+        "E1#/resource_versions", "E1#/resource_versions", "E3#/resource_versions"
+    ]
+    for i, receipt in enumerate(feedback.values(), 1):
+        original = originals["result:" + str(i)]
+        assert resolve(originals, handles.decode(receipt["resource_versions_ref"])) == original["resource_versions"]
+        assert receipt["data"] == original["data"]
+
+
+def test_reading_scope_is_shown_once_and_later_adoption_remains_current():
+    prompt = SessionPrompt({}, [], SimpleNamespace(catalogue=lambda: []))
+    prompt.messages("guide", [], [])
+    entry = {"tool": "literature.read", "result_ref": "E1", "status": "ok",
+             "reading_kind": "source_text", "retained_in_workspace": False}
+    read = {"tool": "literature.read", "result_ref": "E1", "status": "ok",
+            "data": {"value": {"source_text": "The original text and its qualification."}}}
+    prompt.extend([native_call("first", "literature.read")])
+    prompt.append_output("first", read)
+    first = prompt.messages("guide", [], [entry])
+    assert current_frame(first)["saved_evidence"] == []
+    original = tool_outputs(first)["first"]
+    assert original["evidence_scope"] == {"reading_kind": "source_text", "retained_in_workspace": False}
+    assert original["data"] == read["data"]
+    assert prompt.messages("guide", [], [entry]) == first
+    adopted = {**entry, "retained_in_workspace": True}
+    assert current_frame(prompt.messages("guide", [], [adopted]))["saved_evidence"] == [adopted]
+    assert current_frame(prompt.messages("guide", [], [entry]))["saved_evidence"] == [entry]
+    assert tool_outputs(first)["first"] == original
+
+
+def test_handoff_restores_cold_evidence_and_a_removed_reading_is_observable():
+    prompt = SessionPrompt({}, [], SimpleNamespace(catalogue=lambda: []))
+    prompt.messages("guide", [], [])
+    entry = {"tool": "code.artifact", "result_ref": "E1", "status": "ok", "reading_kind": "execution_output"}
+    prompt.extend([native_call("read", "code.artifact")])
+    prompt.append_output("read", {"tool": "code.artifact", "status": "ok", "result_ref": "E1",
+                                   "data": {"value": "saved table"}})
+    prompt.messages("guide", [], [entry])
+    missing = current_frame(prompt.messages("guide", [], []))["saved_evidence"]
+    assert missing == [{"result_ref": "E1", "availability": "absent_from_current_directory"}]
+    assert current_frame(prompt.messages("guide", [], [entry]))["saved_evidence"] == [entry]
+    start = len(prompt.exchanges)
+    prompt.extend([native_call("delivery", "finish")])
+    prompt.append_output("delivery", {"status": "ok", "disposition": "continue", "text": "Stage delivered."})
+    prompt.handoff(start, [], "task", 1)
+    assert current_frame(prompt.messages("guide", [], [entry]))["saved_evidence"] == [entry]
+
+
+def test_consumed_task_history_preserves_user_science_and_error_and_can_be_reopened():
+    prompt = SessionPrompt({}, [], SimpleNamespace(catalogue=lambda: []))
+    events = [
+        {"event_id": 1, "kind": "message", "text": "Use the corrected denominator."},
+        {"event_id": 2, "kind": "tool_started", "data": {"arguments": {"code": "x = 0\n" * 60}}},
+        {
+            "event_id": 3,
+            "kind": "tool_completed",
+            "status": "ok",
+            "result_ref": "E7",
+            "tool": "code.execute",
+            "original_call": {"event_id": 2},
+        },
+        {
+            "event_id": 4,
+            "kind": "tool_completed",
+            "status": "error",
+            "error": {"message": "Missing sample."},
+        },
+    ]
+    receipt = {
+        "tool": "research.history",
+        "status": "ok",
+        "result_ref": "E8",
+        "data": {"value": {"items": events, "next_after": 4}},
+    }
+    prompt.messages("guide", [], [])
+    prompt.extend([native_call("a", "research.history")])
+    prompt.append_output("a", receipt)
+    first = prompt.messages("guide", [], [])
+    prompt.extend([native_call("b", "research.history")])
+    prompt.append_output("b", receipt)
+    again = tool_outputs(prompt.messages("guide", [], []))
+    assert tool_outputs(first)["a"] == again["b"] == receipt
+    retained = again["a"]
+    assert retained["data"]["value"]["items"] == [
+        events[0],
+        {k: v for k, v in events[2].items() if k != "original_call"},
+        events[3],
+    ]
+    assert retained["original_read"]["arguments"] == {"result_ref": "E8"}
+    assert prompt.condensed_calls == {"a"}
+
+
+def test_consumed_script_has_exact_source_while_scientific_output_remains_visible():
+    from grammosaic.assistant.workflows.segment_supply import retained_receipt
+
+    receipt = {
+        "tool": "evidence.result",
+        "status": "ok",
+        "result_ref": "E3",
+        "data": {"value": "saved text\n" * 100},
+    }
+    assert retained_receipt(receipt, {"result_ref": "E1#/data/value/stdout"}) is None
+    kept = retained_receipt(receipt, {"result_ref": "E1#/data/value/code"})
+    assert kept["original_read"]["arguments"] == {"result_ref": "E1#/data/value/code"}
+    failed = {
+        "tool": "code.execute",
+        "status": "ok",
+        "result_ref": "E4",
+        "data": {"value": {"id": "job", "status": "failed", "stderr": "missing file"}},
+    }
+    assert retained_receipt(failed) is None

@@ -145,7 +145,7 @@ def test_default_operations_exclude_completed_history_and_keep_current_handoff()
     assert len(state["receipts"]) == 3
 
 
-def test_repeated_evidence_reports_no_progress_without_refetching(tools):
+def test_repeated_evidence_keeps_the_original_observation(tools):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     ctx = tools.begin("alice", study["id"])
     read = tools.call(ctx, "variables.read", {"ids": ["grambank:GB028"]})
@@ -163,10 +163,8 @@ def test_repeated_evidence_reports_no_progress_without_refetching(tools):
     progress = ctx.progress
     again = driver.apply(decision)
     assert first["status"] == "ok"
-    assert again["error"]["code"] == "no_progress"
-    assert ctx.progress == progress
-    # The loop, rather than direct dispatch, owns repeated-failure termination.
-    assert driver.apply(decision)["error"]["code"] == "no_progress"
+    assert again == first
+    assert driver.apply(decision) == first
     assert ctx.progress == progress
 
 

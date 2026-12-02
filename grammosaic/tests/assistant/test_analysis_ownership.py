@@ -16,7 +16,7 @@ from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 @pytest.fixture
 def work(tools):
     tools.service.config = tools.config
-    tools.service.relationships = SimpleNamespace(plans=lambda *args: [])
+    tools.service.relationships = SimpleNamespace(plans=lambda *args, **kwargs: [])
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     ctx = tools.begin("alice", study["id"])
     store = TaskStore(tools.service, tools.config)

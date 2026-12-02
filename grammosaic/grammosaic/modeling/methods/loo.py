@@ -12,6 +12,7 @@ from research_methods.models.binary.loo import (
     validate_loo_sample,
 )
 
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 from grammosaic.modeling.methods.relationship_types import ArtifactLocation, ViewModel
 
 
@@ -38,9 +39,8 @@ def read_loo(directory, *, expected_input_id, expected_result_id, binding):
     import json
     from pathlib import Path
 
+    from research_methods import execution as storage
     from research_methods.models.binary.posterior import read_shared_posterior
-
-    from . import relationship_runtime as storage
 
     directory = Path(directory)
     output = directory / "loo"
@@ -58,7 +58,7 @@ def read_loo(directory, *, expected_input_id, expected_result_id, binding):
         if state["status"] not in {"running", "failed", "stopped"}:
             raise ValueError("Unknown LOO calculation state")
         return None
-    manifest = storage._verify(output, SIDECAR_VERSION)
+    manifest = storage.verify(output, SIDECAR_VERSION)
     if not {"request.json", "loo.json"} <= set(manifest["files"]):
         raise ValueError("LOO calculation artifacts incomplete")
     request = json.loads((output / "request.json").read_text())
@@ -99,10 +99,10 @@ def calculate_loo(
     import json
     from pathlib import Path
 
+    from research_methods import execution as storage
     from research_methods.models.binary.posterior import read_shared_posterior
 
     from . import additive_service as service
-    from . import relationship_runtime as storage
 
     directory = Path(result_directory)
     original = service.read_result(
@@ -123,7 +123,7 @@ def calculate_loo(
         contributions=rows,
         specification=meta["specification"],
     )
-    output = storage._new_directory(directory / "loo")
+    output = storage.new_directory(directory / "loo")
     storage.save(
         output / "request.json",
         dict(
@@ -132,7 +132,7 @@ def calculate_loo(
             joint_posterior=original.joint_posterior.model_dump(),
             execution_code={
                 "research_methods/validation.R": storage.digest(
-                    storage.code_path("research_methods/validation.R")
+                    source_binding.code_path("research_methods/validation.R")
                 ),
                 **{
                     name: storage.digest(
@@ -167,7 +167,7 @@ def calculate_loo(
             raise ValueError("LOO differs from shared posterior sampling")
         if stop_requested():
             raise InterruptedError("LOO stopped before commit")
-        storage._seal(output, SIDECAR_VERSION)
+        storage.seal(output, SIDECAR_VERSION)
         state.update(status="complete")
         storage.save(output / "state.json", state)
     except BaseException as error:

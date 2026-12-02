@@ -366,7 +366,7 @@ function Summary({
       </p>
       <h3>语言 Area</h3>
       <p>
-        按语言采用坐标读取固定 paper_nearest 标签；未知 Area 语言{" "}
+        按语言的 AUTOTYP Area 分组。地区未知的语言数为{" "}
         {value.area_unknown_languages}。地区平均纳入概率使用有效 Y
         总体中的全部语言；未提供地区联合区间。
       </p>

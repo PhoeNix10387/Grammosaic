@@ -227,6 +227,31 @@ def test_changed_target_during_prepare_never_autoruns(owned, monkeypatch):
     assert len(o.service.executor.calls) == 1
 
 
+def test_unchanged_specification_revision_during_prepare_keeps_original_authorization(
+    owned, monkeypatch
+):
+    o = owned
+
+    def save_same_settings():
+        revised = o.service.save(
+            o.owner,
+            o.research["id"],
+            ReviseSpecification(**{**o.command, **op(expected_revision=1), "reason": "Clarified"}),
+            o.plan["id"],
+        )
+        assert revised["revision"] == 2
+
+    saved_workers(o, monkeypatch, during_prepare=save_same_settings)
+    response = o.a.post(o.root + "/plans/" + o.plan["id"] + "/start", json=op(expected_revision=1))
+    assert response.status_code == 200, response.text
+    job = response.json()["job"]
+    o.service.work(job["id"], 1)
+    ready = o.service.job(o.owner, o.research["id"], job["id"])
+    assert ready["run_job_id"] and ready["status"] == "ready"
+    run = o.service.job(o.owner, o.research["id"], ready["run_job_id"])
+    assert run["revision"] == 1 and run["input_job_id"] == job["id"]
+
+
 def test_start_identity_and_operation_are_checked(owned, monkeypatch):
     o = owned
     monkeypatch.setattr(o.service, "_path", lambda *args: pytest.fail("Unauthorized read"))
@@ -284,6 +309,50 @@ def test_ready_run_accepts_title_change_without_client_version_update(owned):
     )
     assert response.status_code == 200, response.text
     assert response.json()["kind"] == "run"
+
+
+def test_run_uses_selected_frozen_input_after_later_specification_revision(owned):
+    from grammosaic.app.storage import PreparationRow, RelationshipJobRow
+
+    o = owned
+    revised = o.service.save(
+        o.owner,
+        o.research["id"],
+        ReviseSpecification(
+            **{
+                **o.command,
+                **op(expected_revision=1),
+                "specification": {
+                    **o.plan["specification"],
+                    "scope": {"family_roots": [], "society_areas": None},
+                },
+            }
+        ),
+        o.plan["id"],
+    )
+    assert revised["revision"] == 2
+    with o.service.database.session() as session:
+        row = session.get(PreparationRow, o.plan["preparation"]["preparation_job_id"])
+        row.status = "stale"
+        session.commit()
+
+    url = o.root + "/plans/" + o.plan["id"] + "/runs"
+    command = op(input_job_id="input-job", input_id=o.input_id, authorized=True)
+    assert o.b.post(url, json=command).status_code == 404
+    assert o.a.post(url, json={**command, "authorized": False}).status_code == 422
+    assert o.a.post(url, json={**command, "expected_revision": 2}).status_code == 409
+    assert o.a.post(url, json={**command, "input_id": "unrelated-input"}).status_code == 409
+    response = o.a.post(url, json=command)
+    assert response.status_code == 200, response.text
+    run = response.json()
+    assert run["revision"] == 1 and run["input_id"] == o.input_id
+    assert o.a.post(url, json=command).json() == run
+    assert o.a.post(url, json={**command, **op()}).status_code == 409
+    with o.service.database.session() as session:
+        saved = session.get(RelationshipJobRow, run["id"])
+        assert saved.binding["plan"] == o.plan
+        assert saved.binding["authorization"]["input_id"] == o.input_id
+    assert len(o.service.executor.calls) == 1
 
 
 def test_loo_failure_keeps_fit_and_allows_remaining_postprocessing(owned, monkeypatch):

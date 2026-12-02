@@ -707,3 +707,63 @@ def test_source_scope_follows_its_evidence_on_revision(tools, active):
     changed = save(action="correct", supersedes=same["id"], evidence_refs=refs[1:])
     assert changed["evidence_scope"] is None
     assert "not recorded" in directory([changed])[0]["evidence_scope_status"]
+
+
+def test_correction_keeps_the_subject_but_replaces_the_evidentiary_binding(tools, active):
+    ctx, store = active
+    fitted = "result:original-fitted-contrast"
+    text = "result:source-definition"
+    binding = {"analysis_result": "frozen-run"}
+    for ref, tool, data in [
+        (fitted, "analysis.result", {"binding": binding}),
+        (text, "literature.read", {"value": {"source": {"kind": "web", "url": "https://example.org"},
+                                             "content": {"text": "An original definition."}}}),
+    ]:
+        receipt = {"status": "ok", "tool": tool, "result_ref": ref,
+                   "research_id": ctx.research_id, "data": data}
+        ctx.results[ref] = receipt
+        assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=receipt)
+
+    def save(**fields):
+        return call(tools, ctx, "research.record.save", **command(
+            record_type="finding", basis="inference", **fields)).data["value"]
+
+    original = save(evidence_refs=[fitted])
+    assert original["bindings"][0]["analysis_result"] == "frozen-run"
+    narrowed = save(action="correct", supersedes=original["id"])
+    assert narrowed["bindings"] == original["bindings"]
+    replaced = save(action="correct", supersedes=narrowed["id"], evidence_refs=[text])
+    reread = call(tools, ctx, "research.record.read", record_id=replaced["id"]).data["value"]
+    assert reread["bindings"] == replaced["bindings"] == []
+    assert reread["evidence_refs"] == [text]
+    assert reread["supersedes"] == narrowed["id"]
+    old = call(tools, ctx, "research.record.read", record_id=original["id"]).data["value"]
+    assert old["bindings"] == original["bindings"]
+
+def test_source_acquisition_survives_writing_a_judgment_and_receipt_rereads(tools, active):
+    ctx, store = active
+    root = "result:search-edition"
+    selected = root + "#/data/items/0/summary"
+    wrapper = "result:reread-edition"
+    original = {"tool": "web.search", "status": "ok", "result_ref": root,
+                "research_id": ctx.research_id, "data": {"items": [{
+                    "url": "https://example.org/grammar", "title": "Grammar",
+                    "summary": "The search service describes a construction.",
+                    "snippet": "A fragment returned with the hit."}]}}
+    reread = {"tool": "evidence.result", "status": "ok", "result_ref": wrapper,
+              "input": {"result_ref": selected}, "research_id": ctx.research_id,
+              "data": {"value": original["data"]["items"][0]["summary"]}}
+    for receipt in (original, reread):
+        ctx.results[receipt["result_ref"]] = receipt
+        assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=receipt)
+    result = call(tools, ctx, "research.record.save", **command(
+        record_type="finding", basis="source", evidence_refs=[wrapper],
+        evidence_scope="Author's interpretation of the grammatical domain.",
+    )).data["value"]
+    observed = [{"reference": wrapper, "scope": "search_snippet",
+                 "text_origins": {"summary": "search_service_summary"}}]
+    assert result["source_readings"] == observed
+    memory = call(tools, ctx, "research.memory").data["value"]["entries"]
+    current = next(r for r in memory if r["id"] == result["id"])
+    assert current["source_readings"] == observed
+    assert current["evidence_scope"] == result["evidence_scope"]

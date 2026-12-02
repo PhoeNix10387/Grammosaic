@@ -39,7 +39,7 @@ def memory_discussion_target(references):
 
 class ContextTools:
     def context(self, ctx, _):
-        research = self.service.get(ctx.owner, ctx.research_id)
+        research = self.service.assistant_state(ctx.owner, ctx.research_id)
         return {
             "reading": model_research_state(self.service, ctx.owner, ctx.research_id, research),
             "value": {

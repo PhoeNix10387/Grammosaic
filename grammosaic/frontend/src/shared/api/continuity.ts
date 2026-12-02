@@ -1,7 +1,7 @@
 import type { components } from "./generated";
 import { request } from "./client";
 
-export type ResearchContinuity = components["schemas"]["ResearchContinuity"];
+export type ResearchContinuity = components["schemas"]["ResearchContinuity-Output"];
 export type ContinuityOut = components["schemas"]["ContinuityOut"];
 export type SaveContinuity = components["schemas"]["SaveContinuity"];
 

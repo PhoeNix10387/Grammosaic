@@ -20,7 +20,12 @@ from grammosaic.assistant.tasks.code_continuation import (
     completed_run_reads,
     open_completed_code_readers,
 )
-from grammosaic.assistant.tasks.context import backend_research, worker_context
+from grammosaic.assistant.tasks.context import (
+    backend_research,
+    read_assistant_operations,
+    reference_directory,
+    worker_context,
+)
 from grammosaic.assistant.tasks.execution import DurableTools, Journal, LoggedClient
 from grammosaic.assistant.tasks.retrieval import Retrieval
 from grammosaic.assistant.tasks.store import ACTIVE, TaskResult, TaskStore, located_source
@@ -102,6 +107,7 @@ class AssistantRuntime:
             for ctx in self.contexts.values():
                 ctx.cancel()
         self.pool.shutdown(wait=True, cancel_futures=True)
+        self.store.close_poll_reader()
 
     def _execute(self, owner, research_id, row, *, owns_slot=False):
         try:
@@ -190,33 +196,29 @@ class AssistantRuntime:
         )
         if row.get("worker"):
             prior_tasks = [prior for prior in prior_tasks if prior.get("worker") == row["worker"]]
-        current_artifacts = self.store.artifacts(owner, research_id, row["id"])
+        excluded = ACTION_TOOLS | FROZEN_REVIEW_READS | {
+            "research.context", "research.memory", "research.record.read", "workspace.read",
+            "evidence.sources",
+            "workspace.plan.read", "workspace.proposals.read", "analysis.predictive",
+            "data.assets", "analysis.binary_defaults", "analysis.plan", "analysis.input",
+            "analysis.result", "analysis.family_options", "analysis.family_comparison",
+            "analysis.measurement", "analysis.contributions", "analysis.location",
+        }
+        possible = (set(tools.tools) | {"literature.web"}) - excluded
         prior_tasks = [row] + [task for task in prior_tasks if task["id"] != row["id"]]
         for prior in prior_tasks:
             identity = prior["id"]
-
             same = prior["input"]["evidence"] == row["input"]["evidence"]
-            artifacts = (
-                current_artifacts
-                if identity == row["id"]
-                else self.store.artifacts(owner, research_id, identity)
-            )
+            allowed = possible if same else {
+                name for name in possible if name.startswith(("variables.", "literature."))
+            }
+            artifacts = self.store.artifacts(owner, research_id, identity, reusable_tools=allowed)
             for ref, value in artifacts.items():
                 # A continued task already owns these artifacts. Repeated historical copies
                 # carry no new evidence and must not rewrite its partial progress.
                 if ref in ctx.results:
                     continue
-                reusable = (
-                    same or value["tool"].startswith(("literature.", "variables."))
-                ) and value["tool"] not in {
-                    "research.context",
-                    "research.memory",
-                    "research.record.read",
-                    "workspace.read",
-                    "workspace.plan.read",
-                    "workspace.proposals.read",
-                    "workspace.proposal.create",
-                }
+                reusable = True
                 if (
                     value["tool"] == "workspace.proposal.create"
                     and same
@@ -242,27 +244,6 @@ class AssistantRuntime:
                                 tools.service.validate_measurements(
                                     research, proposal["measurements"]
                                 )
-                if value["tool"] in ACTION_TOOLS:
-                    reusable = False
-                # Relationship reads must run the owned reader again; resource release
-                # hashes alone cannot validate saved input/run status or content bindings.
-                if value["tool"] in FROZEN_REVIEW_READS or value["tool"] in {
-                    "analysis.predictive",
-                    "data.assets",
-                    "analysis.binary_defaults",
-                }:
-                    reusable = False
-                if value["tool"] in {
-                    "analysis.plan",
-                    "analysis.input",
-                    "analysis.result",
-                    "analysis.family_options",
-                    "analysis.family_comparison",
-                    "analysis.measurement",
-                    "analysis.contributions",
-                    "analysis.location",
-                }:
-                    reusable = False
                 versions = value.get("resource_versions", {})
                 if (value["tool"] not in tools.tools and value["tool"] != "literature.web") or (
                     value["tool"] in REUSABLE_READS
@@ -284,13 +265,13 @@ class AssistantRuntime:
                             "evidence_reused",
                             {"from_task": identity, "result_ref": ref},
                         )
-        from sqlalchemy import select
+        from sqlalchemy import select, text
 
-        from grammosaic.app.storage import EventRow, ReceiptRecord
+        from grammosaic.app.storage import EventRow, ReceiptRecord, PROPOSAL_START_FILTER
 
         with self.store.database.session() as session:
             for event in session.scalars(
-                select(EventRow).where(EventRow.task_id == row["id"]).order_by(EventRow.id)
+                select(EventRow).where(EventRow.task_id == row["id"], text(PROPOSAL_START_FILTER)).order_by(EventRow.id)
             ):
                 data = event.payload.get("data", {})
                 if event.payload["kind"] != "tool_started" or data.get("tool") not in {
@@ -523,9 +504,7 @@ class AssistantRuntime:
                                 ),
                             )
                         )
-            context = tools.call(ctx, "research.context", {}, track_action=False)
-            if context.status == "error":
-                raise ToolFailure(context.error.code, context.error.user_message)
+            comparison_group = row.get("comparison_delivery")
             review_delivery = None
             if row.get("origin") == "host_continuation":
                 from grammosaic.app.storage import TaskRow
@@ -535,6 +514,35 @@ class AssistantRuntime:
                 if review_delivery and not assistant.MULTI_AGENT_ENABLED:
                     return {"text": "独立审阅已停用。", "status": "answered", "disposition": "answer"}
             request = None if review_delivery else read_user_request(tools, ctx)
+            from grammosaic.assistant.tasks.session import recent_history
+
+            local_request = request is not None and not any(
+                (
+                    row.get("delegation_id"),
+                    row.get("delegated_request"),
+                    overview,
+                    saved_draft,
+                    row.get("background_delivery"),
+                )
+            )
+            history = (
+                []
+                if report_resume or comparison_group
+                else recent_history(
+                    tools.service,
+                    ctx.owner,
+                    ctx.research_id,
+                    ctx.task_id,
+                    index_errors=local_request,
+                )
+            )
+            focused_request = local_request and bool(
+                history or ctx.references or row.get("screen_focus_at_send")
+            )
+            if not comparison_group and not focused_request:
+                context = tools.call(ctx, "research.context", {})
+                if context.status == "error":
+                    raise ToolFailure(context.error.code, context.error.user_message)
             if request is not None:
                 text = request.text
             else:
@@ -543,12 +551,10 @@ class AssistantRuntime:
 
                 with self.store.database.session() as session:
                     text = current_turn_text(session, session.get(TaskRow, row["id"]))
-            state = {}
-            if getattr(tools.service, "actions", None) is not None:
-                actions = tools.call(ctx, "research.actions", {}, track_action=False)
-                if actions.status != "ok":
-                    raise ToolFailure(actions.error.code, actions.error.user_message)
-                state = actions.data["value"]
+            state = None
+            actions = getattr(tools.service, "actions", None)
+            if not comparison_group and actions is not None:
+                state = read_assistant_operations(tools, ctx)
             if (
                 request is None
                 and not review_delivery
@@ -556,7 +562,7 @@ class AssistantRuntime:
                 and not overview
                 and not row.get("background_delivery")
             ):
-                text = selection_request(state, row["id"], ctx.research["question"]) or text
+                text = selection_request(state or {}, row["id"], ctx.research["question"]) or text
             discussion = None if report_resume else read_discussion(tools, ctx)
             reads = (
                 discussion if isinstance(discussion, list) else [discussion] if discussion else []
@@ -624,10 +630,29 @@ class AssistantRuntime:
                 if row.get("background_delivery")
                 else []
             )
-            comparison_group = row.get("comparison_delivery")
             if comparison_group:
+                from grammosaic.assistant.workflows.comparison_delivery import (
+                    fit_summary,
+                    plan_targets,
+                )
                 from grammosaic.research.comparison_delivery import comparison_reading
+                from grammosaic.research.objects import RecordTarget
 
+                comparison_targets = [
+                    RecordTarget.model_validate(target)
+                    for target in (delegation or {}).get("targets", [])
+                ]
+                if preparation := (delegation or {}).get("preparation_job_id"):
+                    from grammosaic.app.storage import PreparationRow
+
+                    comparison_targets.append(RecordTarget(kind="preparation", id=preparation))
+                    with self.store.database.session() as session:
+                        prepared = session.get(PreparationRow, preparation)
+                        if prepared is not None and prepared.research_id == ctx.research_id:
+                            comparison_targets.extend(plan_targets(prepared.binding))
+                comparison_task_ids = {
+                    identity for identity in (row["id"], row.get("parent_id")) if identity
+                }
                 baseline = None
                 requests = []
                 comparison_results = []
@@ -644,14 +669,20 @@ class AssistantRuntime:
                         continue
                     binding = observed.data["binding"]
                     if (
-                        binding["analysis_input_id"] != result["input_id"]
+                        binding["analysis_result"] != result["result_handle"]
+                        or binding["analysis_input_id"] != result["input_id"]
                         or binding["analysis_content_result_id"] != result["content_result_id"]
                     ):
                         branch.update(status="unavailable", reason="保存结果与原运行的绑定不一致。")
                         continue
                     comparison_results.append(result)
                     tools.comparison_delivery_bindings.append(binding)
-                    branch["findings"] = observed.data.get("findings")
+                    comparison_targets.extend([
+                        RecordTarget(kind="result", id=result["result_handle"]),
+                        RecordTarget(kind="job", id=binding["analysis_input_job"]),
+                        RecordTarget(kind="analysis", id=binding["analysis_plan"]),
+                    ])
+                    branch["findings"] = fit_summary(observed.data, observed.result_ref)
                     branch["result_ref"] = observed.result_ref
                     if branch["role"] == "baseline":
                         baseline = reference
@@ -670,6 +701,11 @@ class AssistantRuntime:
                             }
                 if background_delivery:
                     tools.comparison_delivery = requests
+                allowed &= {
+                    "analysis.result", "analysis.model_comparison", "evidence.result",
+                    "research.history", "research.memory", "research.record.read",
+                    "workspace.requirement.read",
+                }
             elif comparison_results:
                 references = [
                     {
@@ -734,14 +770,24 @@ class AssistantRuntime:
                 background_delivery=bool(
                     background_delivery or overview or review_delivery or report_resume
                 ),
+                comparison_group=comparison_group,
                 result_ids=[result["result_handle"] for result in comparison_results]
                 if comparison_results
                 else [result_binding["result_id"]]
                 if result_binding and not standard_fit
                 else [],
-                allowed_tools=opening_tools(
+                allowed_tools=sorted(allowed)
+                if comparison_group
+                else opening_tools(
                     allowed,
-                    ctx.references,
+                    ctx.references
+                    or (
+                        [row["screen_focus_at_send"]]
+                        if focused_request
+                        and (row.get("screen_focus_at_send") or {}).get("kind")
+                        in {"code", "result", "visualization"}
+                        else []
+                    ),
                     saved_code=saved_code,
                     saved_fit=bool(ctx.pending_fit)
                     or any(
@@ -769,8 +815,6 @@ class AssistantRuntime:
             driver.on_skill_load = lambda value: emit(
                 "skill_loaded", {k: value[k] for k in ("id", "version", "sha256", "part")}
             )
-            # Known explicit objects select their reader guidance without a model routing call.
-            activated = set()
             if research_delegation:
                 from grammosaic.assistant.tasks.autoresearch import frame as autoresearch_frame
 
@@ -781,62 +825,41 @@ class AssistantRuntime:
                     owner=ctx.owner,
                     research_id=ctx.research_id,
                 )
-                parts = [("research", "entry")]
-                for selected in parts:
-                    driver.activate(*selected)
-                    activated.add(selected)
-            for reference in ctx.references:
-                selected = {
-                    "report": ("reporting", "entry"),
-                    "comparison": ("analysis", "binary-results"),
-                    "reduction": ("materials", "transforms"),
-                    "transform": ("materials", "transforms"),
-                    "literature": ("literature", "entry"),
-                    "material": ("materials", "entry"),
-                    "trial": ("materials", "data"),
-                    "variable": ("materials", "entry"),
-                    "plan": ("analysis", "binary-settings"),
-                    "input": ("materials", "data"),
-                    "exploration": ("materials", "data"),
-                    "wide": ("materials", "data"),
-                    "code": ("workbench", "entry"),
-                    "research_path": ("workbench", "entry"),
-                    "activity": ("workbench", "entry"),
-                    "visualization": ("workbench", "entry"),
-                    "result": ("analysis", "binary-results"),
-                    "inclusion": ("analysis", "inclusion"),
-                    "predictive": ("analysis", "diagnostics"),
-                }.get(reference["kind"])
-                if selected and selected not in activated:
-                    driver.activate(*selected)
-                    activated.add(selected)
-            frame = worker_context(ctx, row, text, request, state, reads)
+                driver.activate("research", "entry")
+                driver.activate("research", "delegation")
+            # The selected object supplies evidence. A requested operation can
+            # require a procedure; viewing the same object need not invoke it.
+            if comparison_group:
+                from grammosaic.assistant.workflows.comparison_delivery import SYNTHESIS_INSTRUCTION
+
+                delegated = {
+                    key: value for key, value in (row.get("delegated_request") or {}).items()
+                    if key != "operation_id"
+                }
+                if not delegated and (delegation or {}).get("request"):
+                    delegated = {"text": delegation["request"]}
+                if attached := delegated.get("references"):
+                    delegated["references"] = reference_directory(attached, reads)
+                if originating_task := delegated.get("task_id"):
+                    comparison_task_ids.add(originating_task)
+                driver.comparison_memory_scope = (comparison_targets, comparison_task_ids)
+                frame = {
+                    "delivery_language_source": "delegated_request" if delegated else "current_request",
+                    "current_request": {"text": text, "source": "host_continuation"},
+                    "delegated_request": delegated,
+                    **({"references": reference_directory(ctx.references, reads)} if ctx.references else {}),
+                    "research_state": {
+                        "question": ctx.research.get("question"),
+                        "requirements": ctx.research.get("requirements", []),
+                    },
+                    "history_reader": "research.history",
+                    "comparison_delivery": {**comparison_group, "instruction": SYNTHESIS_INSTRUCTION},
+                }
+            else:
+                frame = worker_context(ctx, row, text, request, state, reads)
             if row.get("completed_code_runs"):
                 frame["completed_code_runs"] = row["completed_code_runs"]
-            if comparison_group:
-                frame["comparison_delivery"] = {
-                    **comparison_group,
-                    "instruction": (
-                        "Return one synthesis for the original group. Cover each branch's "
-                        "status, measurement, finding and uncertainty as available. Explain "
-                        "paired results only when paired_baseline.comparable is true. "
-                        "A frozen common sample alone does not establish usable scores or "
-                        "a group ranking. Report missing or failed branches and score "
-                        "reliability. Keep prior pairwise results on their original samples."
-                    ),
-                }
-            if not row.get("worker"):
-                from grammosaic.assistant.tasks.writing_sources import saved_source_entries
-                from grammosaic.research.code import pairing_directory
-
-                driver.saved_source_entries = saved_source_entries(
-                    tools.service, ctx.owner, ctx.research_id
-                )
-                driver.handles.register_history(list(driver.saved_source_entries.values()))
-
-                pairings = pairing_directory(tools.service, ctx.owner, ctx.research_id)
-                if pairings:
-                    frame["saved_pairing_tables"] = pairings
+            if not row.get("worker") and not comparison_group:
                 frame["source_access"] = {
                     "provider_web_tools": bool(getattr(client, "native_web", False)),
                     "standalone_web_tools": sorted({"web.search", "web.fetch"} & allowed),
@@ -884,7 +907,7 @@ class AssistantRuntime:
                     "Continue the original report request using the saved document "
                     "and independent opinions. Read or document treatment within that scope."
                 )
-            elif background_delivery or overview:
+            elif (background_delivery or overview) and not comparison_group:
                 frame["background_delivery_scope"] = (
                     "Read the original saved work. If permitted, save a stage document within "
                     "the original user's request with workspace.report.generate "
@@ -914,38 +937,33 @@ class AssistantRuntime:
                             overview_context(item) for item in other_overviews
                         ],
                     }
-            from grammosaic.assistant.tasks.session import recent_history
+            from grammosaic.assistant.tasks.followup import ordinary_turn
+            from grammosaic.assistant.tasks.object_readings import object_readings
 
-            history = (
-                []
-                if report_resume
-                else recent_history(tools.service, ctx.owner, ctx.research_id, ctx.task_id)
-            )
-            import re
-
-            driver.known_measurements = {
-                identity
-                for identity in tools.evidence.cards
-                if identity.partition(":")[0] in {"grambank", "wals", "dplace"}
-                and re.search(
-                    r"(?<![A-Za-z0-9])"
-                    + re.escape(identity.split(":", 1)[-1])
-                    + r"(?![A-Za-z0-9])",
-                    text,
-                    re.IGNORECASE,
-                )
-            }
-            driver.known_measurements.update(
+            if focused_request and ordinary_turn(frame):
+                frame["_user_followup"] = True
+                frame["_followup_parent"] = row.get("parent_id")
+                readings = object_readings(tools.service, ctx, row.get("screen_focus_at_send"))
+                if readings:
+                    frame["object_readings"] = readings
+            named_measurements = tools.evidence.mentioned_ids(text)
+            if frame.get("_user_followup"):
+                frame["current_measurements"] = sorted(named_measurements)
+            named_measurements.update(
                 card["measurement"]["id"]
                 for event in history
                 for card in event.get("candidates", [])
             )
-            frame["named_measurements"] = sorted(driver.known_measurements)
+            frame["named_measurements"] = (
+                frame["current_measurements"] if frame.get("_user_followup")
+                else sorted(named_measurements)
+            )
             driver.handles.register_history(history)
             frame = driver.handles.encode(frame)
             result = await driver.run(
                 logged,
                 frame,
+                initial_actions=state,
                 history=[
                     {
                         **driver.handles.encode(

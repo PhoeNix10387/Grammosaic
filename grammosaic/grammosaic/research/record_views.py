@@ -81,12 +81,9 @@ def project_findings(records, matches, target_kind):
                 continue
             scoped_targets = [target for target in item.targets if target.kind == target_kind]
             if scoped_targets and not any(
-                matches(target)
-                and any(
-                    target.artifact_name == finding_target.artifact_name
-                    for finding_target in targets
-                )
-                for target in scoped_targets
+                (target.artifact_name is None or matches(target))
+                and target.overlaps(finding_target)
+                for target in scoped_targets for finding_target in targets
             ):
                 continue
             linked_concerns.append(

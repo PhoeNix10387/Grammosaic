@@ -334,8 +334,8 @@ export function CategoryProbabilityExplorer({
       aria-label="原保存类别概率与概率差"
     >
       <p className="category-probability-condition">
-        以实际纳入的 {value.input.sample.languages} 种语言为参照，每语言等权。
-        保留其他 X 与原谱系／社会空间背景。{" "}
+        每一行都用同一批 {value.input.sample.languages} 种语言。模型依次把它们设为该行类别，
+        保留各语言的其他条件，再按语言等权平均预测概率。{" "}
         <button
           type="button"
           className="text-button probability-reading-action"
@@ -374,7 +374,7 @@ export function CategoryProbabilityExplorer({
         <div className="category-probability-plot">
           <div className="result-plot-heading">
             <div>
-              <h3>事件概率</h3>
+              <h3>{eventLabel ? `“${eventLabel}”的预测概率` : "各类别的预测概率"}</h3>
               <p>中位数 · 95% 等尾后验区间</p>
             </div>
           </div>
@@ -517,13 +517,12 @@ export function CategoryProbabilityExplorer({
           close={() => setDetails(false)}
         >
           <p>
-            参照为实际纳入的 {value.input.sample.languages}{" "}
-            种语言，每语言等权；保留其他 X
-            与原谱系／社会空间背景。语言内先平均完整线性预测量，再转为概率。
+            每一档都保留这 {value.input.sample.languages} 种语言原有的其他特征、谱系和地理背景。
+            一种语言对应多个社会时，先按原权重合并这些社会的线性预测值，再算出该语言的概率。
+            最后对各语言的概率取平均，每种语言权重相同。
           </p>
           <p>
-            点为后验中位数，线为逐点 95%
-            等尾后验区间；表示估计不确定性，不是预测区间或因果效应。
+            点是上述平均概率在各次后验抽样中的中位数。线段给出该档概率的 95% 等尾后验区间。
             {term.kind === "ordinal"
               ? "类别保持原顺序。"
               : "类别保持原标签顺序，不按概率排序。"}

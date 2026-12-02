@@ -9,6 +9,7 @@ from pydantic import Field, JsonValue, ValidationError
 from grammosaic.app.relationships.contracts import (
     ContributionRequest,
     OwnedInput,
+    OwnedPredictiveOverview,
     OwnedPredictiveReview,
     PlanOut,
     RetryPredictiveCheck,
@@ -19,9 +20,10 @@ from grammosaic.assistant.relationship_versions import (
 )
 from grammosaic.assistant.tools.contracts import Model
 from grammosaic.assistant.tools.types import ToolFailure
-from grammosaic.errors import InvalidInputError, StaleVersionError
+from grammosaic.errors import InvalidInputError, NotFoundError, StaleVersionError
 from grammosaic.modeling.methods import additive_contracts as additive
 from grammosaic.modeling.methods.relationship_types import ArtifactLocation
+from grammosaic.research.code_inputs import preparation_mount
 
 
 class PredictiveRetry(RetryPredictiveCheck):
@@ -50,15 +52,27 @@ class ResultReference(Model):
 
 
 class ResultReading(ResultReference):
-    reading: Literal["findings", "detail"] = Field(
+    reading: Literal["category_probability", "findings", "detail"] = Field(
         default="detail",
-        description="Use findings for ordinary result questions, detail for a technical audit.",
+        description="Use category_probability for an event-probability chart, findings for a "
+        "fit summary, or detail for a technical audit.",
+    )
+    variable_id: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Predictor for category_probability. Omit when the saved result has only "
+        "one predictor with category probabilities.",
     )
 
 
 class ModelComparisonInput(Model):
     left: ResultReference
     right: ResultReference
+    reading: Literal["scores", "detail"] = Field(
+        default="scores",
+        description="Paired prediction scores, their reliability, common support and model "
+        "differences. Use detail to inspect the full original fits alongside their comparison.",
+    )
 
 
 class FamilyOptionsReference(ResultReference):
@@ -110,6 +124,7 @@ class AnalysisEvidence(Model):
 
 
 class ResultEvidence(AnalysisEvidence):
+    outcome_reading: dict[str, JsonValue] | None = None
     findings: dict[str, JsonValue] | None = None
 
 
@@ -128,8 +143,28 @@ def result_evidence(service, ctx, args):
             ctx.owner, ctx.research_id, owned["input_job_id"], value["input"]["input_id"]
         )
         findings = fit_findings(value, measurements)
+    outcome_reading = None
+    if getattr(args, "reading", None) == "category_probability":
+        from grammosaic.assistant.workflows.result_reading import (
+            adopted_definition,
+            probability_variables,
+        )
+
+        available = probability_variables(value)
+        selected = args.variable_id
+        if selected in available or (selected is None and len(available) == 1):
+            frozen = value["input"]
+            measured = service.relationships.measurement(
+                ctx.owner,
+                ctx.research_id,
+                owned["input_job_id"],
+                frozen["input_id"],
+                frozen["outcome"]["variable_id"],
+            )
+            outcome_reading = adopted_definition(measured)
     return {
         **({"findings": findings} if findings is not None else {}),
+        **({"outcome_reading": outcome_reading} if outcome_reading is not None else {}),
         "value": value,
         "method": method_reading(plan["specification"]),
         "binding": {
@@ -151,10 +186,26 @@ def plan_evidence(service, config, ctx, args):
         service.relationships.plan(ctx.owner, ctx.research_id, args.plan_id, args.revision),
         strict=True,
     )
+    original = plan.preparation
+    preparation = {
+        "preparation_job_id": original.preparation_job_id,
+        "content_digest": original.source_preparation_id,
+        "code_input": None,
+    }
+    try:
+        saved = service.relationships.preparations.get(
+            ctx.owner, ctx.research_id, original.preparation_job_id
+        )
+    except NotFoundError:
+        pass
+    else:
+        if saved.get("source_preparation_id") == original.source_preparation_id:
+            preparation = preparation_mount(saved)
     return {
         "value": {
             "version": "relationship-plan-evidence-v1",
             "plan": plan.model_dump(mode="json"),
+            "preparation": preparation,
             "input_binding": None,
             "support_check": "not_checked",
             "limitations": [
@@ -203,7 +254,7 @@ class PredictiveInput(FrozenInput):
 
 
 class PredictiveOutput(Model):
-    value: OwnedPredictiveReview
+    value: OwnedPredictiveOverview | OwnedPredictiveReview
 
 
 class AnalysisTools:
@@ -243,6 +294,7 @@ class AnalysisTools:
                 args.input_job_id,
                 input_id,
                 args.kind,
+                overview=True,
                 result_handle=handle,
                 content_result_id=content,
             )
@@ -261,7 +313,10 @@ class AnalysisTools:
                     )
                 ) from error
             raise
-        owned = OwnedPredictiveReview.model_validate(review, strict=True)
+        owned = review if isinstance(review, OwnedPredictiveOverview) else OwnedPredictiveReview.model_validate(review, strict=True)
+        check = owned.value
+        if check is not None and not isinstance(check, dict):
+            check = {"kind": check.kind, "input_id": check.input_id, "result_id": check.result_id}
         if (
             owned.input_job_id != args.input_job_id
             or owned.input_id != input_id
@@ -269,11 +324,11 @@ class AnalysisTools:
             or owned.result_handle != handle
             or owned.content_result_id != content
             or (owned.status == "complete") != (owned.value is not None)
-            or owned.value is not None
+            or check is not None
             and (
-                owned.value.kind != args.kind
-                or owned.value.input_id != input_id
-                or owned.value.result_id != content
+                check["kind"] != args.kind
+                or check["input_id"] != input_id
+                or check["result_id"] != content
             )
         ):
             raise StaleVersionError("预测读取返回不同的原输入／结果或状态。")
@@ -392,6 +447,7 @@ def model_comparison_evidence(service, ctx, args):
             "input_id": owned["input_id"],
             "content_result_id": owned["content_result_id"],
         }
-    return service.relationships.comparison(
-        ctx.owner, ctx.research_id, ModelComparisonRequest(**references)
-    )
+    command = ModelComparisonRequest(**references)
+    if args.reading == "scores":
+        return service.relationships.comparison_scores(ctx.owner, ctx.research_id, command)
+    return service.relationships.comparison(ctx.owner, ctx.research_id, command)

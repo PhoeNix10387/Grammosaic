@@ -287,6 +287,12 @@ def test_runtime_refreshes_expert_correction_guidance_and_completed_work_between
             ctx.owner, ctx.research_id, current["id"]
         )
         assert len(frames) == 2
+        events = runtime.store.events(ctx.owner, ctx.research_id, current["id"])
+        assert [
+            event["data"]["arguments"]
+            for event in events
+            if event["kind"] == "tool_started" and event["data"]["tool"] == "research.actions"
+        ] == [{"operation_id": None}]
         artifacts = runtime.store.artifacts(ctx.owner, ctx.research_id, current["id"])
         assert not any(a["tool"] == "research.memory" for a in artifacts.values())
     finally:

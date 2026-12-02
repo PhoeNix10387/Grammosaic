@@ -1,0 +1,194 @@
+.group-comparison {
+  container: common-sample-comparison / inline-size;
+  min-width: 0;
+  padding: clamp(1rem, 2.5vw, 1.5rem);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 0.7rem;
+}
+
+.group-comparison h2 {
+  margin: 0 0 0.55rem;
+  font-size: 1.2rem;
+}
+
+.group-comparison-caption {
+  margin: 0 0 1rem;
+  color: var(--color-text-secondary);
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+
+.group-comparison-baseline,
+.group-comparison-row,
+.group-comparison-axis {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 7rem;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.group-comparison-baseline {
+  padding: 0.65rem;
+  border-radius: 0.45rem;
+  background: var(--color-surface-soft);
+}
+
+.group-comparison-baseline > div {
+  grid-column: 1 / span 2;
+}
+
+.group-comparison small {
+  display: block;
+  color: var(--color-text-secondary);
+}
+
+.group-comparison small.group-comparison-warning {
+  color: var(--color-attention);
+  font-weight: 650;
+}
+
+.group-comparison-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.group-comparison-row {
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+
+.group-comparison-row > button,
+.group-comparison-baseline > button {
+  grid-column: 3;
+  justify-self: end;
+  min-width: 6rem;
+  white-space: nowrap;
+}
+
+.group-comparison-axis {
+  height: 1.45rem;
+  align-items: end;
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-comparison-axis-labels {
+  grid-column: 2;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-inline: 5%;
+}
+
+.group-comparison-axis-labels > :nth-child(2) {
+  text-align: center;
+}
+
+.group-comparison-axis-labels > :last-child {
+  text-align: right;
+}
+
+.group-comparison-track {
+  position: relative;
+  display: block;
+  height: 1.45rem;
+  color: var(--color-plot-ink);
+  background: var(--color-surface-soft);
+  border-radius: 0.3rem;
+}
+
+.group-comparison-track::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  inset-block: 0.17rem;
+  border-left: 1px dashed var(--color-plot-reference);
+}
+
+.group-comparison-interval,
+.group-comparison-point {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.group-comparison-interval {
+  height: 2px;
+  background: currentColor;
+}
+
+.group-comparison-interval::before,
+.group-comparison-interval::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  height: 0.45rem;
+  border-left: 1px solid currentColor;
+  transform: translateY(-50%);
+}
+
+.group-comparison-interval::before {
+  left: 0;
+}
+
+.group-comparison-interval::after {
+  right: 0;
+}
+
+.group-comparison-point {
+  width: 0.58rem;
+  height: 0.58rem;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.group-comparison-numbers {
+  margin-top: 0.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-comparison-reasons,
+.group-comparison-limitations ul {
+  margin: 0.25rem 0;
+  padding-left: 1.1rem;
+  font-size: 0.82rem;
+}
+
+.group-comparison-limitations {
+  margin-top: 0.7rem;
+  font-size: 0.88rem;
+}
+
+@container common-sample-comparison (max-width: 34rem) {
+  .group-comparison-baseline,
+  .group-comparison-row,
+  .group-comparison-axis {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .group-comparison-baseline > div {
+    grid-column: 1;
+  }
+
+  .group-comparison-row > button,
+  .group-comparison-baseline > button {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .group-comparison-estimate,
+  .group-comparison-axis-labels {
+    grid-column: 1 / -1;
+  }
+}
+
+.group-comparison-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 1rem;
+}

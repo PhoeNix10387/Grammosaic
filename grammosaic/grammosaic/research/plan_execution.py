@@ -9,7 +9,7 @@ from grammosaic.app.storage import (
     RelationshipPlanRow,
 )
 from grammosaic.errors import ConflictError, StaleVersionError
-from grammosaic.research.materials import derive_scope, plan_input_materials, same_materials
+from grammosaic.research.materials import derive_scope, plan_input_materials, same_plan_inputs
 from grammosaic.research.operation_basis import record_operation, resolve_basis
 from grammosaic.research.operation_receipts import read_receipt, request_digest
 
@@ -209,22 +209,15 @@ def start_plan(service, owner, research_id, plan_id, command, *, task_context=No
         saved_workspace = linked.payload.get("workspace_plan") if linked else None
         matching = saved_workspace is not None and (
             saved_workspace["id"] == plan_id
-            and saved_workspace["definition"] == original_plan["definition"]
-            and same_materials(plan_input_materials(saved_workspace), plan_input_materials(original_plan))
+            and same_plan_inputs(saved_workspace, original_plan)
             and linked.payload["preparation"]["preparation_job_id"]
             == original_plan["preparation_job_id"]
         )
+        if original_plan["version"] != command.expected_version:
+            raise ConflictError("方案已修改，请先保存当前方案后开始。")
         ready_input = (
-            session.scalar(
-                select(RelationshipJobRow)
-                .where(
-                    RelationshipJobRow.research_id == research_id,
-                    RelationshipJobRow.plan_id == linked.id,
-                    RelationshipJobRow.kind == "input",
-                    RelationshipJobRow.status == "ready",
-                    RelationshipJobRow.payload["revision"].as_integer() == linked.revision,
-                )
-                .order_by(RelationshipJobRow.payload["created_at"].as_string().desc())
+            service.actions.relationships.ready_run_input(
+                session, research_id, linked.id, linked.revision
             )
             if matching
             else None
@@ -250,8 +243,12 @@ def start_plan(service, owner, research_id, plan_id, command, *, task_context=No
         from grammosaic.research.autoresearch import active_for_task
 
         active_for_task(record, source_task)
-        if plan["version"] != command.expected_version:
-            raise ConflictError("方案已修改，请先保存当前方案后开始。")
+        if (
+            not same_plan_inputs(plan, original_plan)
+            or plan["preparation_job_id"] != original_plan["preparation_job_id"]
+            or plan["analysis_plan_id"] != original_plan["analysis_plan_id"]
+        ):
+            raise StaleVersionError("方案的科学条件或执行绑定在读取期间已改变。")
         basis = resolve_basis(session, record, command.operation_basis)
         definition = WorkspacePlan.model_validate(plan).definition
         if definition.y_id is None:
@@ -286,21 +283,9 @@ def start_plan(service, owner, research_id, plan_id, command, *, task_context=No
         if reused:
             from grammosaic.app.relationships.contracts import AuthorizeRun
 
-            if plan != original_plan:
-                raise StaleVersionError("方案在读取输入期间已改变，请读取当前方案。")
             row = service.preparations._owned(
                 session, owner, research_id, plan["preparation_job_id"]
             )
-            input_row = service.actions.relationships._job(
-                session, owner, research_id, prepared_input.job_id, "input"
-            )
-            if (
-                input_row.status != "ready"
-                or input_row.generation != prepared_input.generation
-                or input_row.payload["input_id"] != prepared_input.input_id
-                or input_row.binding["directory"] != prepared_input.directory
-            ):
-                raise StaleVersionError("原模型输入在读取期间已改变或停止，请读取当前状态。")
             # Reopening a completed analysis reads the same result, never refits it.
             existing = session.scalar(
                 select(RelationshipJobRow)
@@ -319,6 +304,12 @@ def start_plan(service, owner, research_id, plan_id, command, *, task_context=No
                     raise ConflictError(
                         "原拟合结果已经保存；请读取原结果或重试未完成的检查，不需重新拟合。"
                     )
+                input_row = service.actions.relationships._job(
+                    session, owner, research_id, prepared_input.job_id, "input"
+                )
+                service.actions.relationships.verify_run_input(
+                    input_row, plan["analysis_plan_id"], prepared_input.input_id, prepared_input
+                )
                 job, created = existing.payload, False
             else:
                 job, created = service.actions.relationships.enqueue_in_session(
@@ -339,6 +330,7 @@ def start_plan(service, owner, research_id, plan_id, command, *, task_context=No
                     kind="run",
                     prepared_input=prepared_input,
                 )
+                input_row = session.get(RelationshipJobRow, prepared_input.job_id)
             session.flush()
             run = session.get(RelationshipJobRow, job["id"])
             begin(

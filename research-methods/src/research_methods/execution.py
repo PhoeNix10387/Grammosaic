@@ -103,7 +103,8 @@ def save(path, value):
     staged.replace(path)
 
 
-def _new_directory(path):
+def new_directory(path):
+    """Create an input or result directory without overwriting an existing run."""
     path = Path(path)
     if path.exists():
         raise FileExistsError("Frozen inputs/runs are not overwritten")
@@ -111,7 +112,8 @@ def _new_directory(path):
     return path
 
 
-def _seal(directory, version):
+def seal(directory, version):
+    """Bind the direct artifact files to a version and content identity."""
     files = {
         p.name: digest(p)
         for p in sorted(directory.iterdir())
@@ -122,7 +124,8 @@ def _seal(directory, version):
     return manifest
 
 
-def _verify(directory, version, expected_id=None):
+def verify(directory, version, expected_id=None):
+    """Validate the manifest identity and the bytes of every listed file."""
     manifest = json.loads((directory / "manifest.json").read_text())
     if (
         manifest["version"] != version
@@ -136,7 +139,28 @@ def _verify(directory, version, expected_id=None):
     return manifest
 
 
-def _run_r(
+def verify_consumed_files(directory, version, expected_id, consumed):
+    """Check the exact seal and hash the original files used by this read."""
+    manifest = json.loads((directory / "manifest.json").read_text())
+    files = manifest["files"]
+    if (
+        manifest["version"] != version
+        or manifest["id"] != expected_id
+        or manifest["id"] != key(version, files)
+    ):
+        raise ValueError("Frozen artifact version/identity changed")
+    if not consumed <= files.keys():
+        raise ValueError("Frozen artifact is missing required files")
+    for name, expected in files.items():
+        path = directory / name
+        if Path(name).name != name or not path.is_file():
+            raise ValueError(f"Frozen artifact file missing or invalid: {name}")
+        if name in consumed and digest(path) != expected:
+            raise ValueError(f"Frozen artifact bytes changed: {name}")
+    return manifest
+
+
+def run_r(
     action,
     input_dir,
     output_dir,
@@ -209,9 +233,3 @@ def _run_r(
             f"R {action} failed ({process.returncode}): "
             + (output_dir / f"{action}.log").read_text()[-3500:]
         )
-
-
-run_r = _run_r
-seal = _seal
-verify = _verify
-new_directory = _new_directory

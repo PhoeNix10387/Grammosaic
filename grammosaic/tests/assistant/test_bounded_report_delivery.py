@@ -4,6 +4,7 @@ import pytest
 
 from grammosaic.app import reports
 from grammosaic.app.relationships.contracts import JobOut
+from grammosaic.app.report_contracts import ReportRequirement
 from grammosaic.app.storage import RelationshipJobRow, RelationshipResultRow, ReportRow
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tools.dispatcher import ResearchTools
@@ -171,7 +172,7 @@ def test_report_preserves_real_expert_guidance_and_exact_record_reference(client
     assert saved.source_message_event_id == message.event_id
     assert read(tools.service, ctx.owner, ctx.research_id, reference).origin.actor == "user"
     with pytest.raises(ValidationError, match="Extra inputs"):
-        reports.ReportRequirement.model_validate({**saved.model_dump(), "unknown_metadata": True})
+        ReportRequirement.model_validate({**saved.model_dump(), "unknown_metadata": True})
 
     revised = tools.call(
         ctx,

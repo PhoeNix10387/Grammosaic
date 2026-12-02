@@ -75,3 +75,15 @@ it("keeps active predictive jobs on the short polling interval", async () => {
   });
   expect(jobs).toHaveBeenCalledTimes(2);
 });
+
+it("keeps a hidden idle catalog quiet and discovers new work on feedback", async () => {
+  vi.useFakeTimers();
+  const plans = vi.spyOn(relationshipApi, "plans").mockResolvedValue([]);
+  const { rerender } = renderHook(({ version }) => useRelationships("r", true, version, false),
+    { initialProps: { version: "initial" } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(61000); });
+  expect(plans).toHaveBeenCalledTimes(1);
+  rerender({ version: "finished" });
+  await act(async () => {});
+  expect(plans).toHaveBeenCalledTimes(2);
+});

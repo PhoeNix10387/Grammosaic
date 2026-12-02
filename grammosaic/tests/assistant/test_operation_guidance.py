@@ -95,7 +95,7 @@ def test_full_guidance_read_returns_exact_identity_and_original_author():
         "history": [],
     }
     tools = WorkspaceTools()
-    tools.service = SimpleNamespace(get=lambda *_: {"requirements": [guidance]})
+    tools.service = SimpleNamespace(read_requirement=lambda *_: guidance)
     value = tools.workspace_requirement_read(
         SimpleNamespace(owner="owner", research_id="research"),
         RequirementRead(requirement_id="expert"),
@@ -155,7 +155,7 @@ def test_interpretation_basis_reaches_shared_service():
     tools = WorkspaceTools()
     tools.service = SimpleNamespace(
         save_measurement_interpretation=lambda *a, **kw: calls.append((a, kw)) or result,
-        get=lambda *_: {"id": "research"},
+        assistant_state=lambda *_: {"id": "research"},
     )
     ctx = SimpleNamespace(owner="owner", research_id="research", task_id="task", task_generation=1)
     receipt = tools.measurement_interpret(ctx, args)

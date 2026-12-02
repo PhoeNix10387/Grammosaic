@@ -33,12 +33,12 @@ class Delivery(Model):
 
 
 class NextStepText(Model):
-    title: str = Field(min_length=1, description="Short name of the suggested research step")
-    reason: str = Field(min_length=1, description="Why this step would help the research now")
+    title: str = Field(min_length=1, description="Short name of the research choice")
+    reason: str = Field(min_length=1, description="Which uncertainty this choice would resolve, in terms meaningful to the researcher")
     message: str = Field(
         min_length=1,
         max_length=20000,
-        description="Short request in the researcher’s voice, ready to send to the assistant. Ask for expert judgment through the question action instead.",
+        description="The exact editable request shown to the researcher. Express the immediate research choice in their language. Carry existing settings through saved context and references. Include a technical choice here only when it is the decision being offered.",
     )
 
     @field_validator("title", "reason", "message")

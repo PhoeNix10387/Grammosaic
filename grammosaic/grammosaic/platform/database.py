@@ -14,9 +14,6 @@ class Base(DeclarativeBase):
 
 class Database:
     def __init__(self, url: str) -> None:
-        if url.startswith("sqlite+pysqlite:///") and ":memory:" not in url:
-            raw_path = url.removeprefix("sqlite+pysqlite:///")
-            Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(
             url,
             connect_args={"check_same_thread": False},
@@ -34,13 +31,24 @@ class Database:
         if engine.dialect.name != "sqlite":
             return
 
+        args, options = engine.dialect.create_connect_args(engine.url)
+        filename = args[0]
+        file_uri = options.get("uri") and filename.startswith("file:")
+        if filename != ":memory:" and not file_uri:
+            Path(filename).parent.mkdir(parents=True, exist_ok=True)
+        query = engine.url.query
+        read_only = file_uri and (
+            query.get("mode") == "ro" or query.get("immutable") in {"1", "yes", "true", "on"}
+        )
+
         @event.listens_for(engine, "connect")
         def set_sqlite_pragmas(dbapi_connection: object, _record: object) -> None:
             cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
             cursor.execute("PRAGMA foreign_keys=ON")
             # Allow brief competing writes and disk stalls without replaying a transaction.
             cursor.execute("PRAGMA busy_timeout=15000")
-            cursor.execute("PRAGMA journal_mode=WAL")
+            if not read_only:
+                cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
     @contextmanager

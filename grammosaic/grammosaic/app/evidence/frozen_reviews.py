@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from grammosaic.app.preparations import review_contracts as c
 from grammosaic.app.relationships.assistance import freeze_focus
-from grammosaic.app.relationships.contracts import OwnedPredictiveReview, PlanOut
+from grammosaic.app.relationships.contracts import OwnedPredictiveOverview, OwnedPredictiveReview, PlanOut
 from grammosaic.app.research.contracts.analysis import RelationshipFocus
 from grammosaic.app.storage import (
     PreparationRow,
@@ -174,7 +174,8 @@ def _predictive(session, research_id, args, artifact):
 
     command = PredictiveInput.model_validate(args, strict=True)
     focus = original_relationship_focus(session, research_id, artifact)
-    value = OwnedPredictiveReview.model_validate_json(
+    model = OwnedPredictiveOverview if "edition" in artifact["data"]["value"] else OwnedPredictiveReview
+    value = model.model_validate_json(
         json.dumps(artifact["data"]["value"]), strict=True
     )
     posterior = command.kind == "posterior"
@@ -191,10 +192,11 @@ def _predictive(session, research_id, args, artifact):
         "Predictive evidence differs from its original input or result",
     )
     if value.value is not None:
+        check = value.value if isinstance(value.value, dict) else value.value.model_dump()
         _require(
-            value.value.input_id == focus.analysis_input_id
-            and value.value.result_id == content
-            and value.value.kind == command.kind,
+            check["input_id"] == focus.analysis_input_id
+            and check["result_id"] == content
+            and check["kind"] == command.kind,
             "Predictive values belong to another input or result",
         )
     return focus

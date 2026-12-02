@@ -14,7 +14,7 @@ vi.mock("../features/results/InclusionResult", () => ({
   InclusionResult: () => <div>原纳入结果</div>,
 }));
 type S = components["schemas"];
-const position: S["DataPosition"] = {
+const position: S["DataPosition-Output"] = {
   kind: "data",
   scroll: 420,
   request: {

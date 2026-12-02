@@ -457,3 +457,32 @@ def test_review_changes_the_original_activity_only_after_replacement(clients):
                 assert (change.previous, change.current, change.reason) == (
                     "原解释", "差距的来源仍不确定", "两组覆盖不同",
                 )
+
+def test_author_correction_appears_on_original_branch_without_reviewer(clients):
+    from grammosaic.app.storage import MemoryRow
+    from grammosaic.research.activities import activity_readings
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    root = "/api/researches/" + rid
+    original = activity(client, root)
+    other = activity(client, root, title="其他研究问题")
+    source = turn(client, rid, activity_id=original["id"])[0]
+    later = turn(client, rid, activity_id=other["id"])[0]
+    prior, revised = uuid4().hex, uuid4().hex
+    with client.app.state.relationships.research.database.session() as session:
+        session.add_all([
+            MemoryRow(id=prior, research_id=rid, revision=1, payload={
+                "record_type": "finding", "source_task": source, "status": "active", "title": "旧读法", "text": "此前判断",
+            }),
+            MemoryRow(id=revised, research_id=rid, revision=2, payload={
+                "record_type": "finding", "source_task": later, "status": "active", "title": "依据改变",
+                "supersedes": prior, "summary": "新判断",
+            }),
+        ])
+        session.flush()
+        rows = {a.id: a.reviewed_change for a in activity_readings(session, rid)}
+        assert rows[other["id"]] is None
+        change = rows[original["id"]]
+        assert (change.record_id, change.previous_title, change.current) == (revised, "旧读法", "新判断")
+        assert change.reason == ""

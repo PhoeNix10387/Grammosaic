@@ -145,7 +145,7 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
     assert verified["missing_fields"] == ["replications"]
     assert replace("adopted", "archive", "cycle").error.code == "conflict"
 
-    directory = {item["id"]: item for item in tools.code_list(ctx, None)["items"]}
+    directory = {item["id"]: item for item in tools.call(ctx, "code.list", {}).data["items"]}
     adopted = {"tool": "code.artifact", "arguments": {"run_id": "adopted", "name": name}}
     assert directory["archive"]["artifacts"][0]["adopted_read"] == adopted
     assert "superseded_by" not in directory["adopted"]["artifacts"][0]

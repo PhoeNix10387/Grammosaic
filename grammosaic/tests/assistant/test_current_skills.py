@@ -8,7 +8,7 @@ import pytest
 from grammosaic.assistant.skills.registry import SkillRegistry
 
 PARTS = {
-    "research": {"entry"},
+    "research": {"entry", "delegation"},
     "materials": {"entry", "discovery", "data", "transforms", "measurement-format"},
     "analysis": {
         "entry",

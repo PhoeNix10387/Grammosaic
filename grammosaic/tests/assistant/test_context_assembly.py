@@ -10,6 +10,7 @@ from grammosaic.assistant.tasks.context import model_research_state, worker_cont
 from grammosaic.assistant.tasks.session import SessionPrompt
 from grammosaic.assistant.tools.types import Invocation, ToolFailure
 from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles, resolve
+from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
 def test_free_reply_and_old_display_are_separate_from_suggestions_and_operations():
@@ -48,12 +49,28 @@ def test_completion_scope_keeps_task_delivery_distinct_from_scientific_closure(r
     ctx = Invocation("owner", "study", {"question": "Research question"}, task_id="local")
     frame = worker_context(ctx, {}, request_text, None, {}, [])
     assert frame["current_request"]["text"] == request_text
-    guidance = frame["completion_scope"]
-    assert "without closure_review" in guidance
-    assert "Do not correct an earlier scientific closure" in guidance
-    assert "correct the affected judgments and reassess scientific closure when warranted" in guidance
-    assert "When substantive review treatment changes" in guidance
-    assert "do not create a reason merely to record delivery" in guidance
+    # Task data carries the actual request; the underlying rule is shared.
+    assert "completion_scope" not in frame
+    from grammosaic.assistant.workflows.research_guidance import research_instructions
+
+    assert "Completing a task does not by itself close the scientific investigation" in research_instructions()
+
+
+def test_saved_receipt_registers_its_locations_only_once(monkeypatch):
+    from grammosaic.assistant.workflows import analysis_evidence
+
+    reading = {"tool": "variables.read", "result_ref": "one", "status": "ok",
+               "data": {"items": [{"label": "Original definition"}]}}
+    handles = EvidenceHandles()
+    handles.register(reading)
+    reference = handles.decode("E1.definition1")
+    assert resolve({"one": reading}, reference) == reading["data"]["items"][0]
+    monkeypatch.setattr(analysis_evidence, "resolve", lambda *_: pytest.fail("Rebuilt a registered location"))
+    handles.register(reading)
+    assert handles.decode("E1.definition1") == reference
+    handles.register({"tool": "variables.read", "result_ref": "two", "status": "error", "data": None})
+    assert handles.locations["E2"] == "two"
+    assert "E2.definition1" not in handles.locations
 
 
 def test_deferred_memory_text_has_a_resolvable_original_handle():
@@ -281,14 +298,15 @@ def test_delivery_workspace_plan_uses_delegated_snapshot_and_distinct_identity(m
             model_dump=lambda: {},
         ),
     )
-    receipt = tools.call(None, "workspace.plan.read", {"plan_id": "workspace-plan"}).data
+    ctx = Invocation("owner", "study", {})
+    receipt = tools.call(ctx, "workspace.plan.read", {"plan_id": "workspace-plan"}).data
     assert receipt["definition"]["y_id"] == "original"
     receipt["definition"]["y_id"] = "changed"
     assert tools.delivery_plan["definition"]["y_id"] == "original"
     with pytest.raises(ToolFailure, match="original delegated plan"):
-        tools.call(None, "workspace.plan.read", {"plan_id": "another-workspace-plan"})
+        tools.call(ctx, "workspace.plan.read", {"plan_id": "another-workspace-plan"})
     with pytest.raises(ToolFailure, match="original result and input"):
-        tools.call(None, "analysis.plan", {"plan_id": "workspace-plan"})
+        tools.call(ctx, "analysis.plan", {"plan_id": "workspace-plan"})
 
 
 def test_trial_context_is_shared_but_background_uses_original_delegation():
@@ -982,3 +1000,29 @@ def test_history_preserves_unscreened_recall_and_reviewed_partial_group():
                             payload={"kind": "result", "data": {"candidate_groups": groups}})
     candidates = event_view(event)["candidates"]
     assert [row["correspondence"] for row in candidates] == ["unreviewed", "direct", "adjacent"]
+
+
+def test_background_preparation_readers_publish_and_enforce_the_same_jobs(tools):
+    from grammosaic.assistant.tasks.execution import DurableTools
+    from grammosaic.assistant.tools.native_bindings import NativeBindings
+
+    scoped = object.__new__(DurableTools)
+    scoped.tools = tools.tools
+    scoped.row = {"preparation_overview": True}
+    scoped.check = lambda ctx: None
+    scoped.comparison_delivery = scoped.delivery_binding = None
+    scoped.preparation_delivery_target = {"preparation_job_id": "job-b"}
+    scoped.preparation_delivery_ids = None
+    binding = NativeBindings()
+    binding.tools = scoped
+
+    def job_schema(name):
+        return binding.tool_schema(name)["properties"]["preparation_job_id"]
+    assert job_schema("data.wide_summary")["enum"] == ["job-b"]
+    scoped.preparation_delivery_ids = {"job-a", "job-b"}
+    for name in ("data.wide_summary", "data.wide_page", "data.availability"):
+        assert job_schema(name)["enum"] == ["job-a", "job-b"]
+        with pytest.raises(ToolFailure, match="job-a, job-b"):
+            scoped.call(None, name, {"preparation_job_id": "source-checksum"})
+    scoped.preparation_delivery_target = None
+    assert "enum" not in job_schema("data.wide_summary")

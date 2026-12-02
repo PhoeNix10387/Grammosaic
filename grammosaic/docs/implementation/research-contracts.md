@@ -1,0 +1,34 @@
+# 共同研究对象的读写契约
+
+这里列出修改应用时需要同时核对的生产者、读取者与身份字段。概念解释和实例见[技术手册](../technical-manual/README.md)。具体 HTTP 请求类型以[接口契约](../../frontend/openapi.json)为准。
+
+## 材料、采用与执行
+
+| 写入 | 读取和使用 | 必须保持的关系 |
+|---|---|---|
+| 研究者或助手修改材料采用 | 探索按指定材料读取，正式准备保存本次采用 | 一个来源可以有多个材料。读来源定义时指定来源，读一次采用时指定材料；历史执行读取冻结版 |
+| 开放代码或加工产生新测量 | 材料架、探索、共同样本与正式准备沿同一测量读取 | 新测量保存直接输入、原对象键和加工含义。需估计参数时，记录估计范围、应用范围和产出值的成员 |
+| 研究采用形成数值输入 | 拟合读取该输入与规格，结果和检查按各自身份读取 | 拟合绑定已就绪的输入作业、输入身份及其规格修订。修改工作方案的标题或说明后，原输入、拟合和预测复制仍对应当时的对象、值状态及计数单位 |
+
+已保存方案可通过 `workspace.plan.update_dependence` 按当前版本局部修改。调用提供方案 ID、预期版本及要替换的依赖块，可附理由和已保存的证据引用。省略某块即沿用原设置，传入空值则关闭该块。实际变更才会增加版本。回执提供变更、方案版本和原冻结绑定，原冻结资料与拟合仍可按原 ID 读取。依赖变更后须重新绑定实际分析规格，观察资料能否复用取决于准备时采用的社会集合是否仍一致。
+
+材料写入和依赖由[研究材料](../../grammosaic/research/materials.py)、[采用变更](../../grammosaic/research/adoption_changes.py)与[准备冻结](../../grammosaic/research/preparation_adoptions.py)处理。研究层负责决定使用哪份资料，数值方法接受已解析的观察、预测项和抽样条件。[单宽表读写](data-modeling/analysis-wide.md) · [模型起始配置](data-modeling/additive-relationship-v3.md) · [统计计算接口](../../../research-methods/README.md)
+
+## 开放代码、图形与原行
+
+输入清单将各项材料、上传件和既有产物绑定到这次运行。产物以运行和文件名定位。原生图从保存的数表选取原行、列和图元标识，支持成员展开的汇总图还需绑定成员表。用户点选图元讨论时，工作台传递原图及其选区。图形作者保存的局部发现引用同一组对象，才能从发现返回图上高亮。领域图沿已保存的探索样本读取地图、分类森林及缺失组的成员。静态图可以作为证据呈现，其像素本身没有行身份。[开放计算输入](../../grammosaic/research/code_inputs.py) · [数表与图元映射](../../grammosaic/research/code_views.py) · [领域图形](../../grammosaic/research/visualizations.py) · [具体交互](../technical-manual/shared-workbench.md#观察与指向)
+
+`workspace.plan.read`、`analysis.plan` 和 `analysis.job` 为已就绪的冻结宽表返回 `code_input`。可逐份复制到 `code.execute.files`，每份引用带有独立文件名。挂载按 `preparation_job_id` 查找本研究的准备作业，并按 `content_digest` 核对表的内容身份。省略查询或将查询的 `scope` 写为 `null` 时读取原准备保存的范围。运行的 `resolved_files` 和 `/work/files.json` 记录作业、内容摘要、查询与行数。挂载失败时，运行错误标识输入文件、作业及失败环节。[代码输入与来源](../../grammosaic/research/code_inputs.py)
+
+
+## 原话、活动与研究判断
+
+研究说明按研究者实际改动的字段保存。并发修改同一字段且取值不同，需要重新核对；上传文件或修改其他字段可与此次编辑并存。原消息保留事件、任务与代次，讨论引用保存发送时选中的对象。待回答的问题归属原讨论，研究者后来切换证据仍可从该问题继续。研究活动组织问题、分支和成果，后台工作沿实际任务归属接回。研究判断记录支持它的依据、适用范围、相应材料和支持性判断。材料采用发生改变时，仅沿记录的依赖检查可能受影响的判断。保留、修改或撤回判断还需给出处置依据。活动的先后关系、用户打开的页面和助手写入的科学判断分别读取。[消息与历史](../../grammosaic/assistant/tasks/session.py) · [活动归属](../../grammosaic/research/activity_organization.py) · [判断依赖](../../grammosaic/research/judgment_dependencies.py) · [变更影响](../../grammosaic/research/judgment_impacts.py)
+
+## 报告、证据和发布
+
+报告对象保存生成时的 HTML、实际引用的材料与来源。正文的来源引用指向已阅读的段落，研究证据指向已存运行或产物，关键比例另绑定原表分子、分母和参照组。同一来源多次出现可共用书目项并分别保留返回位置。[数值比较](../../grammosaic/research/key_comparisons.py) · [正文及引文渲染](../../grammosaic/app/report_narrative.py)
+
+同一写作请求可保存多份私有草稿。主助手核读当前草稿再按其身份发布；仅有经过核对的一处图注修订可沿用已读底稿。正式列表和预览按发布状态筛选，导出使用保存的原 HTML。持续委托另将最终报告与委托绑定，后台完成与停止按实际任务代次处理。修订已交付的解释时可用新稿沿用正确的原分析。[发布前核读](../../grammosaic/app/report_publication.py) · [报告保存](../../grammosaic/app/reports.py) · [委托交付读取](../../grammosaic/research/delivery.py)
+
+助手按所需内容读取同一版报告。`body` 读取默认可见正文，`figures` 读取图题、图注及图内可读数据，`draft` 读作者稿，`details` 供核对支持材料，`html` 取得原渲染文档。图形位置和视觉遮挡须在实际渲染中核实。[报告阅读投影](../../grammosaic/assistant/workflows/report_reading.py) · [研究判断及其修订](../technical-manual/judgments-and-reports.md)

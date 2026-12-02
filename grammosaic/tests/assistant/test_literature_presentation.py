@@ -117,15 +117,14 @@ def test_filtered_catalogue_keeps_every_identity_and_exact_metadata_access(filte
     assert view["items"][0]["classification"] == {
         "priority": "P1",
         "categories": ["linguistic-concepts"],
-        "reason": "Current curation basis",
     }
     assert catalogue_reread(original, "/data/items") == view["items"]
     assert (
-        catalogue_reread(original, "/data/items/0/metadata")
+        catalogue_reread(original, view["items"][0]["metadata_read"].split("#")[1])
         == original["data"]["items"][0]["metadata"]
     )
     assert (
-        catalogue_reread(original, "/data/items/0/classification")
+        catalogue_reread(original, view["items"][0]["classification_read"].split("#")[1])
         == original["data"]["items"][0]["classification"]
     )
 
@@ -135,6 +134,7 @@ def test_exact_work_catalogue_preserves_full_abstract_and_defers_curation_histor
     view = compact(original)["data"]
     assert view["view"] == "selected_work_metadata"
     assert view["items"][0]["metadata"] == original["data"]["items"][0]["metadata"]
+    assert view["items"][0]["classification"]["reason"] == "Current curation basis"
     assert "prior" not in view["items"][0]["classification"]
     assert catalogue_reread(original, "/data/items/0") == original["data"]["items"][0]
 
@@ -259,6 +259,19 @@ def test_selected_reader_directory_and_quote_boundaries():
         assert following["units"][0]["id"] != page["units"][0]["id"]
         unit = page["units"][0]
         quote = library.quote(document, unit["id"], 0, 1, unit["text_sha256"])
+        from grammosaic.app.evidence.references import selected_source_observation
+        from grammosaic.assistant.tasks.writing_sources import source_entries
+
+        assert quote["source"]["document_id"] == document
+        assert quote["source"]["work_id"] == page["source"]["work_id"]
+        receipt = {"status": "ok", "tool": "literature.quote", "result_ref": "E1",
+                   "data": {"value": quote}}
+        assert selected_source_observation(receipt, "/data/value/text") == {"scope": "located_quotation"}
+        assert selected_source_observation(receipt, "/data/value/source/title") == {"scope": "citation_only"}
+        reading = source_entries({"E1": receipt})["E1"]["reading"]
+        assert reading["scope"] == "located_quotation"
+        assert {key: reading["location"][key] for key in ("unit_id", "start", "end")} == {
+            "unit_id": unit["id"], "start": 0, "end": 1}
         assert quote["precision"] == "block"
         assert quote["limitations"] == unit["limitations"]
         assert quote["page"] == unit["page"] and quote["file_sha256"] == unit["file_sha256"]

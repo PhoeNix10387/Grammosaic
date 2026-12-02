@@ -27,11 +27,6 @@ __pycache__/
 file:*/
 
 # Installation and experiment notes maintained on this server
-/grammosaic/docs/status.md
-/grammosaic/docs/health-check/
-/grammosaic/docs/research/
-/grammosaic/docs/operations/developer-handoff.md
-/grammosaic/docs/operations/resources.md
 /grammosaic/deployment.json
 *.log
 *.tsbuildinfo

@@ -415,3 +415,16 @@ def test_parallel_reading_directory_preserves_adoptions_and_exact_detail_locatio
         assert "adopted_interpretations" not in column
     assert "current_overview" not in entry
     assert original == before
+
+
+def test_located_probability_read_distinguishes_levels_from_differences_without_loading_fit():
+    base = "result:saved#/data/value/category_probabilities/result/"
+    difference = receipt("result:diff", "evidence.result", [
+        {"variable_id": "v", "from_code_id": "a", "to_code_id": "b", "posterior": {}}
+    ], result_ref=base+"differences")
+    level = receipt("result:prob", "evidence.result", [
+        {"variable_id": "v", "code_id": "a", "posterior": {}}
+    ], result_ref=base+"categories")
+    assert evidence_reading(difference, {})["reading_kind"] == "category_probability_differences"
+    assert evidence_reading(level, {})["reading_kind"] == "category_probability_levels"
+    assert evidence_reading({**level, "input": difference["input"]}, {})["reading_kind"] == "located_receipt"

@@ -1,11 +1,9 @@
 """Installed-source status has the same identities at HTTP and assistant boundaries."""
 
 from concurrent.futures import Future
-from types import SimpleNamespace
 
 from grammosaic.assistant.tools.dispatcher import ResearchTools
-from grammosaic.assistant.tools.types import Invocation
-from tests.fixtures.workspace import clients as clients  # noqa: F401
+from tests.fixtures.workspace import clients, create  # noqa: F401
 
 
 def test_ready_source_status_preserves_identity_for_http_and_assistant(clients, monkeypatch):
@@ -25,13 +23,9 @@ def test_ready_source_status_preserves_identity_for_http_and_assistant(clients, 
     assert response.status_code == 200, response.text
     for key, value in expected.items():
         assert response.json()[key] == value
-    ctx = Invocation("owner", "study", {"evidence": None, "view": {}})
-    tools = ResearchTools(
-        SimpleNamespace(evidence=None, get=lambda *args: ctx.research),
-        config,
-        preparations=client.app.state.preparations,
-    )
-    tools.resource_versions = lambda: {}
+    tools = ResearchTools(client.app.state.assistant.store.service, config,
+                          preparations=client.app.state.preparations)
+    ctx = tools.begin("user_a", create(client)["id"])
     result = tools.call(ctx, "data.assets", {})
     assert result.status == "ok", result.error
     for key, value in expected.items():

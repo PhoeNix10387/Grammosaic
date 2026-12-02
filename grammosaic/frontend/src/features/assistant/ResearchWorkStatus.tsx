@@ -17,7 +17,7 @@ import {
 } from "./AssistantActivity";
 import { FloatingWorkHud } from "./FloatingWorkHud";
 import { ResearchMarkdown } from "./ResearchMarkdown";
-import { activeTask, labels, type Event, type Task } from "./taskState";
+import { activeTask, comparisonDeliveryLabel, labels, type Event, type Task } from "./taskState";
 import "./research-work-status.css";
 
 type Delegation = components["schemas"]["ResearchDelegation"];
@@ -399,6 +399,7 @@ export function ResearchWorkStatus({
   const stopped =
     task?.status === "stopped" ||
     (!foreground && currentDelegation?.status === "stopped");
+  const groupSummary = comparisonDeliveryLabel(task);
   const waitingForExpert =
     task?.status === "waiting_for_input" ||
     (!foreground && currentDelegation?.status === "needs_input");
@@ -475,7 +476,7 @@ export function ResearchWorkStatus({
   ];
   const backgroundCount = backgroundWork.length;
   const backgroundStopped = background?.status === "stopped";
-  const summary = taskSummary(
+  const summary = groupSummary ?? taskSummary(
     task,
     currentDelegation,
     background?.status === "queued" || background?.status === "running",
@@ -524,6 +525,8 @@ export function ResearchWorkStatus({
     ? "暂时无法确认工作状态"
     : pendingSubmission
       ? "正在确认发送"
+      : groupSummary && !pending.some(question => question.blocking) && !stopped
+        ? groupSummary
       : foreground
         ? foregroundSummary
         : taskWarning ||
@@ -688,7 +691,9 @@ export function ResearchWorkStatus({
       : undefined;
   const mainSummary = (
     <>
-      {usagePaused && !activeBackground && !foreground && !workUnknown ? "助手已达用量上限，已暂停" : primary}
+      {usagePaused && !activeBackground && !foreground && !workUnknown
+        ? [groupSummary, "助手已达用量上限，已暂停"].filter(Boolean).join(" · ")
+        : primary}
       {workUnknown && lastUpdatedAt && (
         <>
           {" "}

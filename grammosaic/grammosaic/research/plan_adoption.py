@@ -1,12 +1,13 @@
 """Save an editable research plan with its chosen materials, design and reasons."""
 
+from copy import deepcopy
 from uuid import uuid4
 
 from grammosaic.app.storage import TaskRow
-from grammosaic.errors import ConflictError
+from grammosaic.errors import ConflictError, StaleVersionError
 from grammosaic.research import choices
-from grammosaic.research.materials import derive_scope, plan_input_materials, same_materials
-from grammosaic.research.objects import ChoiceOrigin
+from grammosaic.research.materials import derive_scope, same_plan_materials
+from grammosaic.research.objects import ChoiceOrigin, PlanDefinition
 from grammosaic.research.operation_basis import record_operation, resolve_basis
 
 
@@ -20,7 +21,7 @@ def save_plan_in_session(
 
     source_task = session.get(TaskRow, origin.task_id) if origin and origin.task_id else None
     active_for_task(record, source_task)
-    choices.validate_references(session, research_id, command.evidence_refs)
+    choices.validate_references(session, research_id, command.evidence_refs, service=service, owner=owner)
     basis = resolve_basis(session, record, command.operation_basis)
     existing = service.plan_from_record(record, plan_id) if plan_id else None
     if existing is not None and command.expected_version != existing["version"]:
@@ -168,7 +169,7 @@ def save_plan_in_session(
     )
     if existing:
         same_preparation_inputs = (
-            same_materials(plan_input_materials(existing), plan_input_materials(value))
+            same_plan_materials(existing, value)
             and existing["definition"]["y_id"] == value["definition"]["y_id"]
             and existing["definition"]["society_collection_id"]
             == value["definition"]["society_collection_id"]
@@ -209,3 +210,88 @@ def save_plan_in_session(
     )
     session.flush()
     return value
+
+
+def update_dependence_in_session(service, session, record, command, *, origin):
+    """Revise selected dependence blocks against the locked, saved plan."""
+    existing = service.plan_from_record(record, command.plan_id)
+    if existing["version"] != command.expected_version:
+        raise StaleVersionError("此方案已修改，请使用当前版本修改依赖配置。")
+
+    updated = deepcopy(existing)
+    definition = updated["definition"]
+    changes = []
+    for update in command.updates:
+        target = (
+            definition.setdefault("parameters", {})
+            if update.field in {"phylogeny", "spatial"}
+            else definition
+        )
+        before = target.get(update.field)
+        after = update.value.model_dump(mode="json") if update.value is not None else None
+        if before != after:
+            target[update.field] = after
+            changes.append({"field": update.field, "before": before, "after": after})
+
+    frozen = {key: existing.get(key) for key in ("preparation_job_id", "analysis_plan_id")}
+    receipt = {
+        "id": existing["id"],
+        "version": existing["version"],
+        "changes": changes,
+        "previous_frozen_binding": frozen,
+    }
+    if not changes:
+        return receipt
+
+    rationale = command.rationale
+    reason = rationale.reason if rationale else ""
+    evidence_refs = rationale.evidence_refs if rationale else []
+    choices.validate_references(
+        session, record.id, evidence_refs, service=service, owner=record.owner_id
+    )
+    if any(change["field"].startswith("family_") for change in changes):
+        candidate = PlanDefinition.model_validate(definition)
+        terms = {term.variable_id for term in candidate.terms}
+        family = candidate.family_heterogeneity
+        decomposition = candidate.family_decomposition
+        if (
+            (family and family.coefficient and family.coefficient.focal_variable_id not in terms)
+            or (decomposition and decomposition.focal_variable_id not in terms)
+        ):
+            raise ConflictError("语系依赖配置的关注变量必须为此方案的 X。")
+
+    # An intercept-only model uses society observations only with spatial dependence.
+    if not definition.get("terms") and any(
+        change["field"] == "spatial"
+        and (change["before"] is None) != (change["after"] is None)
+        for change in changes
+    ):
+        updated["preparation_job_id"] = None
+    updated["analysis_plan_id"] = None
+    updated["version"] += 1
+    updated["choice_reasons"] = choices.update_reasons(
+        existing,
+        updated,
+        reason,
+        evidence_refs,
+        origin,
+        fields=(
+            "definition.parameters",
+            "definition.family_heterogeneity",
+            "definition.family_decomposition",
+        ),
+    )
+    service.replace_plan(record, updated)
+    receipt["version"] = updated["version"]
+    record_operation(
+        session,
+        record,
+        operation_id=command.operation_id,
+        operation="analysis_configuration_saved",
+        basis=resolve_basis(session, record, None),
+        before={"plan_id": existing["id"], "version": existing["version"], **frozen},
+        after=receipt,
+        targets=[{"kind": "plan", "id": updated["id"]}],
+        origin=origin,
+    )
+    return receipt

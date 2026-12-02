@@ -29,6 +29,10 @@ class ToolFailure(Exception):
         self.code, self.message = code, message
 
 
+class IssuedObservation(dict):
+    """Detached tool observation whose contents the host treats as fixed after issue."""
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -61,7 +65,6 @@ class Invocation:
     cancelled: threading.Event = field(default_factory=threading.Event)
     results: dict = field(default_factory=dict)
     trace: list = field(default_factory=list)
-    last_actions: dict = field(default_factory=dict)
     progress: int = 0
     lock: threading.RLock = field(default_factory=threading.RLock)
     task_id: str | None = None

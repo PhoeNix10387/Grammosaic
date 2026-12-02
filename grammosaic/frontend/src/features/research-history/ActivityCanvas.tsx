@@ -7,10 +7,26 @@ import {
   type ZoomTransform,
 } from "d3-zoom";
 import { writeResearchElementDrag } from "../../shared/ResearchElement";
-import { activityGraph, type Activity, type ActivityArrival } from "./researchHistoryProjection";
+import { activityGraph, analysisTracks, type Activity, type ActivityArrival } from "./researchHistoryProjection";
 import { layoutActivityGraph } from "./researchHistoryLayout";
 import type { PathNode } from "../../shared/api/workspace";
 import type { PathPosition } from "./researchPathLayout";
+
+import { ideaGroups, ResearchIdeaOverview } from "./ResearchIdeaOverview";
+
+const overviewThreshold = 0.77;
+
+export type HistoryGraphPlace = {
+  expansion: Map<string, boolean>;
+  expandedWork: Set<string>;
+  transform: ZoomTransform;
+  positions: Map<string, PathPosition>;
+  evidence?: string;
+  allActivities?: boolean;
+  overview?: boolean;
+  revisions?: Set<string>;
+  scroll?: Map<string, number>;
+};
 
 function revealOffset(start: number, end: number, viewportSize: number) {
   const padding = 16;
@@ -33,26 +49,51 @@ export function ActivityCanvas({
   selected,
   onSelect,
   onReadRelation,
+  onClearReading,
   workByActivity,
+  methodsByActivity,
+  findings,
+  ungroupedId,
   onOpenWork,
+  bookmark,
 }: {
+  bookmark?: React.RefObject<HistoryGraphPlace | undefined>;
   research: string;
   activities: Activity[];
   arrival?: ActivityArrival;
   selected?: string;
   onSelect: (id: string) => void;
+  onClearReading: () => void;
+  methodsByActivity: ReadonlyMap<string, readonly PathNode[]>;
+  findings?: Record<string, string> | null;
+  ungroupedId: string;
   workByActivity: ReadonlyMap<string, PathNode[]>;
   onOpenWork: (node: PathNode) => void;
   onReadRelation: (activityId: string, recordId: string) => void;
 }) {
   const arrivalKey = arrival?.key;
+  const deliveredResults = new Set(arrival?.products?.filter(p => p.kind === "job" && p.result_id).map(p => p.result_id));
   const relatedKey = JSON.stringify(arrival?.related ?? []);
   const openedArrival = useRef("");
-  const [expansion, setExpansion] = useState(new Map<string, boolean>());
+  const [restored] = useState(() => bookmark?.current);
+  const [expansion, setExpansion] = useState(() => restored?.expansion ?? new Map<string, boolean>());
   const cameraAnchor = useRef<string>(undefined);
+  const tracks = useMemo(() => analysisTracks(activities, methodsByActivity, ungroupedId), [activities, methodsByActivity, ungroupedId]);
+  const [allActivities, setAllActivities] = useState(restored?.allActivities ?? false);
+  const groups = useMemo(() => ideaGroups(activities, methodsByActivity, ungroupedId), [activities, methodsByActivity, ungroupedId]);
+  const canSummarize = groups.length > 0 && activities.filter(a => a.id !== ungroupedId).length > 2;
+  const [overview, setOverview] = useState(restored?.overview ?? false);
+  const far = overview && canSummarize;
+  const [detailId, setDetailId] = useState<string>();
+  const [revisions, setRevisions] = useState(() => restored?.revisions ?? new Set<string>());
+  const focusOutside = !!tracks && [selected, ...(arrival?.related ?? [])].some(id => id && !tracks.visible.has(id));
+  const arrivalSignature = JSON.stringify([arrivalKey, relatedKey]);
+  const [compactArrival, setCompactArrival] = useState<string>();
+  const compact = tracks && !allActivities && (!focusOutside || (compactArrival === arrivalSignature && (!selected || selected === arrival?.activity))) ? tracks : undefined;
+  const shown = compact?.activities ?? activities;
   const graph = useMemo(
-    () => activityGraph(activities, expansion),
-    [activities, expansion],
+    () => activityGraph(shown, compact ? new Map(shown.map(a => [a.id, true])) : expansion),
+    [shown, expansion, compact],
   );
   const [hoveredEdge, setHoveredEdge] = useState<string>();
   const [focusedEdge, setFocusedEdge] = useState<string>();
@@ -130,26 +171,42 @@ export function ActivityCanvas({
       setRelationChoice(item.edge.id);
     }
   }
-  const previous = useRef(new Map<string, PathPosition>());
-  const [expandedWork, setExpandedWork] = useState(new Set<string>());
+  const previous = useRef(restored?.positions ?? new Map<string, PathPosition>());
+  const [expandedWork, setExpandedWork] = useState(() => restored?.expandedWork ?? new Set<string>());
   const workRows = useMemo(() => new Map([...workByActivity].map(([id, entries]) =>
-    [id, expandedWork.has(id) ? entries.length : 0])), [workByActivity, expandedWork]);
+    [id, expandedWork.has(id) ? Math.min(entries.length, 5) : 0])), [workByActivity, expandedWork]);
+  const [measuredNodes, setMeasuredNodes] = useState(new Map<string, { width: number; height: number }>());
   const layout = useMemo(
-    () => layoutActivityGraph(graph, previous.current, workRows),
-    [graph, workRows],
+    () => layoutActivityGraph(graph, previous.current, workRows, methodsByActivity, !!compact, revisions, measuredNodes),
+    [graph, workRows, methodsByActivity, compact, revisions, measuredNodes],
   );
   const svg = useRef<SVGSVGElement>(null);
   const viewport = useRef<SVGGElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const behavior = useRef<ZoomBehavior<SVGSVGElement, unknown> | null>(null);
-  const transform = useRef<ZoomTransform>(zoomIdentity);
+  const transform = useRef<ZoomTransform>(restored?.transform ?? zoomIdentity);
+  const scroll = useRef(new Map(restored?.scroll));
+  function openEvidence(node: PathNode) {
+    if (bookmark) bookmark.current = {
+      expansion, expandedWork, allActivities, overview, revisions, transform: transform.current, positions, scroll: scroll.current, evidence: node.id,
+    };
+    onOpenWork(node);
+  }
+  // Other readers (findings, literature) can also leave the graph.
+  useLayoutEffect(() => () => {
+    if (bookmark && hasCamera.current) bookmark.current = {
+      expansion, expandedWork, allActivities, overview, revisions, transform: transform.current, positions: previous.current,
+      evidence: bookmark.current?.evidence, scroll: scroll.current,
+    };
+  }, [bookmark, expansion, expandedWork, allActivities, overview, revisions]);
   const [size, setSize] = useState({ width: 1000, height: 540 });
   const marker = useId().replaceAll(":", "");
-  const lastSelection = useRef<string>(undefined);
-  const lastArrival = useRef<string>(undefined);
+  const lastSelection = useRef<string>(restored ? selected : undefined);
+  const lastArrival = useRef<string>(restored ? arrivalKey : undefined);
   const lastCameraSize = useRef(size);
   const measuredSize = useRef(size);
-  const hasCamera = useRef(false);
+  const hasCamera = useRef(!!restored);
+  const movedCamera = useRef(!!restored);
   const activeRelation = graph.edges.find(
     ({ edge }) => edge.id === (focusedEdge ?? hoveredEdge),
   );
@@ -183,6 +240,28 @@ export function ActivityCanvas({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  // Measure the typeset entries in graph coordinates; zoom does not change their line breaks.
+  useLayoutEffect(() => {
+    if (!viewport.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(entries => {
+      setMeasuredNodes(previous => {
+        let next = previous;
+        for (const { target } of entries) {
+          const node = target as HTMLElement;
+          const id = node.parentElement?.getAttribute("data-activity");
+          const width = node.offsetWidth, height = node.offsetHeight;
+          if (!id || !width || !height) continue;
+          const old = previous.get(id);
+          if (old?.width === width && old.height === height) continue;
+          if (next === previous) next = new Map(previous);
+          next.set(id, { width, height });
+        }
+        return next;
+      });
+    });
+    viewport.current.querySelectorAll(".history-graph-node").forEach(node => observer.observe(node));
+    return () => observer.disconnect();
+  }, [graph]);
   function fitTransform(padding = 40) {
     if (!positions.size) return zoomIdentity;
     const boxes = [...positions.values()];
@@ -202,12 +281,35 @@ export function ActivityCanvas({
     );
     return zoomIdentity
       .translate(
-        (size.width - graphWidth * scale) / 2 - minX * scale,
-        (size.height - graphHeight * scale) / 2 - minY * scale,
+        (size.width - graphWidth * scale) * (positions.size === 1 ? 0.32 : 0.5) - minX * scale,
+        (size.height - graphHeight * scale) * 0.46 - minY * scale,
       )
       .scale(scale);
   }
+  function zoomInto(id: string) {
+    movedCamera.current = true;
+    cameraAnchor.current = id;
+    if (tracks?.visible.has(id)) {
+      setCompactArrival(arrivalSignature);
+      setAllActivities(false);
+    } else if (compact) setAllActivities(true);
+    if (groups.some(g => g.joins.some(a => a.id === id))) onSelect(id);
+    else if (selected && selected !== id) onClearReading();
+    const parents = new Map(activities.map(a => [a.id, a.parent_id]));
+    setExpansion(old => {
+      const next = new Map(old), seen = new Set<string>();
+      for (let p = parents.get(id); p && !seen.has(p); p = parents.get(p)) {
+        next.set(p, true);
+        seen.add(p);
+      }
+      return next;
+    });
+    setDetailId(id);
+    setOverview(false);
+  }
   function fit() {
+    movedCamera.current = true;
+    setOverview(canSummarize && fitTransform().k < overviewThreshold);
     if (svg.current && behavior.current)
       select(svg.current).call(behavior.current.transform, fitTransform());
   }
@@ -222,14 +324,19 @@ export function ActivityCanvas({
       .scaleExtent([0.15, 2.5])
       .filter(
         (event) =>
-          event.type === "wheel" ||
-          (!event.button &&
+          (event.type === "wheel" && !(event.target instanceof Element && event.target.closest(".history-node-work"))) ||
+          (event.type !== "wheel" && !event.button &&
             !(
               event.target instanceof Element &&
               event.target.closest('button, [role="button"]')
             )),
       )
       .on("zoom", (event) => {
+        if (event.sourceEvent) {
+          movedCamera.current = true;
+          if (canSummarize && event.transform.k < overviewThreshold && event.transform.k < transform.current.k)
+            setOverview(true);
+        }
         transform.current = event.transform;
         select(viewport.current).attr("transform", event.transform.toString());
       });
@@ -240,7 +347,7 @@ export function ActivityCanvas({
       select(node).on(".zoom", null);
       behavior.current = null;
     };
-  }, [size.width, size.height]);
+  }, [size.width, size.height, canSummarize]);
   useLayoutEffect(() => {
     if (!svg.current || !behavior.current || !positions.size) return;
     if (selectionAnchor && selectionAnchor !== selected) return;
@@ -260,8 +367,10 @@ export function ActivityCanvas({
       next = next.translate(prior.x - current.x, prior.y - current.y);
     const focus = selected ? positions.get(selected) : undefined;
     const initial = focus ?? current ?? positions.values().next().value;
-    if (!hasCamera.current && initial) {
+    if (initial && (!hasCamera.current || ((lastCameraSize.current !== size || positions !== oldPositions) && !selected && !cameraAnchor.current && !movedCamera.current))) {
       const fitted = fitTransform(20);
+      if (host.current?.clientWidth && !selected && !movedCamera.current)
+        setOverview(canSummarize && fitted.k < overviewThreshold);
       const scale = 0.85;
       next =
         fitted.k >= scale
@@ -307,28 +416,46 @@ export function ActivityCanvas({
       }
       if (dx || dy) next = next.translate(dx / next.k, dy / next.k);
     }
-    if (arrivalKey && lastArrival.current !== arrivalKey && focus &&
-        !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      svg.current.querySelectorAll(".history-arrival, .history-related-arrival").forEach(node => node.animate?.(
-        [{ backgroundColor: "var(--color-selected-surface)", opacity: 0.72 }, { opacity: 1 }],
-        { duration: 850, easing: "ease-out" },
-      ));
+    if (detailId && positions.has(detailId)) {
+      const p = positions.get(detailId)!;
+      const boxes = [...positions.values()];
+      const left = Math.min(...boxes.map(b => b.x)), right = Math.max(...boxes.map(b => b.x + b.width));
+      const x = right - left <= size.width - 32 ? (size.width - (right - left)) / 2 - left : (size.width - p.width) / 2 - p.x;
+      next = zoomIdentity.translate(x, Math.max(62, (size.height - p.height) / 2) - p.y);
+      setDetailId(undefined);
     }
+    if (arrivalKey && arrivalKey !== lastArrival.current && selected) setOverview(false);
     lastCameraSize.current = size;
     hasCamera.current = true;
     lastSelection.current = selected;
     lastArrival.current = arrivalKey;
     if (next !== transform.current)
       select(svg.current).call(behavior.current.transform, next);
-  }, [graph.groups, positions, selected, selectionAnchor, size, arrivalKey]);
+  }, [graph.groups, positions, selected, selectionAnchor, size, arrivalKey, detailId, canSummarize]);
   function zoomBy(factor: number) {
+    movedCamera.current = true;
+    if (far) {
+      if (factor > 1) zoomInto(selected ?? cameraAnchor.current ?? groups[0].root.id);
+      return;
+    }
+    if (factor < 1 && canSummarize && transform.current.k * factor < overviewThreshold) setOverview(true);
     if (svg.current && behavior.current)
       select(svg.current).call(behavior.current.scaleBy, factor);
   }
   return (
     <div ref={host} className="history-activity-canvas">
+      {!far && tracks && <div className="history-track-switch" aria-label="研究图范围">
+        <button type="button" aria-pressed={!!compact} onClick={() => { if (focusOutside) onClearReading(); setCompactArrival(arrivalSignature); setAllActivities(false); movedCamera.current = false; hasCamera.current = false; }}>分析分支</button>
+        <button type="button" aria-pressed={!compact} onClick={() => {
+          setAllActivities(true);
+          if (cameraAnchor.current) setDetailId(cameraAnchor.current);
+          else { movedCamera.current = false; hasCamera.current = false; }
+        }}>全部活动</button>
+      </div>}
       <svg
         ref={svg}
+        style={far ? {visibility: "hidden"} : undefined}
+        aria-hidden={far || undefined}
         className="history-activity-graph"
         aria-label="研究活动与推进关系"
         role="group"
@@ -347,54 +474,28 @@ export function ActivityCanvas({
             <path
               d="M0 1L9 5L0 9"
               fill="none"
-              stroke="var(--color-primary)"
-              strokeWidth="1.6"
+              stroke="context-stroke"
+              strokeWidth="1.5"
             />
           </marker>
         </defs>
         <g ref={viewport}>
-          {activities.map((activity) => {
-            const parent = positions.get(activity.id);
-            if (!parent || !graph.expanded.has(activity.id)) return null;
-            const children = (graph.childrenOf.get(activity.id) ?? [])
-              .map(({ id }) => positions.get(id))
-              .filter((position): position is PathPosition => !!position);
-            if (!children.length || graph.parentOf.has(activity.id))
-              return null;
-            const bounds = [parent, ...children];
-            const x = Math.min(...bounds.map((position) => position.x)) - 14;
-            const y = Math.min(...bounds.map((position) => position.y)) - 14;
-            return (
-              <rect
-                key={activity.id}
-                className="history-graph-group"
-                aria-label={`${activity.title}及其子活动`}
-                x={x}
-                y={y}
-                width={
-                  Math.max(
-                    ...bounds.map((position) => position.x + position.width),
-                  ) -
-                  x +
-                  14
-                }
-                height={
-                  Math.max(
-                    ...bounds.map((position) => position.y + position.height),
-                  ) -
-                  y +
-                  14
-                }
-                rx="15"
-              />
-            );
-          })}
+          <g className="history-evidence-stems" aria-hidden="true">
+            {[...layout.stems].map(([id, d]) => <path key={id} d={d} vectorEffect="non-scaling-stroke" />)}
+          </g>
           <g>
             {orderedEdges.map((item) => {
               const { edge, kind, relations } = item;
               const related = incident(edge);
               return (
                 <g key={edge.id}>
+                  {compact && kind === "contrast" && (() => {
+                    const a = positions.get(edge.source)!, b = positions.get(edge.target)!;
+                    if (a.column !== b.column) return null;
+                    const [upper, lower] = a.y < b.y ? [a, b] : [b, a];
+                    if (lower.y - upper.y - upper.height > 50) return null;
+                    return <text className="history-track-relation" x={upper.x + upper.width / 2 + 8} y={(upper.y + upper.height + lower.y) / 2 + 4}>对照</text>;
+                  })()}
                   <path
                     d={layout.paths.get(edge.id)}
                     className="history-edge-underlay"
@@ -446,6 +547,16 @@ export function ActivityCanvas({
             .filter((activity) => positions.has(activity.id))
             .map((activity) => {
               const position = positions.get(activity.id)!;
+              const change = activity.reviewed_change;
+              const trackMethods = methodsByActivity.get(activity.id);
+              const outcome = trackMethods?.[0]?.title.match(/^(.+?)\s+~\s+/u)?.[0];
+              const commonPrefix = outcome && trackMethods?.every(m => m.title.startsWith(outcome)) ? outcome : "";
+              const methodLabels = trackMethods?.map(method => {
+                const label = method.title.slice(commonPrefix.length);
+                const code = label.match(/^([A-Za-z]+[0-9]+[A-Za-z]?|[0-9]+[A-Z])\s+/u);
+                return { method, label, code: code?.[1] };
+              });
+              const alignCodes = methodLabels?.every(entry => entry.code);
               const children = graph.childrenOf.get(activity.id)?.length ?? 0;
               const work = workByActivity.get(activity.id);
               const showWork = expandedWork.has(activity.id);
@@ -460,9 +571,11 @@ export function ActivityCanvas({
                   data-activity={activity.id}
                 >
                   <div
-                    className={`history-graph-node${selected === activity.id ? " is-selected" : ""}${arrival?.activity === activity.id ? " history-arrival" : arrival?.related?.includes(activity.id) ? " history-related-arrival" : ""}`}
+                    className={`history-graph-node ${cameraAnchor.current === activity.id ? "is-camera-anchor" : ""} ${trackMethods ? "is-track" : ""} ${change ? "has-revision" : ""} ${!activity.parent_id && activity.id !== ungroupedId ? "is-question" : "is-activity"}${restored?.evidence === activity.id ? " is-returned" : ""}${selected === activity.id ? " is-selected" : ""}${arrival?.activity === activity.id ? " history-arrival" : arrival?.related?.includes(activity.id) ? " history-related-arrival" : ""}`}
                   >
-                    <button
+                    {activity.id === ungroupedId ? (
+                      <div className="history-graph-node-reading"><strong>{activity.title}</strong></div>
+                    ) : <button
                       className="history-graph-node-reading"
                       draggable
                       onDragStart={event => writeResearchElementDrag(event.dataTransfer, research, {
@@ -476,10 +589,24 @@ export function ActivityCanvas({
                     >
                       <strong>{activity.title}</strong>
                       {activity.reviewed_change
-                        ? <p className="history-node-revision">复核后 · {activity.reviewed_change.title}</p>
+                        ? <p className="history-node-revision">{activity.reviewed_change.title}</p>
                         : activity.question && <p>{activity.question}</p>}
-                    </button>
-                    {children > 0 && (
+                    </button>}
+                    {commonPrefix && <small className="history-track-outcome">{commonPrefix.replace(/\s+~\s+$/u, "")}</small>}
+                    {methodLabels?.map(({ method, label, code }) => <button key={method.id} type="button" data-method={method.id}
+                      className={`history-track-method${method.target?.kind === "job" && method.target.result_id && deliveredResults.has(method.target.result_id) ? " is-delivered" : ""}${restored?.evidence === method.id ? " is-returned" : ""}`}
+                      title={method.title} aria-label={method.status + " " + method.title} disabled={!method.target}
+                      onClick={() => openEvidence(method)}>
+                      <span className={alignCodes ? "history-method-title" : undefined}>
+                        {alignCodes && code ? <><span className="history-method-code">{code}</span> {label.slice(code.length).trimStart()}</> : label}
+                      </span><small>{method.status}{method.target && <span className="history-row-arrow" aria-hidden="true">↗</span>}</small>
+                    </button>)}
+                    {(change || (children > 0 && !compact) || !!work?.length) && <div className="history-node-actions">
+                    {change && <button type="button" className="history-graph-expand" aria-expanded={revisions.has(activity.id)}
+                      onClick={() => { cameraAnchor.current = activity.id; setRevisions(old => {
+                        const next = new Set(old); if (next.has(activity.id)) next.delete(activity.id); else next.add(activity.id); return next;
+                      }); }}>{revisions.has(activity.id) ? "收起修订" : "查看修订"}</button>}
+                    {children > 0 && !compact && (
                       <button
                         className="history-graph-expand"
                         aria-expanded={isExpanded}
@@ -504,7 +631,7 @@ export function ActivityCanvas({
                         {isExpanded ? "− 收起" : `＋ ${children} 项工作`}
                       </button>
                     )}
-                    {work?.length ? <>
+                    {!!work?.length && (
                       <button type="button" className="history-graph-expand" aria-expanded={showWork}
                         aria-label={`${showWork ? "收起" : "展开"}${activity.title}的分析与成果`}
                         onClick={() => {
@@ -514,20 +641,30 @@ export function ActivityCanvas({
                             if (showWork) next.delete(activity.id); else next.add(activity.id);
                             return next;
                           });
-                        }}>{showWork ? "▾" : "▸"} 分析与成果 · {work.length}</button>
-                      {showWork && <ul className="history-node-work">{work.map(node =>
-                        <li key={node.id}><button type="button" title={node.title} onClick={() => onOpenWork(node)}>
+                        }}>{showWork ? "▾" : "▸"} 分析与成果 · {work.length}</button>)}
+                    </div>}
+                    {change && revisions.has(activity.id) && <div className="history-inline-revision">
+                      <small>此前判断</small><p>{change.previous_title || change.previous}</p>
+                      {change.reason && <p title={change.reason}>{change.reason}</p>}
+                      {change.record_id && <button type="button" onClick={() => onReadRelation(activity.id, change.record_id!)}>查看修订依据 ↗</button>}
+                    </div>}
+                      {showWork && !!work?.length && <ul className="history-node-work" aria-label={activity.title + "的成果"}
+                        ref={list => { if (list && scroll.current.has(activity.id)) list.scrollTop = scroll.current.get(activity.id)!; }}
+                        onScroll={e => scroll.current.set(activity.id, e.currentTarget.scrollTop)}>{work.map(node =>
+                        <li key={node.id} className={restored?.evidence === node.id ? "is-returned" : undefined}><button type="button" title={node.title} onClick={() => openEvidence(node)}>
                           <span>{node.title}</span><span aria-hidden="true">↗</span>
                         </button></li>
                       )}</ul>}
-                    </> : null}
                   </div>
                 </foreignObject>
               );
             })}
         </g>
       </svg>
-      {activeRelation && !chosenRelation && (
+      {far && <ResearchIdeaOverview groups={groups} findings={findings}
+        arrivalIds={new Set([arrival?.activity, ...(arrival?.related ?? [])].filter((v): v is string => !!v))}
+        onZoom={zoomInto} onReason={onReadRelation} />}
+      {!far && activeRelation && !chosenRelation && (
         <div className="history-edge-caption" aria-hidden="true">
           <span>{activeRelation.edge.label}</span>{" "}
           {activityTitle(activeRelation.edge.source)}{" "}
@@ -582,7 +719,7 @@ export function ActivityCanvas({
         </div>
       )}
       <div className="history-graph-tools" aria-label="图形视图">
-        <button onClick={() => zoomBy(0.8)} aria-label="缩小历程图">
+        <button disabled={far} onClick={() => zoomBy(0.8)} aria-label="缩小历程图">
           −
         </button>
         <button onClick={() => zoomBy(1.25)} aria-label="放大历程图">

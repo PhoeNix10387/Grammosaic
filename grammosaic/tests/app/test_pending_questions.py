@@ -60,9 +60,9 @@ def test_pending_questions_follow_current_context_and_reject_ended_scope(request
         session.commit()
     response = o.a.get(root + "/questions")
     assert response.status_code == 200, response.text
-    if invalid in {"failed", "generation"}:
+    if invalid in {"failed", "generation", "evidence"}:
         # An unanswered expert question survives a failed attempt or generation
-        # advance and replies through the current live turn.
+        # advance or unrelated workspace selection edit.
         assert response.json() == [question]
         reply = o.a.post(root + "/choices", json=op(question_id=question["id"], outcome="defer"))
         assert reply.status_code == 200, reply.text

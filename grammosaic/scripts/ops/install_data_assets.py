@@ -4,7 +4,7 @@ import json
 import sqlite3
 
 from grammosaic.assistant.variables.search import build_foundation_lexical, foundation_lexical_path
-from grammosaic.config import ResourceConfig
+from grammosaic.config import ResourceConfig, variable_search_root
 from grammosaic.data.sources.foundation import DATABASES, FoundationData
 from grammosaic.data.variables.catalog import FoundationCatalog
 
@@ -15,7 +15,7 @@ def install(config):
     release_id = foundation.id
     foundation.check()
     catalog = FoundationCatalog(config.research_data_root)
-    root = config.variable_search_root or config.runtime_root / "data/foundation-search"
+    root = variable_search_root(config)
     target = foundation_lexical_path(root, catalog)
     if target.exists():
         with sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True) as db:

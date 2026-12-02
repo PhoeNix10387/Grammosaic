@@ -5,11 +5,11 @@ import shutil
 
 import numpy as np
 import pytest
+from research_methods import execution as storage
 from scipy.special import expit
 
 from grammosaic.modeling.methods import additive_service as service
 from grammosaic.modeling.methods import category_probabilities as probabilities
-from grammosaic.modeling.methods import relationship_runtime as storage
 from tests.fixtures.modeling.additive_saved import frozen
 
 
@@ -55,7 +55,7 @@ def test_default_probability_summary_reuses_complete_saved_material(
     output = tmp_path / "result"
     fitted = service.fit_saved(directory, output, expected_input_id=view.input_id)
     posterior_before = (output / "joint-posterior.json").read_bytes()
-    monkeypatch.setattr(storage, "_run_r", lambda *a, **k: pytest.fail("Must never sample"))
+    monkeypatch.setattr(storage, "run_r", lambda *a, **k: pytest.fail("Must never sample"))
     actual = probabilities.produce_category_probabilities(
         directory,
         output,
@@ -157,7 +157,7 @@ def test_default_probability_summary_reuses_complete_saved_material(
         corrupt = json.loads(original_summary)
         corrupt["provenance"]["sampling"][field] = changed
         storage.save(probability_path, corrupt)
-        storage._seal(probability_path.parent, probabilities.VERSION)
+        storage.seal(probability_path.parent, probabilities.VERSION)
         with pytest.raises(ValueError, match="posterior material binding"):
             probabilities.read_category_probabilities(
                 directory,
@@ -177,10 +177,10 @@ def test_missing_saved_global_coefficients_fail_without_resampling(saved, monkey
     raw_result = json.loads(result_path.read_text())
     raw_result["joint_posterior"]["sha256"] = storage.digest(posterior_path)
     storage.save(result_path, raw_result)
-    manifest = storage._seal(output, service.c.RESULT_VERSION)
+    manifest = storage.seal(output, service.c.RESULT_VERSION)
     state = json.loads((output / "state.json").read_text())
     storage.save(output / "state.json", {**state, "result_id": manifest["id"]})
-    monkeypatch.setattr(storage, "_run_r", lambda *a, **k: pytest.fail("Must never resample"))
+    monkeypatch.setattr(storage, "run_r", lambda *a, **k: pytest.fail("Must never resample"))
     with pytest.raises(ValueError, match="probability_coefficients_unavailable"):
         probabilities.produce_category_probabilities(
             directory, output, expected_input_id=view.input_id, expected_result_id=manifest["id"]
@@ -422,7 +422,7 @@ def test_explicit_produce_save_and_read_without_resampling(saved, monkeypatch):
         else:
             changed["differences"].pop()
         storage.save(path, changed)
-        storage._seal(path.parent, probabilities.VERSION)
+        storage.seal(path.parent, probabilities.VERSION)
         with pytest.raises(ValueError, match="binding|definitions"):
             probabilities.read_category_probabilities(
                 directory,
@@ -583,3 +583,39 @@ def test_focal_family_probability_replaces_global_and_family_coefficients(saved)
         assert found.posterior.median == pytest.approx(
             np.median(np.mean(language_probabilities, axis=0))
         )
+
+
+def test_saved_probability_summary_verifies_consumed_bytes_without_loading_fit(saved, monkeypatch):
+    directory, output, view, result = saved
+    args = {"expected_input_id": view.input_id, "expected_result_id": result.result_id}
+    probabilities.produce_category_probabilities(
+        directory, output, **args, draws=7, seed=5, joint_draw_provider=joint
+    )
+    before = service.read_result_view(directory, output, **args)
+    hashed = []
+    digest = storage.digest
+
+    def track(path):
+        hashed.append(path.name)
+        return digest(path)
+
+    monkeypatch.setattr(storage, "digest", track)
+    unconsumed = [
+        directory / "prepared.rds", output / "fit.rds", output / "progress.json",
+        output / "category-probabilities" / "joint-draws.json",
+    ]
+    for path in unconsumed:
+        path.write_bytes(b"deliberately invalid original unconsumed by a summary")
+
+    assert service.read_result_view(directory, output, **args, for_summary=True) == before
+    assert {"codebooks.json", "result.json", "contributions.json", "probabilities.json"} <= set(hashed)
+    assert not {path.name for path in unconsumed} & set(hashed)
+    with pytest.raises(ValueError, match="prepared.rds"):
+        service.read_result_view(directory, output, **args)
+    with pytest.raises(ValueError, match="fit.rds"):
+        service.read_result(output, **args)
+
+    summary = output / "category-probabilities" / "probabilities.json"
+    summary.write_bytes(b"invalid consumed summary")
+    with pytest.raises(ValueError, match="probabilities.json"):
+        service.read_result_view(directory, output, **args, for_summary=True)

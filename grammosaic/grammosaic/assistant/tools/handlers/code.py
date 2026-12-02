@@ -54,17 +54,22 @@ class CodeExecute(Model):
     background: bool = False
 
 
+class CodeList(Model):
+    view: Literal["runs", "pairings"] = "runs"
+
+
 class CodeRead(Model):
     run_id: str = Field(min_length=1)
 
 
 class CodeRunRead(CodeRead):
     matching_file: str | None = Field(
-        default=None, description="Exact name of a frozen matching input. Returns one actual "
-        "society decision, both named endpoints, qualification and alternative candidates."
+        default=None, description="Exact name of a frozen matching input. Returns record and "
+        "candidate counts, assignment states, selection reasons and actual example rows."
     )
     society_object_id: str | None = Field(
-        default=None, description="Optional canonical society key within matching_file."
+        default=None, description="Optional society object key to inspect "
+        "one exact decision and its alternative candidates."
     )
 
 
@@ -194,7 +199,10 @@ class CodeTools:
         return analysis_for_object(self.service, ctx.owner, ctx.research_id, "code_run_ids", run_id)
 
     def code_list(self, ctx, args):
-        from grammosaic.research.code import artifact_replacements, list_runs
+        from grammosaic.research.code import artifact_replacements, list_runs, pairing_directory
+
+        if args.view == "pairings":
+            return {"items": pairing_directory(self.service, ctx.owner, ctx.research_id)}
 
         replacements = artifact_replacements(self.service, ctx.owner, ctx.research_id)
 

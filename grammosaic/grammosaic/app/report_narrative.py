@@ -99,6 +99,10 @@ class ReportVisualizationFigure(ComparisonSelection):
     object_keys: list[str] = Field(default_factory=list)
     caption: str = ""
 
+    def saved_view_key(self):
+        """Identify the rendered source view independently of its accompanying text."""
+        return self.model_dump_json(exclude={"caption", "comparison_refs"})
+
 
 class ReportFinding(Model):
     title: str = Field(min_length=1)
@@ -165,17 +169,24 @@ def report_evidence(reference, artifact, resolved):
     tool = artifact["tool"]
     value = resolved if not isinstance(resolved, (dict, list)) else None
     reading_scope = None
+    text_origins = {}
     if tool == "research.files":
         # Passage pointers retain the enclosing saved file identity and location.
         # Catalog entries alone are not a reading of the uploaded source.
         returned = (artifact.get("data") or {}).get("value") or {}
+        from grammosaic.app.evidence.references import selected_upload_hit
+
         uploaded = returned.get("file")
+        hit = selected_upload_hit(returned, reference.partition("#")[2])
         value = None
         has_reading = "view" not in returned or (
             returned["view"] == "passage" and isinstance(returned.get("passage"), dict)
         )
-        if isinstance(uploaded, dict) and has_reading:
+        if isinstance(uploaded, dict) and (has_reading or hit):
             source = returned.get("source") or {}
+            if hit:
+                source = {**source, "page_start": hit["page"], "page_end": hit["page"],
+                          "passage_id": hit["passage_id"]}
             metadata = (returned.get("metadata") or {}).get("fields") or {}
             value = {
                 "source": {
@@ -241,13 +252,7 @@ def report_evidence(reference, artifact, resolved):
         value = None
         if reading:
             value = {"source": reading["source"]}
-            reading_scope = reading["reading"]["scope"]
     elif tool.startswith("literature."):
-        original = (artifact.get("data") or {}).get("value")
-        if isinstance(original, dict):
-            reading_scope = (original.get("reading") or {}).get("scope")
-        if tool == "literature.contents" and (artifact.get("input") or {}).get("view") == "overview":
-            reading_scope = "catalogue"
 
         def bibliography(part):
             if isinstance(part, dict):
@@ -353,6 +358,14 @@ def report_evidence(reference, artifact, resolved):
                         }
                     }
                 }
+    if tool.startswith("literature.") or tool in {"web.search", "web.fetch", "research.files", "variables.source"}:
+        from grammosaic.app.evidence.references import selected_source_observation
+
+        observation = selected_source_observation(artifact, reference.partition("#")[2]) or {}
+        reading_scope = observation.get("scope")
+        text_origins = observation.get("text_origins", {})
+    if text_origins and isinstance(value, dict):
+        value["text_origins"] = text_origins
     return ReportEvidence(
         reference=reference,
         tool=tool,
@@ -807,6 +820,14 @@ def render_narrative(
     for index, (references, _) in enumerate(bibliography, start=1):
         for reference, locations in references.items():
             label = f"文献 {index}"
+            item = evidence_by_ref[reference]
+            if item.reading_scope == "search_snippet":
+                origins = (item.value or {}).get("text_origins", {}).values()
+                label += (
+                    "（检索服务概述）" if set(origins) == {"search_service_summary"}
+                    else "（检索摘录）" if set(origins) == {"search_result_excerpt"}
+                    else "（检索所得）"
+                )
             if locations:
                 positions = {}
                 for location in locations:
@@ -965,7 +986,7 @@ def render_narrative(
             else:
                 pieces.append(render_artifact())
         for selected in finding.visualizations:
-            key = selected.model_dump_json(exclude={"caption", "comparison_refs"})
+            key = selected.saved_view_key()
             saved = next(
                 (item for item in materials.code_artifacts if item.get("visualization_key") == key),
                 None,

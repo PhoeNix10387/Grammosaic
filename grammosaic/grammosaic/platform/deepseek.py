@@ -26,6 +26,11 @@ def _input_cache_usage(usage: Any) -> tuple[int | None, int | None]:
     standard_hit = getattr(getattr(usage, "input_tokens_details", None), "cached_tokens", None)
     provider_hit = getattr(usage, "prompt_cache_hit_tokens", None)
     miss = getattr(usage, "prompt_cache_miss_tokens", None)
+    return reported_input_cache(total, standard_hit, provider_hit, miss)
+
+
+def reported_input_cache(total, standard_hit, provider_hit, miss):
+    """Normalize metered input counts from live or persisted provider receipts."""
     counts = (total, standard_hit, provider_hit, miss)
     if any(value is not None and (type(value) is not int or value < 0) for value in counts):
         return None, None
@@ -148,17 +153,24 @@ class DeepSeekClient:
         async with slots, self._slots:
             started = time.monotonic()
             queue_ms = int((started - queued) * 1000)
+
+            def elapsed():
+                return {"queue_ms": queue_ms, "latency_ms": int((time.monotonic() - started) * 1000)}
+
             try:
                 if callback := request_started.get():
                     callback()
                 yield started, queue_ms
+            except DeepSeekResponseError as error:
+                error.metrics = {**(error.metrics or {}), **elapsed()}
+                raise
             except (APITimeoutError, TimeoutError) as error:
                 raise DeepSeekResponseError(
-                    "DeepSeek timed out", code="provider_timeout"
+                    "DeepSeek timed out", code="provider_timeout", metrics=elapsed()
                 ) from error
             except APIConnectionError as error:
                 raise DeepSeekResponseError(
-                    "DeepSeek connection failed", code="provider_connection"
+                    "DeepSeek connection failed", code="provider_connection", metrics=elapsed()
                 ) from error
             except APIStatusError as error:
                 code = (
@@ -177,7 +189,7 @@ class DeepSeekClient:
                 raise DeepSeekResponseError(
                     f"Model provider rejected request (HTTP {error.status_code})",
                     code=code,
-                    metrics={"http_status": error.status_code},
+                    metrics={"http_status": error.status_code, **elapsed()},
                 ) from error
             finally:
                 task = asyncio.current_task()

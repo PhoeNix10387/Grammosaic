@@ -234,6 +234,29 @@ def test_native_finish_restores_original_references_and_send_preserves_user_edit
         assert row.payload["session_context"]["selected_recommendation"] == selected
 
 
+def test_history_retains_suggestion_origin_only_for_the_selected_send(tools):
+    study = tools.service.command("alice", "create", CreateResearch(**operation()))
+    store = TaskStore(tools.service, tools.config)
+    item = recommendation()
+    original = start(store, study, "What can we compare?")
+    store.write(original["id"], 1, "result", {"text": "One comparison is ready.", "next_steps": [item]},
+                status="succeeded")
+    words = item["message"]
+    for text, expected in ((words, "assistant_suggestion"), ("Use only this region.", "edited_assistant_suggestion"),
+                           (words, None)):
+        options = {"parent_id": original["id"], "recommendation_index": 0} if expected else {}
+        sent = start(store, study, text, **options)
+        store.write(sent["id"], 1, "result", {"text": "Done."}, status="succeeded")
+        later = start(store, study, "What changed?", parent_id=sent["id"])
+        for items in (recent_history(tools.service, "alice", study["id"], later["id"]),
+                      read_history(tools.service, "alice", study["id"], HistoryRead(task_id=sent["id"]))["items"]):
+            actual = next(i for i in items if i.get("task_id") == sent["id"] and i["kind"] == "message")
+            assert actual["text"] == text
+            assert actual["source"] == "user_request"
+            assert actual.get("wording_source") == expected
+        store.write(later["id"], 1, "result", {"text": "Done."}, status="succeeded")
+
+
 def test_selected_recommendation_requires_a_valid_completed_parent_in_the_same_study(tools):
     store = TaskStore(tools.service, tools.config)
     research, other = (
@@ -283,3 +306,37 @@ def test_recommendations_do_not_change_delivery_requirements_or_running_state(to
     local = agent.finish_turn(Report(text="A local answer within the mandate"), "answer", [draft])
     assert local["disposition"] == "answer"
     assert "next_steps" not in local
+
+
+@pytest.mark.parametrize("user_text", ["Compare samples.", "Only compare the coastal sample."])
+@pytest.mark.parametrize("visible_parent", [True, False])
+def test_selected_advice_shares_only_the_exact_visible_wording(user_text, visible_parent):
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    suggestion = {"title": "Compare", "reason": "Check sample differences.", "message": "Compare samples."}
+    selection = {"task_id": "parent", "generation": 2, "index": 0, "suggestion": suggestion,
+                 "source": "assistant", "historical_context_only": True}
+    history = [{"task_id": "parent", "generation": 2 if visible_parent else 1, "event_id": 7,
+                "kind": "result", "source": "assistant", "next_steps": [suggestion]}]
+    opening = {"current_request": {"source": "actual_user_message", "text": user_text},
+               "selected_recommendation": selection}
+    saved = deepcopy((opening, history))
+    prompt = SessionPrompt(opening, history, SimpleNamespace(catalogue=lambda: []))
+    request = prompt.messages("guidance", [], [])
+    frame = current_frame(request)
+    selected = frame["selected_recommendation"]
+    if visible_parent:
+        assert selected["suggestion_from_event"] == 7 and "suggestion" not in selected
+        shown = frame["recent_conversation"][0]["next_steps"][0]
+    else:
+        assert "suggestion_from_event" not in selected
+        shown = selected["suggestion"]
+        assert frame["recent_conversation"][0]["next_steps"] == [suggestion]
+    assert shown["reason"] == suggestion["reason"]
+    assert request[-1] == {"role": "user", "content": user_text}
+    if user_text == suggestion["message"]:
+        assert "message" not in shown and shown["message_from"] == "current_user_message"
+    else:
+        assert shown["message"] == suggestion["message"] and "message_from" not in shown
+    assert (opening, history) == saved

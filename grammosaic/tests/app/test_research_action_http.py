@@ -45,7 +45,11 @@ def test_http_discussion_retains_owned_result_after_browsing_and_retry(owned, mo
     assert response.status_code == 202, response.text
     task = response.json()
     frozen = task["references"][0]
-    assert frozen["request"] == {**body["references"][0], "family_comparison": None}
+    assert frozen["request"] == {
+        **body["references"][0],
+        "family_comparison": None,
+        "category_difference_selection": None,
+    }
     assert frozen["value"] == original
     assert frozen["changes_scope"] is False
     assert task["input"]["view"]["center"] == "overview"

@@ -430,9 +430,7 @@ def test_report_numbers_native_model_and_domain_figures_in_one_reading_order(res
             name="Saved domain",
             media_type="image/svg+xml",
             content_base64=svg,
-            visualization_key=draft.findings[1]
-            .visualizations[0]
-            .model_dump_json(exclude={"caption"}),
+            visualization_key=draft.findings[1].visualizations[0].saved_view_key(),
         ),
     ]
     html = render_narrative(

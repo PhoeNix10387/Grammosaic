@@ -6,4 +6,4 @@
 | 修改代码并验证 | [常用命令](commands.md)说明开发环境、隔离研究库、定向测试与前端构建。 |
 | 维护已有安装 | [运行与恢复](operations.md)说明服务配置、发布、备份与恢复。 |
 
-首次安装从仓库根目录进入 `grammosaic/`。日常开发命令的工作目录是该应用目录。源码职责见[实现参考](../implementation/README.md)。
+首次安装从仓库根目录进入 `grammosaic/`。日常开发命令的工作目录是该应用目录。源码职责见[实现参考](../implementation/architecture.md)。

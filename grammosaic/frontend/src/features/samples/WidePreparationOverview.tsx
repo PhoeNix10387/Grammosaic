@@ -41,7 +41,7 @@ type PreparationOverviewProps = {
   preparation: S["PreparationOut"];
   names?: Record<string, string>;
   specification?: S["Specification"];
-  initialWideRead?: S["WidePageRequest"];
+  initialWideRead?: S["WidePageRequest-Output"];
   presentation?: "default" | "map";
 };
 type State = {
@@ -56,7 +56,7 @@ type State = {
 type Facet = "all" | "no_pair" | "common" | "incomplete" | "unknown";
 const setKey = (values?: string[] | null) =>
   values == null ? null : [...new Set(values)].sort();
-const scopeKey = (query: S["WideQuery"]) =>
+const scopeKey = (query: S["WideQuery-Output"]) =>
   JSON.stringify([
     setKey(query.scope?.family_roots),
     setKey(query.scope?.society_areas),
@@ -85,7 +85,7 @@ export function WidePreparationOverview({
   const [definitionVariable, setDefinitionVariable] = useState<string | null>(
     null,
   );
-  const initial = (): S["WideQuery"] => ({
+  const initial = (): S["WideQuery-Output"] => ({
     variable_ids: specification
       ? [specification.y_id, ...specification.terms.map((t) => t.variable_id)]
       : preparation.input.variables,
@@ -157,7 +157,7 @@ export function WidePreparationOverview({
         ? preparation.input.variables
         : query.variable_ids;
     const ids = setKey([preparation.input.response_variable_id, ...requested]);
-    const checkQuery = (actual: S["WideQuery"]) => {
+    const checkQuery = (actual: S["WideQuery-Output"]) => {
       if (
         JSON.stringify(setKey(actual.variable_ids)) !== JSON.stringify(ids) ||
         scopeKey(actual) !== scopeKey(query)
@@ -231,7 +231,7 @@ export function WidePreparationOverview({
       inFlight.current = false;
     };
   }, [key, reload]);
-  const changeQuery = (next: S["WideQuery"]) => {
+  const changeQuery = (next: S["WideQuery-Output"]) => {
     setQuery(next);
     setSelected(null);
     setSelectedSites([]);

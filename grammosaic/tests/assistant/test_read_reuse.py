@@ -1,4 +1,4 @@
-"""Saved source reads remain checked, scoped and subject to concrete no-progress detection."""
+"""Saved source reads remain checked and scoped across repeated use."""
 
 import copy
 import hashlib
@@ -234,7 +234,7 @@ def test_saved_search_requires_current_retrieval_policy(tools, name, policy):
     assert tools.saved_read(ctx, "variables.read", definition.input) is not None
 
 
-def test_saved_semantic_read_precedes_gpu_and_retains_no_progress(durable, monkeypatch):
+def test_saved_semantic_read_precedes_gpu_on_every_reuse(durable, monkeypatch):
     worker, ctx, events = durable
     name = "variables.semantic"
     card = worker.evidence.card("grambank:GB059")
@@ -259,9 +259,10 @@ def test_saved_semantic_read_precedes_gpu_and_retains_no_progress(durable, monke
     assert source_checks == [True]
     assert [kind for kind, _ in events] == ["evidence_reused"]
     assert ctx.progress == 1 and ctx.research == frozen_input
-    assert worker.call(ctx, name, {"query": "possession"}).error.code == "no_progress"
+    assert worker.call(ctx, name, {"query": "possession"}) == original
+    assert source_checks == [True, True]
     assert [kind for kind, _ in events] == ["evidence_reused"]
-    # An actually new result changes progress; taking the saved source again is then allowed.
+    # Adding another observation preserves the saved read.
     call(worker, ctx, "variables.read", ids=["wals:58A"])
     progress = ctx.progress
     assert worker.call(ctx, name, {"query": "possession"}).result_ref == original.result_ref
@@ -273,12 +274,10 @@ def test_internal_discovery_shares_reads_without_model_action_loop(tools):
     original = call(tools, ctx, "variables.read", ids=["grambank:GB059"])
     tools.tools["variables.read"] = replace(tools.tools["variables.read"], handler=fail_handler)
     progress = ctx.progress
-    assert tools.reused_read(ctx, "variables.read", {"ids": ["grambank:GB059"]}) == original
-    assert tools.reused_read(ctx, "variables.read", {"ids": ["grambank:GB059"]}) == original
+    assert tools.source_read(ctx, "variables.read", original.input) == original
+    assert tools.source_read(ctx, "variables.read", original.input) == original
     assert ctx.progress == progress
-    assert (
-        tools.call(ctx, "variables.read", {"ids": ["grambank:GB059"]}).error.code == "no_progress"
-    )
+    assert tools.call(ctx, "variables.read", original.input) == original
 
 
 def test_discovery_fetch_and_reuse_leave_first_direct_read_available(durable):
@@ -291,7 +290,7 @@ def test_discovery_fetch_and_reuse_leave_first_direct_read_available(durable):
     assert worker.source_read(ctx, name, arguments) == discovered
     assert worker.call(ctx, name, arguments) == discovered
     assert worker.source_read(ctx, name, arguments) == discovered
-    assert worker.call(ctx, name, arguments).error.code == "no_progress"
+    assert worker.call(ctx, name, arguments) == discovered
 
 
 def test_corrected_expert_guidance_allows_source_reread(durable):
@@ -305,7 +304,7 @@ def test_corrected_expert_guidance_allows_source_reread(durable):
     )
     first = worker.call(ctx, name, arguments)
     assert first.status == "ok"
-    assert worker.call(ctx, name, arguments).error.code == "no_progress"
+    assert worker.call(ctx, name, arguments) == first
     requirement = worker.service.get(ctx.owner, ctx.research_id)["requirements"][0]
     worker.service.save_requirement(
         ctx.owner,
@@ -319,7 +318,7 @@ def test_corrected_expert_guidance_allows_source_reread(durable):
     )
     worker.tools[name] = replace(worker.tools[name], handler=fail_handler)
     assert worker.call(ctx, name, arguments) == first
-    assert worker.call(ctx, name, arguments).error.code == "no_progress"
+    assert worker.call(ctx, name, arguments) == first
 
 
 @pytest.mark.parametrize("entry", ["call", "source_read"])
@@ -407,7 +406,6 @@ def test_incompatible_saved_artifacts_are_read_again(tools, mutation):
     else:
         prior["resource_versions"][mutation] = "different"
     snapshot = copy.deepcopy(prior)
-    ctx.last_actions.clear()
     handler = tools.tools["variables.read"].handler
     count = []
 
@@ -484,7 +482,6 @@ def test_saved_literature_preserves_source_checks(tools, change):
 def test_cache_cannot_bypass_task_stop_or_old_generation(durable):
     worker, ctx, events = durable
     original = call(worker, ctx, "variables.read", ids=["grambank:GB059"])
-    ctx.last_actions.clear()
     worker.tools["variables.read"] = replace(worker.tools["variables.read"], handler=fail_handler)
     worker.generation -= 1
     with pytest.raises(ToolFailure, match="Task stopped"):

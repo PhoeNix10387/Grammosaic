@@ -12,7 +12,7 @@ const group = (values?: string[] | null) =>
 export function useClassificationTopology(
   research: string,
   preparation: S["PreparationOut"],
-  query: S["WideQuery"],
+  query: S["WideQuery-Output"],
   enabled: boolean,
   languageIds: string[] | null = null,
 ) {

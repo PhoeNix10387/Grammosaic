@@ -176,7 +176,7 @@ def create_app(
 
     install_navigation_routes(app, navigation, user)
     install_continuity(app, continuity, user)
-    from grammosaic.app.reports import install_routes as install_reports
+    from grammosaic.app.report_routes import install_routes as install_reports
 
     install_reports(app, researches, relationships, user)
 

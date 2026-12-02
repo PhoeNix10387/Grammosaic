@@ -254,6 +254,7 @@ export function SavedCodeArtifact({
 export function CodeRunReading({
   run,
   artifactName,
+  runOverview = false,
   rowIndices,
   selectionIds,
   selectionRequest,
@@ -283,6 +284,7 @@ export function CodeRunReading({
   showSelectionHint?: boolean;
   onInspectExecution?: () => void;
   artifactName?: string | null;
+  runOverview?: boolean;
   rowIndices?: number[] | null;
   selectionIds?: string[] | null;
   selectionRequest?: object;
@@ -301,7 +303,7 @@ export function CodeRunReading({
   const currentViews = artifacts.filter((item) => !replaced.has(item.name));
   const requested = artifactName
     ? artifacts.find((item) => item.name === artifactName)
-    : (currentViews.find((item) => item.view?.primary) ??
+    : runOverview ? null : (currentViews.find((item) => item.view?.primary) ??
       currentViews.find((item) => item.view) ??
       null);
   const figureReading = !!requested?.view || !!requested?.media_type.startsWith("image/");
@@ -490,6 +492,8 @@ export function CodeRunReading({
           ))}
         </div>
       )}
+      {artifactName && !requested && <p role="status">原引用的文件 {artifactName} 已无法在本次运行中找到。</p>}
+      {runOverview && <h4>{run.title}</h4>}
       {!artifacts.length && <p>这次执行尚无保存产物。</p>}
       {!requested?.view && !figureReading && figureNavigation && (
         <div className="figure-return">{figureNavigation}</div>
@@ -703,6 +707,7 @@ export function CodeRunsPanel({
   error,
   refresh,
   reading,
+  runOverview = false,
   onOpen,
   onSaved,
   measurementVersion,
@@ -724,6 +729,7 @@ export function CodeRunsPanel({
   busy: boolean;
   error: string;
   refresh: () => void;
+  runOverview?: boolean;
   reading?: {
     run_id: string;
     artifact_name?: string | null;
@@ -785,7 +791,7 @@ export function CodeRunsPanel({
         ) ??
         runs[0])
       : undefined);
-  const artifactName =
+  const artifactName = runOverview ? null :
     reading?.artifact_name ??
     (!reading && defaultFigure && defaultFigure.run.id === run?.id
       ? (figures.find(
@@ -942,6 +948,7 @@ export function CodeRunsPanel({
           figureFindings={figureFindings}
           showSelectionHint={active}
           figureToolbar={figureToolbar}
+          runOverview={runOverview}
           artifactName={artifactName}
           rowIndices={reading?.row_indices}
           selectionIds={reading?.selection_ids}

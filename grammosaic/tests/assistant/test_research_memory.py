@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import event, select
 
 from grammosaic.app.research.memory import HostMemoryService
@@ -9,7 +10,10 @@ from grammosaic.app.research.memory_contracts import MemoryCorrection
 from grammosaic.app.storage import ArtifactRow, MemoryRow, TaskRow
 from grammosaic.assistant.tasks.memory import current_memory, directory, select_entries
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
+from grammosaic.errors import NotFoundError
+from grammosaic.research.choices import RemoveRequirement, SaveRequirement
 from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.research.objects import RecordTarget
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -59,6 +63,23 @@ def save_record(tools, ctx, **fields):
         )
         session.commit()
     return entry
+
+
+def test_unbound_findings_remain_in_study_memory_and_only_follow_their_actual_links():
+    def entry(identity, **fields):
+        return MemoryEntry(id=identity, kind="evidence", text=identity, **fields)
+
+    focus = {"kind": "material", "id": "material-one"}
+    records = [
+        entry("local", record_type="finding", targets=[focus], related_record_ids=["basis"]),
+        entry("basis", record_type="finding"),
+        entry("guidance", record_type="expert_guidance"),
+        entry("unrelated", record_type="finding", origin={"actor": "user"}),
+    ]
+    assert {row.id for row in select_entries(records)} == {r.id for r in records}
+    assert {row.id for row in select_entries(records, targets=records[0].targets)} == {
+        "guidance", "basis", "local"
+    }
 
 
 def test_scoped_memory_retains_dissent_without_reversing_shared_support():
@@ -257,6 +278,85 @@ def test_expert_guidance_survives_unrelated_turns_and_refreshes_with_original_sc
     assert before["entries"][0]["status"] == "active"
 
 
+def test_current_memory_refreshes_owned_requirement_history(tools):
+    ctx = begin(tools)
+    service = tools.service
+    current = start(tools, ctx)
+    initial = service.save_requirement(
+        ctx.owner,
+        ctx.research_id,
+        SaveRequirement(operation_id=str(uuid4()), text="Original expert guidance"),
+    )["requirements"][-1]
+    identity = initial["id"]
+    service.save_requirement(
+        ctx.owner,
+        ctx.research_id,
+        SaveRequirement(
+            operation_id=str(uuid4()),
+            requirement_id=identity,
+            expected_version=1,
+            text="Revised expert guidance",
+        ),
+    )
+
+    def entries(task_id):
+        memory = current_memory(service, ctx.owner, ctx.research_id, task_id, [])
+        return {
+            entry["id"]: entry
+            for entry in memory["entries"]
+            if entry["record_type"] == "expert_guidance"
+        }
+
+    revised = entries(current["id"])
+    old, changed, retired = (f"requirement:{identity}:{version}" for version in (1, 2, 3))
+    assert revised[old]["status"] == "superseded"
+    assert revised[changed]["summary"] == "Revised expert guidance"
+    assert revised[changed]["supersedes"] == old
+    assert entries(None) == entries("missing") == revised
+
+    service.remove_requirement(
+        ctx.owner, ctx.research_id, identity,
+        RemoveRequirement(operation_id=str(uuid4()), expected_version=2),
+    )
+    withdrawn = entries(current["id"])
+    assert withdrawn[retired]["action"] == "retire"
+    assert withdrawn[retired]["supersedes"] == changed
+    assert withdrawn[changed]["status"] == "superseded"
+    detail = call(tools, ctx, "research.record.read", record_id=old).data["value"]
+    assert detail["content"] == "Original expert guidance"
+
+    with pytest.raises(NotFoundError):
+        current_memory(service, "bob", ctx.research_id, current["id"], [])
+    other = start(tools, begin(tools))
+    with pytest.raises(NotFoundError, match="Research turn not found"):
+        current_memory(service, ctx.owner, ctx.research_id, other["id"], [])
+
+
+def test_current_memory_uses_targets_of_the_owned_turns_delegation(tools):
+    ctx = begin(tools)
+    service = tools.service
+    task = start(tools, ctx)
+    selected_target = {"kind": "material", "id": "selected"}
+    unrelated_target = {"kind": "material", "id": "unrelated"}
+    selected = save_record(tools, ctx, targets=[selected_target])
+    save_record(tools, ctx, targets=[unrelated_target])
+    with service.database.session() as session:
+        row = service.owned(session, ctx.owner, ctx.research_id)
+        row.payload = {
+            **row.payload,
+            "delegations": [
+                {"id": "unrelated-delegation", "targets": [unrelated_target]},
+                {"id": "selected-delegation", "targets": [selected_target]},
+            ],
+        }
+        turn = session.get(TaskRow, task["id"])
+        turn.payload = {**turn.payload, "delegation_id": "selected-delegation"}
+        session.commit()
+
+    report = current_memory(service, ctx.owner, ctx.research_id, task["id"], [])
+    assert [entry["id"] for entry in report["entries"]] == [selected.id]
+
+
 def test_same_turn_memory_refresh_preserves_original_read_snapshot(tools):
     from grammosaic.assistant.workflows.analysis_evidence import resolve
 
@@ -384,3 +484,30 @@ def test_trial_and_exploration_select_frozen_materials_without_inventing_trial_i
     assert {e["id"] for e in memory["entries"]} == {
         materials[key].id for key in ("source", "variable", "sample")
     }
+
+
+def test_cited_sources_locate_a_judgment_without_broadening_its_target():
+    from grammosaic.assistant.tasks.followup import followup_frame
+
+    focus = {"kind": "code", "id": "r", "artifact_name": "plot.view.json"}
+    scope = {"kind": "material", "id": "adopted"}
+    entry = MemoryEntry(
+        id="comparison", kind="evidence", record_type="finding", text="Comparison for the adopted sample.",
+        targets=[scope], evidence_objects=[focus], evidence_refs=["E1#/data/value"],
+    )
+    def lookup(**address):
+        requested = RecordTarget.model_validate({**focus, **address})
+        return [r.id for r in select_entries([entry], targets=[requested])]
+    assert lookup() == ["comparison"]
+    assert lookup(artifact_name="other.view.json") == []
+    assert lookup(selection_ids=["west"]) == []
+    assert entry.targets == [RecordTarget.model_validate(scope)]
+    frame = {
+        "current_request": {"source": "actual_user_message", "screen_focus_at_send": {
+            "kind": "code", "run_id": "r", "artifact_name": "plot.view.json",
+        }},
+        "research_memory": {"entries": directory([entry])},
+    }
+    [shown] = followup_frame(frame, [])["research_memory"]["entries"]
+    assert "cites this object" in shown["focus_relation"]
+    assert shown["targets"][0]["id"] == "adopted"

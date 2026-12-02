@@ -16,14 +16,13 @@ import { MarkdownReading } from "../../shared/MarkdownReading";
 import type { MemoryEntry } from "../../shared/api/memory";
 import { literatureAuthors, webReadingLabel } from "../../shared/literature";
 import { PendingReferenceReading } from "../assistant/ReferenceReading";
-import { ActivityCanvas } from "./ActivityCanvas";
+import { ActivityCanvas, type HistoryGraphPlace } from "./ActivityCanvas";
 import { Icon } from "../../shared/Icon";
 import { ResearchRecordDetail } from "./ResearchRecordDetail";
 import {
   layoutResearchPath,
 } from "./researchPathLayout";
 import {
-  activityGroups,
   historyDateBounds,
   isDiscussion,
   originalMessage,
@@ -43,9 +42,10 @@ import {
 import "./research-history.css";
 
 export type FindingOriginal =
-  | { kind: "code"; id: string; artifact_name?: string | null }
-  | { kind: "result"; id: string };
+  | { kind: "code"; id: string; artifact_name?: string | null; selection_ids?: string[] | null }
+  | { kind: "result"; id: string; input_id?: string; content_result_id?: string };
 type Props = {
+  bookmark?: React.RefObject<HistoryGraphPlace | undefined>;
   question?: string;
   directory?: React.ReactNode;
   onOpenLatest?: () => void;
@@ -108,6 +108,7 @@ export function ResearchHistoryView(props: Props) {
 }
 
 function HistoryView({
+  bookmark,
   research,
   version,
   question,
@@ -267,7 +268,19 @@ function HistoryView({
 
   const currentReading = loadedScope === readingScope ? reading : undefined;
   const sources = currentReading?.sources ?? [];
-  const groups = useMemo(() => activityGroups(activities), [activities]);
+  // These entries are views of existing objects. Only real activities can receive a discussion.
+  const ungroupedId = "history:unassigned-work";
+  const methodsByActivity = useMemo(() => {
+    const groups = new Map<string, PathNode[]>();
+    for (const item of catalog?.analyses ?? []) {
+      const owner = item.activity_id ?? ungroupedId;
+      const methods = groups.get(owner) ?? [];
+      methods.push({ id: `history:method:${item.id}`, title: item.title, summary: "", status: item.status,
+        kind: "work", role: "analysis", target: item.target });
+      groups.set(owner, methods);
+    }
+    return groups;
+  }, [catalog]);
   const work = useMemo(
     () => (path ? savedWorkProjection(path) : undefined),
     [path],
@@ -286,15 +299,18 @@ function HistoryView({
   );
   const workByActivity = useMemo(() => {
     const byActivity = new Map<string, PathNode[]>();
+    const visibleRuns = new Map((catalog?.analyses ?? [])
+      .filter(item => item.target?.kind === "job").map(item => [item.target!.id, item.activity_id ?? ungroupedId]));
     for (const item of catalog?.items ?? []) {
       const saved = path?.nodes.find(node => node.target?.kind === item.target.kind && node.target.id === item.target.id);
       const node: PathNode = {
-        id: JSON.stringify([item.target.kind, item.target.id, item.target.artifact_name]),
+        id: JSON.stringify(item.target),
         kind: "work", role: saved?.role ?? "analysis", status: saved?.status ?? "saved",
-        summary: "", title: item.target.kind === "job" ? saved?.title ?? item.title : item.title,
+        summary: "", title: item.title,
         target: item.target,
       };
-      for (const id of item.activity_ids) {
+      for (const id of item.activity_ids.length ? item.activity_ids : [ungroupedId]) {
+        if (item.target.kind === "job" && visibleRuns.get(item.target.id) === id) continue;
         const entries = byActivity.get(id) ?? [];
         if (!entries.some(entry => entry.id === node.id)) entries.push(node);
         byActivity.set(id, entries);
@@ -302,6 +318,10 @@ function HistoryView({
     }
     return byActivity;
   }, [catalog, path]);
+  const displayActivities = useMemo(() => {
+    if (!methodsByActivity.has(ungroupedId) && !workByActivity.has(ungroupedId)) return activities;
+    return [...activities, { id: ungroupedId, title: "研究中的分析与成果", question: "", created_at: "~", updated_at: "" }];
+  }, [activities, methodsByActivity, workByActivity]);
   const products = sources.filter(
     (source) =>
       objects.has(source.ref.kind) &&
@@ -322,7 +342,7 @@ function HistoryView({
     ? sourceNode(selectedSource, path)
     : undefined;
   const renderOriginals = onOpenFinding
-    ? (entry: MemoryEntry) => <FindingOriginals entry={entry} open={onOpenFinding} />
+    ? (entry: MemoryEntry) => <FindingOriginals entry={entry} work={catalog?.items} open={onOpenFinding} />
     : undefined;
   if (
     selectedSource?.kind === "record" &&
@@ -390,7 +410,7 @@ function HistoryView({
     onSelect({
       activity_id: null,
       source: node.target
-        ? { kind: node.target.kind, id: node.target.id }
+        ? { kind: node.target.kind === "comparison_group" ? "preparation" : node.target.kind, id: node.target.id }
         : null,
     });
   }
@@ -448,7 +468,7 @@ function HistoryView({
 
   const progressAction = onOpenLatest && (
     <div className="history-progress-bar">
-      <button type="button" className="primary history-progress-action" onClick={onOpenLatest}>
+      <button type="button" className="history-progress-action" onClick={onOpenLatest}>
         前往最新进展页面 <Icon name="arrow-right" size={16} />
       </button>
     </div>
@@ -585,15 +605,20 @@ function HistoryView({
       >
         {showGraph && (
           <div className="history-overview" aria-label="研究总览画布">
-            {groups.length > 0 ? (
+            {!catalog && bookmark?.current && !error ? <div aria-busy="true" /> : displayActivities.length > 0 ? (
               <ActivityCanvas
                 research={research}
-                activities={activities}
+                bookmark={bookmark}
+                findings={catalog?.finding_titles}
+                activities={displayActivities}
+                methodsByActivity={methodsByActivity}
+                ungroupedId={ungroupedId}
                 workByActivity={workByActivity}
                 onOpenWork={onOpen}
                 selected={selection?.activity_id ?? arrival?.activity}
                 arrival={arrival}
                 onSelect={selectActivity}
+                onClearReading={overview}
                 onReadRelation={readRelation}
               />
             ) : work?.nodes.length ? (
@@ -681,7 +706,7 @@ function HistoryView({
             {chosenActivity && mode === "overview" && !searching && (
               <>
                 {chosenActivity.reviewed_change && (
-                  <section className="history-reviewed-change" aria-label="审阅后的解释">
+                  <section className="history-reviewed-change" aria-label="修订后的解释">
                     <h4>{chosenActivity.reviewed_change.title}</h4>
                     <p><strong>现判断</strong> {chosenActivity.reviewed_change.current}</p>
                     {chosenActivity.reviewed_change.reason && <p><strong>修订依据</strong> {chosenActivity.reviewed_change.reason}</p>}
@@ -970,7 +995,8 @@ function SourceRow({
   );
 }
 
-function FindingOriginals({ entry, open }: {
+function FindingOriginals({ entry, open, work }: {
+  work?: Awaited<ReturnType<typeof workspaceApi.activityWork>>["items"];
   entry: MemoryEntry;
   open: (target: FindingOriginal) => void;
 }) {
@@ -985,13 +1011,25 @@ function FindingOriginals({ entry, open }: {
     if (target.kind === "code" && !target.artifact_name && artifactRuns.has(target.id))
       continue;
     const original: FindingOriginal = target.kind === "code"
-      ? { kind: target.kind, id: target.id, artifact_name: target.artifact_name ?? null }
+      ? { kind: target.kind, id: target.id, artifact_name: target.artifact_name ?? null, ...(target.selection_ids?.length ? { selection_ids: target.selection_ids } : {}) }
       : { kind: target.kind, id: target.id };
     originals.set(JSON.stringify(original), original);
   }
+  // Bind the cited working method to the exact result saved with this judgment.
+  const methods = new Set(targets.filter(t => t.kind === "plan").map(t => t.id));
+  const names = new Map((work ?? []).filter(w => w.target.result_id).map(w => [w.target.result_id, w]));
+  for (const binding of entry.bindings ?? []) {
+    const id = binding.analysis_result;
+    if (!id) continue;
+    const originalMethod = names.get(id)?.method_id;
+    if ((originalMethod && methods.has(originalMethod)) || (binding.analysis_plan && methods.has(binding.analysis_plan))) {
+      const original: FindingOriginal = { kind: "result", id };
+      originals.set(JSON.stringify(original), original);
+    }
+  }
   if (!originals.size) return null;
   const resultLabel = (target: FindingOriginal) => target.kind === "result"
-    ? "打开原分析结果"
+    ? (names.get(target.id)?.method_id ? names.get(target.id)!.title : "打开原分析结果")
     : target.artifact_name ? `打开 ${target.artifact_name}` : "打开原代码运行";
   const counts = new Map<string, number>();
   for (const target of originals.values()) {

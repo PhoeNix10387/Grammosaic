@@ -108,6 +108,7 @@ def derived_preparation(sources, tmp_path, request):
         header={
             "id": "derived-test-catalog",
             "sources": {k: v.model_dump(mode="json") for k, v in population.sources.items()},
+            "references": [],
             "bindings": {},
         },
     )

@@ -88,7 +88,7 @@ export const wide = {
   page: (
     research: string,
     job: string,
-    body: S["WidePageRequest"],
+    body: S["WidePageRequest-Input"],
     signal?: AbortSignal,
   ) =>
     post<S["OwnedWidePage"]>(base(research, job) + "/wide/page", body, signal),

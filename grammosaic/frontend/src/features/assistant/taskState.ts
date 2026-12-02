@@ -18,6 +18,25 @@ export const labels: Record<Task["status"], string> = {
   stale: "输入版本已变化",
 };
 
+export function comparisonDeliveryLabel(task?: Task) {
+  const progress = task?.products?.find(item => item.target.kind === "comparison_group")?.comparison_progress;
+  if (!progress || !task) return undefined;
+  const available = progress.result_ids.length - 1;
+  if (task.status === "failed" || task.status === "interrupted" || task.status === "stopped")
+    return "已有比较结果可读，解读未完成";
+  if (task.status === "waiting_for_input" || task.result?.disposition === "wait_researcher")
+    return "已有比较结果可读，等待你的回答";
+  if (available < progress.total - 1)
+    return `${available} / ${progress.total - 1} 项比较已有拟合结果`;
+  if (task.result?.delivery?.status === "complete" && task.result.disposition === "deliver")
+    return "模型比较与解读已交付";
+  if (task.result?.delivery?.status === "partial" && task.result.disposition === "deliver")
+    return "比较结果可读，解读尚不完整";
+  if (task.background_delivery && ["running", "queued"].includes(task.status))
+    return "比较结果可读，正在整理比较解读";
+  return "比较结果可读，等待解读";
+}
+
 /** Final branch decisions take precedence; an empty answer does not erase saved discovery progress. */
 export function candidateGroupsForTask(task?: Task) {
   if (task?.result?.candidate_groups?.length)

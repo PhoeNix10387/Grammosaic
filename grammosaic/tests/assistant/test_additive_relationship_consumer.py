@@ -4,6 +4,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -13,9 +14,8 @@ from grammosaic.assistant.relationship_versions import (
     contrast_names,
     parse_result_view,
 )
-from grammosaic.assistant.tools.handlers.analysis import result_evidence
+from grammosaic.assistant.tools.handlers.analysis import ResultEvidence, ResultReading, result_evidence
 from grammosaic.assistant.tools.handlers.evidence import EvidenceTools
-from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 from grammosaic.assistant.workflows.result_reading import fact_ids
 from grammosaic.assistant.workflows.runner import Report, ResearchAgent, TaskRequirements
 from grammosaic.assistant.workflows.tool_feedback import compact
@@ -52,8 +52,7 @@ def result():
 
 
 def driver(result):
-    instance = ResearchAgent.__new__(ResearchAgent)
-    instance.ctx = SimpleNamespace(
+    invocation = SimpleNamespace(
         worker_scope=None,
         owner="owner",
         research_id="research",
@@ -62,19 +61,12 @@ def driver(result):
         unknown_operations=set(),
         task_id="synthetic-task",
     )
-    instance.tools = EvidenceTools()
-    instance.tools.service = SimpleNamespace(proposals=lambda *a: [])
-    instance.tools.tools = {}
-    instance.requirements = TaskRequirements(
+    tools = EvidenceTools()
+    tools.service = SimpleNamespace(proposals=lambda *args: [])
+    tools.tools = {}
+    return ResearchAgent(tools, invocation, TaskRequirements(
         result_ids=["owned-v3"], controlled_analysis_facts=True
-    )
-    instance.handles, instance.start_request = EvidenceHandles(), None
-    instance._native_order = []
-    instance.handles.register(result)
-    from grammosaic.assistant.skills.registry import SkillRegistry
-
-    instance.skills = SkillRegistry()
-    return instance
+    ))
 
 
 def test_expanded_result_root_uses_same_overview_without_changing_pointer_reads(result):
@@ -213,6 +205,52 @@ def test_result_reading_index_does_not_duplicate_numerical_results(result):
     assert result == original
 
 
+def test_focused_probability_chart_exposes_its_estimand_and_exact_saved_rows(result):
+    value = result["data"]["value"]
+    term, other = value["input"]["terms"][:2]
+    variable_id = term["variable_id"]
+    level = term["levels"][0]
+    estimate = {
+        "variable_id": variable_id,
+        "code_id": level["code_id"],
+        "posterior": {"median": 0.394, "q025": 0.299, "q975": 0.505},
+        "observation_support": {"total": {"languages": 1, "observations": 3}},
+    }
+    categories = [{**estimate, "variable_id": other["variable_id"]}, estimate]
+    value["category_probabilities"] = {
+        "status": "complete",
+        "result": {"version": "sample-category-probabilities-v1", "categories": categories},
+    }
+    result["data"]["binding"] = {"analysis_result": "owned-v3"}
+    args = ResultReading(result_id="owned-v3", reading="category_probability")
+    result["input"] = args.model_dump()
+    unselected = compact(result)["data"]
+    assert unselected["status"] == "select_variable"
+    assert unselected["available_variable_ids"] == [other["variable_id"], variable_id]
+
+    result["input"] = args.model_copy(update={"variable_id": variable_id}).model_dump()
+    original = deepcopy(result)
+    view = compact(result)["data"]
+    assert view["status"] == "complete"
+    assert view["event"]["code_id"] == "present"
+    assert view["reference_languages"] == 2
+    assert view["semantics"]["setting"].endswith("in every contribution.")
+    assert "apply logistic, then average languages equally" in view["semantics"]["conditioning"]
+    assert view["semantics"]["interval"]["scope"] == "pointwise_not_simultaneous"
+    plotted, = view["estimates"]
+    assert plotted["label"] == level["label"]
+    assert plotted["support"]["languages"] == 1
+    assert [plotted[key] for key in ("median", "q025", "q975")] == [0.394, 0.299, 0.505]
+    assert resolve({result["result_ref"]: result}, plotted["evidence_ref"]) == estimate
+    assert result == original
+
+    result["input"] = args.model_dump()
+    categories.pop(0)
+    assert compact(result)["data"]["variable_id"] == variable_id
+    categories.clear()
+    assert compact(result)["data"]["status"] == "unavailable"
+
+
 @pytest.mark.parametrize("pointer", ["/data/value", "/data/value/value/old"])
 def test_result_subtree_reread_keeps_detail_navigation_at_actual_saved_location(result, pointer):
     original_value = deepcopy(result["data"]["value"])
@@ -227,7 +265,7 @@ def test_result_subtree_reread_keeps_detail_navigation_at_actual_saved_location(
         source = result
     source_before = deepcopy(source)
     reference = source["result_ref"] + "#" + pointer
-    ctx = SimpleNamespace(results={source["result_ref"]: source}, worker_scope=None)
+    ctx = SimpleNamespace(owner="owner", research_id="research", results={source["result_ref"]: source}, worker_scope=None)
     raw = {
         "tool": "evidence.result",
         "status": "ok",
@@ -346,6 +384,71 @@ def test_v3_owned_read_preserves_explicit_owned_value_independent_of_browsing(re
         result_evidence(service, ctx, args)
 
 
+def test_focused_chart_reads_the_adopted_outcome_from_its_own_input_only(result):
+    value = result["data"]["value"]
+    frozen = value["input"]
+    term = frozen["terms"][0]
+    variable_id = term["variable_id"]
+    ctx = SimpleNamespace(owner="owner", research_id="study")
+    owned = {
+        "value": value,
+        "id": "result-handle",
+        "input_job_id": "original-input-job",
+        "plan": {"id": "plan", "revision": 1, "specification": frozen["specification"]},
+    }
+    measured = Mock(
+        return_value={
+            "variable": {"definition": "The source includes both prefixes and proclitics."},
+            "interpretations": [{"statement": "Use the source coding for the marked noun."}],
+        }
+    )
+    service = SimpleNamespace(
+        relationships=SimpleNamespace(
+            resolve_result=Mock(return_value=owned),
+            measurement=measured,
+        )
+    )
+    args = ResultReading(result_id="result-handle", reading="category_probability")
+    assert "outcome_reading" not in result_evidence(service, ctx, args)
+    measured.assert_not_called()
+    categories = [
+        {
+            "variable_id": variable_id,
+            "code_id": term["levels"][0]["code_id"],
+            "posterior": {"mean": 0.4, "sd": 0.1, "median": 0.4, "q025": 0.2, "q975": 0.6},
+        }
+    ]
+    value["category_probabilities"] = {
+        "status": "complete",
+        "reason": None,
+        "result": {
+            "input_id": frozen["input_id"],
+            "result_id": value["result_id"],
+            "draws": 8,
+            "seed": 1,
+            "categories": categories,
+            "differences": [],
+            "continuous": [],
+            "provenance": {},
+            "limitations": [],
+        },
+    }
+    assert "outcome_reading" not in result_evidence(
+        service, ctx, args.model_copy(update={"variable_id": "absent"})
+    )
+    measured.assert_not_called()
+    evidence = result_evidence(service, ctx, args)
+    ResultEvidence.model_validate(evidence)
+    view = compact({**result, "data": evidence, "input": args.model_dump()})["data"]
+    assert "prefixes and proclitics" in view["outcome_reading"]["definition"]
+    assert view["outcome_reading"]["adopted_interpretations"][0]["statement"] == (
+        "Use the source coding for the marked noun."
+    )
+    measured.assert_called_once_with(
+        "owner", "study", "original-input-job", frozen["input_id"], frozen["outcome"]["variable_id"]
+    )
+
+
 def test_explicit_result_delivery_keeps_missing_and_foreign_artifact_checks(result):
     instance = driver(result)
     instance.requirements.background_delivery = True
@@ -374,3 +477,24 @@ def test_explicit_result_delivery_keeps_missing_and_foreign_artifact_checks(resu
                 ]
             )
         )
+
+
+def test_focused_result_links_to_existing_joint_differences_in_original_receipt(result):
+    value = result["data"]["value"]
+    term = value["input"]["terms"][0]
+    variable = term["variable_id"]
+    start, end = [level["code_id"] for level in term["levels"][:2]]
+    summary = {"median": 0.21, "q025": -0.28, "q975": 0.46}
+    differences = [{"variable_id": variable, "from_code_id": start, "to_code_id": end, "posterior": summary}]
+    saved = {"version": "sample-category-probabilities-v1", "differences": differences,
+             "categories": [{"variable_id": variable, "code_id": start, "posterior": {"median": 0.39}}]}
+    value["category_probabilities"] = {"status": "complete", "result": saved}
+    result["data"]["binding"] = {"analysis_result": "owned-v3"}
+    for reading in ("findings", "category_probability"):
+        result["input"]["reading"] = reading
+        result["data"]["findings"] = {"sample": {"languages": 92}}
+        locator = compact(result)["data"]["saved_pairwise_differences"]
+        assert locator["direction"] == "to_minus_from"
+        assert resolve({result["result_ref"]: result}, locator["read"]["arguments"]["result_ref"]) == differences
+    saved["differences"] = []
+    assert "saved_pairwise_differences" not in compact(result)["data"]

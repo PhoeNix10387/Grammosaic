@@ -39,6 +39,8 @@ class LiteratureTools:
                 )
             except ValueError as error:
                 raise ToolFailure("invalid_reference", str(error)) from error
+            if original["tool"] in {"literature.keyword", "literature.hybrid"}:
+                value = {"source": value["source"], "content": value["context"]}
             if value["source"].get("kind") != "web":
                 release = (
                     value["source"].get("release") or original["resource_versions"]["literature"]

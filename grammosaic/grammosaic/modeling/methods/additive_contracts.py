@@ -959,7 +959,9 @@ class Pipeline(Protocol):
         on_process_started: Callable[[int], bool | None] | None = ...,
     ) -> ResultView: ...
 
-    def read_input_view(self, directory: Path, *, expected_input_id: str) -> InputView: ...
+    def read_input_view(
+        self, directory: Path, *, expected_input_id: str, for_summary: bool = ...
+    ) -> InputView: ...
 
     def read_result_view(
         self,
@@ -968,6 +970,7 @@ class Pipeline(Protocol):
         *,
         expected_input_id: str,
         expected_result_id: str,
+        for_summary: bool = ...,
     ) -> ResultView: ...
 
     def read_contribution_page(

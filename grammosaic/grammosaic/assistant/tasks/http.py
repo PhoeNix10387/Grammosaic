@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Depends, HTTPException, Query, Response
+from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from research_literature.errors import LiteratureUnavailableError
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
@@ -70,8 +70,19 @@ def install_routes(app, runtime, user, config):
         return memory.correct(current.id, research_id, body)
 
     @app.get("/api/researches/{research_id}/tasks", response_model=list[TaskSummary])
-    def tasks(research_id: str, current: CurrentUser, response: Response):
-        values = store.list(current.id, research_id)
+    def tasks(
+        research_id: str, current: CurrentUser, request: Request, response: Response,
+        view: Literal["workbench"] | None = None,
+    ):
+        tag = store.poll_tag(current.id, research_id, view=view)
+        headers = {"Cache-Control": "private, no-store"}
+        if tag:
+            headers["ETag"] = tag
+            if request.headers.get("if-none-match") == tag:
+                store.check_poll_owner(current.id, research_id)
+                return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
+        values = store.summaries(current.id, research_id, workbench=view == "workbench")
         if runtime.usage.paused(research_id):
             response.headers["X-Grammosaic-Assistant-Paused"] = "usage-limit"
         return values

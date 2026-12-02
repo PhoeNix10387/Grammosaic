@@ -10,10 +10,10 @@
 
 资料依据：
 
-- [来源 README](../databases/grambank/original/snapshot-37f73da55cf8/upstream/README.md)
-- [CLDF 表说明](../databases/grambank/original/snapshot-37f73da55cf8/upstream/cldf/README.md)与[机器可读 schema](../databases/grambank/original/snapshot-37f73da55cf8/upstream/cldf/StructureDataset-metadata.json)
-- [来源生成程序](../databases/grambank/original/snapshot-37f73da55cf8/upstream/cldfbench_grambank.py)
-- [编码说明](../databases/grambank/original/snapshot-37f73da55cf8/upstream/raw/grambank.wiki/Basics-of-coding-Grambank.md)与[变量分组说明](../databases/grambank/original/snapshot-37f73da55cf8/upstream/docs/feature_groupings/README.md)
+- [来源 README](https://github.com/grambank/grambank/blob/37f73da55cf8b426c82383f46a972bc59ce6cf76/README.md)
+- [CLDF 表说明](https://github.com/grambank/grambank/blob/37f73da55cf8b426c82383f46a972bc59ce6cf76/cldf/README.md)与[机器可读 schema](https://github.com/grambank/grambank/blob/37f73da55cf8b426c82383f46a972bc59ce6cf76/cldf/StructureDataset-metadata.json)
+- [来源生成程序](https://github.com/grambank/grambank/blob/37f73da55cf8b426c82383f46a972bc59ce6cf76/cldfbench_grambank.py)
+- [编码说明](https://github.com/grambank/grambank/blob/37f73da55cf8b426c82383f46a972bc59ce6cf76/raw/grambank.wiki/Basics-of-coding-Grambank.md)与[变量分组说明](https://github.com/grambank/grambank/blob/37f73da55cf8b426c82383f46a972bc59ce6cf76/docs/feature_groupings/README.md)
 
 CLDF 已经过来源维护者的编码整理与发布筛选。这里复用其发布结果，不重新执行上游工作表冲突解决或恢复未发布观察。来源已有的注释、引用及编码人字段保留可读，不另建逐观察溯源系统。
 

@@ -204,7 +204,7 @@ def test_assistant_writes_and_history_read_use_shared_state(tools):
         assert history.status == "ok", history
         assert history.data["value"]["status"] == "withdrawn"
         assert history.data["value"]["history"][0]["text"] == "先检查定义"
-        tools.service.relationships = SimpleNamespace(plans=lambda *args: [])
+        tools.service.relationships = SimpleNamespace(plans=lambda *args, **kwargs: [])
         assert tools.call(ctx, "workspace.read", {}).data["value"]["requirements"] == []
     finally:
         runtime.close()

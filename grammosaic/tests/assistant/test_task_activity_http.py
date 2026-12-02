@@ -2,7 +2,10 @@
 
 from copy import deepcopy
 
-from grammosaic.app.storage import EventRow
+import pytest
+
+from grammosaic.app.storage import EventRow, ModelRequestRow, ResearchRecord
+from grammosaic.errors import NotFoundError
 from grammosaic.assistant.tools.contracts import ToolResult
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
@@ -37,6 +40,42 @@ def test_single_artifact_reads_only_requested_owned_result(clients, monkeypatch)
     assert client.get(path.replace("result:chosen", "result:missing")).status_code == 404
     assert client.get(path.replace(research["id"], another["id"])).status_code == 404
     assert other.get(path).status_code == 404
+
+
+def test_request_archive_follows_event_lifecycle(clients, monkeypatch):
+    from sqlalchemy import func, select
+
+    client, _, _ = clients
+    study = create(client)
+    runtime = client.app.state.assistant
+    monkeypatch.setattr(runtime, "submit", lambda *_: None)
+    task = client.post(
+        f"/api/researches/{study['id']}/tasks",
+        json=op(expected_version=study["version"], question="检查保存的输入"),
+    ).json()
+    store = runtime.store
+    data = {"call_id": "test", "name": "read", "input": [{"text": "汉字"}],
+            "tools": [], "schema": None}
+    assert not store.write(task["id"], task["generation"] + 1, "model_started", data)
+    with store.database.session() as session:
+        assert session.scalar(select(func.count()).select_from(ModelRequestRow)) == 0
+        owner = session.get(ResearchRecord, study["id"]).owner_id
+        old = EventRow(task_id=task["id"], generation=task["generation"],
+                       payload={"kind": "model_started", "data": data})
+        session.add(old)
+        session.commit()
+        old_id = old.id
+    assert store.model_request(owner, study["id"], task["id"], old_id) == data
+    assert store.write(task["id"], task["generation"], "model_started", data)
+    with store.database.session() as session:
+        new_id = session.scalar(select(ModelRequestRow.event_id))
+        session.delete(session.get(EventRow, new_id))
+        session.rollback()
+    assert store.model_request(owner, study["id"], task["id"], new_id) == data
+    with store.database.session() as session:
+        session.delete(session.get(EventRow, new_id))
+        session.commit()
+        assert session.get(ModelRequestRow, new_id) is None
 
 
 def test_running_updates_show_actual_tool_order_without_provider_narration(
@@ -103,6 +142,15 @@ def test_running_updates_show_actual_tool_order_without_provider_narration(
     events = exposed.json()
     started = next(event for event in events if event["kind"] == "model_started")
     assert started["data"] == {"name": "research_step", "source": "surrogate"}
+    with runtime.store.database.session() as session:
+        owner = session.get(ResearchRecord, research["id"]).owner_id
+        assert "input" not in session.get(EventRow, started["id"]).payload["data"]
+        assert session.get(ModelRequestRow, started["id"]) is not None
+    assert runtime.store.model_request(owner, research["id"], task_id, started["id"]) == {
+        "name": "research_step", "input": "PRIVATE_INPUT", "source": "surrogate"
+    }
+    with pytest.raises(NotFoundError):
+        runtime.store.model_request("another-owner", research["id"], task_id, started["id"])
     completed = next(event for event in events if event["kind"] == "model_completed")
     assert completed["data"] == {
         "metrics": {"latency_ms": 12},
@@ -270,3 +318,46 @@ def test_successful_tool_response_preserves_failed_code_execution(clients, monke
         key: value[key] for key in ("status", "title", "error")
     }
     assert "PRIVATE_CODE" not in response.text and "PRIVATE_DATA" not in response.text
+
+
+def test_unchanged_task_poll_skips_assembly_but_checks_owner(clients, monkeypatch):
+    client, other, _ = clients
+    research = create(client)
+    url = f"/api/researches/{research['id']}/tasks"
+    runtime = client.app.state.assistant
+    calls = []
+    original = runtime.store.summaries
+
+    def counted(owner, research_id, **kwargs):
+        calls.append(research_id)
+        return original(owner, research_id, **kwargs)
+
+    monkeypatch.setattr(runtime.store, "summaries", counted)
+    monkeypatch.setattr(runtime, "submit", lambda *_: None)
+    first = client.get(url)
+    assert first.json() == []
+    headers = {"If-None-Match": first.headers["ETag"]}
+    for _ in range(3):
+        unchanged = client.get(url, headers=headers)
+        assert unchanged.status_code == 304 and not unchanged.content
+    assert len(calls) == 1
+    assert other.get(url, headers=headers).status_code == 404
+    calls_before_workbench = len(calls)
+    workbench = client.get(url, params={"view": "workbench"}, headers=headers)
+    assert workbench.status_code == 200
+    workbench_headers = {"If-None-Match": workbench.headers["ETag"]}
+    assert workbench.headers["ETag"] != first.headers["ETag"]
+    assert client.get(url, params={"view": "workbench"}, headers=workbench_headers).status_code == 304
+    assert len(calls) == calls_before_workbench + 1
+    task = client.post(url, json=op(expected_version=research["version"], question="测试刷新")).json()
+    running = client.get(url, headers=headers)
+    assert running.status_code == 200 and running.json()[0]["id"] == task["id"]
+    assert running.headers["ETag"] != first.headers["ETag"]
+    refreshed = client.get(url, params={"view": "workbench"}, headers=workbench_headers)
+    assert refreshed.status_code == 200 and refreshed.json()[0]["id"] == task["id"]
+    assert refreshed.headers["ETag"] != workbench.headers["ETag"]
+    assert runtime.store.write(task["id"], task["generation"], "error", {"message": "测试结束"}, status="failed")
+    finished = client.get(url, headers={"If-None-Match": running.headers["ETag"]})
+    assert finished.status_code == 200 and finished.json()[0]["status"] == "failed"
+    runtime.store.close_poll_reader()
+    assert client.get(url, headers={"If-None-Match": finished.headers["ETag"]}).status_code == 200

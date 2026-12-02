@@ -171,7 +171,8 @@ def review_fixture():
     }
     header = dict(
         id="catalog",
-        version="catalog-context-v1",
+        version="foundation-analysis-context-v1",
+        references=[],
         policy={"id": "synthetic"},
         sources={},
         source_table_content_ids={},

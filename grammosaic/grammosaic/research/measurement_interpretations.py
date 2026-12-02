@@ -109,6 +109,78 @@ def saved_reading(store, research_id, material):
     )
 
 
+def _definition_context(definition):
+    if not definition:
+        return {}
+    if len(definition) <= 600:
+        return {"definition": definition}
+    paragraphs = definition.replace("\r\n", "\n").split("\n\n")
+    lead = next(
+        (part.strip() for part in paragraphs if part.strip() and not part.strip().startswith("#")),
+        definition.strip(),
+    )
+    return {"definition_excerpt": lead[:600]}
+
+
+def adopted_context(service, research_id, materials):
+    """Project saved meanings of current materials without reading observations."""
+    selected = [material for material in materials if material.get("adoption")]
+    if not selected:
+        return {}
+    with service.database.session() as session:
+        store = store_for(session)
+        result = {}
+        for material in selected:
+            saved = saved_reading(store, research_id, material)
+            result[material["id"]] = {
+                "adoption": material["adoption"],
+                "measurement": saved.measurement_ref.model_dump(mode="json"),
+                **_definition_context(saved.measurement.definition),
+                "observation_unit": saved.measurement.observation_unit,
+                "scope": material["scope"],
+                **(
+                    {"included_codes": material["included_codes"]}
+                    if material.get("included_codes") is not None
+                    else {}
+                ),
+                "interpretations": [
+                    {
+                        "reference": ref.model_dump(mode="json"),
+                        **value.model_dump(
+                            mode="json",
+                            include={
+                                "author",
+                                "statement",
+                                "basis",
+                                "known_information",
+                                "unresolved_information",
+                                "category_rules",
+                            },
+                            exclude_none=True,
+                        ),
+                    }
+                    for ref, value in zip(
+                        saved.interpretation_refs, saved.interpretations, strict=True
+                    )
+                    if value.author != "deterministic-source-reader"
+                ],
+                "read": {
+                    "tool": "measurement.read",
+                    "arguments": {"material_id": material["id"]},
+                },
+            }
+            if (
+                not saved.measurement.definition
+                and saved.measurement.bindings
+                and saved.measurement.research_id is None
+            ):
+                result[material["id"]]["public_source_directory"] = {
+                    "tool": "variables.source",
+                    "arguments": {"ids": [saved.measurement.id]},
+                }
+    return result
+
+
 def read(service, owner, research_id, material_id):
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)

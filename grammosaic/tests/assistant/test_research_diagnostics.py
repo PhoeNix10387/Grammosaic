@@ -34,7 +34,7 @@ def test_predictive_uses_explicit_owned_input_and_only_the_posterior_result(kind
             kind=kind,
             status="not_performed",
             value=None,
-            **bindings,
+            **{k: v for k, v in bindings.items() if k != "overview"},
         )
 
     tools = analysis.AnalysisTools()
@@ -60,6 +60,7 @@ def test_predictive_uses_explicit_owned_input_and_only_the_posterior_result(kind
             "input-original",
             kind,
             {
+                "overview": True,
                 "result_handle": args.result_id,
                 "content_result_id": "result-original" if kind == "posterior" else None,
             },

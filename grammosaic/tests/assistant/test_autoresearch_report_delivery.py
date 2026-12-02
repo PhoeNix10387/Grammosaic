@@ -1313,7 +1313,10 @@ def test_evidence_reader_does_not_turn_worker_source_shaped_text_into_bibliograp
         input=dict(result_ref="worker"),
         data=dict(value=original),
     )
-    ctx = SimpleNamespace(results=dict(worker=original, wrapper=wrapper), worker_scope=None)
+    ctx = SimpleNamespace(
+        owner="owner", research_id="research", results=dict(worker=original, wrapper=wrapper),
+        worker_scope=None,
+    )
     projected = Host()._report_evidence(ctx, "wrapper#/data/value/data/value")
     assert projected.tool == "evidence.result"
     assert projected.value is None

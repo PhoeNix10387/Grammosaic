@@ -208,7 +208,8 @@ def test_message_attachment_retains_original_metadata_after_material_removed(mat
     assert store.get(owner, research["id"], task["id"])["references"] == [expected]
 
 
-def test_web_source_http_shelf_and_message_share_saved_reading(materials):
+@pytest.mark.parametrize(("returned_text", "scope"), [(None, "citation_only"), ("Page excerpt.", "page_read")])
+def test_web_source_http_shelf_and_message_share_saved_reading(materials, returned_text, scope):
     from uuid import uuid4
 
     from grammosaic.app.storage import ResearchRecord
@@ -237,7 +238,7 @@ def test_web_source_http_shelf_and_message_share_saved_reading(materials):
                 "id": "web-http-page",
                 "status": "completed",
                 "action": {"type": "open_page", "url": "https://wals.info/"},
-                "page": {"title": "WALS Online"},
+                "page": {"title": "WALS Online", **({"text": returned_text} if returned_text else {})},
                 "signature": "private-page-signature",
             }
         ],
@@ -249,7 +250,7 @@ def test_web_source_http_shelf_and_message_share_saved_reading(materials):
     assert saved.status_code == 200, saved.text
     item = saved.json()["literature"][0]
     assert item["release"] is None and item["origin"] == "web"
-    assert item["url"] == "https://wals.info/" and item["reading_scope"] == "page_read"
+    assert item["url"] == "https://wals.info/" and item["reading_scope"] == scope
     reference = {"kind": "literature", **body}
     snapshot = a.post(route + "/references/read", json=reference)
     assert snapshot.status_code == 200, snapshot.text

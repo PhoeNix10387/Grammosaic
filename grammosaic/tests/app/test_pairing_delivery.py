@@ -5,7 +5,7 @@ from tests.fixtures.workspace import clients, create, op  # noqa: F401
 
 
 def test_external_pairing_is_persisted_as_values_and_pending_choices(clients):
-    client, _, _ = clients
+    client, _, config = clients
     research = create(client)["id"]
     service = client.app.state.assistant.store.service
     endpoint = f"/api/researches/{research}/code-runs"
@@ -80,3 +80,15 @@ print(next(r['candidate_values'] for r in rows if r['pairing_status']=='pending'
     assert [r["run_id"] for r in receipt["prior_table_readers"]] == [target["id"]]
     (current,) = pairing_directory(service, "user_a", research)
     assert current["counts"]["usable"] == 2
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+    from grammosaic.assistant.workflows.segment_supply import retained_navigation
+
+    tools = ResearchTools(service, config)
+    try:
+        ctx = tools.begin("user_a", research)
+        receipt = tools.call(ctx, "code.list", {"view": "pairings"})
+        assert receipt.status == "ok"
+        assert receipt.data["items"] == [current]
+        assert retained_navigation(receipt.model_dump(mode="json")) is None
+    finally:
+        tools.close()

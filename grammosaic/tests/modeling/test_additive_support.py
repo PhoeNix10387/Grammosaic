@@ -56,7 +56,7 @@ def test_true_shared_support_all_combinations_no_r_and_separate_review_identity(
     kinds, monkeypatch, tmp_path
 ):
     monkeypatch.setattr(
-        service.storage, "_run_r", lambda *a, **k: pytest.fail("Review cannot run R")
+        service.storage, "run_r", lambda *a, **k: pytest.fail("Review cannot run R")
     )
     reader, spec = reader_and_spec(kinds)
     review = review_support(reader, spec)

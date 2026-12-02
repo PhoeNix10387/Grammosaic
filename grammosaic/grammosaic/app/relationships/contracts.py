@@ -72,7 +72,8 @@ class PrepareInput(Operation):
     expected_revision: int = Field(ge=1)
 
 
-class AuthorizeRelationshipRun(PrepareInput):
+class AuthorizeRelationshipRun(Operation):
+    expected_revision: int | None = Field(default_factory=lambda: None, ge=1)
     input_job_id: str
     input_id: str
     authorization_note: str = "用户请求运行当前输入"
@@ -229,3 +230,11 @@ class OwnedPredictiveReview(Model):
     kind: Literal["prior", "posterior"]
     status: PredictiveStatus | Literal["not_ready"]
     value: PredictiveReview | None = None
+
+
+class OwnedPredictiveOverview(OwnedPredictiveReview):
+    """Bound assistant summary; exact scientific detail belongs to the pinned review."""
+    edition: str = Field(pattern=r"^[0-9a-f]{64}$")
+    value: dict
+    deferred_evidence_refs: list[str]
+    reading_note: str

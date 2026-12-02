@@ -1,10 +1,35 @@
 """Foundation keyword search is independent of old semantic releases and GPU startup."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from grammosaic.assistant.tasks.retrieval import Retrieval
+from grammosaic.assistant.tasks.store import TaskStore
 from grammosaic.assistant.variables.search import foundation_lexical_path
 from grammosaic.config import ResourceConfig
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_task_resource_identity_uses_selected_retrieval_root(tmp_path, override):
+    runtime = tmp_path / "runtime"
+    root = tmp_path / "selected" if override else runtime / "data/foundation-search"
+    config = ResourceConfig(
+        data_root=tmp_path / "legacy",
+        runtime_root=runtime,
+        literature_root=tmp_path / "literature",
+        variable_search_root=root if override else None,
+    )
+    legacy = config.data_root / "databases/search"
+    legacy.mkdir(parents=True)
+    (legacy / "current.json").write_text('{"manifest_sha256": "legacy"}')
+    store = SimpleNamespace(config=config)
+    assert "variables" not in TaskStore.resources(store)
+
+    assert Retrieval(config).root == root
+    root.mkdir(parents=True)
+    (root / "current.json").write_text('{"manifest_sha256": "current"}')
+    assert TaskStore.resources(store)["variables"] == "current"
 
 
 class Catalog:

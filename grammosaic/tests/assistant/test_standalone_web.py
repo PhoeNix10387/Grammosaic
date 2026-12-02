@@ -76,3 +76,39 @@ def test_no_matches_and_empty_page_remain_distinct(monkeypatch):
     with pytest.raises(ToolFailure) as exc:
         web.fetch(None, web.Fetch(url="https://example.org"))
     assert exc.value.code == "not_found"
+
+
+def test_rereading_search_fields_preserves_their_origin():
+    from grammosaic.app.evidence.references import standalone_web_reading
+    from grammosaic.assistant.workflows.evidence_directory import evidence_reading
+
+    search = receipt("web.search", {"items": [
+        {"title": "Bibliography", "url": "https://example.org/work",
+         "snippet": "A short excerpt", "summary": "Additional wording in the retrieval service summary"}
+    ]})
+    whole = standalone_web_reading(search, "/data/items/0")
+    assert whole["reading"]["text_origins"] == {
+        "summary": "search_service_summary", "snippet": "search_result_excerpt"
+    }
+    location = search["result_ref"] + "#/data/items/0/summary"
+    reread = {**receipt("evidence.result", {"value": whole["content"]["summary"]}),
+              "result_ref": "result:second", "input": {"result_ref": location}}
+    reading = evidence_reading(reread, {search["result_ref"]: search})
+    assert reading["reading"]["text_origins"] == {"summary": "search_service_summary"}
+    assert reading["reading"]["scope"] == "search_snippet"
+    assert reading["original_ref"] == location
+    assert reading["reading_kind"] == "web_discovery"
+    for tool in ("literature.read", "literature.web"):
+        via_reader = receipt(tool, {"value": whole})
+        description = evidence_reading(via_reader, {via_reader["result_ref"]: via_reader})
+        assert description["reading_kind"] == reading["reading_kind"]
+        assert description["reading"]["text_origins"] == whole["reading"]["text_origins"]
+
+    snippet = standalone_web_reading(search, "/data/items/0/snippet")
+    assert snippet["reading"]["text_origins"] == {"snippet": "search_result_excerpt"}
+    assert standalone_web_reading(search, "/data/items/0/title")["content"] == {}
+    page = receipt("web.fetch", {"value": {"title": "Work", "url": "https://example.org/work",
+                    "passages": ["Original published text."]}})
+    direct = standalone_web_reading(page, "/data/value/passages/0")
+    assert direct["reading"]["scope"] == "page_read"
+    assert direct["content"]["passages"] == ["Original published text."]

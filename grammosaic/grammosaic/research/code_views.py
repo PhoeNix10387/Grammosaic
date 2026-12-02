@@ -601,7 +601,7 @@ def read_view(service, owner, research_id, run_id, name):
     return _resolve_chart(service, owner, research_id, run, view)
 
 
-def chart_mark_directory(view, query):
+def chart_mark_directory(view, query, *, selection_ids=None):
     """Identify selectable chart marks using the same resolved rows as the workbench."""
     chart = view.chart
     fields = list(dict.fromkeys(
@@ -611,14 +611,16 @@ def chart_mark_directory(view, query):
     query = query.strip().casefold()
     items = []
     for item in view.selections:
+        if selection_ids is not None and item.id not in selection_ids:
+            continue
+        if query and not any(query in text.casefold() for text in (item.id, item.label)):
+            continue
         indices = dict.fromkeys(
             index for source in item.sources
             if source.artifact_name == chart.source.artifact_name
             and source.run_id == chart.source.run_id
             for index in source.row_indices
         )
-        if query and not any(query in text.casefold() for text in (item.id, item.label)):
-            continue
         items.append({
             "id": item.id, "label": item.label, "unit": item.unit,
             "values": [[view.rows[index][pos] for pos in positions] for index in indices],

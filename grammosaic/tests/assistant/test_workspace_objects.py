@@ -26,6 +26,9 @@ class Evidence:
     cards = {}
     manifest_bytes = b"synthetic"
 
+    def mentioned_ids(self, text):
+        return set()
+
     @property
     def foundation(self):
         return self
@@ -626,8 +629,7 @@ def test_workspace_read_exposes_saved_analysis_and_report_metadata(workspace, mo
         created_at="2026-10-17T00:00:00+00:00",
     )
     analyses = [{"id": "original-analysis", "workspace_plan": {"id": "original-plan"}}]
-    monkeypatch.setattr(w.service.relationships, "plans", lambda owner, rid: analyses)
-    monkeypatch.setattr(w.service.relationships, "jobs", lambda *args: [])
+    monkeypatch.setattr(w.service.relationships, "plans", lambda *args, **kwargs: [{**plan, "jobs": []} for plan in analyses])
     monkeypatch.setattr(reports, "list_reports", lambda service, owner, rid: [summary])
     tools = WorkspaceTools()
     tools.service = w.service
@@ -688,15 +690,30 @@ def test_task_receipt_retry_does_not_rebind_changed_attachments(workspace):
 def test_production_turn_receives_multiple_objects_and_exact_user_text(workspace):
     import json
 
+    from tests.fixtures.assistant.native import current_frame
+
     from grammosaic.assistant.tasks.runtime import AssistantRuntime
 
     w = workspace
     a, b = plan(w, "Original A"), plan(w, "Original B")
-    messages = []
+    frames = []
+    observed = []
 
     class Client:
         async def respond(self, **kwargs):
-            messages.extend(kwargs["input"])
+            messages = kwargs["input"]
+            frame = current_frame(messages)
+            frames.append(frame)
+            if len(frames) == 1:
+                assert {"role": "user", "content": "Compare these two saved plans."} in messages
+                reads = [ref["read"] for ref in frame["references"]]
+                return {"id": "read-linked-plans", "status": "completed", "output": [
+                    {"type": "function_call", "name": call["tool"].replace(".", "__"),
+                     "arguments": json.dumps(call["arguments"]), "call_id": f"plan-{i}"}
+                    for i, call in enumerate(reads)
+                ]}, {}
+            observed.extend(json.loads(item["output"]) for item in messages
+                            if item.get("type") == "function_call_output")
             return native_response(
                 {"step": {"kind": "answer", "text": "Both plan titles are available."}}
             ), {}
@@ -718,22 +735,10 @@ def test_production_turn_receives_multiple_objects_and_exact_user_text(workspace
             for e in runtime.store.events(w.owner, w.research["id"], task["id"])
             if e["kind"] == "error"
         ]
-        assert {"role": "user", "content": "Compare these two saved plans."} in messages
-        frame = json.loads(messages[1]["content"])
-        from tests.fixtures.assistant.native import current_frame
-
-        frame = current_frame(messages)
-        references = frame["references"]
-        assert [
-            runtime.store.artifacts(w.owner, w.research["id"], task["id"])[
-                ref["read"]["arguments"]["result_ref"].partition("#")[0]
-            ]["data"]["value"]["value"]["title"]
-            for ref in references
-        ] == [
-            "Original A",
-            "Original B",
-        ]
-        assert len(frame["requested_reads"]) == 2
+        assert len(frames[0]["requested_reads"]) == 2
+        assert [item["status"] for item in observed] == ["ok", "ok"]
+        assert all(title in json.dumps(observed, ensure_ascii=False)
+                   for title in ["Original A", "Original B"])
     finally:
         runtime.close()
 
@@ -1563,6 +1568,107 @@ def test_saved_draft_overview_exposes_unset_roles_from_original_readiness(worksp
     assert view["data"]["method_readiness"]["complete"] is False
     assert view["data"]["method_readiness"]["issues"]
     assert view["data"]["value"]["planned_outputs"] == saved.data["value"]["outputs"]
+
+
+def test_dependence_revision_is_small_and_explicit_null_clears_only_its_block(workspace):
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+    from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+    from grammosaic.assistant.workflows.tool_feedback import compact
+
+    w = workspace
+    saved = w.service.save_plan(
+        w.owner,
+        w.research["id"],
+        SaveWorkspacePlan(
+            **op(
+                title="Original title",
+                question="Original question",
+                outputs={"prior_predictive": True},
+                definition={
+                    "parameters": {
+                        "phylogeny": {"sigma": 1, "probability": 0.05},
+                        "spatial": {
+                            "range_km": 1000,
+                            "range_probability": 0.5,
+                            "sigma": 1,
+                            "sigma_probability": 0.05,
+                            "mesh_globe": 32,
+                        },
+                    }
+                },
+            )
+        ),
+    )
+    other = plan(w, "Another plan")
+    task = start(w)
+    w.store.write(task["id"], task["generation"], "progress", {}, status="running")
+    ctx = Invocation(
+        w.owner,
+        w.research["id"],
+        task["input"],
+        task_id=task["id"],
+        task_generation=task["generation"],
+    )
+    name = "workspace.plan.update_dependence"
+    tools = ResearchTools(w.service, w.store.config)
+    try:
+        agent = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=[name]))
+        schema = native_parameters(agent, name)
+        assert set(schema["required"]) == {"plan_id", "expected_version", "updates", "rationale"}
+        args = op(
+            plan_id=saved["id"],
+            expected_version=saved["version"],
+            rationale=None,
+            updates=[
+                {"field": "phylogeny", "value": None},
+                {"field": "family_heterogeneity", "value": None},
+            ],
+        )
+        forbidden = tools.call(ctx, name, {**args, "title": "Overwrite title"})
+        assert forbidden.status == "error"
+        receipt = tools.call(ctx, name, args)
+        assert receipt.status == "ok", receipt.error
+        expected = {
+            "id": saved["id"],
+            "version": saved["version"] + 1,
+            "changes": [
+                {
+                    "field": "phylogeny",
+                    "before": {"sigma": 1, "probability": 0.05},
+                    "after": None,
+                }
+            ],
+            "previous_frozen_binding": {"preparation_job_id": None, "analysis_plan_id": None},
+        }
+        assert compact(receipt.model_dump(mode="json"))["data"] == {"value": expected}
+        repeat = tools.call(ctx, name, args)
+        assert repeat.data["value"] == expected
+        read = tools.call(
+            ctx, "workspace.plan.read", {"plan_id": saved["id"], "part": "definition"}
+        )
+        assert read.status == "ok", read.error
+        actual = read.data["value"]
+        assert actual == {
+            **saved,
+            "version": expected["version"],
+            "definition": {
+                **saved["definition"],
+                "parameters": {**saved["definition"]["parameters"], "phylogeny": None},
+            },
+        }
+        assert w.service.plan(w.owner, w.research["id"], other["id"]) == other
+        same = tools.call(
+            ctx,
+            name,
+            op(
+                plan_id=saved["id"],
+                expected_version=actual["version"],
+                updates=args["updates"],
+            ),
+        )
+        assert same.data["value"] == {**expected, "changes": []}
+    finally:
+        tools.close()
 
 
 def test_all_research_reads_and_writes_share_named_objects_and_exact_method(workspace):

@@ -21,7 +21,8 @@ class Tools(WorkspaceTools):
 def test_choice_writes_bind_original_task_generation():
     calls = []
     service = SimpleNamespace(
-        get=lambda *args: {}, propose_plan=lambda *a, **kw: calls.append((a, kw)) or {"id": "p"}
+        assistant_state=lambda *args: {},
+        propose_plan=lambda *a, **kw: calls.append((a, kw)) or {"id": "p"},
     )
     ctx = SimpleNamespace(owner="owner", research_id="research", task_id="task", task_generation=4)
     command = ProposalCreate(
@@ -162,7 +163,7 @@ def test_measurement_proposal_uses_shared_command_and_original_generation():
 
     calls = []
     service = SimpleNamespace(
-        get=lambda *args: {},
+        assistant_state=lambda *args: {},
         propose_measurements=lambda *a, **kw: calls.append((a, kw)) or {"id": "m"},
     )
     ctx = SimpleNamespace(owner="owner", research_id="research", task_id="task", task_generation=2)

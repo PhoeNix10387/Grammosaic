@@ -97,7 +97,7 @@ def test_real_plan_reader_preserves_frozen_revision_without_result(owned, mode):
         args = tools.tools["analysis.plan"].input(plan_id=o.plan["id"], revision=1)
         assert plan_evidence(o.service.research, o.config, ctx, args) == result.data
         again = tools.call(ctx, "analysis.plan", {"plan_id": o.plan["id"], "revision": 1})
-        assert again.error.code == "no_progress"
+        assert again == result
         assert resolve(ctx.results, result.result_ref + "#/data/value/plan/revision") == 1
     finally:
         tools.close()
@@ -132,8 +132,7 @@ def test_ready_tool_reuses_complete_owned_input_and_original_sources(owned):
         assert len(page.data["value"]["rows"]) == 1
         assert page.data["value"]["total"] > 1
         assert not o.service.executor.calls
-        assert tools.call(ctx, "analysis.input", args).status == "ok"
-        assert tools.call(ctx, "analysis.input", args).error.code == "no_progress"
+        assert tools.call(ctx, "analysis.input", args) == evidence
     finally:
         tools.close()
 

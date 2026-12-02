@@ -1,11 +1,23 @@
 """Host-injected ownership, frozen inputs, validated dispatch and reusable result identities."""
 
-from grammosaic.app.evidence.references import resolve
+from grammosaic.app.evidence.references import resolve, resolve_owned
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import NotFoundError
 
 
 class EvidenceTools:
+    service = None  # Inline invocation receipts require no storage service.
+
+    def source_directory(self, ctx, _):
+        from grammosaic.assistant.tasks.writing_sources import (
+            mark_retained_sources, saved_source_entries, source_entries,
+        )
+
+        entries = saved_source_entries(self.service, ctx.owner, ctx.research_id)
+        entries.update(source_entries(ctx.results))
+        mark_retained_sources(entries.values(), ctx.research.get("literature", []))
+        return {"items": list(entries.values())}
+
     def saved_result(self, ctx, root):
         def load(reference):
             if reference in ctx.results:
@@ -78,12 +90,21 @@ class EvidenceTools:
                     "receipts issued by its own permitted readers; parent paths are outside scope.",
                 )
         artifact = self.saved_result(ctx, root)
-        if artifact["status"] != "ok":
+        if artifact["status"] == "no_matches":
             raise ToolFailure(
-                "insufficient_evidence", "Empty search results cannot support a proposal or claim"
+                "insufficient_evidence",
+                f"{artifact['tool']} returned no matches within that query. "
+                "This receipt contains no matching source to cite.",
+            )
+        if artifact["status"] == "error":
+            code = (artifact.get("error") or {}).get("code")
+            reason = f" ({code})" if code else ""
+            raise ToolFailure(
+                "insufficient_evidence",
+                f"{artifact['tool']} failed{reason}. No source observation was obtained.",
             )
         try:
-            return resolve({root: artifact}, ref)
+            return resolve_owned(self.service, ctx.owner, ctx.research_id, artifact, ref)
         except (KeyError, IndexError, ValueError, TypeError) as error:
             # Point at an existing payload location; never widen a reviewer's scoped grant.
             hint = ""
@@ -93,6 +114,14 @@ class EvidenceTools:
                 # retain an authored field only in the original input. Look for the same
                 # suffix at the actual envelope boundaries, not inside unrelated objects.
                 prefix = next((p for p in ("/data/value/", "/data/", "/input/") if pointer.startswith(p)), None)
+                if pointer == "/detail_reads" or pointer.startswith("/detail_reads/"):
+                    from grammosaic.assistant.workflows.tool_feedback import compact
+
+                    if compact(artifact).get("detail_reads"):
+                        hint = (
+                            " detail_reads is a display directory. Use the arguments.result_ref from "
+                            "one of its entries directly, or reopen the original reader to see the links."
+                        )
                 if prefix:
                     suffix = pointer[len(prefix):]
                     candidates = []
@@ -113,6 +142,45 @@ class EvidenceTools:
                 "Read its parent or root, or use an exact pointer returned by the reader; "
                 "do not guess a replacement path." + hint,
             ) from error
+
+    def find_passages(self, ctx, a):
+        term = a.text.strip().casefold()
+        if not term or "#" in a.result_ref:
+            raise ToolFailure("invalid_input", "Use the original receipt root and nonblank text.")
+        original = self._resolve_reference(ctx, a.result_ref)
+        page = original.get("data", {}).get("value") or {}
+        tool = original.get("tool")
+        field = {"web.fetch": "passages", "literature.contents": "units"}.get(tool)
+        if not field or not isinstance(page.get(field), list):
+            raise ToolFailure(
+                "invalid_input",
+                "Use a web.fetch receipt with passages or literature.contents(view=units). "
+                "For other receipt types, evidence.result opens their saved contents. "
+                "To locate wording beyond a saved excerpt, read units from the original document.",
+            )
+        matches = []
+        originals = {}
+        for index, unit in enumerate(page[field]):
+            text = unit if field == "passages" else unit.get("text")
+            if isinstance(text, str) and term in text.casefold():
+                pointer = f"{a.result_ref}#/data/value/{field}/{index}"
+                reference = pointer if field == "passages" else pointer + "/text"
+                matches.append(reference)
+                if a.include_text:
+                    originals[reference] = text
+        return {
+            "value": {
+                "matched_passages": matches,
+                **({"original_text": originals} if a.include_text else {}),
+                "searched_units": len(page[field]),
+                "scope": "literal matches within this saved receipt only",
+                "reading_note": (
+                    "Use a matched_passages reference for the wording actually returned. "
+                    "A match in an abstract supports only that abstract's wording. "
+                    "An empty match list does not establish absence from the publication."
+                ),
+            }
+        }
 
     def result(self, ctx, a):
         try:

@@ -1,6 +1,19 @@
 """Publish one native function directly from its bound input contract."""
 
+from copy import deepcopy
+from functools import cache
+
 from grammosaic.assistant.schema import strict_schema
+
+
+@cache
+def _declared_schema(model):
+    return model.model_json_schema()
+
+
+def model_parameters(model):
+    """Give each binding a private copy of the static declaration before adding task context."""
+    return deepcopy(_declared_schema(model))
 
 
 def function_parameters(schema):
@@ -31,7 +44,7 @@ def function_parameters(schema):
 
 
 def control_parameters(model):
-    schema = model.model_json_schema()
+    schema = model_parameters(model)
     schema["properties"].pop("kind", None)
     schema["required"] = [key for key in schema.get("required", []) if key != "kind"]
     return schema

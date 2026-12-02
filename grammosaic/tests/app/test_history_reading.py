@@ -275,3 +275,131 @@ def test_graph_work_opens_each_saved_figure_from_its_own_activity(clients):
         ("组间差异", "two.view.json", [activity["id"]]),
     ]
     assert other.get(root + "/history/work").status_code in (403, 404)
+
+
+def test_progress_uses_frozen_run_and_explicit_interpretation(clients):
+    from grammosaic.app.storage import (
+        RelationshipJobRow,
+        RelationshipPlanRow,
+        RelationshipResultRow,
+    )
+
+    a, _, _ = clients
+    rid = create(a)["id"]
+    endpoint = f"/api/researches/{rid}/history/work"
+    db = a.app.state.database
+
+    def progress():
+        return ok(a.get(endpoint))["analyses"]
+
+    with db.session() as session:
+        record = session.get(ResearchRecord, rid)
+        record.payload = {
+            **record.payload,
+            "plans": [
+                {
+                    "id": "method",
+                    "title": "社区婚姻组织",
+                    "version": 1,
+                    "analysis_plan_id": "frozen",
+                },
+            ],
+        }
+        session.add(
+            RelationshipPlanRow(
+                id="frozen",
+                research_id=rid,
+                revision=1,
+                payload={"workspace_plan": {"id": "method", "title": "社区婚姻组织"}},
+            )
+        )
+        session.commit()
+    assert progress()[0]["status"] == "已保存方案"
+    with db.session() as session:
+        session.add(
+            RelationshipJobRow(
+                id="first",
+                research_id=rid,
+                plan_id="frozen",
+                kind="run",
+                generation=1,
+                status="running",
+                binding={},
+                payload={"revision": 1, "created_at": "1"},
+            )
+        )
+        session.commit()
+    assert progress()[0]["status"] == "正在拟合"
+    with db.session() as session:
+        first = session.get(RelationshipJobRow, "first")
+        first.payload = {**first.payload, "result_handle": "published"}
+        session.add(
+            RelationshipResultRow(id="published", run_id="first", payload={"generation": 1})
+        )
+        session.add(
+            RelationshipJobRow(
+                id="retry",
+                research_id=rid,
+                plan_id="frozen",
+                kind="run",
+                generation=1,
+                status="failed",
+                binding={},
+                payload={"revision": 1, "created_at": "2"},
+            )
+        )
+        session.commit()
+    (entry,) = progress()
+    assert (entry["id"], entry["status"], entry["target"]["id"]) == ("method", "结果可读", "first")
+    with db.session() as session:
+        session.add(
+            MemoryRow(
+                id="finding",
+                research_id=rid,
+                revision=1,
+                payload={
+                    "status": "active",
+                    "record_type": "finding",
+                    "judgment_kind": "observation",
+                    "title": "各组仍有重叠",
+                    "targets": [{"kind": "result", "id": "published"}],
+                },
+            )
+        )
+        session.commit()
+    assert progress()[0]["status"] == "结果已有解读"
+    with db.session() as session:
+        finding = session.get(MemoryRow, "finding")
+        finding.payload = {**finding.payload, "status": "superseded"}
+        session.commit()
+    assert progress()[0]["status"] == "结果可读"
+
+
+def test_history_retains_distinct_delivered_readings_of_one_visualization(clients):
+    from grammosaic.app.storage import VisualizationRow
+
+    a, _, _ = clients
+    study = create(a)
+    rid = study["id"]
+    root = "/api/researches/" + rid
+    activity = ok(a.post(root + "/activities", json=op(title="样本覆盖")))
+    task_id, _, _ = seed(a, rid, activity_id=activity["id"])
+    with a.app.state.database.session() as session:
+        task = session.get(TaskRow, task_id)
+        readings = [
+            {"label": label, "target": {"kind": "visualization", "id": "sample",
+             "visualization_reading": {"kind": "visualization", "visualization_id": "sample",
+                                      "reading": mode, "object_keys": ["original-language"]}}}
+            for mode, label in [("map", "地图"), ("phylogeny", "谱系")]
+        ]
+        task.payload = {**task.payload, "visualization_delivery": {
+            "generation": task.generation, "items": readings,
+        }}
+        session.add(VisualizationRow(id="sample", research_id=rid, operation_id=uuid4().hex,
+                                     payload={"title": "共同样本"}))
+        session.commit()
+    items = ok(a.get(root + "/history/work"))["items"]
+    assert [(item["title"], item["target"]["visualization_reading"]["reading"]) for item in items] == [
+        ("地图", "map"), ("谱系", "phylogeny")]
+    assert all(item["activity_ids"] == [activity["id"]] for item in items)
+    assert all(item["target"]["visualization_reading"]["object_keys"] == ["original-language"] for item in items)

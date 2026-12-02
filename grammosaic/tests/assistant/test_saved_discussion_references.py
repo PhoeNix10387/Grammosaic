@@ -107,7 +107,7 @@ def test_saved_objects_start_task_and_expose_original_evidence(clients):
     )
     row = store.get(owner, research["id"], task["id"])
     refs = row["references"]
-    from grammosaic.app.reports import ReportDiscussion
+    from grammosaic.app.report_contracts import ReportDiscussion
 
     assert refs[0]["value"] == ReportDiscussion.model_validate(
         {

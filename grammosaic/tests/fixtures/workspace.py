@@ -1,5 +1,6 @@
 """Reusable isolated workspace fixtures; no test module imports."""
 
+from concurrent.futures import Future
 from uuid import uuid4
 
 import pytest
@@ -12,6 +13,22 @@ from grammosaic.config import ResourceConfig
 from grammosaic.platform.database import Base, Database
 
 ORIGIN = {"Origin": "http://127.0.0.1:9019"}
+
+
+class ManualExecutor:
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, fn, *args):
+        future = Future()
+        self.jobs.append((future, fn, args))
+        return future
+
+    def run(self):
+        future, fn, args = self.jobs.pop(0)
+        result = fn(*args)
+        future.set_result(result)
+        return result
 
 
 def op(**kwargs):

@@ -22,7 +22,7 @@ from .predictive_types import (
 )
 
 
-def _distribution(draws, observed=None):
+def predictive_distribution(draws, observed=None):
     return PredictiveDistribution(**summarize_draws(draws, observed))
 
 
@@ -170,7 +170,7 @@ def summarize_predictive_review(
                         )
                     ),
                     contribution_indices=tuple(indices),
-                    event_fraction=_distribution(draws, observed),
+                    event_fraction=predictive_distribution(draws, observed),
                 )
             )
 
@@ -217,8 +217,8 @@ def summarize_predictive_review(
             LanguageProbability(
                 language_object_key=k,
                 contribution_indices=tuple(by_language[k]),
-                probability=_distribution(language_p[:, i]),
-                within_language_probability_range=_distribution(
+                probability=predictive_distribution(language_p[:, i]),
+                within_language_probability_range=predictive_distribution(
                     np.ptp(probabilities[:, by_language[k]], axis=1)
                 ),
             )
@@ -232,7 +232,7 @@ def summarize_predictive_review(
             ),
         ),
         extreme_probability_bounds=(0.05, 0.95),
-        extreme_probability_share=_distribution(
+        extreme_probability_share=predictive_distribution(
             ((language_p <= 0.05) | (language_p >= 0.95)).mean(axis=1)
         ),
         replicated_language_y=(

@@ -1,6 +1,7 @@
 """Organize actual research work without duplicating its scientific memory."""
 
 from collections import Counter
+from types import SimpleNamespace
 from typing import Literal
 
 from pydantic import Field
@@ -86,7 +87,7 @@ def update(service, owner, research_id, command, *, task_context=None):
         if command.parent is not None:
             fields["parent_id"] = command.parent.id
         value = a.write_activity(session, record, a.SaveActivity(**fields))
-        catalog = a._catalog(session, record)
+        catalog = a._catalog(session, record) if command.sources or command.relations else {}
         for ref in command.sources:
             source = catalog.get((ref.kind, ref.id))
             if source is None:
@@ -159,7 +160,7 @@ def update(service, owner, research_id, command, *, task_context=None):
         return result
 
 
-def summarize(overview, task_id=None, activity_id=None):
+def summarize(overview, task_id=None, activity_id=None, *, source_counts=True):
     """Small navigation memory; original scientific judgments keep their own reader."""
     current = next(
         (item for item in overview.sources if item.ref.kind == "task" and item.ref.id == task_id),
@@ -180,7 +181,8 @@ def summarize(overview, task_id=None, activity_id=None):
         item["read"] = {"tool": "workspace.activity.read", "activity_id": activity.id}
         if activity.id in selected:
             members = [source for source in overview.sources if activity.id in source.activity_ids]
-            item["source_counts"] = dict(Counter(source.ref.kind for source in members))
+            if source_counts:
+                item["source_counts"] = dict(Counter(source.ref.kind for source in members))
             item["key_records"] = [
                 {
                     "id": source.ref.id,
@@ -199,11 +201,18 @@ def summarize(overview, task_id=None, activity_id=None):
     }
 
 
-def context_summary(service, owner, research_id, task_id=None, *, activity_id=None):
+def context_summary(service, owner, research_id, task_id=None, *, activity_id=None, turn_records_only=False):
     with service.database.session() as session:
-        record = service.owned(session, owner, research_id)
-        overview = a._overview(session, record, limit=None)
-        result = summarize(overview, task_id, activity_id)
+        if turn_records_only:
+            (requirements,) = service._owned_columns(
+                session, owner, research_id, s.ResearchRecord.payload["requirements"]
+            )
+            payload = {"requirements": requirements} if requirements is not None else {}
+            record = SimpleNamespace(id=research_id, payload=payload)
+        else:
+            record = service.owned(session, owner, research_id)
+        overview = a._overview(session, record, limit=None, turn_records_only=turn_records_only)
+        result = summarize(overview, task_id, activity_id, source_counts=not turn_records_only)
         if task_id:
             primary = result["primary_activity_id"]
             links = a._links(session, research_id, "task", task_id)

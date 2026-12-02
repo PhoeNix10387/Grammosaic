@@ -35,59 +35,278 @@ class ActivityWorkItem(Model):
     title: str
     target: PathTarget
     activity_ids: list[str]
+    method_id: str | None = None
+
+
+class AnalysisProgress(Model):
+    id: str
+    title: str
+    status: str
+    activity_id: str | None = None
+    target: PathTarget | None = None
 
 
 class ActivityWorkCatalog(Model):
     activities: list[Activity]
     items: list[ActivityWorkItem]
+    analyses: list[AnalysisProgress]
+    finding_titles: dict[str, str] | None = None
+
+
+def _analysis_progress(session, record, sources):
+    """One visible entry per working method, following its actual frozen binding."""
+    from grammosaic.app.relationships.assistance import PUBLISHED_RESULT_STATUSES
+
+    source = {(item.ref.kind, item.ref.id): item for item in sources}
+
+    def activity(item):
+        if item:
+            return item.primary_activity_id or (
+                item.activity_ids[0] if len(item.activity_ids) == 1 else None
+            )
+        return None
+
+    jobs = {}
+    job = s.RelationshipJobRow
+    result = s.RelationshipResultRow
+    for row in session.execute(
+        select(
+            job.id,
+            job.plan_id,
+            job.kind,
+            job.status,
+            result.id.label("result_id"),
+            job.payload["revision"].as_integer().label("revision"),
+        )
+        .outerjoin(
+            result,
+            (result.run_id == job.id)
+            & (result.id == job.payload["result_handle"].as_string())
+            & (result.payload["generation"].as_integer() == job.generation),
+        )
+        .where(job.research_id == record.id)
+        .order_by(job.payload["created_at"].as_string(), job.id)
+    ):
+        jobs.setdefault(row.plan_id, []).append(row)
+
+    working = {p["id"]: p for p in record.payload.get("plans", [])}
+    plans = [item for item in sources if item.ref.kind == "plan"]
+    specs = {item.ref.id: item for item in plans if item.details["plan_type"] == "numerical"}
+    methods = [
+        (
+            p["id"],
+            source["plan", p["id"]],
+            specs.get(p.get("analysis_plan_id")),
+            source.get(("preparation", p.get("preparation_job_id"))),
+        )
+        for p in working.values()
+    ]
+    methods.extend(
+        (spec.ref.id, spec, spec, None)
+        for spec in specs.values()
+        if spec.details.get("workspace_plan_id") not in working
+    )
+    discussed = set()
+    if any(j.result_id for attempts in jobs.values() for j in attempts):
+        memory = s.MemoryRow.payload
+        for targets, bindings in session.execute(
+            select(memory["targets"], memory["bindings"]).where(
+                s.MemoryRow.research_id == record.id,
+                memory["record_type"].as_string() == "finding",
+                memory["status"].as_string() == "active",
+                memory["judgment_kind"].as_string().in_(("observation", "interpretation")),
+                memory["closure_review"].as_string().is_(None),
+            )
+        ):
+            references = {(ref["kind"], ref["id"]) for ref in targets or []}
+            discussed.update(identity for kind, identity in references if kind == "result")
+            for binding in bindings or []:
+                result_id = binding.get("analysis_result")
+                plan_id = binding.get("analysis_plan")
+                spec = specs.get(plan_id)
+                if (
+                    result_id
+                    and spec
+                    and (
+                        ("plan", plan_id) in references
+                        or ("plan", spec.details.get("workspace_plan_id")) in references
+                    )
+                ):
+                    discussed.add(result_id)
+    entries = []
+    for identity, method, spec, prep in methods:
+        owner = method.details.get("analysis_id")
+        working_method = identity in working
+        target = (
+            PathTarget(kind="plan", id=identity)
+            if working_method and owner
+            else (PathTarget(kind="analysis", id=owner) if owner else None)
+        )
+        status = "已保存方案"
+        parent = (
+            activity(method)
+            or activity(spec)
+            or activity(prep)
+            or activity(source.get(("analysis", owner)))
+        )
+        if prep:
+            status = {
+                "ready": "样本已准备",
+                "queued": "等待准备",
+                "running": "正在准备样本",
+                "failed": "准备失败",
+                "interrupted": "准备中断",
+                "stopped": "准备已停止",
+            }.get(prep.status, status)
+        attempts = (
+            [j for j in jobs.get(spec.ref.id, []) if j.revision == spec.details["revision"]]
+            if spec
+            else []
+        )
+        published = next(
+            (
+                j
+                for j in reversed(attempts)
+                if j.kind == "run" and j.result_id and j.status in PUBLISHED_RESULT_STATUSES
+            ),
+            None,
+        )
+        if attempts:
+            current = published or attempts[-1]
+            parent = (
+                activity(source.get(("result", current.result_id)))
+                or activity(source.get(("job", current.id)))
+                or parent
+            )
+            target = PathTarget(kind="job", id=current.id, result_id=published.result_id if published else None)
+            if published:
+                status = "结果已有解读" if published.result_id in discussed else "结果可读"
+            else:
+                status = {
+                    "queued": "等待拟合" if current.kind == "run" else "等待准备",
+                    "running": "正在拟合" if current.kind == "run" else "正在准备输入",
+                    "ready": "输入已就绪",
+                    "failed": "运行失败",
+                    "stopped": "运行已停止",
+                    "interrupted": "运行中断",
+                    "succeeded": "运行已结束",
+                }.get(current.status, status)
+        entries.append(
+            AnalysisProgress(
+                id=identity, title=method.title, status=status, activity_id=parent, target=target
+            )
+        )
+    return entries
+
+
+def _activity_finding_titles(session, research_id):
+    """Only attribute a current finding when its own explicit links identify one owner."""
+    memory, link = s.MemoryRow, s.ActivitySourceRow
+    fields = memory.payload
+    rows = session.execute(select(
+        memory.id, fields["title"].as_string(), link.activity_id, link.primary,
+    ).join(link, (link.source_id == memory.id) & (link.research_id == memory.research_id))
+      .where(memory.research_id == research_id, link.kind == "record", link.explicit.is_(True),
+             fields["record_type"].as_string() == "finding", fields["status"].as_string() == "active",
+             fields["closure_review"].as_string().is_(None), fields["superseded_by"].as_string().is_(None))
+      .order_by(fields["created_at"].as_string().desc(), memory.id))
+    by_finding = {}
+    for identity, title, activity, primary in rows:
+        if title and activity:
+            by_finding.setdefault((identity, title), []).append((activity, primary))
+    titles = {}
+    for (_, title), links in by_finding.items():
+        owners = {activity for activity, primary in links if primary} or {activity for activity, _ in links}
+        if len(owners) == 1:
+            titles.setdefault(next(iter(owners)), title)
+    return titles
 
 
 def activity_work(service, owner, research_id):
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
-        overview = _overview(session, record, limit=None)
-        artifact = func.json_each(s.CodeRunRow.payload, "$.artifacts").table_valued("value")
+        overview = _overview(
+            session, record, limit=None, messages=(), include_operations=False,
+        )
+        from grammosaic.research.delivery import DeliveryArtifact, _code_directory, saved_visualization_readings
+
         figures = {}
-        for run_id, name, title in session.execute(
-            select(
-                s.CodeRunRow.id,
-                func.json_extract(artifact.c.value, "$.name"),
-                func.json_extract(artifact.c.value, "$.view.title"),
-            )
-            .select_from(s.CodeRunRow)
-            .join(artifact, true())
-            .where(
-                s.CodeRunRow.research_id == research_id,
-                s.CodeRunRow.payload["status"].as_string() == "succeeded",
-                func.json_type(artifact.c.value, "$.view") == "object",
-            )
+        for run_id, _, title, views, has_outputs in _code_directory(
+            session, research_id, require_task=False
         ):
-            figures.setdefault(run_id, []).append((name, title))
+            if has_outputs:
+                figures[run_id] = [(view["name"], view["title"]) for view in views or []] or [
+                    (None, title)
+                ]
+        sources = {(s.ref.kind, s.ref.id): s for s in overview.sources}
+        readings = {}
+        for task_id, values in saved_visualization_readings(session, research_id).items():
+            task = sources.get(("task", task_id))
+            for value in values or []:
+                product = DeliveryArtifact.model_validate(value)
+                if product.target.visualization_reading is not None:
+                    readings.setdefault(product.target.id, []).append((task, product))
+
+        job = s.RelationshipJobRow
+        revision = s.RelationshipRevisionRow
+        originals = {job_id: (method_id, title) for job_id, method_id, title in session.execute(
+            select(job.id, revision.payload["workspace_plan"]["id"].as_string(),
+                   revision.payload["workspace_plan"]["title"].as_string())
+            .join(revision, (revision.plan_id == job.plan_id)
+                  & (revision.revision == job.payload["revision"].as_integer()))
+            .where(job.research_id == research_id, job.kind == "run")
+        )}
         items = []
         for source in overview.sources:
             ids = (
                 [source.primary_activity_id] if source.primary_activity_id else source.activity_ids
             )
-            if not ids:
-                continue
             kind, identity = source.ref.kind, source.ref.id
             if kind == "code":
                 for name, title in figures.get(identity, []):
                     items.append(
                         ActivityWorkItem(
-                            title=title,
+                            title=title or source.title,
                             activity_ids=ids,
                             target=PathTarget(kind="code", id=identity, artifact_name=name),
                         )
                     )
-            elif kind in {"analysis", "report", "visualization", "result"}:
-                target = (
-                    PathTarget(kind="job", id=source.details["job_id"])
-                    if kind == "result"
-                    else PathTarget(kind=kind, id=identity)
-                )
-                items.append(ActivityWorkItem(title=source.title, activity_ids=ids, target=target))
-        return ActivityWorkCatalog(activities=overview.activities, items=items)
+            elif kind == "visualization" and identity in readings:
+                for task, product in readings[identity]:
+                    owners = ([task.primary_activity_id] if task and task.primary_activity_id
+                              else task.activity_ids if task and task.activity_ids else ids)
+                    items.append(ActivityWorkItem(title=product.label, activity_ids=owners, target=product.target))
+            elif kind == "result":
+                run_id = source.details["job_id"]
+                method_id, title = originals.get(run_id, (None, None))
+                items.append(ActivityWorkItem(title=title or source.title, activity_ids=ids,
+                    target=PathTarget(kind="job", id=run_id, result_id=identity), method_id=method_id))
+            elif kind in {"analysis", "report", "visualization"}:
+                items.append(ActivityWorkItem(title=source.title, activity_ids=ids, target=PathTarget(kind=kind, id=identity)))
+        # Promote explicitly cited data tables alongside figures. Intermediate files stay in the run.
+        targets = func.json_each(s.MemoryRow.payload, "$.targets").table_valued("value")
+        for finding_id, run_id, name in session.execute(
+            select(s.MemoryRow.id, func.json_extract(targets.c.value, "$.id"),
+                   func.json_extract(targets.c.value, "$.artifact_name"))
+            .select_from(s.MemoryRow).join(targets, true()).where(
+                s.MemoryRow.research_id == research_id,
+                s.MemoryRow.payload["record_type"].as_string() == "finding",
+                s.MemoryRow.payload["status"].as_string() == "active",
+                func.json_extract(targets.c.value, "$.kind") == "code",
+                func.json_extract(targets.c.value, "$.artifact_name").like("%.csv"),
+            )
+        ):
+            finding = sources.get(("record", finding_id))
+            if finding and run_id in figures:
+                owners = [finding.primary_activity_id] if finding.primary_activity_id else finding.activity_ids
+                items.append(ActivityWorkItem(title=name, activity_ids=owners,
+                             target=PathTarget(kind="code", id=run_id, artifact_name=name)))
+        return ActivityWorkCatalog(
+            activities=overview.activities,
+            finding_titles=_activity_finding_titles(session, research_id),
+            items=items,
+            analyses=_analysis_progress(session, record, overview.sources),
+        )
 
 
 def _visible_parts():
@@ -240,7 +459,6 @@ def read(
     needle = (query or "").strip().casefold()
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
-        overview = _overview(session, record, activity_id=activity_id, limit=None)
         messages = {
             str(row.id): row
             for row in session.execute(
@@ -253,6 +471,11 @@ def read(
                 )
             )
         }
+        # The projected original messages also supply each history source's metadata.
+        overview = _overview(
+            session, record, activity_id=activity_id, limit=None,
+            messages=messages.values(), include_operations=False,
+        )
         records = list(
             session.execute(
                 select(

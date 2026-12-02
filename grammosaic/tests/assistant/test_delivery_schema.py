@@ -32,6 +32,10 @@ def test_report_schema_is_independent_of_issued_evidence_and_task_requirements()
         allowed_tools=[],
     )
     assert populated.report_schema() == baseline
+    assert {"fit_executed", "text"}.isdisjoint(baseline["properties"])
+    assert Report().fit_executed is False
+    with pytest.raises(ValueError, match="fit_executed"):
+        Report(fit_executed=True)
     assert {
         "measurements",
         "literature",
@@ -200,3 +204,51 @@ def test_proposal_delivery_rejects_actual_evidence_of_the_wrong_kind():
     driver.published_questions = lambda: []
     with pytest.raises(ValueError, match="committed proposal"):
         driver.validate_delivery(Report(proposals=["issued"]))
+
+
+
+def test_conversational_finish_supports_citations_and_explicit_full_contract_discovery():
+    from jsonschema import Draft202012Validator
+    from grammosaic.assistant.workflows.runner import Decision
+    from tests.fixtures.assistant.advice import driver
+
+    agent = driver()
+    agent.requirements = TaskRequirements(allowed_tools=[], discoverable_tools=["workspace.read"])
+    def native_finish():
+        functions = {item["name"]: item for item in agent.native_surface()[0]}
+        return functions["finish"]["parameters"]
+
+    full = native_finish()
+    agent.brief_delivery = True
+    brief = native_finish()
+    report = brief["properties"]["report"]["anyOf"][0]
+    assert set(report["properties"]) == {"claims", "gaps"}
+    assert "finish.report" in brief["properties"]["report"]["description"]
+    claim = {"analysis_fact_refs": [], "text": "This is a hypothesis.", "basis": "inference",
+             "evidence_refs": [], "qualification": ""}
+    Draft202012Validator(brief).validate({
+        "disposition": "answer", "text": "This is a hypothesis.",
+        "report": {"claims": [claim], "gaps": []}, "next_steps": [], "activity_update": None,
+    })
+
+    def open_names(names):
+        return agent.apply(Decision.model_validate({"step": {"kind": "tools", "names": names}}))
+
+    mixed = open_names(["finish.report", "workspace.read", "analysis.start"])
+    assert mixed["unavailable_tools"] == ["analysis.start"]
+    assert "outside host task scope" in mixed["diagnostic"]
+    assert mixed["opened_tools"] == [
+        "workspace.read", "finish.report"
+    ]
+    assert agent.requirements.allowed_tools == ["workspace.read"]
+    assert native_finish() == full
+    assert open_names(["finish.report"]) == {"opened_tools": [], "already_available": ["finish.report"]}
+
+
+@pytest.mark.parametrize("required", [
+    {"variable_read_ids": ["m"]}, {"result_ids": ["r"]}, {"plan_ids": ["p"]},
+    {"measurements": ["m"]}, {"literature": True}, {"background_delivery": True},
+])
+def test_machine_assessed_delivery_is_available_up_front(required):
+    assert TaskRequirements(**required).structured_delivery
+    assert not TaskRequirements(allowed_tools=["analysis.result"]).structured_delivery

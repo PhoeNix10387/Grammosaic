@@ -199,7 +199,6 @@ def test_gpu_wait_reports_only_changed_stages_and_checks_stop(tool, subject):
     tools = DurableTools.__new__(DurableTools)
     tools.row = {}
     tools.preparation_delivery_target = tools.delivery_binding = tools.comparison_delivery = None
-    tools.reused_read = lambda *args, **kwargs: None
     events = []
     tools.emit = lambda kind, data: events.append((kind, data))
     attempts = 0
@@ -225,9 +224,10 @@ def test_gpu_wait_reports_only_changed_stages_and_checks_stop(tool, subject):
         ),
     )
     with pytest.raises(ToolFailure, match="stopped"):
-        tools.call(SimpleNamespace(), tool, {})
+        tools.execute_handler(SimpleNamespace(), tool, {}, handler=None, parsed=None)
     waits = [data["text"] for kind, data in events if kind == "progress"]
-    assert waits == [f"正在查找{subject}", f"正在准备查找{subject}"]
+    assert events[0] == ("tool_started", {"tool": tool, "arguments": {}})
+    assert waits == [f"正在准备查找{subject}"]
     assert attempts == 4
 
 
@@ -301,3 +301,18 @@ def test_variable_instruction_does_not_change_literature_profile():
     assert PROFILE["instruction"] not in query
     assert VARIABLE_PROFILE["embedding"] == PROFILE["embedding"]
     assert VARIABLE_PROFILE["instruction"] != PROFILE["instruction"]
+
+
+def test_optional_device_failure_keeps_keyword_lookup_ready(tmp_path, monkeypatch):
+    from research_literature.errors import SemanticRetrievalUnavailable
+    service = retrieval(tmp_path)
+    monkeypatch.setattr(service, "_foundation_lexical", lambda: setattr(service, "_keyword_state", "ready"))
+    monkeypatch.setattr(service, "check", lambda: None)
+    def no_device(*args):
+        raise SemanticRetrievalUnavailable("No configured retrieval device.")
+    monkeypatch.setattr(service, "encoder", no_device)
+    service.warmup()
+    status = service.status()
+    assert (status["state"], status["keyword_state"], status["semantic_state"]) == (
+        "ready", "ready", "unavailable"
+    )

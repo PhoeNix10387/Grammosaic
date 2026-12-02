@@ -442,7 +442,7 @@ it("replies to the waiting task with its original query reference and saves firs
     created_at: "now",
   } as Task;
   mock.mockImplementation(async (path, options) => {
-    if (!options) return path.endsWith("/tasks") ? [waiting] : waiting;
+    if (!options) return path.endsWith("/tasks?view=workbench") ? [waiting] : waiting;
     const body = JSON.parse(String(options.body));
     bodies.push({ path, body });
     return { ...waiting, id: "graph-task", status: "queued" };
@@ -618,7 +618,7 @@ it("follows a fast action only through its actual receipt, preserving the origin
   const linked = { ...unrelated, id: "actual-next", created_at: "2" } as Task;
   mock.mockImplementation(async (path, options) => {
     if (path.endsWith("/tasks/child")) return source;
-    if (path.endsWith("/tasks")) return [source, unrelated, linked];
+    if (path.endsWith("/tasks?view=workbench")) return [source, unrelated, linked];
     if (path.endsWith("/actions/context")) {
       const body = JSON.parse(String(options?.body));
       return {
@@ -1099,7 +1099,7 @@ it("starts a follow-up on the chosen discussion even while a different task is w
   const writes: { path: string; body: Record<string, unknown> }[] = [];
   mock.mockImplementation(async (path, options) => {
     if (!options)
-      return path.endsWith("/tasks")
+      return path.endsWith("/tasks?view=workbench")
         ? [latestWorker, earlierWorker, main, original]
         : main;
     writes.push({ path, body: JSON.parse(String(options.body)) });
@@ -1203,6 +1203,10 @@ it("reads a final continuation by default and keeps explicit history pinned", as
   expect(screen.getByText("仍在审阅")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "返回当前讨论" }));
   expect(screen.getByText("后续交付")).toBeTruthy();
+  const newer = { ...original, id: "new-question", result: { text: "另一项讨论" } } as Task;
+  view.rerender(<Assistant {...props} deliveredTaskId={final.id}
+    assistance={{ ...assistance, tasks: [original, newer, final] }} />);
+  expect(screen.getByText("审阅已交付")).toBeTruthy();
   view.unmount();
 });
 
@@ -1302,7 +1306,7 @@ it("keeps a changing run fallback out of live links and opens its final target o
 
 it("reads the research usage pause on opening the assistant and keeps saved discussion readable", async () => {
   mock.mockImplementation(async (path, init, decode) => {
-    if (path === "/researches/r/tasks" && decode)
+    if (path === "/researches/r/tasks?view=workbench" && decode)
       return decode(new Response("[]", { headers: { "X-Grammosaic-Assistant-Paused": "usage-limit" } }));
     return [];
   });
@@ -1318,4 +1322,30 @@ it("reads the research usage pause on opening the assistant and keeps saved disc
   expect(within(view.container).getByRole("textbox", { name: "助手消息" })).toHaveProperty("disabled", true);
   view.unmount();
   hook.unmount();
+});
+
+it("skips an unchanged running workspace and publishes a subsequent completion", async () => {
+  let finished = false;
+  const headersSeen: (string | null)[] = [];
+  mock.mockImplementation(async (_path, init, decode) => {
+    const validator = new Headers(init?.headers).get("If-None-Match");
+    headersSeen.push(validator);
+    if (validator === '"running"' && !finished)
+      return decode!(new Response(null, { status: 304 }));
+    const task = { id: "turn", generation: 1, version: finished ? 2 : 1,
+      status: finished ? "succeeded" : "running", created_at: "2026-11-30" };
+    return decode!(new Response(JSON.stringify([task]), {
+      headers: { ETag: finished ? '"done"' : '"running"' },
+    }));
+  });
+  const view = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(headersSeen).toEqual([null, '"running"']);
+  expect(study.refresh).toHaveBeenCalledTimes(1);
+  finished = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(view.result.current.tasks[0].status).toBe("succeeded");
+  expect(study.refresh).toHaveBeenCalledTimes(2);
+  view.unmount();
 });

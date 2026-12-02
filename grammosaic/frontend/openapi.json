@@ -171,6 +171,23 @@
               "type": "string",
               "title": "Research Id"
             }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "workbench",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "View"
+            }
           }
         ],
         "responses": {
@@ -3354,7 +3371,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WidePageRequest"
+                "$ref": "#/components/schemas/WidePageRequest-Input"
               }
             }
           }
@@ -4721,7 +4738,7 @@
                     "$ref": "#/components/schemas/PredictiveDiscussion"
                   },
                   {
-                    "$ref": "#/components/schemas/WideDiscussion"
+                    "$ref": "#/components/schemas/WideDiscussion-Input"
                   },
                   {
                     "$ref": "#/components/schemas/InclusionDiscussion"
@@ -4747,7 +4764,7 @@
                     "exploration": "#/components/schemas/ExplorationReference",
                     "result": "#/components/schemas/ResultDiscussion",
                     "predictive": "#/components/schemas/PredictiveDiscussion",
-                    "wide": "#/components/schemas/WideDiscussion",
+                    "wide": "#/components/schemas/WideDiscussion-Input",
                     "inclusion": "#/components/schemas/InclusionDiscussion"
                   }
                 },
@@ -9694,6 +9711,54 @@
         }
       }
     },
+    "/api/researches/{research_id}/common-sample/{preparation_job_id}": {
+      "get": {
+        "summary": "Common Sample Read",
+        "operationId": "common_sample_read_api_researches__research_id__common_sample__preparation_job_id__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "preparation_job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Preparation Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommonSampleReading"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/plans/{plan_id}/start": {
       "post": {
         "summary": "Start Plan",
@@ -9798,7 +9863,7 @@
             "title": "Resources"
           },
           "view": {
-            "$ref": "#/components/schemas/ViewState"
+            "$ref": "#/components/schemas/ViewState-Output"
           }
         },
         "additionalProperties": false,
@@ -10283,13 +10348,35 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "analyses": {
+            "items": {
+              "$ref": "#/components/schemas/AnalysisProgress"
+            },
+            "type": "array",
+            "title": "Analyses"
+          },
+          "finding_titles": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finding Titles"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "activities",
-          "items"
+          "items",
+          "analyses"
         ],
         "title": "ActivityWorkCatalog"
       },
@@ -10308,6 +10395,17 @@
             },
             "type": "array",
             "title": "Activity Ids"
+          },
+          "method_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method Id"
           }
         },
         "additionalProperties": false,
@@ -10589,6 +10687,51 @@
         ],
         "title": "AffineMethod"
       },
+      "AnalysisProgress": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "activity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activity Id"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PathTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status"
+        ],
+        "title": "AnalysisProgress"
+      },
       "ArtifactInput": {
         "properties": {
           "name": {
@@ -10739,8 +10882,15 @@
             "title": "Operation Id"
           },
           "expected_revision": {
-            "type": "integer",
-            "minimum": 1.0,
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Expected Revision"
           },
           "input_job_id": {
@@ -10766,7 +10916,6 @@
         "type": "object",
         "required": [
           "operation_id",
-          "expected_revision",
           "input_job_id",
           "input_id",
           "authorized"
@@ -12723,7 +12872,7 @@
             "title": "Expected Generation"
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "$ref": "#/components/schemas/WideQuery-Input"
           },
           "language_ids": {
             "anyOf": [
@@ -12767,7 +12916,7 @@
             "title": "Glottolog Table Content Id"
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "$ref": "#/components/schemas/WideQuery-Output"
           },
           "language_ids": {
             "anyOf": [
@@ -13934,7 +14083,7 @@
                   "$ref": "#/components/schemas/PhylogenyInput"
                 },
                 {
-                  "$ref": "#/components/schemas/grammosaic__research__code_inputs__PreparationInput"
+                  "$ref": "#/components/schemas/grammosaic__research__code_inputs__PreparationInput-Output"
                 },
                 {
                   "$ref": "#/components/schemas/ArtifactInput"
@@ -13964,7 +14113,7 @@
                   "observations": "#/components/schemas/ObservationsInput-Output",
                   "phylogeny": "#/components/schemas/PhylogenyInput",
                   "posterior": "#/components/schemas/PosteriorInput",
-                  "preparation": "#/components/schemas/grammosaic__research__code_inputs__PreparationInput",
+                  "preparation": "#/components/schemas/grammosaic__research__code_inputs__PreparationInput-Output",
                   "run_input": "#/components/schemas/FrozenRunInput",
                   "sample": "#/components/schemas/MaterialsInput",
                   "source_table": "#/components/schemas/SourceTableInput",
@@ -14577,6 +14726,88 @@
         "title": "CommonLanguageCategories",
         "description": "Observed codes of a categorical measurement on unique common original languages."
       },
+      "CommonSampleBranch": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "title": "Plan Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "baseline",
+              "alternative"
+            ],
+            "title": "Role"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "pending",
+              "failed",
+              "stopped",
+              "interrupted",
+              "stale"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResultDiscussion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "loo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonLOO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairedComparisonReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_id",
+          "label",
+          "role",
+          "status"
+        ],
+        "title": "CommonSampleBranch"
+      },
       "CommonSamplePlan": {
         "properties": {
           "plan_id": {
@@ -14596,6 +14827,64 @@
           "expected_version"
         ],
         "title": "CommonSamplePlan"
+      },
+      "CommonSampleReading": {
+        "properties": {
+          "preparation_job_id": {
+            "type": "string",
+            "title": "Preparation Job Id"
+          },
+          "sample_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Id"
+          },
+          "contributions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contributions"
+          },
+          "languages": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Languages"
+          },
+          "branches": {
+            "items": {
+              "$ref": "#/components/schemas/CommonSampleBranch"
+            },
+            "type": "array",
+            "title": "Branches"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "preparation_job_id",
+          "sample_id",
+          "contributions",
+          "languages",
+          "branches"
+        ],
+        "title": "CommonSampleReading"
       },
       "CommonSampleStartOut": {
         "properties": {
@@ -14741,6 +15030,68 @@
           "denominator"
         ],
         "title": "ComparisonGroup"
+      },
+      "ComparisonLOO": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "uncomputed"
+            ],
+            "title": "Status"
+          },
+          "observations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observations"
+          },
+          "reliable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reliable"
+          },
+          "bad_pareto_k_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bad Pareto K Count"
+          },
+          "nonfinite_pareto_k_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nonfinite Pareto K Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ComparisonLOO"
       },
       "ComparisonObservation": {
         "properties": {
@@ -15235,6 +15586,7 @@
               "objects",
               "object_features",
               "classification",
+              "edge_matches",
               "phylogeny",
               "coverage"
             ],
@@ -15467,7 +15819,7 @@
             "title": "View Version"
           },
           "value": {
-            "$ref": "#/components/schemas/ResearchContinuity"
+            "$ref": "#/components/schemas/ResearchContinuity-Output"
           }
         },
         "additionalProperties": false,
@@ -17701,7 +18053,7 @@
         ],
         "title": "DataAssetStatus"
       },
-      "DataPosition": {
+      "DataPosition-Input": {
         "properties": {
           "kind": {
             "type": "string",
@@ -17712,7 +18064,7 @@
           "request": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/WideDiscussion"
+                "$ref": "#/components/schemas/WideDiscussion-Input"
               },
               {
                 "$ref": "#/components/schemas/InclusionDiscussion"
@@ -17723,7 +18075,47 @@
               "propertyName": "kind",
               "mapping": {
                 "inclusion": "#/components/schemas/InclusionDiscussion",
-                "wide": "#/components/schemas/WideDiscussion"
+                "wide": "#/components/schemas/WideDiscussion-Input"
+              }
+            }
+          },
+          "scroll": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Scroll",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request"
+        ],
+        "title": "DataPosition"
+      },
+      "DataPosition-Output": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "data",
+            "title": "Kind",
+            "default": "data"
+          },
+          "request": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WideDiscussion-Output"
+              },
+              {
+                "$ref": "#/components/schemas/InclusionDiscussion"
+              }
+            ],
+            "title": "Request",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "inclusion": "#/components/schemas/InclusionDiscussion",
+                "wide": "#/components/schemas/WideDiscussion-Output"
               }
             }
           },
@@ -18000,6 +18392,16 @@
           },
           "target": {
             "$ref": "#/components/schemas/PathTarget"
+          },
+          "comparison_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -22233,6 +22635,38 @@
         ],
         "title": "GroupOption"
       },
+      "GroupProgress": {
+        "properties": {
+          "result_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Result Ids"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "presented_at": {
+            "type": "string",
+            "title": "Presented At"
+          },
+          "read_version": {
+            "type": "string",
+            "title": "Read Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "result_ids",
+          "total",
+          "presented_at",
+          "read_version"
+        ],
+        "title": "GroupProgress"
+      },
       "GroupScope": {
         "properties": {
           "excluded_family_roots": {
@@ -23988,12 +24422,6 @@
           "area_catalog_id": {
             "type": "string",
             "title": "Area Catalog Id"
-          },
-          "area_method": {
-            "type": "string",
-            "const": "paper_nearest",
-            "title": "Area Method",
-            "default": "paper_nearest"
           },
           "area_point_role": {
             "type": "string",
@@ -27105,6 +27533,14 @@
             "type": "array",
             "title": "Evidence Refs"
           },
+          "source_readings": {
+            "items": {
+              "$ref": "#/components/schemas/ObservedSourceReading"
+            },
+            "type": "array",
+            "title": "Source Readings",
+            "description": "Saved acquisition scope at each located source reference."
+          },
           "supersedes": {
             "anyOf": [
               {
@@ -27346,6 +27782,14 @@
               }
             ],
             "title": "Created At"
+          },
+          "evidence_objects": {
+            "items": {
+              "$ref": "#/components/schemas/RecordTarget"
+            },
+            "type": "array",
+            "title": "Evidence Objects",
+            "description": "Original research objects identified by cited readings. These links locate evidence; targets declare what the judgment concerns."
           },
           "targets": {
             "items": {
@@ -27866,7 +28310,7 @@
                     "$ref": "#/components/schemas/SourcePosition"
                   },
                   {
-                    "$ref": "#/components/schemas/DataPosition"
+                    "$ref": "#/components/schemas/DataPosition-Output"
                   },
                   {
                     "$ref": "#/components/schemas/CodePosition"
@@ -27879,7 +28323,7 @@
                   "propertyName": "kind",
                   "mapping": {
                     "code": "#/components/schemas/CodePosition",
-                    "data": "#/components/schemas/DataPosition",
+                    "data": "#/components/schemas/DataPosition-Output",
                     "diagnostic": "#/components/schemas/DiagnosticPosition",
                     "interpretation": "#/components/schemas/InterpretationPosition",
                     "reference": "#/components/schemas/ReferencePosition",
@@ -27925,7 +28369,7 @@
                     "$ref": "#/components/schemas/SourcePosition"
                   },
                   {
-                    "$ref": "#/components/schemas/DataPosition"
+                    "$ref": "#/components/schemas/DataPosition-Output"
                   },
                   {
                     "$ref": "#/components/schemas/CodePosition"
@@ -27938,7 +28382,7 @@
                   "propertyName": "kind",
                   "mapping": {
                     "code": "#/components/schemas/CodePosition",
-                    "data": "#/components/schemas/DataPosition",
+                    "data": "#/components/schemas/DataPosition-Output",
                     "diagnostic": "#/components/schemas/DiagnosticPosition",
                     "interpretation": "#/components/schemas/InterpretationPosition",
                     "reference": "#/components/schemas/ReferencePosition",
@@ -28000,7 +28444,7 @@
                     "$ref": "#/components/schemas/SourcePosition"
                   },
                   {
-                    "$ref": "#/components/schemas/DataPosition"
+                    "$ref": "#/components/schemas/DataPosition-Input"
                   },
                   {
                     "$ref": "#/components/schemas/CodePosition"
@@ -28013,7 +28457,7 @@
                   "propertyName": "kind",
                   "mapping": {
                     "code": "#/components/schemas/CodePosition",
-                    "data": "#/components/schemas/DataPosition",
+                    "data": "#/components/schemas/DataPosition-Input",
                     "diagnostic": "#/components/schemas/DiagnosticPosition",
                     "interpretation": "#/components/schemas/InterpretationPosition",
                     "reference": "#/components/schemas/ReferencePosition",
@@ -28044,20 +28488,20 @@
             "type": "string",
             "minLength": 1,
             "title": "Title",
-            "description": "Short name of the suggested research step"
+            "description": "Short name of the research choice"
           },
           "reason": {
             "type": "string",
             "minLength": 1,
             "title": "Reason",
-            "description": "Why this step would help the research now"
+            "description": "Which uncertainty this choice would resolve, in terms meaningful to the researcher"
           },
           "message": {
             "type": "string",
             "maxLength": 20000,
             "minLength": 1,
             "title": "Message",
-            "description": "Short request in the researcher\u2019s voice, ready to send to the assistant. Ask for expert judgment through the question action instead."
+            "description": "The exact editable request shown to the researcher. Express the immediate research choice in their language. Carry existing settings through saved context and references. Include a technical choice here only when it is the decision being offered."
           },
           "references": {
             "items": {
@@ -28114,7 +28558,7 @@
                   "$ref": "#/components/schemas/PredictiveDiscussion"
                 },
                 {
-                  "$ref": "#/components/schemas/WideDiscussion"
+                  "$ref": "#/components/schemas/WideDiscussion-Output"
                 },
                 {
                   "$ref": "#/components/schemas/InclusionDiscussion"
@@ -28141,7 +28585,7 @@
                   "trial": "#/components/schemas/TrialReference-Output",
                   "variable": "#/components/schemas/VariableReference",
                   "visualization": "#/components/schemas/VisualizationReference",
-                  "wide": "#/components/schemas/WideDiscussion"
+                  "wide": "#/components/schemas/WideDiscussion-Output"
                 }
               }
             },
@@ -28396,6 +28840,32 @@
         ],
         "title": "ObservationsInput",
         "description": "Read public source definitions and semantics in requested scope, independent of the shelf."
+      },
+      "ObservedSourceReading": {
+        "properties": {
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "text_origins": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Text Origins"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reference",
+          "scope"
+        ],
+        "title": "ObservedSourceReading"
       },
       "Operation": {
         "properties": {
@@ -29274,6 +29744,68 @@
         ],
         "title": "PairAvailability"
       },
+      "PairedComparisonReading": {
+        "properties": {
+          "comparable": {
+            "type": "boolean",
+            "title": "Comparable"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "elpd_new_minus_old": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elpd New Minus Old"
+          },
+          "paired_se": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paired Se"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          },
+          "old_loo": {
+            "$ref": "#/components/schemas/ComparisonLOO"
+          },
+          "new_loo": {
+            "$ref": "#/components/schemas/ComparisonLOO"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "comparable",
+          "reasons",
+          "elpd_new_minus_old",
+          "paired_se",
+          "limitations",
+          "old_loo",
+          "new_loo"
+        ],
+        "title": "PairedComparisonReading"
+      },
       "PairedCoverageRow": {
         "properties": {
           "result_ref": {
@@ -29881,7 +30413,8 @@
               "report",
               "task",
               "job",
-              "preparation"
+              "preparation",
+              "comparison_group"
             ],
             "title": "Kind"
           },
@@ -29899,6 +30432,17 @@
               }
             ],
             "title": "Artifact Name"
+          },
+          "result_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Id"
           },
           "visualization_reading": {
             "anyOf": [
@@ -31617,13 +32161,35 @@
             "const": "preparation",
             "title": "Kind"
           },
-          "preparation_id": {
+          "preparation_job_id": {
             "type": "string",
             "minLength": 1,
-            "title": "Preparation Id"
+            "title": "Preparation Job Id",
+            "description": "Owned preparation work ID from a saved code_input reference."
+          },
+          "content_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Digest",
+            "description": "Optional assertion of the original frozen content."
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WideQuery-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit or use null for the complete original frozen rows."
           }
         },
         "additionalProperties": false,
@@ -31631,7 +32197,7 @@
         "required": [
           "name",
           "kind",
-          "preparation_id"
+          "preparation_job_id"
         ],
         "title": "PreparationInput"
       },
@@ -34930,7 +35496,7 @@
         ],
         "title": "ResearchChoiceOption"
       },
-      "ResearchContinuity": {
+      "ResearchContinuity-Input": {
         "properties": {
           "version": {
             "type": "string",
@@ -34958,7 +35524,7 @@
                     "$ref": "#/components/schemas/SourcePosition"
                   },
                   {
-                    "$ref": "#/components/schemas/DataPosition"
+                    "$ref": "#/components/schemas/DataPosition-Input"
                   },
                   {
                     "$ref": "#/components/schemas/CodePosition"
@@ -34971,7 +35537,7 @@
                   "propertyName": "kind",
                   "mapping": {
                     "code": "#/components/schemas/CodePosition",
-                    "data": "#/components/schemas/DataPosition",
+                    "data": "#/components/schemas/DataPosition-Input",
                     "diagnostic": "#/components/schemas/DiagnosticPosition",
                     "interpretation": "#/components/schemas/InterpretationPosition",
                     "reference": "#/components/schemas/ReferencePosition",
@@ -35007,7 +35573,7 @@
                     "$ref": "#/components/schemas/SourcePosition"
                   },
                   {
-                    "$ref": "#/components/schemas/DataPosition"
+                    "$ref": "#/components/schemas/DataPosition-Input"
                   },
                   {
                     "$ref": "#/components/schemas/CodePosition"
@@ -35020,7 +35586,118 @@
                   "propertyName": "kind",
                   "mapping": {
                     "code": "#/components/schemas/CodePosition",
-                    "data": "#/components/schemas/DataPosition",
+                    "data": "#/components/schemas/DataPosition-Input",
+                    "diagnostic": "#/components/schemas/DiagnosticPosition",
+                    "interpretation": "#/components/schemas/InterpretationPosition",
+                    "reference": "#/components/schemas/ReferencePosition",
+                    "relationship": "#/components/schemas/RelationshipPosition",
+                    "source": "#/components/schemas/SourcePosition",
+                    "visualization": "#/components/schemas/VisualizationPosition"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return To"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ResearchContinuity"
+      },
+      "ResearchContinuity-Output": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "const": "research-continuity-v1",
+            "title": "Version",
+            "default": "research-continuity-v1"
+          },
+          "reading": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/RelationshipPosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DiagnosticPosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ReferencePosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/InterpretationPosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SourcePosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DataPosition-Output"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CodePosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/VisualizationPosition"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "code": "#/components/schemas/CodePosition",
+                    "data": "#/components/schemas/DataPosition-Output",
+                    "diagnostic": "#/components/schemas/DiagnosticPosition",
+                    "interpretation": "#/components/schemas/InterpretationPosition",
+                    "reference": "#/components/schemas/ReferencePosition",
+                    "relationship": "#/components/schemas/RelationshipPosition",
+                    "source": "#/components/schemas/SourcePosition",
+                    "visualization": "#/components/schemas/VisualizationPosition"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reading"
+          },
+          "return_to": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/RelationshipPosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DiagnosticPosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ReferencePosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/InterpretationPosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SourcePosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DataPosition-Output"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CodePosition"
+                  },
+                  {
+                    "$ref": "#/components/schemas/VisualizationPosition"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "code": "#/components/schemas/CodePosition",
+                    "data": "#/components/schemas/DataPosition-Output",
                     "diagnostic": "#/components/schemas/DiagnosticPosition",
                     "interpretation": "#/components/schemas/InterpretationPosition",
                     "reference": "#/components/schemas/ReferencePosition",
@@ -35880,7 +36557,7 @@
             "title": "View Version"
           },
           "view": {
-            "$ref": "#/components/schemas/ViewState"
+            "$ref": "#/components/schemas/ViewState-Output"
           },
           "updated_at": {
             "type": "string",
@@ -37116,6 +37793,28 @@
       },
       "ReviewedChange": {
         "properties": {
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Id"
+          },
+          "previous_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Title"
+          },
           "title": {
             "type": "string",
             "title": "Title"
@@ -37864,7 +38563,7 @@
             "title": "Expected View Version"
           },
           "continuity": {
-            "$ref": "#/components/schemas/ResearchContinuity"
+            "$ref": "#/components/schemas/ResearchContinuity-Input"
           }
         },
         "additionalProperties": false,
@@ -38367,7 +39066,7 @@
             "title": "Expected Version"
           },
           "view": {
-            "$ref": "#/components/schemas/ViewState"
+            "$ref": "#/components/schemas/ViewState-Input"
           }
         },
         "additionalProperties": false,
@@ -39774,72 +40473,20 @@
             "title": "Operation Id"
           },
           "plans": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/CommonSamplePlan"
-                },
-                "type": "array",
-                "minItems": 2
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "items": {
+              "$ref": "#/components/schemas/CommonSamplePlan"
+            },
+            "type": "array",
+            "minItems": 2,
             "title": "Plans",
             "description": "Ordered saved plans. First is the baseline."
-          },
-          "left_plan_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Left Plan Id"
-          },
-          "right_plan_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Right Plan Id"
-          },
-          "left_expected_version": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Left Expected Version"
-          },
-          "right_expected_version": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Right Expected Version"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "operation_id"
+          "operation_id",
+          "plans"
         ],
         "title": "StartCommonSample"
       },
@@ -40102,7 +40749,7 @@
                     "$ref": "#/components/schemas/PredictiveDiscussion"
                   },
                   {
-                    "$ref": "#/components/schemas/WideDiscussion"
+                    "$ref": "#/components/schemas/WideDiscussion-Input"
                   },
                   {
                     "$ref": "#/components/schemas/InclusionDiscussion"
@@ -40129,7 +40776,7 @@
                     "trial": "#/components/schemas/TrialReference-Input",
                     "variable": "#/components/schemas/VariableReference",
                     "visualization": "#/components/schemas/VisualizationReference",
-                    "wide": "#/components/schemas/WideDiscussion"
+                    "wide": "#/components/schemas/WideDiscussion-Input"
                   }
                 }
               },
@@ -40194,7 +40841,7 @@
                   "$ref": "#/components/schemas/PredictiveDiscussion"
                 },
                 {
-                  "$ref": "#/components/schemas/WideDiscussion"
+                  "$ref": "#/components/schemas/WideDiscussion-Input"
                 },
                 {
                   "$ref": "#/components/schemas/InclusionDiscussion"
@@ -40221,7 +40868,7 @@
                   "trial": "#/components/schemas/TrialReference-Input",
                   "variable": "#/components/schemas/VariableReference",
                   "visualization": "#/components/schemas/VisualizationReference",
-                  "wide": "#/components/schemas/WideDiscussion"
+                  "wide": "#/components/schemas/WideDiscussion-Input"
                 }
               }
             },
@@ -40755,7 +41402,7 @@
                     "$ref": "#/components/schemas/PredictiveDiscussion"
                   },
                   {
-                    "$ref": "#/components/schemas/WideDiscussion"
+                    "$ref": "#/components/schemas/WideDiscussion-Input"
                   },
                   {
                     "$ref": "#/components/schemas/InclusionDiscussion"
@@ -40782,7 +41429,7 @@
                     "trial": "#/components/schemas/TrialReference-Input",
                     "variable": "#/components/schemas/VariableReference",
                     "visualization": "#/components/schemas/VisualizationReference",
-                    "wide": "#/components/schemas/WideDiscussion"
+                    "wide": "#/components/schemas/WideDiscussion-Input"
                   }
                 }
               },
@@ -40849,7 +41496,7 @@
                       "$ref": "#/components/schemas/PredictiveDiscussion"
                     },
                     {
-                      "$ref": "#/components/schemas/WideDiscussion"
+                      "$ref": "#/components/schemas/WideDiscussion-Input"
                     },
                     {
                       "$ref": "#/components/schemas/InclusionDiscussion"
@@ -40876,7 +41523,7 @@
                       "trial": "#/components/schemas/TrialReference-Input",
                       "variable": "#/components/schemas/VariableReference",
                       "visualization": "#/components/schemas/VisualizationReference",
-                      "wide": "#/components/schemas/WideDiscussion"
+                      "wide": "#/components/schemas/WideDiscussion-Input"
                     }
                   }
                 },
@@ -41392,7 +42039,7 @@
                 "$ref": "#/components/schemas/PredictiveDiscussion"
               },
               {
-                "$ref": "#/components/schemas/WideDiscussion"
+                "$ref": "#/components/schemas/WideDiscussion-Output"
               },
               {
                 "$ref": "#/components/schemas/InclusionDiscussion"
@@ -41420,7 +42067,7 @@
                 "trial": "#/components/schemas/TrialReference-Output",
                 "variable": "#/components/schemas/VariableReference",
                 "visualization": "#/components/schemas/VisualizationReference",
-                "wide": "#/components/schemas/WideDiscussion"
+                "wide": "#/components/schemas/WideDiscussion-Output"
               }
             }
           },
@@ -43492,7 +44139,7 @@
                       "$ref": "#/components/schemas/PredictiveDiscussion"
                     },
                     {
-                      "$ref": "#/components/schemas/WideDiscussion"
+                      "$ref": "#/components/schemas/WideDiscussion-Input"
                     },
                     {
                       "$ref": "#/components/schemas/InclusionDiscussion"
@@ -43519,7 +44166,7 @@
                       "trial": "#/components/schemas/TrialReference-Input",
                       "variable": "#/components/schemas/VariableReference",
                       "visualization": "#/components/schemas/VisualizationReference",
-                      "wide": "#/components/schemas/WideDiscussion"
+                      "wide": "#/components/schemas/WideDiscussion-Input"
                     }
                   }
                 },
@@ -43836,7 +44483,7 @@
             "$ref": "#/components/schemas/FrozenBinding"
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "$ref": "#/components/schemas/WideQuery-Output"
           },
           "response_variable_id": {
             "type": "string",
@@ -44762,7 +45409,7 @@
         ],
         "title": "ViewSource"
       },
-      "ViewState": {
+      "ViewState-Input": {
         "properties": {
           "path_reading": {
             "anyOf": [
@@ -44822,7 +45469,346 @@
           "continuity": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/ResearchContinuity"
+                "$ref": "#/components/schemas/ResearchContinuity-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "center": {
+            "type": "string",
+            "enum": [
+              "overview",
+              "exploration",
+              "processing",
+              "source",
+              "analysis",
+              "candidates",
+              "preparation"
+            ],
+            "title": "Center",
+            "default": "overview"
+          },
+          "explorations": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationPage"
+            },
+            "type": "array",
+            "title": "Explorations"
+          },
+          "active_exploration_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Exploration Id"
+          },
+          "processing_pages": {
+            "items": {
+              "$ref": "#/components/schemas/ProcessingPage"
+            },
+            "type": "array",
+            "title": "Processing Pages"
+          },
+          "active_processing_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Processing Id"
+          },
+          "candidates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CandidateDraft"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preparation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreparationView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "analysis_scroll": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Scroll"
+          },
+          "results_view": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "model",
+                  "code"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Results View"
+          },
+          "code_reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodeReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reader_return": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "overview",
+                  "exploration",
+                  "processing",
+                  "analysis",
+                  "candidates",
+                  "preparation"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reader Return"
+          },
+          "inspector_collapsed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inspector Collapsed"
+          },
+          "analysis_plan": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Plan"
+          },
+          "analysis_result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Result"
+          },
+          "analysis_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Revision"
+          },
+          "analysis_contract": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "wide-additive-binary-relationship-v3"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Contract"
+          },
+          "analysis_input_job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Input Job"
+          },
+          "analysis_input_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Input Id"
+          },
+          "analysis_content_result_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Content Result Id"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Measurement"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card_material_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Material Id"
+          },
+          "inspector": {
+            "type": "string",
+            "enum": [
+              "members",
+              "evidence",
+              "assistant"
+            ],
+            "title": "Inspector",
+            "default": "assistant"
+          },
+          "reader": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReaderState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ViewState"
+      },
+      "ViewState-Output": {
+        "properties": {
+          "path_reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PathReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active_analysis_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Analysis Id"
+          },
+          "open_analysis_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Open Analysis Ids"
+          },
+          "analysis_section": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "method",
+                  "execution",
+                  "results"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Section"
+          },
+          "active_plan_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Plan Id"
+          },
+          "continuity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchContinuity-Output"
               },
               {
                 "type": "null"
@@ -45838,7 +46824,7 @@
         "type": "object",
         "title": "WeightedSD"
       },
-      "WideDiscussion": {
+      "WideDiscussion-Input": {
         "properties": {
           "kind": {
             "type": "string",
@@ -45851,7 +46837,46 @@
             "title": "Preparation Job Id"
           },
           "read": {
-            "$ref": "#/components/schemas/WidePageRequest"
+            "$ref": "#/components/schemas/WidePageRequest-Input"
+          },
+          "row_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "preparation_job_id",
+          "read"
+        ],
+        "title": "WideDiscussion"
+      },
+      "WideDiscussion-Output": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "wide",
+            "title": "Kind",
+            "default": "wide"
+          },
+          "preparation_job_id": {
+            "type": "string",
+            "title": "Preparation Job Id"
+          },
+          "read": {
+            "$ref": "#/components/schemas/WidePageRequest-Output"
           },
           "row_ids": {
             "anyOf": [
@@ -45886,7 +46911,7 @@
             "default": "wide"
           },
           "request": {
-            "$ref": "#/components/schemas/WideDiscussion"
+            "$ref": "#/components/schemas/WideDiscussion-Output"
           },
           "value": {
             "$ref": "#/components/schemas/OwnedWideSummary"
@@ -45941,7 +46966,7 @@
             "title": "Expected Generation"
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "$ref": "#/components/schemas/WideQuery-Input"
           },
           "variable_id": {
             "type": "string",
@@ -46006,7 +47031,7 @@
             "title": "Preparation Id"
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "$ref": "#/components/schemas/WideQuery-Output"
           },
           "total": {
             "type": "integer",
@@ -46055,7 +47080,7 @@
         ],
         "title": "WidePage"
       },
-      "WidePageRequest": {
+      "WidePageRequest-Input": {
         "properties": {
           "source_preparation_id": {
             "type": "string",
@@ -46080,7 +47105,7 @@
             "title": "Expected Generation"
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "$ref": "#/components/schemas/WideQuery-Input"
           },
           "offset": {
             "type": "integer",
@@ -46104,7 +47129,111 @@
         ],
         "title": "WidePageRequest"
       },
-      "WideQuery": {
+      "WidePageRequest-Output": {
+        "properties": {
+          "source_preparation_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source Preparation Id"
+          },
+          "preparation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preparation Id"
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Generation"
+          },
+          "query": {
+            "$ref": "#/components/schemas/WideQuery-Output"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 50
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_preparation_id",
+          "expected_generation"
+        ],
+        "title": "WidePageRequest"
+      },
+      "WidePhylogenyCoverage": {
+        "properties": {
+          "denominator": {
+            "type": "integer",
+            "title": "Denominator"
+          },
+          "tree_languages": {
+            "type": "integer",
+            "title": "Tree Languages"
+          },
+          "by_reference_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Reference Kind"
+          },
+          "by_match_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Match Kind"
+          },
+          "counting_unit": {
+            "type": "string",
+            "const": "distinct_prepared_language",
+            "title": "Counting Unit",
+            "default": "distinct_prepared_language"
+          },
+          "distinct_reference_ids_by_kind": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distinct Reference Ids By Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "denominator",
+          "tree_languages",
+          "by_reference_kind",
+          "by_match_kind"
+        ],
+        "title": "WidePhylogenyCoverage"
+      },
+      "WideQuery-Input": {
         "properties": {
           "variable_ids": {
             "anyOf": [
@@ -46121,7 +47250,40 @@
             "title": "Variable Ids"
           },
           "scope": {
-            "$ref": "#/components/schemas/GroupScope"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Restrictions within the original frozen rows. Omit or use null for the saved range."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "WideQuery"
+      },
+      "WideQuery-Output": {
+        "properties": {
+          "variable_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variable Ids"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/GroupScope",
+            "description": "Restrictions within the original frozen rows. Omit or use null for the saved range."
           }
         },
         "additionalProperties": false,
@@ -46153,7 +47315,7 @@
             "title": "Expected Generation"
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "$ref": "#/components/schemas/WideQuery-Input"
           }
         },
         "additionalProperties": false,
@@ -46171,7 +47333,7 @@
             "title": "Preparation Id"
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "$ref": "#/components/schemas/WideQuery-Output"
           },
           "reference_languages": {
             "type": "integer",
@@ -46274,6 +47436,16 @@
             "type": "array",
             "title": "Issues"
           },
+          "phylogeny_coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WidePhylogenyCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "denominator": {
             "type": "string",
             "title": "Denominator",
@@ -46327,7 +47499,7 @@
             "title": "Expected Generation"
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "$ref": "#/components/schemas/WideQuery-Input"
           },
           "specification": {
             "anyOf": [
@@ -46705,7 +47877,7 @@
         ],
         "title": "DistributionPoint"
       },
-      "grammosaic__research__code_inputs__PreparationInput": {
+      "grammosaic__research__code_inputs__PreparationInput-Output": {
         "properties": {
           "name": {
             "type": "string",
@@ -46717,13 +47889,35 @@
             "const": "preparation",
             "title": "Kind"
           },
-          "preparation_id": {
+          "preparation_job_id": {
             "type": "string",
             "minLength": 1,
-            "title": "Preparation Id"
+            "title": "Preparation Job Id",
+            "description": "Owned preparation work ID from a saved code_input reference."
+          },
+          "content_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Digest",
+            "description": "Optional assertion of the original frozen content."
           },
           "query": {
-            "$ref": "#/components/schemas/WideQuery"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WideQuery-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit or use null for the complete original frozen rows."
           }
         },
         "additionalProperties": false,
@@ -46731,7 +47925,7 @@
         "required": [
           "name",
           "kind",
-          "preparation_id"
+          "preparation_job_id"
         ],
         "title": "PreparationInput"
       },

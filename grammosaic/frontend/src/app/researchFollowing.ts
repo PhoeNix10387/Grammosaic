@@ -7,7 +7,7 @@ import type { ReadingPosition } from "../features/sources/evidenceNavigation";
 import type { CodeRunSummary } from "../shared/api/code";
 import type { RelationshipJob } from "../shared/api/relationships";
 import type { VisualizationSummary } from "../shared/api/visualizations";
-import type { ResearchAnalysis, WorkspacePlan } from "../shared/api/workspace";
+import type { PathTarget, ResearchAnalysis, WorkspacePlan } from "../shared/api/workspace";
 
 type Presentation = {
   /** Stable across explicit replacements of the same saved presentation. */
@@ -34,6 +34,7 @@ export type ResearchFollowingTarget = Presentation &
       }
     | { kind: "candidates"; taskId: string; groupId: string }
     | { kind: "plan"; planId: string }
+    | { kind: "comparison_group"; preparationId: string }
     | { kind: "coverage"; taskId: string }
   );
 
@@ -58,17 +59,26 @@ export function turnOwnsPresentation(
   jobs: readonly RelationshipJob[],
 ): boolean {
   if (target.kind === "coverage" || target.kind === "candidates") return target.taskId === task.id;
-  return Boolean(task.products?.some(({ target: product }) => {
-    switch (target.kind) {
-      case "code":
-        return product.kind === "code" && product.id === target.position.run_id &&
-          (!product.artifact_name || product.artifact_name === target.position.artifact_name);
-      case "domain": return product.kind === "visualization" && product.id === target.position.visualization_id;
-      case "model": return product.kind === "job" && jobs.some(job =>
-        job.id === product.id && job.result_handle === target.position.focus.analysis_result);
-      case "plan": return product.kind === "plan" && product.id === target.planId;
+  return Boolean(task.products?.some(({ target: product }) => productMatchesPresentation(product, target, jobs)));
+}
+
+export function productMatchesPresentation(
+  product: PathTarget, target: ResearchFollowingTarget, jobs: readonly RelationshipJob[],
+): boolean {
+  switch (target.kind) {
+    case "code":
+      return product.kind === "code" && product.id === target.position.run_id &&
+        (!product.artifact_name || product.artifact_name === target.position.artifact_name);
+    case "domain": return product.kind === "visualization" && product.id === target.position.visualization_id;
+    case "model": {
+      if (product.kind !== "job") return false;
+      const handle = product.result_id ?? jobs.find(job => job.id === product.id)?.result_handle;
+      return !!handle && handle === target.position.focus.analysis_result;
     }
-  }));
+    case "comparison_group": return product.kind === "comparison_group" && product.id === target.preparationId;
+    case "plan": return product.kind === "plan" && product.id === target.planId;
+    default: return false;
+  }
 }
 
 const activeStatuses = new Set<Task["status"]>(["queued", "running", "stopping"]);
@@ -192,6 +202,20 @@ export function selectResearchFollowingTargets({
         : undefined,
     });
   }
+  const groupMembers = new Set<string>();
+  const groupIds = new Set<string>();
+  for (const task of tasks) {
+    if (task.research_id !== researchId) continue;
+    for (const { target, comparison_progress: progress } of task.products ?? []) {
+      if (target.kind !== "comparison_group" || !progress || groupIds.has(target.id)) continue;
+      groupIds.add(target.id);
+      for (const handle of progress.result_ids) groupMembers.add(handle);
+      saved.push({ target: {
+        kind: "comparison_group", key: "comparison_group:" + target.id, preparationId: target.id,
+        title: "共同样本模型比较", presentedAt: progress.presented_at,
+      } });
+    }
+  }
   for (const job of relationshipJobs) {
     if (
       job.research_id !== researchId ||
@@ -264,6 +288,7 @@ export function selectResearchFollowingTargets({
     });
   }
 
+  const visible = saved.filter(({ target }) => target.kind !== "model" || !groupMembers.has(target.position.focus.analysis_result ?? ""));
   const byKey = new Map(saved.map((item) => [item.target.key, item]));
   const familyKey = (item: SavedTarget) => {
     let current = item;
@@ -277,7 +302,7 @@ export function selectResearchFollowingTargets({
     }
     return current.target.key;
   };
-  const ordered = saved.sort(
+  const ordered = visible.sort(
     (a, b) =>
       time(b.target.presentedAt) - time(a.target.presentedAt) ||
       Number(!!b.primary) - Number(!!a.primary) ||

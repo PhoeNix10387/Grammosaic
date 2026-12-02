@@ -31,7 +31,6 @@ def test_failed_write_index_keeps_status_and_arguments_for_error_recovery():
     before = deepcopy(results)
     agent = SimpleNamespace(
         ctx=SimpleNamespace(results=results, worker_scope=None, research={}),
-        saved_source_entries={},
         tools=SimpleNamespace(
             tools={
                 "code.execute": SimpleNamespace(effect="write"),
@@ -182,14 +181,11 @@ def test_execution_receipt_leaves_full_data_readable_without_replaying_it():
     refs = [x["arguments"]["result_ref"] for x in shown["detail_reads"].values()]
     file = value["resolved_files"][0]
     assert "layout" not in file and "read_examples" not in file
-    for field, suffix in (
-        ("file_read", ""), ("provenance_read", "/provenance"), ("layout_read", "/layout")
-    ):
-        action = file[field]
-        assert action["tool"] == "evidence.result"
-        ref = original["result_ref"] + "#/data/value/resolved_files/0" + suffix
-        assert action["arguments"] == {"result_ref": ref}
-        refs.append(ref)
+    assert file["detail_fields"] == ["provenance", "layout", "read_examples"]
+    action = file["file_read"]
+    ref = original["result_ref"] + "#/data/value/resolved_files/0"
+    assert action == {"tool": "evidence.result", "arguments": {"result_ref": ref}}
+    refs += [ref, *(f"{ref}/{field}" for field in file["detail_fields"])]
     assert shown["run_read"] == {"tool": "code.read", "arguments": {"run_id": "run"}}
     for ref in refs:
         read = resolve({original["result_ref"]: original}, ref)

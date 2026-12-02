@@ -108,13 +108,11 @@ def test_freeze_numeric_files_keeps_current_protocol_without_R(tmp_path):
     source, catalog, spec, _ = fixture(["nominal", "continuous"])
     reader = slim(source, catalog)
     facts = collect_support(reader, rebind(spec, reader))
-    types = tmp_path / "types.ini"
-    types.write_text("synthetic classification, not research evidence")
     n = len(facts["rows"])
     bm = dict(
         shape=[n, 1], entries=[(i, 0, 1.0) for i in range(n)], method="synthetic_not_research"
     )
-    meta = service._freeze_files(tmp_path, reader, facts, bm, {}, types)
+    meta = service._freeze_files(tmp_path, reader, facts, bm, {})
     rows = json.loads((tmp_path / "contributions.json").read_text())
     for row in rows:
         contracts.Contribution.model_validate(row)

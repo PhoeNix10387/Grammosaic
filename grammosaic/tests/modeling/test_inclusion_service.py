@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
+from research_methods import execution as storage
 
 from grammosaic.modeling.methods import inclusion_service as service
-from grammosaic.modeling.methods import relationship_runtime as storage
 from grammosaic.modeling.methods.inclusion_types import InclusionMemberQuery
 from tests.fixtures.modeling.inclusion import saved as saved  # noqa: F401
 
@@ -65,7 +65,7 @@ def test_wrong_research_and_changed_files_are_rejected(saved):
 
 
 def test_prepare_uses_common_sample_and_freezes_language_rows(tmp_path, monkeypatch):
-    from grammosaic.modeling.methods import additive_service
+    from grammosaic.modeling.methods import additive_service, relationship_runtime
     from grammosaic.modeling.methods.additive_support import collect_support
     from tests.fixtures.modeling.additive import reader_and_spec
 
@@ -80,15 +80,14 @@ def test_prepare_uses_common_sample_and_freezes_language_rows(tmp_path, monkeypa
     )
     monkeypatch.setattr(additive_service, "read_input", lambda *a, **kw: original)
     monkeypatch.setattr(
-        storage,
+        relationship_runtime,
         "build_phylogeny",
-        lambda source, catalog, rows, *args: (
+        lambda catalog, rows: (
             dict(
                 entries=[[i, i, 1.0] for i in range(len(rows))],
                 shape=[len(rows), len(rows)],
                 representation="exact_normalized_global_root_branch_increments",
             ),
-            None,
             None,
         ),
     )
@@ -131,7 +130,7 @@ def test_fit_completion_requires_readable_result_and_honors_stop(
         source_paths=dict(catalog="fixture-catalog"),
     )
     storage.save(inp / "input.json", meta)
-    input_id = storage._seal(inp, service.INPUT_VERSION)["id"]
+    input_id = storage.seal(inp, service.INPUT_VERSION)["id"]
     result = json.loads((original_run / "result.json").read_text())
     result.update(input_id=input_id, mode_status=1 if failure == "invalid_result" else 0)
     monkeypatch.setattr(
@@ -144,7 +143,7 @@ def test_fit_completion_requires_readable_result_and_honors_stop(
         (output / "members.csv").write_bytes((original_run / "members.csv").read_bytes())
         (output / "fit.rds").write_text("fixture; no fit performed")
 
-    monkeypatch.setattr(storage, "_run_r", fake_run)
+    monkeypatch.setattr(storage, "run_r", fake_run)
     output = tmp_path / "new-run"
     read_finished = False
     read_view = service.read_inclusion_result_view
@@ -203,7 +202,7 @@ def test_language_area_overview_zero_unknown_and_source(saved):
     assert reader.read_location(member.area_source)["area"] == "B"
     with pytest.raises(ValueError, match="Unknown language Areas"):
         reader.page(InclusionMemberQuery(language_areas=["invalid"]))
-    bindings["catalog"].by_key("b")["area"].update(state="no_reference_points", area=None)
+    bindings["catalog"].by_key("b")["geography"]["area"] = None
     reader = service.open_inclusion(inp, out, **bindings)
     assert reader.result_view().area_unknown_languages == 1
     assert reader.page(InclusionMemberQuery(area_known=False)).members[0].language_id == "b"
@@ -217,7 +216,7 @@ def test_area_catalog_identity_and_coordinate_consistency(saved):
     with pytest.raises(ValueError, match="catalog differs"):
         service.open_inclusion(inp, out, **b)
     b["catalog"].id = "catalog"
-    b["catalog"].by_key("a")["analysis_point"]["latitude"] = 20.0
+    b["catalog"].by_key("a")["geography"]["latitude"] = 20.0
     with pytest.raises(ValueError, match="coordinates differ"):
         service.open_inclusion(inp, out, **b)
 
@@ -253,7 +252,7 @@ def test_predictive_calculation_attaches_reuses_and_preserves_sources(saved, mon
             ),
         )
 
-    monkeypatch.setattr(storage, "_run_r", run)
+    monkeypatch.setattr(storage, "run_r", run)
     args = dict(
         kind=kind,
         expected_input_id=b["expected_input_id"],
@@ -335,7 +334,7 @@ def test_predictive_stop_and_incomplete_joint_draws_do_not_publish(saved, monkey
     def stop(*args, **kwargs):
         raise InterruptedError("Synthetic stop; no actual sampling")
 
-    monkeypatch.setattr(storage, "_run_r", stop)
+    monkeypatch.setattr(storage, "run_r", stop)
     args = dict(
         kind="prior",
         expected_input_id=b["expected_input_id"],
@@ -367,7 +366,7 @@ def test_predictive_stop_and_incomplete_joint_draws_do_not_publish(saved, monkey
             ),
         )
 
-    monkeypatch.setattr(storage, "_run_r", incomplete)
+    monkeypatch.setattr(storage, "run_r", incomplete)
     with pytest.raises(ValueError, match="Joint inclusion draws"):
         predictive.calculate_inclusion_predictive(inp, **args)
     assert service.open_inclusion(inp, out, **b).result_view().prior_predictive == "failed"

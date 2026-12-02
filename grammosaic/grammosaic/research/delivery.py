@@ -1,12 +1,15 @@
 """Read the report atomically bound to the latest completed research mandate."""
 
+from hashlib import sha256
 from typing import Literal
 
 from pydantic import ConfigDict, Field
 from sqlalchemy import JSON, func, select
+from sqlalchemy.orm import aliased
 
 from grammosaic.app.storage import (
     CodeRunRow,
+    MemoryRow,
     PreparationRow,
     RelationshipJobRow,
     RelationshipResultRow,
@@ -22,9 +25,17 @@ from grammosaic.research.path import PathTarget
 from grammosaic.research.records import read_records
 
 
+class GroupProgress(Model):
+    result_ids: list[str]
+    total: int
+    presented_at: str
+    read_version: str
+
+
 class DeliveryArtifact(Model):
     label: str
     target: PathTarget
+    comparison_progress: GroupProgress | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def visualization_delivery(artifact):
@@ -51,7 +62,7 @@ def visualization_delivery(artifact):
     ).model_dump(mode="json")
 
 
-def _code_directory(session, research_id):
+def _code_directory(session, research_id, *, require_task=True):
     paths = {
         "status": "status",
         "title": "title",
@@ -105,9 +116,19 @@ def _code_directory(session, research_id):
     has_outputs = select(1).select_from(output).where(current_output).correlate(rows).exists()
     return session.execute(
         select(rows.c.id, task, fields["title"], charts, has_outputs)
-        .where(fields["status"] == "succeeded", task.is_not(None))
+        .where(fields["status"] == "succeeded", *([task.is_not(None)] if require_task else []))
         .order_by(fields["created"], rows.c.id)
     )
+
+
+def saved_visualization_readings(session, research_id):
+    delivery = TaskRow.payload["visualization_delivery"]
+    return dict(session.execute(
+        select(TaskRow.id, delivery["items"]).where(
+            TaskRow.research_id == research_id,
+            delivery["generation"].as_integer() == TaskRow.generation,
+        )
+    ).all())
 
 
 def task_products(session, research, visualization_deliveries=None):
@@ -119,10 +140,10 @@ def task_products(session, research, visualization_deliveries=None):
     research_id = research.id
     products = {}
 
-    def add(task, label, kind, identity, artifact_name=None):
+    def add(task, label, kind, identity, artifact_name=None, *, result_id=None):
         if task and label:
             value = DeliveryArtifact(
-                label=label, target=PathTarget(kind=kind, id=identity, artifact_name=artifact_name)
+                label=label, target=PathTarget(kind=kind, id=identity, artifact_name=artifact_name, result_id=result_id)
             )
             products.setdefault(task, {})[(kind, identity, artifact_name)] = value
 
@@ -146,7 +167,7 @@ def task_products(session, research, visualization_deliveries=None):
     charts = {}
     revised = set()
     fallbacks = {}
-    for run_id, task, title, views, has_current in _code_directory(session, research_id):
+    for run_id, task, title, views, has_current in _code_directory(session, research_id, require_task=False):
         code_owners[run_id] = task
         if has_current:
             fallbacks[task] = (run_id, title)
@@ -158,6 +179,18 @@ def task_products(session, research, visualization_deliveries=None):
         if (run_id, name) not in revised:
             add(task, title, "code", run_id, name)
 
+    # A revised finding can cite a figure created in a different turn.
+    for task, targets in session.execute(
+        select(MemoryRow.payload["source_task"].as_string(), MemoryRow.payload["targets"])
+        .where(MemoryRow.research_id == research_id,
+               MemoryRow.payload["record_type"].as_string() == "finding",
+               MemoryRow.payload["supersedes"].as_string().is_not(None))
+    ):
+        for target in targets or []:
+            key = (target.get("id"), target.get("artifact_name"))
+            if target.get("kind") == "code" and key in charts and key not in revised:
+                add(task, charts[key][1], "code", *key)
+
     for identity, task, title in session.execute(
         select(
             VisualizationRow.id, origin(VisualizationRow),
@@ -167,13 +200,7 @@ def task_products(session, research, visualization_deliveries=None):
         add(task, title, "visualization", identity)
 
     if visualization_deliveries is None:
-        delivery = TaskRow.payload["visualization_delivery"]
-        visualization_deliveries = dict(session.execute(
-            select(TaskRow.id, delivery["items"]).where(
-                TaskRow.research_id == research_id,
-                delivery["generation"].as_integer() == TaskRow.generation,
-            )
-        ).all())
+        visualization_deliveries = saved_visualization_readings(session, research_id)
     for task, items in visualization_deliveries.items():
         for item in items:
             product = DeliveryArtifact.model_validate(item)
@@ -181,18 +208,71 @@ def task_products(session, research, visualization_deliveries=None):
             products.setdefault(task, {}).pop(("visualization", target.id, None), None)
             key = ("visualization", target.id, target.visualization_reading.model_dump_json())
             products[task][key] = product
-    for identity, task, question in session.execute(
-        select(
-            RelationshipJobRow.id, origin(RelationshipJobRow),
-            RelationshipJobRow.payload["question"].as_string(),
-        ).join(RelationshipResultRow, RelationshipResultRow.run_id == RelationshipJobRow.id)
-        .where(
-            RelationshipJobRow.research_id == research_id,
-            RelationshipJobRow.status.in_(PUBLISHED_RESULT_STATUSES),
-            origin(RelationshipJobRow).is_not(None),
-        )
+    # The task explaining a saved result can differ from the task that started the fit.
+    by_result = {}
+    for delegation in research.payload.get("delegations", []):
+        ref = delegation.get("result") or {}
+        if delegation.get("deliverable") == "analysis_result" and ref.get("kind") == "result" and ref.get("result_handle"):
+            by_result.setdefault(ref["result_handle"], []).append(delegation)
+    job = RelationshipJobRow
+    result = RelationshipResultRow
+    group_owners = {
+        d["preparation_job_id"]: d for d in research.payload.get("delegations", [])
+        if d.get("preparation_job_id") and d.get("comparison_plan") and d.get("comparison_alternatives")
+    }
+    saved_results = {}
+    for run_id, task, question, handle, created in session.execute(
+        select(job.id, origin(job), job.payload["question"].as_string(), result.id, job.payload["created_at"].as_string())
+        .join(result, (result.run_id == job.id)
+              & (result.id == job.payload["result_handle"].as_string())
+              & (result.payload["generation"].as_integer() == job.generation))
+        .where(job.research_id == research_id, job.status.in_(PUBLISHED_RESULT_STATUSES),
+               True if group_owners else (origin(job).is_not(None) | result.id.in_(by_result)))
     ):
-        add(task, question or "分析结果", "job", identity)
+        saved_results[run_id] = (handle, created)
+        add(task, question or "分析结果", "job", run_id, result_id=handle)
+        for delegation in by_result.get(handle, []):
+            label = (delegation.get("plan") or {}).get("title") or question or "分析结果"
+            add(delegation.get("task_id"), label, "job", run_id, result_id=handle)
+    if group_owners:
+        preparations = session.execute(select(
+            PreparationRow.id, PreparationRow.payload["comparison_input_job_ids"]
+        ).where(PreparationRow.research_id == research_id, PreparationRow.id.in_(group_owners))).all()
+        input_ids = {identity for _, inputs in preparations for identity in inputs or []}
+        run = aliased(RelationshipJobRow)
+        member_jobs = {
+            input_id: (run_id, status or input_status, stage, generation)
+            for input_id, input_status, run_id, status, stage, generation in session.execute(select(
+                job.id, job.status, run.id, run.status,
+                run.payload["postprocessing_stage"].as_string(), run.generation,
+            ).outerjoin(run, (run.id == job.payload["run_job_id"].as_string())
+                        & (run.research_id == job.research_id)
+                        & (run.payload["input_job_id"].as_string() == job.id))
+              .where(job.research_id == research_id, job.kind == "input", job.id.in_(input_ids)))
+        }
+        for prep, inputs in preparations:
+            bound_jobs = [member_jobs.get(identity, (None, "pending", None, None)) for identity in inputs or []]
+            members = [saved_results.get(run_id) for run_id, *_ in bound_jobs]
+            available = [item for item in members if item]
+            if len(available) < 2 or not members[0]:
+                continue
+            group = group_owners[prep]
+            product = DeliveryArtifact(
+                label="查看共同样本比较图",
+                target=PathTarget(kind="comparison_group", id=prep),
+                comparison_progress=GroupProgress(
+                    result_ids=[identity for identity, _ in available],
+                    total=2 + len(group["comparison_alternatives"]),
+                    presented_at=max(created for _, created in available),
+                    read_version=sha256("|".join(
+                        f"{run_id or ''}:{generation or 0}:{status}:{stage == 'loo'}:{member[0] if member else ''}"
+                        for (run_id, status, stage, generation), member in zip(bound_jobs, members, strict=True)
+                    ).encode()).hexdigest(),
+                ),
+            )
+            for task in (group.get("source_task_id"), group.get("task_id")):
+                if task:
+                    products.setdefault(task, {})[("comparison_group", prep, None)] = product
     plans = {plan["id"]: plan for plan in research.payload.get("plans", [])}
     materials = {item["id"]: item["name"] for item in research.payload.get("materials", [])}
     for task, kind, identity in operation_outputs(session, research, code_owners):
@@ -229,11 +309,21 @@ def task_products(session, research, visualization_deliveries=None):
     for task in continuations:
         parent = continuations[task]
         seen = {task}
+        cites_figure = any(kind == "code" and name for kind, _, name in products.get(task, {}))
         while parent and parent not in seen:
             seen.add(parent)
             for key, value in products.get(parent, {}).items():
+                if key[0] == "comparison_group":
+                    continue
+                if cites_figure and key[0] == "code" and key[2] is None:
+                    continue
                 products.setdefault(task, {}).setdefault(key, value)
             parent = continuations.get(parent)
+    for values in products.values():
+        # A named artifact already opens its run and the other outputs.
+        for kind, identity, name in tuple(values):
+            if kind == "code" and name:
+                values.pop(("code", identity, None), None)
     return {task: list(values.values()) for task, values in products.items()}
 
 

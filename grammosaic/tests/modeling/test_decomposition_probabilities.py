@@ -2,10 +2,10 @@
 
 import numpy as np
 import pytest
+from research_methods.models.binary.decomposition_probabilities import validate_saved_definitions
 from scipy.special import expit
 
 from grammosaic.modeling.methods.category_probabilities import summarize_joint_draws
-from research_methods.models.binary.decomposition_probabilities import validate_saved_definitions
 
 
 def fixture():
@@ -114,8 +114,9 @@ def test_saved_decomposition_read_validates_definitions_without_recalculation(
 ):
     import json
 
+    from research_methods import execution as storage
+
     from grammosaic.modeling.methods import category_probabilities as probabilities
-    from grammosaic.modeling.methods import relationship_runtime as storage
 
     meta, rows, joint = fixture()
     input_dir, result_dir = tmp_path / "input", tmp_path / "result"
@@ -148,7 +149,7 @@ def test_saved_decomposition_read_validates_definitions_without_recalculation(
     changed = json.loads(path.read_text())
     changed["continuous"][0]["support"]["reference_policy"] = "changed"
     storage.save(path, changed)
-    storage._seal(path.parent, probabilities.VERSION)
+    storage.seal(path.parent, probabilities.VERSION)
     with pytest.raises(ValueError, match="definitions"):
         probabilities.read_category_probabilities(
             input_dir, result_dir, expected_input_id="i", expected_result_id="r"

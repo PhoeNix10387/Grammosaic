@@ -60,7 +60,7 @@ MINERU_MODEL_BASE_DIR="$(realpath ../model-assets/mineru)" \
 MINERU_MODEL_SOURCE=local .venvs/mineru/bin/mineru --help
 ```
 
-实际解析使用同样的路径设置，并按生产任务选择Torch小模型、llama.cpp与Q8_0。当前权重和精确版本见[共用模型资源](../../model-assets/README.md)。
+实际解析使用同样的路径设置，并按生产任务选择Torch小模型、llama.cpp与Q8_0。解析前核对该安装的模型目录、版本与运行模式。
 
 ## 批量解析与后处理接续
 
@@ -70,7 +70,7 @@ MINERU_MODEL_SOURCE=local .venvs/mineru/bin/mineru --help
 
 `watch_refinement --parse-run <解析工作目录>`默认通过包内`parse_health`读取该目录`manifest.json`及各tier的`status.json`，默认派发包内`batch_refine_mineru`。尚未出现的状态文件表示待开始；失败和停止产生明确状态。解析已终止却缺少应有的后处理输入时返回失败，不无限等待。外部`--runner`／`--monitor`仍可显式指定，当前默认链不依赖它们。
 
-上述入口已用模拟解析与子进程验证。模型安装仍有[已记录的缺口](../../model-assets/README.md)，新PDF的实际解析性能和所需完整资源未在本轮验证。
+上述入口已用模拟解析与子进程验证。实际解析需要在本机按所选模式验证软件、权重和输入 PDF。
 
 付费后处理使用独立的`RESEARCH_LITERATURE_MODEL`、`RESEARCH_LITERATURE_API_KEY`和可选`RESEARCH_LITERATURE_BASE_URL`。需支持Responses strict schema及`reasoning.effort=none`。普通阅读与命令帮助不需要密钥，也不会启动解析或编码。客户端契约已用假响应核对，本次没有供应商实测。
 

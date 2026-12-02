@@ -1731,6 +1731,10 @@ it("routes a finding to its frozen model result and its specifically named code 
     state.runs = [savedFigure("code-b", "2026-10-23T06:00:00Z")];
     render(<View analyses={[modelAnalysis, codeAnalysis]} />);
     openHistory();
+    act(() => state.openFinding!({ kind: "result", id: "original-result", input_id: "newer-input" }));
+    expect(await screen.findByText("原分析结果缺少保存的输入或结果身份。")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "研究历程" })).toBeTruthy();
+    expect(savedResult).not.toHaveBeenCalled();
     act(() => state.openFinding!({ kind: "result", id: "original-result" }));
     await waitFor(() => expect(state.resultRequests.get(modelAnalysis.id)).toMatchObject({
       kind: "relationship",
@@ -1749,14 +1753,41 @@ it("routes a finding to its frozen model result and its specifically named code 
     openHistory();
     act(() => state.openFinding!({
       kind: "code", id: "code-b", artifact_name: "residual_split_by_level.csv",
+      selection_ids: ["saved-row"],
     }));
     await waitFor(() => expect(state.resultRequests.get(codeAnalysis.id)).toMatchObject({
       kind: "code", run_id: "code-b", artifact_name: "residual_split_by_level.csv",
+      selection_ids: ["saved-row"],
     }));
   } finally {
     savedResult.mockRestore();
     savedIdentity.mockRestore();
   }
+});
+
+it("keeps the selected history relationship when opening a saved question in the assistant", async () => {
+  const path = pathFixture();
+  path.nodes.push({
+    id: "question:saved-question",
+    kind: "finding",
+    role: "finding",
+    title: "保存的问题",
+    summary: "已记录的追问",
+    status: "saved",
+    target: { kind: "task", id: "saved-task" },
+  });
+  state.path.mockResolvedValue(path);
+  render(<View initialContext={{ center: "overview", inspector_collapsed: true }} />);
+  const history = openHistory();
+  fireEvent.click(await history.findByRole("button", { name: "选择采用原方法" }));
+  fireEvent.click(history.getByRole("button", { name: "打开保存的问题" }));
+  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({
+    id: "saved-task", questionId: "saved-question",
+  });
+  expect(JSON.parse(openHistory().getByLabelText("历程当前选择").textContent!)).toEqual({
+    activity_id: "saved-activity", source: {kind: "message", id: "12"},
+  });
 });
 
 it("restores repeated original references without rewriting dedicated reading state", async () => {

@@ -67,10 +67,10 @@ def test_comparison_keeps_exact_plan_material_amid_other_adoptions(
     monkeypatch.setattr(service.preparations, "create_in_session", prepare)
     command = StartCommonSample(
         **op(
-            left_plan_id="plan-0",
-            right_plan_id="plan-1",
-            left_expected_version=1,
-            right_expected_version=1,
+            plans=[
+                {"plan_id": "plan-0", "expected_version": 1},
+                {"plan_id": "plan-1", "expected_version": 1},
+            ],
         )
     )
     if different_adoption == "stale":

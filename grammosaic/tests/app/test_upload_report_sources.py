@@ -87,3 +87,43 @@ def test_prepared_passage_materializes_metadata_and_exact_anchor():
     assert entries.count("页码：7") == 1
     value["view"] = "search"
     assert report_evidence("search", original, value).value is None
+
+
+def test_source_claim_and_bibliographic_pointer_remain_distinct_on_the_same_pdf():
+    from grammosaic.app.evidence.references import selected_source_observation
+    from grammosaic.app.report_narrative import report_source_reading
+
+    original = receipt()
+    for pointer, scope in (("", "uploaded_preview"), ("/data/value/text", "uploaded_preview"),
+                           ("/data/value/source/title", "citation_only"), ("/data/value/page", "citation_only")):
+        acquired = selected_source_observation(original, pointer)
+        result = report_evidence("saved#" + pointer, original, "value")
+        assert result.reading_scope == acquired["scope"] == scope
+        assert report_source_reading(result) == (scope == "uploaded_preview")
+        assert result.value["source"]["upload_id"] == "upload-a"
+    original["data"]["value"]["text"] = ""
+    assert selected_source_observation(original, "") == {"scope": "citation_only"}
+
+
+def test_exact_literal_search_block_is_already_located_original_text():
+    from grammosaic.app.report_narrative import report_source_reading
+
+    original = receipt()
+    value = original["data"]["value"]
+    value.pop("text")
+    value.update(view="search", items=[
+        {"passage_id": "first", "page": 1, "text": "Another block."},
+        {"passage_id": "selected", "page": 8, "text": "Observed argument."},
+    ])
+    selected = report_evidence("upload#/data/value/items/1/text", original, "Observed argument.")
+    assert selected.reading_scope == "uploaded_passage" and report_source_reading(selected)
+    assert selected.value["location"] == {"page_start": 8, "page_end": 8, "passage_id": "selected"}
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+    wrapped = {"tool": "evidence.result", "status": "ok", "result_ref": "selection",
+               "input": {"result_ref": selected.reference}, "data": {"value": "Observed argument."}}
+    assert source_entries({"upload": original}) == {}
+    writing = source_entries({"upload": original, "selection": wrapped})[selected.reference]
+    assert writing["reading"] == {"scope": selected.reading_scope, "location": selected.value["location"]}
+    for ptr in ("", "/data/value/items", "/data/value/items/0/page", "/data/value/source/title"):
+        unselected = report_evidence("upload#" + ptr, original, None)
+        assert not report_source_reading(unselected)

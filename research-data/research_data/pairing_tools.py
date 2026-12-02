@@ -5,6 +5,7 @@ from collections import Counter
 
 from . import reference_tools
 from .linking.language_society import open_language_society
+from .tool_response import ENCODING, continuation, json_safe, next_offset
 
 FORMS = ("profiles", "objects", "matches", "candidates")
 METHOD = {
@@ -95,8 +96,6 @@ def catalog(
     side=None,
     **location,
 ):
-    from .tools import json_safe
-
     if dataset_id is not None or excluded:
         raise ValueError("dataset_id/include_excluded do not apply to language-society")
     if kind != "profiles" and (source_filter is not None or collection is not None):
@@ -144,19 +143,14 @@ def catalog(
             "offset": offset,
             "limit": limit,
         }
-        next_offset = offset + limit if offset + limit < len(items) else None
+        following_offset = next_offset(offset, limit, len(items))
         return json_safe(
             {
                 "ok": True,
                 "items": items[offset : offset + limit],
                 "total": len(items),
-                "next_offset": next_offset,
-                "read_again": {
-                    "tool": "data_catalog",
-                    "arguments": {**request, "offset": next_offset},
-                }
-                if next_offset is not None
-                else None,
+                "next_offset": following_offset,
+                "read_again": continuation("data_catalog", request, following_offset),
                 "details": {
                     "tool": "data_describe",
                     "database": "language-society",
@@ -176,8 +170,6 @@ def catalog(
 
 
 def describe(kind, identifier, excluded, *, profile_id=None, **location):
-    from .tools import ENCODING, json_safe
-
     if excluded:
         raise ValueError("include_excluded does not apply to language-society")
     if kind not in {"object", "match"} and profile_id is not None:

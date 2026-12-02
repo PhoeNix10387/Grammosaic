@@ -305,3 +305,50 @@ def test_latest_saved_report_only_projects_identity_without_inheriting_closure(d
     assert value["closure_record_id"] == "closure"
     assert value["closure"] == closure
     assert value["artifacts"] == []
+
+
+def test_result_delivery_uses_saved_mandate_and_published_generation(delivery_lab):
+    from grammosaic.app.storage import RelationshipJobRow, RelationshipPlanRow, RelationshipResultRow
+    from grammosaic.research.delivery import task_products
+
+    _, _, rid, service, _ = delivery_lab
+    with service.database.session() as session:
+        research = session.get(ResearchRecord, rid)
+        research.payload = {**research.payload, "delegations": [
+            {"deliverable": "analysis_result", "task_id": task, "plan": {"title": "Frozen comparison"},
+             "result": {"kind": "result", "result_handle": handle}}
+            for task, handle in [("explainer", "published"), ("earlier", "old")]
+        ]}
+        session.add(RelationshipPlanRow(id="spec", research_id=rid, revision=1, payload={}))
+        session.flush()
+        session.add(RelationshipJobRow(id="fit", research_id=rid, plan_id="spec", kind="run",
+                    status="succeeded", generation=2, binding={}, payload={"result_handle": "published"}))
+        session.flush()
+        for identity, generation in [("old", 1), ("published", 2)]:
+            session.add(RelationshipResultRow(id=identity, run_id="fit", payload={"generation": generation}))
+        session.flush()
+        products = task_products(session, research)
+        assert "earlier" not in products
+        item, = products["explainer"]
+        assert (item.label, item.target.id, item.target.result_id) == ("Frozen comparison", "fit", "published")
+
+
+def test_corrected_finding_opens_the_cited_figure_from_an_earlier_run(delivery_lab):
+    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.research.delivery import task_products
+
+    _, _, rid, service, _ = delivery_lab
+    with service.database.session() as session:
+        research = session.get(ResearchRecord, rid)
+        session.add(CodeRunRow(id="figures", operation_id="draw", research_id=rid, payload={
+            "status": "succeeded", "artifacts": [
+                {"name": name, "view": {"title": name}} for name in ("one", "two")
+            ],
+        }))
+        session.add(MemoryRow(id="correction", research_id=rid, revision=2, payload={
+            "source_task": "follow-up", "record_type": "finding", "supersedes": "original",
+            "targets": [{"kind": "code", "id": "figures", "artifact_name": "two"}],
+        }))
+        session.flush()
+        item, = task_products(session, research)["follow-up"]
+        assert (item.target.kind, item.target.id, item.target.artifact_name) == ("code", "figures", "two")

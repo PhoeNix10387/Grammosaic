@@ -70,11 +70,7 @@ def language_states(
         paired[lk] += 1
         if societies[sk].object_id in x:
             eligible[lk] += 1
-    reference_kinds = (
-        {row["reference_id"]: row["kind"] for row in catalog.header["references"]}
-        if catalog.header.get("version") == "foundation-analysis-context-v1"
-        else {}
-    )
+    reference_kinds = {row["reference_id"]: row["kind"] for row in catalog.header["references"]}
     rows = []
     for lk, language in sorted(languages.items()):
         if language.object_id not in y:

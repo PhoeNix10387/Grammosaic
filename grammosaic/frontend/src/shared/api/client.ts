@@ -3,7 +3,7 @@ export type Research = components["schemas"]["ResearchOut"];
 export type ResearchSummary = components["schemas"]["ResearchSummary"];
 export type Revision = components["schemas"]["RevisionOut"];
 export type Proposal = components["schemas"]["ProposalOut"];
-export type ViewState = components["schemas"]["ViewState"];
+export type ViewState = components["schemas"]["ViewState-Output"];
 export type User = components["schemas"]["UserOut"];
 export class ApiError extends Error {
   constructor(
@@ -37,6 +37,8 @@ export async function request<T>(
       throw new ApiError(0, "网络连接中断，请重试；当前编辑仍保留在窗口中。");
     throw error;
   });
+  if (response.status === 304 && decode && new Headers(init.headers).has("If-None-Match"))
+    return decode(response);
   if (!response.ok) {
     const body = await response
       .json()

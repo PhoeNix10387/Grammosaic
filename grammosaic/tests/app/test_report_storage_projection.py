@@ -417,3 +417,20 @@ def test_measured_chapter_citation_needs_a_read_and_points_to_the_selected_sourc
     for reference in ("read", "read#/data/items/0", "read#/input"):
         assert literature_sources([report_evidence(reference, receipt, receipt)]) == []
     assert "Passage" not in str(saved.value)
+
+
+def test_variable_document_title_and_text_have_distinct_support():
+    from grammosaic.app.report_narrative import report_evidence, report_source_reading
+
+    details = {"section": {"title": "Original title", "text": "Original source statement."},
+               "bibliography": {"citation": "Chapter author", "url": "https://example.org/chapter"}}
+    receipt = {"tool": "variables.source", "status": "ok", "data": {"items": [
+        {"measurement": {"id": "wals:x"}, "source_details": details}]}}
+    root = "read#/data/items/0"
+    for suffix in ("", "/source_details", "/source_details/section", "/source_details/section/text"):
+        item = report_evidence(root + suffix, receipt, "material")
+        assert item.reading_scope == "published_source_text" and report_source_reading(item)
+    for suffix in ("/measurement/id", "/source_details/section/title", "/source_details/bibliography"):
+        item = report_evidence(root + suffix, receipt, "metadata")
+        assert item.reading_scope == "citation_only" and not report_source_reading(item)
+        assert item.value["source"] == details["bibliography"]

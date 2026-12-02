@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import JsonValue
 from research_methods.comparison import paired_elpd_difference, same_observations
@@ -320,36 +320,91 @@ def effective_sample(meta, rows):
     return declared
 
 
-def compare_saved_results(
-    old_input_directory,
-    old_result_directory,
-    new_input_directory,
-    new_result_directory,
-    *,
-    old_input_id,
-    old_result_id,
-    new_input_id,
-    new_result_id,
-) -> ModelComparison:
-    views, metas, rows, results = [], [], [], []
-    for inp, res, iid, rid in (
-        (old_input_directory, old_result_directory, old_input_id, old_result_id),
-        (new_input_directory, new_result_directory, new_input_id, new_result_id),
-    ):
-        meta = service.read_input(inp, expected_input_id=iid)
-        result = service.read_result(res, expected_input_id=iid, expected_result_id=rid)
-        cards = json.loads((Path(inp) / "codebooks.json").read_text())
-        views.append(
-            service.result_view(
-                service._input_view(meta, cards), result, inp, res, expected_result_id=rid
-            )
-        )
-        metas.append(meta)
-        rows.append(json.loads((Path(inp) / "contributions.json").read_text()))
-        results.append(result)
-    reasons = _comparability(metas[0], rows[0], metas[1], rows[1])
-    if any(result.loo is None for result in results):
+class ComparisonMember(NamedTuple):
+    meta: dict
+    rows: list[dict]
+    result: service.SavedResult
+    input: c.InputView
+
+
+def read_comparison_member(
+    input_directory, result_directory, *, input_id, result_id, for_comparison_scores=True
+) -> ComparisonMember:
+    """Verify one original fit and read only the information used for pairing."""
+    meta = service.read_input(
+        input_directory, expected_input_id=input_id, for_comparison_scores=for_comparison_scores
+    )
+    result = service.read_result(
+        result_directory,
+        expected_input_id=input_id,
+        expected_result_id=result_id,
+        for_comparison_scores=for_comparison_scores,
+    )
+    cards = json.loads((Path(input_directory) / "codebooks.json").read_text())
+    view = service._input_view(meta, cards)
+    service._check_result_input(view, result)
+    rows = json.loads((Path(input_directory) / "contributions.json").read_text())
+    return ComparisonMember(meta=meta, rows=rows, result=result, input=view)
+
+
+def comparison_loo(result):
+    if result.loo is None:
+        return {"status": "uncomputed", "result": None}
+    return {
+        "status": "complete",
+        "result": result.loo.model_dump(exclude={"pointwise"}, mode="json"),
+    }
+
+
+def _score_members(old, new):
+    reasons = _comparability(old.meta, old.rows, new.meta, new.rows)
+    if old.result.loo is None or new.result.loo is None:
         reasons.append("至少一个原结果尚未保存语言级 PSIS-LOO；读取比较不补算。")
+    scored = {
+        "comparable": not reasons,
+        "reasons": reasons,
+        "elpd_new_minus_old": None,
+        "paired_se": None,
+        "pointwise": [],
+        "limitations": LIMITATIONS,
+    }
+    if reasons:
+        return scored
+    tasks = [
+        (
+            member.meta["specification"]["y_id"],
+            member.meta["specification"]["y_codes"],
+            member.meta["likelihood"],
+            member.result.loo.observation_unit,
+            member.result.loo.method,
+        )
+        for member in (old, new)
+    ]
+    return {
+        **scored,
+        **paired_elpd_difference(
+            old.result.loo.pointwise,
+            new.result.loo.pointwise,
+            old_task=tasks[0],
+            new_task=tasks[1],
+            key="language_object_key",
+        ),
+    }
+
+
+def compare_member_scores(old, new):
+    """Compare the same paired PSIS quantities exposed by the detailed reader."""
+    scored = _score_members(old, new)
+    scored.pop("pointwise")
+    return {
+        **scored,
+        "old": {"loo": comparison_loo(old.result)},
+        "new": {"loo": comparison_loo(new.result)},
+    }
+
+
+def _model_differences(old_meta, new_meta):
+    metas = (old_meta, new_meta)
     differences = []
     for field in (
         "terms",
@@ -364,27 +419,50 @@ def compare_saved_results(
     old_terms, new_terms = [m["terms"] for m in metas]
     if old_terms != new_terms:
         differences.append(ModelDifference(field="resolved_terms", old=old_terms, new=new_terms))
-    points, delta, se = [], None, None
-    if not reasons:
-        tasks = [
-            (meta["specification"]["y_id"], meta["specification"]["y_codes"],
-             meta["likelihood"], result.loo.observation_unit, result.loo.method)
-            for meta, result in zip(metas, results, strict=True)
-        ]
-        comparison = paired_elpd_difference(
-            results[0].loo.pointwise, results[1].loo.pointwise,
-            old_task=tasks[0], new_task=tasks[1], key="language_object_key",
+    return differences
+
+
+def compare_prediction_scores(old: ComparisonMember, new: ComparisonMember):
+    """Read the relation between frozen fits, keeping its support and per-language evidence."""
+    def endpoint(member):
+        return {
+            "loo": comparison_loo(member.result),
+            "input": member.input.model_dump(mode="json", include={
+                "input_id", "specification", "outcome", "sample",
+            }),
+        }
+
+    return {
+        **_score_members(old, new),
+        "differences": [item.model_dump(mode="json") for item in _model_differences(old.meta, new.meta)],
+        "old": endpoint(old),
+        "new": endpoint(new),
+    }
+
+
+def compare_saved_results(
+    old_input_directory,
+    old_result_directory,
+    new_input_directory,
+    new_result_directory,
+    *,
+    old_input_id,
+    old_result_id,
+    new_input_id,
+    new_result_id,
+) -> ModelComparison:
+    views, members = [], []
+    for inp, res, iid, rid in (
+        (old_input_directory, old_result_directory, old_input_id, old_result_id),
+        (new_input_directory, new_result_directory, new_input_id, new_result_id),
+    ):
+        member = read_comparison_member(
+            inp, res, input_id=iid, result_id=rid, for_comparison_scores=False
         )
-        points = [ELPDDifference.model_validate(p) for p in comparison["pointwise"]]
-        delta, se = comparison["elpd_new_minus_old"], comparison["paired_se"]
+        members.append(member)
+        views.append(
+            service.result_view(member.input, member.result, inp, res, expected_result_id=rid)
+        )
     return ModelComparison(
-        old=views[0],
-        new=views[1],
-        comparable=not reasons,
-        reasons=reasons,
-        differences=differences,
-        elpd_new_minus_old=delta,
-        paired_se=se,
-        pointwise=points,
-        limitations=LIMITATIONS,
+        old=views[0], new=views[1], differences=_model_differences(members[0].meta, members[1].meta), **_score_members(*members)
     )

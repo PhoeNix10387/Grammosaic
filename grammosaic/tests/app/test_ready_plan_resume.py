@@ -18,7 +18,15 @@ from tests.fixtures.workspace import op
 
 
 @pytest.mark.parametrize(
-    "state", ["ready", "completed", "extra-candidate", "changed-during-read", "generation-changed"]
+    "state",
+    [
+        "ready",
+        "completed",
+        "extra-candidate",
+        "metadata-changed-during-read",
+        "science-changed-during-read",
+        "generation-changed",
+    ],
 )
 def test_resume_keeps_original_input(additive_owned, monkeypatch, state):
     o = additive_owned
@@ -95,21 +103,41 @@ def test_resume_keeps_original_input(additive_owned, monkeypatch, state):
 
     def read(*a):
         value = original(*a)
-        with research.database.session() as session:
-            if state == "changed-during-read":
-                record = research.owned(session, o.owner, o.research["id"])
-                research.replace_plan(record, {**plan, "version": plan["version"] + 1})
-            if state == "generation-changed":
+        if state in {"metadata-changed-during-read", "science-changed-during-read"}:
+            revised = {**definition}
+            if state == "science-changed-during-read":
+                revised["intercept_prior"] = {"center": 0.25, "sd": 1.5}
+            saved = research.save_plan(
+                o.owner,
+                o.research["id"],
+                SaveWorkspacePlan(
+                    **op(
+                        title="Renamed model",
+                        expected_version=plan["version"],
+                        variables=list(reversed(materials)),
+                        definition=revised,
+                    )
+                ),
+                plan["id"],
+            )
+            assert saved["version"] == plan["version"] + 1
+            assert saved["preparation_job_id"] == plan["preparation_job_id"]
+            if state == "metadata-changed-during-read":
+                assert saved["analysis_plan_id"] == plan["analysis_plan_id"]
+            else:
+                assert saved["analysis_plan_id"] is None
+        if state == "generation-changed":
+            with research.database.session() as session:
                 row = session.get(RelationshipJobRow, "input-job")
                 row.generation += 1
-            session.commit()
+                session.commit()
         return value
 
     monkeypatch.setattr(o.service, "read_run_input", read)
     command = op(expected_version=plan["version"])
     url = f"/api/researches/{o.research['id']}/plans/{plan['id']}/start"
     response = o.a.post(url, json=command)
-    if state in {"changed-during-read", "generation-changed"}:
+    if state in {"science-changed-during-read", "generation-changed"}:
         assert response.status_code == 409, response.text
         assert not o.service.executor.calls
         return

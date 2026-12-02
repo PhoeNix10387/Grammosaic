@@ -215,6 +215,7 @@ def test_dispatcher_distinguishes_correctable_exploration_queries_from_asset_fai
     research = {"evidence": "synthetic"}
     service = SimpleNamespace(
         evidence=SimpleNamespace(manifest_bytes=b"synthetic"),
+        evidence_selection=lambda *_: research["evidence"],
         get=lambda *_: research,
         read_exploration=lambda owner, identity, query: explore_data(
             *exploration, query.model_dump(exclude={"input_materials"})

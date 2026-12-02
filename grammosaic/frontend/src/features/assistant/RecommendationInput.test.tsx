@@ -193,13 +193,14 @@ afterEach(() => {
 const message = () =>
   screen.getByRole<HTMLTextAreaElement>("textbox", { name: "助手消息" });
 const select = (step: NextStep) =>
-  fireEvent.click(screen.getByRole("button", { name: `填入输入框：${step.title}` }));
+  fireEvent.click(screen.getByRole("button", { name: `填入输入框：${step.message}` }));
 const sendMessage = () => fireEvent.submit(message().closest("form")!);
 
 it("fills one editable composer with the exact object selection and sends only the edited text", async () => {
   render(<View />);
   const recommendation = screen.getByRole("region", { name: "下一步建议" });
   expect(within(recommendation).getByText(primary.reason)).toBeTruthy();
+  expect(within(recommendation).getByText(primary.message)).toBeTruthy();
   expect(message().value).toBe("");
   select(primary);
   expect(message().value).toBe(primary.message);
@@ -314,8 +315,8 @@ it("replaces the displayed recommendation after a background update and keeps th
   rerender(<View tasks={[first, { ...next, status: "running" }]} />);
   expect(screen.queryByRole("region", { name: "下一步建议" })).toBeNull();
   rerender(<View tasks={[first, next]} />);
-  expect(screen.getByRole("button", { name: `填入输入框：${updated.title}` })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: `填入输入框：${primary.title}` })).toBeNull();
+  expect(screen.getByRole("button", { name: `填入输入框：${updated.message}` })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: `填入输入框：${primary.message}` })).toBeNull();
   expect(screen.queryByRole("button", { name: "使用建议" })).toBeNull();
   expect(message().value).toBe("原图的手写问题");
   expect(send).not.toHaveBeenCalled();
@@ -337,7 +338,7 @@ it("retires the prior suggestion once its follow-up has been accepted", async ()
   await waitFor(() => expect(message().value).toBe(""));
   expect(screen.queryByRole("region", { name: "下一步建议" })).toBeNull();
   rerender(<View tasks={[first, next]} />);
-  expect(screen.getByRole("button", { name: `填入输入框：${updated.title}` })).toBeTruthy();
+  expect(screen.getByRole("button", { name: `填入输入框：${updated.message}` })).toBeTruthy();
 });
 
 it("keeps the original reply target when a waiting task takes over the composer", async () => {
@@ -378,7 +379,7 @@ it("shows a continuing full delegation's next step as progress without a confirm
       primary.title,
     ),
   ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: `填入输入框：${primary.title}` })).toBeNull();
+  expect(screen.queryByRole("button", { name: `填入输入框：${primary.message}` })).toBeNull();
   expect(message().value).toBe("");
   expect(send).not.toHaveBeenCalled();
   expect(command).not.toHaveBeenCalled();

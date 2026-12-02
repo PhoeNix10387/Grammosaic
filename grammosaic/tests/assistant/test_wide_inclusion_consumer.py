@@ -222,7 +222,7 @@ def test_overview_reads_derived_measurement_from_original_wide_job(
     output = tmp_path / "derived-wide"
     write_analysis_wide(header, table, output)
     monkeypatch.setattr(
-        "grammosaic.data.samples.analysis_wide_reader.CatalogContextReader",
+        "grammosaic.data.samples.analysis_wide_reader.open_analysis_context",
         lambda *args, **kwargs: catalog,
     )
     reader = AnalysisWideReader.open(
@@ -335,10 +335,24 @@ def test_inclusion_owned_reads_and_located_facts_keep_original_ids(frozen, inclu
         ),
     )
     try:
+        ctx.references = [{
+            "kind": "inclusion",
+            "request": {
+                "job_id": job["id"],
+                "read": {
+                    "inclusion_input_id": job["inclusion_input_id"],
+                    "content_result_id": job["content_result_id"],
+                },
+            },
+        }]
+        driver = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=["inclusion.result"]))
+        with pytest.raises(ValueError, match="attached or read"):
+            driver.trusted_arguments("inclusion.result", {"job_id": "unissued-job"})
+        args = driver.trusted_arguments("inclusion.result", {"job_id": job["id"]})
+        result = tools.call(ctx, "inclusion.result", args)
+        assert result.status == "ok", result.error
         listed = tools.call(ctx, "inclusion.list", {})
         assert listed.status == "ok" and listed.data["value"]["jobs"] == [job]
-        result = tools.call(ctx, "inclusion.result", {"job_id": job["id"]})
-        assert result.status == "ok", result.error
         assert result.data["value"]["value"] == view.model_dump(mode="json")
         assert result.data["value"]["relationship_input_id"] == job["input_id"]
         handles = EvidenceHandles()

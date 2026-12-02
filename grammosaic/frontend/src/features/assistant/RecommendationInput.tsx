@@ -33,7 +33,7 @@ export function RecommendationInput({
         <button
           type="button"
           title="填入输入框，编辑后发送"
-          aria-label={`填入输入框：${step.title}`}
+          aria-label={`填入输入框：${step.message}`}
           disabled={disabled}
           className="recommendation-title"
           onClick={() => {
@@ -41,7 +41,7 @@ export function RecommendationInput({
             else onUse(index);
           }}
         >
-          <span className="recommendation-text">{step.title}</span>
+          <span className="recommendation-text">{step.message}</span>
           <Icon
             name="arrow-right"
             size={16}

@@ -6,13 +6,13 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
+from research_methods import execution as storage
 
 from grammosaic.data.samples.analysis_wide import write_analysis_wide
 from grammosaic.data.samples.frozen_review import FrozenPreparationReader
 from grammosaic.modeling.methods import additive_contracts as c
 from grammosaic.modeling.methods import additive_service as service
 from grammosaic.modeling.methods import model_comparison as comparison
-from grammosaic.modeling.methods import relationship_runtime as storage
 from grammosaic.modeling.methods.additive_support import collect_support
 from tests.fixtures.modeling.additive import reader_and_spec
 from tests.fixtures.modeling.additive_saved import frozen
@@ -148,7 +148,7 @@ def test_saved_pair_aligns_elpd_retains_bad_k_and_does_not_mutate(
         )
     else:
         new_directory, new_view = directory, view
-    original_runner = storage._run_r
+    original_runner = storage.run_r
 
     def run(action, source, output, **kwargs):
         original_runner(action, source, output, **kwargs)
@@ -188,7 +188,7 @@ def test_saved_pair_aligns_elpd_retains_bad_k_and_does_not_mutate(
         )
         storage.save(output / "result.json", raw)
 
-    monkeypatch.setattr(storage, "_run_r", run)
+    monkeypatch.setattr(storage, "run_r", run)
     results = [
         service.fit_saved(inp, tmp_path / name, expected_input_id=original.input_id)
         for inp, original, name in ((directory, view, "old"), (new_directory, new_view, "new"))
@@ -239,6 +239,47 @@ def test_saved_pair_aligns_elpd_retains_bad_k_and_does_not_mutate(
             p.language_object_key for p in value.pointwise
         ]
     assert before == [(tmp_path / name / "result.json").read_bytes() for name in ("old", "new")]
+
+
+def test_score_read_verifies_consumed_artifacts_and_exact_seals(tmp_path, monkeypatch):
+    directory, view, _, _ = frozen(tmp_path / "baseline", monkeypatch, ("nominal",))
+    output = tmp_path / "result"
+    result = service.fit_saved(directory, output, expected_input_id=view.input_id)
+
+    def read(**kwargs):
+        return comparison.read_comparison_member(
+            directory, output, input_id=view.input_id, result_id=result.result_id, **kwargs
+        )
+
+    original = read(for_comparison_scores=False)
+    fit = output / "fit.rds"
+    fit.write_bytes(b"unrelated fit bytes")
+    assert read() == original
+    with pytest.raises(ValueError, match="fit.rds"):
+        read(for_comparison_scores=False)
+
+    for path in (
+        directory / "input.json",
+        directory / "codebooks.json",
+        directory / "contributions.json",
+        output / "result.json",
+        output / "authorization.json",
+        output / "input-summary.json",
+        output / "input-manifest.json",
+        output / "input-contributions.json",
+        output / "weights-audit.json",
+        output / "model-audit.json",
+    ):
+        data = path.read_bytes()
+        path.write_bytes(data + b" ")
+        with pytest.raises(ValueError, match=path.name):
+            read()
+        path.write_bytes(data)
+
+    # Resealing changed unused bytes also changes the original result identity.
+    storage.seal(output, c.RESULT_VERSION)
+    with pytest.raises(ValueError, match="version/identity"):
+        read()
 
 
 def test_distinct_outcomes_freeze_same_members_with_their_own_values(tmp_path, monkeypatch):

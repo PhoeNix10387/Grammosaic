@@ -112,7 +112,7 @@ def run_saved_ess(
         raise ValueError("Family model ESS is not implemented; baseline-only ESS is invalid")
     if spec["observation_model"] != "language-mean-linear-predictor-v1":
         raise ValueError("Conditional local ESS requires language-mean linear predictors")
-    storage._run_r(
+    storage.run_r(
         "calculate",
         Path(input_directory),
         Path(output_directory),

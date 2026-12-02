@@ -15,6 +15,7 @@ from grammosaic.app.storage import ReceiptRecord
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import AssetUnavailableError, ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.code_inputs import PreparationInput, preparation_mount
 from grammosaic.research.objects import WorkspacePlan
 
 
@@ -62,8 +63,14 @@ class ReceiptOutput(Model):
     value: host.ActionReceipt
 
 
+class PreparationJobOutput(PreparationOut):
+    preparation_job_id: str
+    content_digest: str | None
+    code_input: PreparationInput | None
+
+
 class JobOutput(Model):
-    value: JobOut | PreparationOut
+    value: JobOut | PreparationJobOutput
 
 
 class DesignDefaultsOutput(Model):
@@ -86,12 +93,24 @@ ACTION_COMMANDS = {
 }
 
 
+def handed_off(receipt):
+    return bool(
+        receipt.get("continuation_task_id")
+        or (receipt.get("preparation") or {}).get("analysis_requested")
+        or (receipt.get("action") == "start" and receipt.get("job"))
+    )
+
+
 class ActionHandoff(Exception):
     """A committed receipt ended this generation and queued the next work."""
 
     def __init__(self, receipt):
         self.receipt = receipt
-        target = receipt.get("continuation_task_id") or (receipt.get("preparation") or {}).get("id")
+        target = (
+            receipt.get("continuation_task_id")
+            or (receipt.get("preparation") or {}).get("id")
+            or (receipt.get("job") or {}).get("id")
+        )
         super().__init__("Committed research action continued in " + str(target))
 
 
@@ -230,7 +249,10 @@ class ActionTools:
 
     def job(self, ctx, args):
         service = self.action_service(ctx)
-        return {"value": service.job(ctx.owner, ctx.research_id, args.job_id)}
+        value = service.job(ctx.owner, ctx.research_id, args.job_id)
+        if "ordinary_version" in value or "analysis_requested" in value:
+            value = {**value, **preparation_mount(value)}
+        return {"value": value}
 
     def stop_job(self, ctx, args):
         if ctx.user_run_request is not None and ctx.user_run_request != "stop":

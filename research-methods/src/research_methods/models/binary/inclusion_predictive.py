@@ -6,7 +6,7 @@ from typing import Literal
 import numpy as np
 from pydantic import Field, model_validator
 
-from .predictive import _distribution
+from .predictive import predictive_distribution
 from .predictive_types import PredictiveDistribution, ProbabilityHistogram
 from .schema import ScientificModel
 
@@ -121,7 +121,7 @@ def _spatial_check(rows, replicated):
     actual = float(observed[0]) if len(observed) else None
     return InclusionSpatialCheck(
         neighbors=k,
-        distribution=_distribution(values, actual) if len(values) else None,
+        distribution=predictive_distribution(values, actual) if len(values) else None,
         defined_draws=len(values),
         undefined_draws=undefined,
         observed=actual,
@@ -203,7 +203,7 @@ def summarize_inclusion_predictive(
                 languages=size,
                 observed_included=actual,
                 observed_rate=actual / size if size else None,
-                included_count=_distribution(counts, actual),
+                included_count=predictive_distribution(counts, actual),
                 inclusion_rate=_posterior(counts / size) if size else None,
             )
         )
@@ -238,7 +238,7 @@ def summarize_inclusion_predictive(
                 tuple(int(v) for v in np.histogram(row, bins=edges)[0]) for row in p
             ),
         ).model_dump(mode="json"),
-        extreme_probability_share=_distribution(
+        extreme_probability_share=predictive_distribution(
             np.mean((p < 0.01) | (p > 0.99), axis=1)
         ).model_dump(mode="json"),
         geographic_clustering=clustering.model_dump(mode="json"),

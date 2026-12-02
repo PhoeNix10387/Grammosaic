@@ -72,7 +72,8 @@ def test_directory_keeps_every_analysis_and_exact_frozen_result_bindings():
         "result_ref": "result:workspace",
         "data": data,
     }
-    shown = compact(receipt)["data"]["relationship_plans"]
+    directory = compact(receipt)["data"]
+    shown = directory["relationship_plans"]
     assert len(shown) == 8
     for index, plan in enumerate(shown):
         assert plan["id"] == f"compiled-{index}"
@@ -82,8 +83,12 @@ def test_directory_keeps_every_analysis_and_exact_frozen_result_bindings():
         assert "scope" not in plan["workspace_plan"]
         assert plan["status"] == "failed"
         assert plan["jobs"][0]["revision"] == 1
-        assert plan["jobs"][0]["input_id"] == "frozen-input"
-        assert plan["jobs"][0]["result_read"]["arguments"] == {"result_id": f"saved-result-{index}"}
+        result = directory["saved_results"][index]
+        assert (result["plan_id"], result["revision"], result["run_id"]) == (
+            plan["id"], 1, plan["jobs"][0]["id"]
+        )
+        assert result["input_id"] == "frozen-input" and "title" not in result
+        assert result["read"]["arguments"] == {"result_id": f"saved-result-{index}", "reading": "findings"}
         assert plan["read"]["specification"]["arguments"] == {
             "plan_id": f"compiled-{index}",
             "revision": 2,
@@ -94,6 +99,18 @@ def test_directory_keeps_every_analysis_and_exact_frozen_result_bindings():
         assert exact == original["relationship_plans"][index]
         assert "specification" not in plan
     assert data == original
+
+
+def test_directory_labels_results_at_their_revision_and_lists_each_analysis_once():
+    data = saved_directory()
+    plan = data["relationship_plans"][0]
+    plan["jobs"][0]["revision"] = plan["revision"]
+    data["reading"]["analyses"] = deepcopy(data["analyses"])
+    receipt = {"tool": "workspace.read", "status": "ok", "result_ref": "R", "data": data}
+    shown = compact(receipt)["data"]
+    assert shown["saved_results"][0]["title"] == plan["workspace_plan"]["title"]
+    assert shown["analyses"] == data["analyses"] and "analyses" not in shown["value"]
+    assert "analyses" in data["reading"]
 
 
 def test_reuses_existing_plan_overview_only_for_matching_saved_version():
@@ -110,11 +127,11 @@ def test_reuses_existing_plan_overview_only_for_matching_saved_version():
 def test_workspace_handler_loads_saved_jobs_without_reading_results(monkeypatch):
     data = saved_directory()
     plans = data["relationship_plans"]
-    jobs = [p.pop("jobs") for p in plans]
+    jobs = [p["jobs"] for p in plans]
     host = WorkspaceTools()
     host.service = SimpleNamespace(
-        get=Mock(return_value={"analyses": data["analyses"]}),
-        relationships=SimpleNamespace(plans=Mock(return_value=plans), jobs=Mock(side_effect=jobs)),
+        assistant_state=Mock(return_value={"analyses": data["analyses"]}),
+        relationships=SimpleNamespace(plans=Mock(return_value=plans)),
     )
     monkeypatch.setattr(host, "_research_receipt", Mock(return_value={"value": {}, "reading": {}}))
     monkeypatch.setattr("grammosaic.app.reports.list_reports", Mock(return_value=[]))
@@ -124,5 +141,5 @@ def test_workspace_handler_loads_saved_jobs_without_reading_results(monkeypatch)
     ctx = SimpleNamespace(owner="owner", research_id="research")
     output = host.workspace_read(ctx, None)
     assert len(output["relationship_plans"]) == 8
-    assert host.service.relationships.jobs.call_count == 8
+    host.service.relationships.plans.assert_called_once_with("owner", "research", include_jobs=True)
     assert output["relationship_plans"][0]["jobs"] == jobs[0]

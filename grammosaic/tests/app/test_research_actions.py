@@ -311,7 +311,7 @@ def test_free_reply_carries_current_object_without_starting_new_discussion(actio
     assert post(o, "/choices", request) == choice
 
 
-def test_legacy_reply_freezes_reference_and_reads_current_research(actions):
+def test_reply_keeps_plan_reference_after_workspace_selection_changes(actions):
     from grammosaic.assistant.tasks.store import TaskCommand
 
     o = actions
@@ -319,7 +319,9 @@ def test_legacy_reply_freezes_reference_and_reads_current_research(actions):
         row = session.get(TaskRow, o.task["id"])
         row.status = "waiting_for_input"
         research = session.get(ResearchRecord, o.research["id"])
-        research.payload = {**research.payload, "question": "Updated research interest"}
+        research.payload = {
+            **research.payload, "question": "Updated research interest", "evidence": "new-selection",
+        }
         session.commit()
     child = o.runtime.store.command(
         o.owner,
@@ -336,6 +338,7 @@ def test_legacy_reply_freezes_reference_and_reads_current_research(actions):
     )
     assert child["id"] == o.task["id"]
     assert child["input"]["question"] == "Updated research interest"
+    assert child["input"]["evidence"] == "new-selection"
     assert child["references"][0]["value"]["id"] == o.workspace_plan["id"]
     assert not o.service.executor.calls
 
@@ -429,3 +432,28 @@ def test_unanswered_expert_dependency_is_not_guessed(actions, outcome):
     assert "Continue only independent work" in child["question"]
     assert child["delegated_request"]["text"] == o.task["question"]
     assert not o.service.executor.calls
+
+
+def test_operations_identify_only_plans_written_in_this_generation(actions):
+    from grammosaic.assistant.tasks.context import operation_context
+
+    o = actions
+    request = context(o.task)
+
+    def observed():
+        state = o.actions.assistant_operations(o.owner, o.research["id"], request)
+        return operation_context(state, request.task_id)["plans_saved_this_generation"]
+
+    # An attached existing plan is available for discussion before any new write.
+    assert observed() == []
+    with o.service.database.session() as session:
+        row = session.get(TaskRow, request.task_id)
+        row.payload = {
+            **row.payload,
+            "saved_plans": {
+                "current": {"generation": request.generation, "value": {"id": "current", "version": 2}},
+                "prior": {"generation": request.generation - 1, "value": {"id": "prior", "version": 1}},
+            },
+        }
+        session.commit()
+    assert observed() == [{"id": "current", "version": 2}]

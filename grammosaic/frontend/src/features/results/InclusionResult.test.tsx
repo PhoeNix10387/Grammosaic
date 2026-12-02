@@ -119,7 +119,7 @@ const member = {
     source_preparation_id: "preparation",
     catalog_context_id: "catalog",
     artifact: "catalog",
-    pointer: "/objects/language-key/area",
+    pointer: "/objects/language-key/geography",
   },
   y_code: "present",
   y: 1,

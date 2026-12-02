@@ -8,7 +8,7 @@
 ## 保存内容与行单位
 
 准备保存 `wide.csv`、少量 `preparation.json` 元数据和 manifest；没有重复行数据 JSON、多表包或逐观察 context。
-源库、[变量卡片](variable-cards.md)与[完整目录](preparation-method.md)仍是共享固定资源。
+源库、[变量卡片](../../technical-manual/materials-and-measurement.md#来源测量及其观察单位)与[完整目录](../../technical-manual/sample-and-analysis.md#准备宽表与冻结输入)仍是共享固定资源。
 
 | 物理列 | 含义 |
 |---|---|
@@ -19,6 +19,8 @@
 | `family_root`、`phylogeny_reference` | 原目录分类根与采用的数值谱系参照 |
 | `language_latitude/longitude` | 语言采用位置 |
 | `society_latitude/longitude`、`society_area` | 社会采用位置与地区 |
+
+页面和 CSV 导出还从冻结上下文读取 `phylogeny_reference_kind` 和 `phylogeny_match_kind`，分别表示数值参照类型和语言采用参照的方式。
 
 同语言多社会产生多行。同单位多原观察保留组合展开，并在 header 的 `multiple_observations` 记录冲突对象，
 模型支持检查拒绝未解决多观察，不能挑首条或合并相同值。
@@ -100,10 +102,16 @@ family_languages 按语言，area_societies 按社会；跨地区语言可能重
 
 ## Glottolog 分类拓扑
 
-`read_classification_topology(reader, query=None, *, language_ids=None, data_root=None)` 位于
+`read_classification_topology(reader, query=None, *, language_ids=None)` 位于
 `grammosaic.data.samples.classification_topology`，由调用方直接导入；
 `reader.classification_topology(...)` 返回相同的 `glottolog-classification-topology-v1`。
-读取绑定原准备、目录、Glottolog版本及 languoids 内容，不换新目录、下载、建索引或运行模型。
+正式准备将所用 Glottolog 节点及祖先路径写入 context.json。分类视图读取这份冻结上下文，按所选语言返回祖先闭包。返回值中的 glottolog_table_content_id 标识冻结的节点集合。模型 BM 则从同一准备的 EDGE 谱系引用读取枝长。
+
+`workspace.plan.read` 的 `preparation.reads` 给出已保存单项宽表的列说明、覆盖计数和行读取入口。未编译方案也可读取宽表。共同观察冻结工作则用 `workspace.plan.freeze_observations` 返回的组作业 `preparation.id` 查询 `workspace.plan.frozen_observations`。已编译的数值规格另有 `analysis.plan` 和原版本的 `analysis.support`。
+
+`data.connections` 的 `kind=edge_matches` 按确切 Glottocode 查看当前已安装来源中直接对应的原始 EDGE 叶。`data.wide_summary` 的 `phylogeny_coverage` 读取原准备在查询范围内的谱系覆盖。`by_reference_kind`、`by_match_kind` 和 `tree_languages` 按具有有效 Y 的不同语言计数，`distinct_reference_ids_by_kind` 按实际采用的不同参照 ID 计数。树上覆盖 `tree_languages` 是采用 `exact_leaf` 原始叶或 `grafted_leaf` 嫁接叶的语言总数。采用 `parent_language_reference` 的方言与父语言共享参照及其模型效应，仍以实际采用的原始叶、嫁接叶、组或独立参照计入类型统计。`data.wide_page` 和原宽表 CSV 提供逐行 `phylogeny_reference` 值。用这些值查已安装的参照路径时，应先核对来源身份。组内同一参照共享一个单位方差的效应。独立参照各自使用一个单位方差的效应。组和独立参照与不同参照的协方差为零，无 EDGE 枝长。
+
+树上参照使用冻结的 EDGE 全局根和枝长，嫁接叶使用保存的挂接路径和合成末端枝。BM 为每条正长度枝分配独立增量，载荷为枝长除以该参照根路径总长后的平方根。树上两参照的协方差是共同根路径长度除以两根路径长度的几何平均值，对角方差为一。预测检查用同一基底计算树上语言的平方距离，继承数和嫁接数可重叠。共同路径协方差的依据见 [Felsenstein 1985](https://www.vanderbilt.edu/evolution/wp-content/uploads/sites/295/2022/10/Felsenstein-1985.pdf) 和 [Freckleton 2012](https://besjournals.onlinelibrary.wiley.com/doi/10.1111/j.2041-210X.2012.00220.x)。
 
 `nodes` 提供稳定 `glottolog:<原码>` ID、parent_id、name、level与ancestor_only，`edges` 只给真实直接父子边。
 `languages` 按原 language_id／object_key 连接节点，同码不同原记录分别保留。

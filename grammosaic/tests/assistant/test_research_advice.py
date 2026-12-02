@@ -88,7 +88,7 @@ def test_discovery_exposes_owned_readers_without_selecting_a_global_target():
     permitted = available
     assert {"research.actions", "analysis.job", "analysis.input", "analysis.result"} <= permitted
     assert set(t.tools["analysis.input"].input.model_fields) == {"input_job_id"}
-    assert set(t.tools["analysis.result"].input.model_fields) == {"result_id", "reading"}
+    assert set(t.tools["analysis.result"].input.model_fields) == {"result_id", "reading", "variable_id"}
 
 
 def test_advice_requires_basis_and_unique_identities():
@@ -247,6 +247,9 @@ def test_native_skill_discovery_exposes_each_part_purpose_without_loading_it():
     catalogue = next(item for item in d.skills.catalogue() if item["id"] == "materials")
     assert "discovery" in offered["enum"]
     assert catalogue["part_summaries"]["discovery"] in offered["description"]
+    functions, _, _ = d.native_surface()
+    native = next(item for item in functions if item["name"] == "skill__materials")
+    assert native["description"] == catalogue["summary"]
     assert d.active_skills == []
     loaded = d.activate("materials", "discovery")
     assert loaded["part"] == "discovery"

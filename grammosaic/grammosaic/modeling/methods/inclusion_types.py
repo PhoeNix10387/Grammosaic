@@ -159,7 +159,6 @@ class InclusionResultView(ReviewModel):
     by_y: list[InclusionGroup]
     by_family: list[InclusionGroup]
     area_catalog_id: str
-    area_method: Literal["paper_nearest"] = "paper_nearest"
     area_point_role: Literal["language_adopted_point"] = "language_adopted_point"
     area_options: list[str]
     area_unknown_languages: int = Field(ge=0)

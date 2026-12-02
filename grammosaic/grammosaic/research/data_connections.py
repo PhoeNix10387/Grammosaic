@@ -17,6 +17,7 @@ class ConnectionQuery(Model):
         "objects",
         "object_features",
         "classification",
+        "edge_matches",
         "phylogeny",
         "coverage",
     ]
@@ -67,7 +68,9 @@ class ConnectionQuery(Model):
             "candidates",
         }:
             raise ValueError("Use source for object lookup; language_source selects a profile")
-        if self.society_collection_id is not None and self.kind in {"classification", "phylogeny"}:
+        if self.society_collection_id is not None and self.kind in {
+            "classification", "edge_matches", "phylogeny"
+        }:
             raise ValueError("Use kind=objects to look up records by society_collection_id")
         if self.kind in {"matching", "candidates"} and (
             not self.language_source or not self.society_collection_id
@@ -87,8 +90,12 @@ class ConnectionQuery(Model):
         object_fields = (self.source_id, self.name, self.glottolog_iso639_3, self.iso639_3)
         if self.kind != "objects" and any(value is not None for value in object_fields):
             raise ValueError("source_id, name and ISO fields apply to objects only")
-        if self.glottocode is not None and self.kind not in {"objects", "classification"}:
-            raise ValueError("Use kind=objects or kind=classification to look up a glottocode")
+        if self.glottocode is not None and self.kind not in {
+            "objects", "classification", "edge_matches"
+        }:
+            raise ValueError("Use kind=objects, classification or edge_matches for a Glottocode")
+        if self.kind == "edge_matches" and not self.glottocode:
+            raise ValueError("Select the exact Glottocode to look up original EDGE leaves")
         if self.classification_view is not None:
             if self.kind != "classification":
                 raise ValueError("classification_view applies only to classification")
@@ -221,6 +228,13 @@ def read_connections(service, query):
                 }
             node, rows = connections.classification_overview(query.glottocode)
             summary = {"node": node}
+        elif query.kind == "edge_matches":
+            rows = connections.edge_matches(query.glottocode)
+            summary = {
+                "glottocode": query.glottocode,
+                "unit": "original_edge_leaf",
+                "scope": "installed direct EDGE leaf matches for this Glottocode",
+            }
         else:
             return {"kind": query.kind, "value": connections.phylogeny(query.reference_ids)}
     except (ValueError, KeyError) as error:

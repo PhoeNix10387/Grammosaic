@@ -242,7 +242,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   requests.length = 0;
 });
-type SchemaQuery = S["WideQuery"];
+type SchemaQuery = S["WideQuery-Output"];
 it("reads the complete map in one owned request, and keeps detail paging local", async () => {
   install();
   render(

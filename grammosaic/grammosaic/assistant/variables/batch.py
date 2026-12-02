@@ -60,16 +60,12 @@ class Screening(Model):
 
 
 def persist(tools, ctx, emit, kind, data):
-    tools.check(ctx)
     if emit(kind, data) is False:
         raise ToolFailure("cancelled", "Task stopped; late discovery output discarded")
-    tools.check(ctx)
 
 
 def checked_read(tools, ctx, name, arguments, *, partial=False):
-    tools.check(ctx)
     result = tools.source_read(ctx, name, arguments)
-    tools.check(ctx)
     if result.status not in {"ok", "no_matches"} and (
         not partial or result.error.code in {"cancelled", "stale_version", "internal_error"}
     ):

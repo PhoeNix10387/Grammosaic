@@ -40,6 +40,28 @@ def test_idempotency_and_concurrent_versions(clients):
     app.state.database.dispose()
 
 
+def test_description_writes_only_conflict_on_changed_fields(clients):
+    client, _, _ = clients
+    study = create(client)
+    root = "/api/researches/" + study["id"]
+    uploaded = client.post(
+        root + "/files",
+        params={"filename": "sample.csv", "purpose": "data", "operation_id": op()["operation_id"]},
+        content=b"sample,value\na,1\n", headers={"Content-Type": "application/octet-stream"},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    after_upload = client.get(root).json()
+    goal = client.post(root + "/goal", json=op(expected_version=study["version"], text="New question"))
+    assert goal.status_code == 200, goal.text
+    notes = client.patch(root, json=edit_payload(after_upload, notes="Source checked"))
+    assert notes.status_code == 200, notes.text
+    assert notes.json()["question"] == "New question"
+    assert notes.json()["notes"] == "Source checked"
+    conflict = client.post(root + "/goal", json=op(expected_version=study["version"], text="Other question"))
+    assert conflict.status_code == 409
+    assert client.get(root).json()["question"] == "New question"
+
+
 def test_init_backup_preserves_accounts(tmp_path):
     from scripts.ops.initialize_workspace import initialize
 

@@ -11,7 +11,7 @@ export function DataReading({
   position,
 }: {
   research: string;
-  position: S["DataPosition"];
+  position: S["DataPosition-Output"];
 }) {
   const [value, setValue] = useState<S["PreparationOut"] | S["JobOut"]>();
   const [error, setError] = useState("");

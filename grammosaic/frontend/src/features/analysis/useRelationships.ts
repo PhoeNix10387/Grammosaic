@@ -96,6 +96,7 @@ export function useRelationships(
   research: string,
   enabled: boolean,
   refreshKey?: string,
+  pollIdle = true,
 ) {
   const currentResearch = useRef(research);
   currentResearch.current = research;
@@ -161,32 +162,32 @@ export function useRelationships(
     setJobs([]);
     setLoaded(false);
     setError("");
-    if (!enabled) return;
-    let gone = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      let failed = false;
-      await refresh().catch(() => {
-        failed = true;
-      });
-      if (!gone)
-        timer = setTimeout(
-          poll,
-          failed ? 5000 : activeJobs.current ? 2000 : 30000,
-        );
-    };
-    void poll();
+    activeJobs.current = false;
     return () => {
-      gone = true;
       serial.current++;
       controller.current?.abort();
       refreshing.current = null;
-      clearTimeout(timer);
     };
   }, [enabled, refresh]);
   useEffect(() => {
-    if (enabled && refreshKey !== undefined) void refresh().catch(() => {});
-  }, [enabled, refresh, refreshKey]);
+    if (enabled) void refresh().catch(() => {});
+  }, [enabled, refresh, refreshKey, pollIdle]);
+  useEffect(() => {
+    if (!enabled || (!error && (!loaded || (!activeJobs.current && !pollIdle)))) return;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        await refresh();
+      } catch {
+        if (!stopped) timer = setTimeout(poll, 5000);
+      }
+    };
+    let timer = setTimeout(poll, error ? 5000 : activeJobs.current ? 2000 : 30000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [enabled, refresh, pollIdle, jobs, loaded, error]);
   const stopAll = async () => {
     const values = await relationshipApi.plans(research);
     for (const plan of values) {

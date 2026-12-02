@@ -9,6 +9,16 @@ import { AnalysisWorkspace } from "./AnalysisWorkspace";
 import { ResearchDelivery } from "../features/report/ResearchDelivery";
 import { ResearchHistoryWindow } from "../features/research-history/ResearchHistoryWindow";
 import { useHistoryWindow } from "../features/research-history/useHistoryWindow";
+import {
+  jobForOriginalResult,
+  nodeDestination,
+  originalDestination,
+  pathDestination,
+  resolveOriginalResult,
+  resolveWorkspaceJob,
+  type WorkspaceDestination,
+  type WorkspaceSource,
+} from "./workspaceNavigation";
 import type { FindingOriginal } from "../features/research-history/ResearchHistoryView";
 import { StandaloneReading } from "./StandaloneReading";
 import { VariableBag } from "../features/measurements/VariableBag";
@@ -22,11 +32,12 @@ import {
 } from "./explorationPages";
 import { ResearchChoices } from "../features/analysis/ResearchChoices";
 import { ResearchWorkStatus, selectCurrentTask } from "../features/assistant/ResearchWorkStatus";
-import { pendingInterpretations } from "../features/assistant/taskState";
+import { comparisonDeliveryLabel, pendingInterpretations } from "../features/assistant/taskState";
 import { useAssistantEvents } from "../features/assistant/AssistantActivity";
 import {
   selectResearchFollowingTargets,
   turnOwnsPresentation,
+  productMatchesPresentation,
   useTurnDelivery,
   type ResearchFollowingTarget,
 } from "./researchFollowing";
@@ -80,10 +91,7 @@ import {
 } from "../features/assistant/Assistant";
 import { useAssistant } from "../features/assistant/useAssistant";
 import { currentReportWork, reportRequest } from "../features/report/reportWork";
-import {
-  relationshipApi,
-  type RelationshipJob,
-} from "../shared/api/relationships";
+import type { RelationshipJob } from "../shared/api/relationships";
 import { operationId, request } from "../shared/api/client";
 import type { Research, ViewState } from "../shared/api/client";
 import React, { useEffect, useRef, useState } from "react";
@@ -105,6 +113,7 @@ const SourceReader = React.lazy(() =>
   })),
 );
 
+import { GroupComparison } from "../features/results/GroupComparison";
 import { JointCoverageFigure } from "../features/samples/JointCoverageFigure";
 
 export function Workspace({
@@ -120,6 +129,8 @@ export function Workspace({
   logout: () => void;
   username: string;
 }) {
+  const [comparisonId, setComparisonId] = useState<string>();
+  const [comparisonPages, setComparisonPages] = useState<string[]>([]);
   const [coverageId, setCoverageId] = useState<string>();
   const [openCoverageIds, setOpenCoverageIds] = useState<string[]>([]);
   const draftPausedFollow = useRef(false);
@@ -230,7 +241,7 @@ export function Workspace({
   );
   const activeTab =
     viewedCenter === "overview"
-      ? (coverageId ? "coverage:" + coverageId : "overview")
+      ? (comparisonId ? "comparison:" + comparisonId : coverageId ? "coverage:" + coverageId : "overview")
       : viewedCenter === "candidates"
         ? "candidates"
         : standalone
@@ -250,6 +261,7 @@ export function Workspace({
     void fn().catch((e) => setCommandError(e.message));
   };
   const navigateDisplay = (patch: Partial<ViewState>) => {
+    setComparisonId(undefined);
     setCoverageId(undefined);
     setStandalone(undefined);
     if (centralStage.current) centralStage.current.scrollTop = 0;
@@ -551,19 +563,26 @@ export function Workspace({
     study.server.delegations ?? [],
   );
   const activeWork = selectCurrentTask(assistance.tasks, study.server.delegations ?? []);
-  const currentTask = activeWork && ["running", "stopping", "queued"].includes(activeWork.status)
-    ? activeWork : discussionTask;
+  // A background delivery can finish after the user has opened a different discussion.
+  const foregroundOrNewDelivery = activeWork && (
+    ["running", "stopping", "queued"].includes(activeWork.status) ||
+    (activeWork.background_delivery && comparisonDeliveryLabel(activeWork) &&
+      (!discussionTask || Date.parse(activeWork.updated_at) >= Date.parse(discussionTask.updated_at)))
+  );
+  const currentTask = foregroundOrNewDelivery ? activeWork : discussionTask;
   const activity = useAssistantEvents(study.server.id, currentTask);
-  const savedFigureEvent = [...activity.events].reverse().find((e) =>
+  const codeEvent = [...activity.events].reverse().find((e) =>
     e.generation === currentTask?.generation && e.kind === "tool_completed" &&
-    e.data.tool === "chart.save" && e.data.status === "ok");
+    ["chart.save", "code.execute"].includes(String(e.data.tool)) && e.data.status === "ok");
   const codeRuns = useCodeRuns(
     study.server.id,
-    JSON.stringify([assistance.tasks, assistance.workerTasks, savedFigureEvent?.id]),
-    activeTab !== "processing" ||
-      [...assistance.tasks, ...(assistance.workerTasks ?? [])].some((task) =>
-        ["queued", "running", "stopping"].includes(task.status),
-      ),
+    JSON.stringify([
+      [...assistance.tasks, ...(assistance.workerTasks ?? [])].map((t) => [
+        t.id, t.generation, t.status, t.products?.filter((p) => p.target.kind === "code"),
+      ]),
+      codeEvent?.id,
+    ]),
+    viewedCenter === "analysis" || activeTab === "reading",
   );
   const interpretationTargets = pendingInterpretations(currentTask ?? undefined, activity.events);
   useEffect(() => {
@@ -618,12 +637,13 @@ export function Workspace({
     latestMandate?.status,
     deliveryRetry,
   ]);
-  const relationships = useRelationships(study.server.id, true, workVersion);
+  const relationships = useRelationships(study.server.id, true, workVersion, viewedCenter === "analysis" || viewedCenter === "preparation");
   const findingVersion = JSON.stringify([researchActionVersion, study.server.updated_at, workVersion]);
   const pathVersion = JSON.stringify([
     workVersion,
     study.server.updated_at,
-    relationships.jobs.map((job) => [job.id, job.status, job.updated_at]),
+    relationships.jobs.map((job) => [job.id, job.status, job.result_handle, job.updated_at]),
+    preparations.map((prep) => [prep.id, prep.status]),
     codeRuns.runs.map((run) => [run.id, run.status, run.finished_at]),
   ]);
   const {
@@ -647,116 +667,88 @@ export function Workspace({
       });
     return () => controller.abort();
   }, [study.server.id, workVersion]);
-  const openCode = (run_id: string, artifact_name: string | null = null) => {
-    resumePosition({ kind: "code", run_id, artifact_name, scroll: 0 });
+  const leaveHistory = (exit: "returnable" | "close" | "keep") => {
+    if (exit === "returnable" && history.isOpen) history.leaveForEvidence();
+    else if (exit !== "keep") history.close();
   };
-  const openPathNode = (node: PathNode) => {
-    if (node.target) history.close();
-    if (node.target?.kind === "task" && node.id.startsWith("question:")) {
-      pauseFollowing();
-      setNewDiscussion(false);
-      setRequestedTask({
-        id: node.target.id,
-        questionId: node.id.slice("question:".length),
-      });
-      study.updateContext({ inspector_collapsed: false });
-    } else if (node.target) openPathTarget(node.target);
-  };
-  const openPathTarget = (target: PathTarget) => {
-    history.close();
-    pauseFollowing();
-    if (target.kind === "analysis") {
-      const analysis = study.server.analyses?.find(item => item.id === target.id);
-      if (analysis) openAnalysis(analysis, { analysis_section: "results" });
-      else setCommandError("这项分析已无法打开。");
-    } else if (target.kind === "job") {
+  const openWorkspaceDestination = (
+    destination: WorkspaceDestination,
+    historyExit: "returnable" | "close" | "keep" = "close",
+  ) => {
+    if (destination.kind === "result") {
       run(async () => {
-        const job =
-          relationships.jobs.find((item) => item.id === target.id) ??
-          (await relationshipApi.job(study.server.id, target.id));
-        openJob(job);
+        const job = destination.preferJob && jobForOriginalResult(relationships.jobs, destination.original);
+        if (job) {
+          leaveHistory(historyExit);
+          pauseFollowing();
+          await showJob(job);
+          return;
+        }
+        const position = await resolveOriginalResult(study.server.id, destination.original);
+        openWorkspaceDestination({ kind: "reading", position }, historyExit);
       });
-    } else if (target.kind === "code") {
-      openCode(target.id, target.artifact_name ?? null);
-    } else if (target.kind === "visualization") {
-      const reading = target.visualization_reading;
-      resumePosition({
-        ...(reading?.visualization_id === target.id ? reading : {}),
-        kind: "visualization",
-        visualization_id: target.id,
-        scroll: 0,
-      });
-    } else if (target.kind === "plan") {
-      const owner = ownerOf("workspace_plan_ids", target.id);
-      if (owner)
-        openAnalysis(owner, {
-          active_plan_id: target.id,
-          analysis_section: "method",
-        });
-      else setCommandError("这项方法的分析归属暂未读取，请刷新研究。");
-    } else if (target.kind === "report") {
-      setRequestedReportId(target.id);
-      setReportOpen(true);
-    } else if (target.kind === "task") {
-      setRequestedTask({ id: target.id });
-      study.updateContext({ inspector_collapsed: false });
-    } else if (target.kind === "material") {
-      openMaterialsExploration([target.id]);
-    } else if (target.kind === "preparation") {
-      const plan = study.server.plans.find((item) => item.preparation_job_id === target.id);
-      if (plan) openPathTarget({ kind: "plan", id: plan.id });
-      else setCommandError("这份准备资料没有当前关联的方案。");
-    }
-  };
-  const openFindingOriginal = (target: FindingOriginal) => {
-    if (target.kind === "code") {
-      openPathTarget(target);
       return;
     }
-    run(async () => {
-      const { input_job_id, input_id, content_result_id } = await workspaceApi.historySource(
-        study.server.id,
-        "result",
-        target.id,
-      );
-      if (
-        typeof input_job_id !== "string" ||
-        typeof input_id !== "string" ||
-        typeof content_result_id !== "string"
-      )
-        throw new Error("原分析结果缺少保存的输入或结果身份。");
-      const result = await relationshipApi.result(
-        study.server.id,
-        target.id,
-        input_id,
-        content_result_id,
-      );
-      if (
-        result.id !== target.id ||
-        result.input_job_id !== input_job_id ||
-        result.value.input.input_id !== input_id ||
-        result.value.result_id !== content_result_id
-      )
-        throw new Error("读取的结果与原判断所引用的结果身份不一致。");
-      history.close();
-      resumePosition({
-        kind: "relationship",
-        focus: {
-          analysis_contract: result.value.input.contract,
-          analysis_plan: result.plan.id,
-          analysis_revision: result.plan.revision,
-          analysis_input_job: input_job_id,
-          analysis_input_id: input_id,
-          analysis_result: target.id,
-          analysis_content_result_id: content_result_id,
-        },
-        mode: "result",
-        offset: 0,
-        limit: 20,
-        scroll: 0,
-      });
-    });
+    leaveHistory(historyExit);
+    pauseFollowing();
+    if (destination.kind === "reading") {
+      resumePosition(destination.position);
+      return;
+    }
+    if (destination.kind === "source") {
+      setCommandError("");
+      showSource(destination.source);
+      return;
+    }
+    const { id } = destination;
+    switch (destination.kind) {
+      case "comparison_group":
+        openGroupComparison(id);
+        break;
+      case "analysis": {
+        const analysis = study.snapshot().analyses?.find(item => item.id === id);
+        if (analysis) openAnalysis(analysis, { analysis_section: "results" });
+        else setCommandError("这项分析已无法打开。");
+        break;
+      }
+      case "job":
+        run(async () => showJob(await resolveWorkspaceJob(study.server.id, relationships.jobs, destination)));
+        break;
+      case "plan":
+      case "preparation": {
+        const planId = destination.kind === "plan" ? id
+          : study.snapshot().plans.find(item => item.preparation_job_id === id)?.id;
+        if (!planId) {
+          setCommandError("这份准备资料没有当前关联的方案。");
+          break;
+        }
+        const owner = ownerOf("workspace_plan_ids", planId);
+        if (owner) openAnalysis(owner, { active_plan_id: planId, analysis_section: "method" });
+        else setCommandError("这项方法的分析归属暂未读取，请刷新研究。");
+        break;
+      }
+      case "report":
+        setRequestedReportId(id);
+        setReportOpen(true);
+        break;
+      case "task":
+        openDiscussion(id, destination.questionId);
+        break;
+      case "material":
+        openMaterialsExploration([id]);
+        break;
+    }
   };
+  const openPathTarget = (target: PathTarget) => openWorkspaceDestination(pathDestination(target));
+  const openPathNode = (node: PathNode) => {
+    const destination = nodeDestination(node);
+    if (destination) openWorkspaceDestination(destination, "returnable");
+  };
+  const openFindingOriginal = (target: FindingOriginal) =>
+    openWorkspaceDestination(originalDestination(target), "returnable");
+  const openCode = (runId: string, artifactName: string | null = null) =>
+    openWorkspaceDestination(pathDestination({ kind: "code", id: runId, artifact_name: artifactName }), "keep");
+
   const [requestedPosition, setRequestedPosition] = useState<ReadingPosition>();
   const resumePosition = (position: ReadingPosition) =>
     run(async () => {
@@ -797,39 +789,41 @@ export function Workspace({
       applyReadingPosition(study, position);
       setRequestedPosition({ ...position });
     });
-  const openJob = (job: RelationshipJob) =>
-    run(async () => {
-      pauseFollowing();
-      if (job.research_id !== study.server.id)
-        throw new Error("运行不属于当前研究。");
-      let owner = ownerOf("relationship_plan_ids", job.plan_id);
-      if (!owner) {
-        await study.refresh();
-        owner = ownerOf("relationship_plan_ids", job.plan_id);
-      }
-      if (owner) {
-        openAnalysis(owner, {
-          analysis_section: "results",
-          results_view: "model",
-        });
-        setRequestedJob({ ...job });
-      } else {
-        navigateDisplay({ center: "analysis", active_analysis_id: null });
-        setStandalone({
-          kind: "relationship",
-          focus: {
-            analysis_contract: "wide-additive-binary-relationship-v3",
-            analysis_plan: job.plan_id,
-            analysis_revision: job.revision,
-          },
-          mode: "plan",
-          offset: 0,
-          limit: 20,
-          scroll: 0,
-        });
-        setRequestedJob({ ...job });
-      }
-    });
+  const showJob = async (job: RelationshipJob) => {
+    if (job.research_id !== study.server.id)
+      throw new Error("运行不属于当前研究。");
+    let owner = ownerOf("relationship_plan_ids", job.plan_id);
+    if (!owner) {
+      await study.refresh();
+      owner = ownerOf("relationship_plan_ids", job.plan_id);
+    }
+    if (owner) {
+      openAnalysis(owner, {
+        analysis_section: "results",
+        results_view: "model",
+      });
+      setRequestedJob({ ...job });
+    } else {
+      navigateDisplay({ center: "analysis", active_analysis_id: null });
+      setStandalone({
+        kind: "relationship",
+        focus: {
+          analysis_contract: "wide-additive-binary-relationship-v3",
+          analysis_plan: job.plan_id,
+          analysis_revision: job.revision,
+        },
+        mode: "plan",
+        offset: 0,
+        limit: 20,
+        scroll: 0,
+      });
+      setRequestedJob({ ...job });
+    }
+  };
+  const openJob = (job: RelationshipJob) => {
+    pauseFollowing();
+    run(() => showJob(job));
+  };
   const latestCandidates = [...assistance.tasks]
     .reverse()
     .find(
@@ -842,6 +836,7 @@ export function Workspace({
       (item) => item.id === context.candidates?.task_id,
     ) ?? latestCandidates,
   ) => {
+    setComparisonId(undefined);
     setCoverageId(undefined);
     setRequestedCandidateGroup(undefined);
     setCandidatePageOpen(true);
@@ -898,9 +893,10 @@ export function Workspace({
     }
   }
   for (const target of targets) {
-    if (target.kind !== "model") continue;
+    if (target.kind !== "model" && target.kind !== "comparison_group") continue;
+    const inventoryLoaded = target.kind === "comparison_group" ? candidateInventoryLoaded.current : modelInventoryLoaded.current;
     if (!firstSeenModels.current[target.key])
-      firstSeenModels.current[target.key] = modelInventoryLoaded.current
+      firstSeenModels.current[target.key] = inventoryLoaded
         ? new Date().toISOString()
         : target.presentedAt;
     target.presentedAt = firstSeenModels.current[target.key];
@@ -915,19 +911,30 @@ export function Workspace({
         latestTarget.key,
         latestTarget.kind === "candidates"
           ? latestTarget.groupId
+          : latestTarget.kind === "comparison_group" ? latestTarget.preparationId
           : latestTarget.kind === "coverage" ? latestTarget.taskId
           : latestTarget.kind === "plan"
             ? latestTarget.planId
             : latestTarget.position,
       ])
     : "";
+  const openGroupComparison = (id: string) => {
+    navigateDisplay({center: "overview"});
+    setComparisonPages(ids => ids.includes(id) ? ids : [...ids, id]);
+    setComparisonId(id);
+  };
   const openCoverage = (id: string) => {
     navigateDisplay({center: "overview"});
     setOpenCoverageIds(ids => ids.includes(id) ? ids : [...ids, id]);
     setCoverageId(id);
   };
+  const comparisonTask = comparisonId
+    ? [...assistance.tasks].reverse().find(task => task.products?.some(item =>
+        item.target.kind === "comparison_group" && item.target.id === comparisonId))
+    : undefined;
   const coverageTask = assistance.tasks.find(task => task.id === coverageId);
   const showTarget = (target: ResearchFollowingTarget) => {
+    if (target.kind === "comparison_group") { openGroupComparison(target.preparationId); return; }
     if (target.kind === "coverage") { openCoverage(target.taskId); return; }
     if (target.kind === "candidates") {
       openCandidates(
@@ -963,24 +970,31 @@ export function Workspace({
   const progressTarget = progressTurn && targets.find(target =>
     turnOwnsPresentation(progressTurn, target, relationships.jobs));
   const progressProduct = progressTurn?.products?.find(item => item.target.kind === "report")
-    ?? (progressTarget ? undefined : progressTurn?.products?.[0]);
+    ?? progressTurn?.products?.find(item => item.target.kind === "comparison_group")
+    ?? (progressTarget ? progressTurn?.products?.find(item =>
+      (item.target.kind !== "code" || item.target.artifact_name) &&
+      productMatchesPresentation(item.target, progressTarget, relationships.jobs)) : progressTurn?.products?.[0]);
   const openProgressTarget = (target: ResearchFollowingTarget) => {
-    history.close();
+    leaveHistory("returnable");
     pauseFollowing();
     showTarget(target);
   };
-  const newestPage = progressProduct ? () => openPathTarget(progressProduct.target) :
-    progressTarget ? () => openProgressTarget(progressTarget) :
-    progressTurn ? () => openPathTarget({ kind: "task", id: progressTurn.id }) :
-    delivery ? () => openPathTarget({ kind: "report", id: delivery.report_id }) :
-    latestTarget ? () => openProgressTarget(latestTarget) : undefined;
+  const newestDestination = progressProduct ? pathDestination(progressProduct.target) :
+    progressTarget ? undefined :
+    progressTurn ? pathDestination({ kind: "task", id: progressTurn.id }) :
+    delivery ? pathDestination({ kind: "report", id: delivery.report_id }) :
+    undefined;
+  const newestFollowingTarget = progressTarget ?? latestTarget;
+  const newestPage = newestDestination
+    ? () => openWorkspaceDestination(newestDestination, "returnable")
+    : newestFollowingTarget && (() => openProgressTarget(newestFollowingTarget));
   const arrivalKey = arrival?.key;
   const presentedBeforeArrival = useRef("");
   const deliverySignature = followDelivery
     ? `delivery:${delivery.report_id}`
     : "";
   useEffect(() => {
-    if (arrival && latestTurn && latestTarget && turnOwnsPresentation(latestTurn, latestTarget, relationships.jobs)) {
+    if (arrival && latestTurn && latestTarget && latestTarget.kind !== "comparison_group" && turnOwnsPresentation(latestTurn, latestTarget, relationships.jobs)) {
       presentedBeforeArrival.current = targetSignature;
       return;
     }
@@ -1036,6 +1050,11 @@ export function Workspace({
   const [candidateReference, setCandidateReference] =
     useState<ResearchObjectReference | null>(null);
   const [newDiscussion, setNewDiscussion] = useState(false);
+  const openDiscussion = (id: string, questionId?: string) => {
+    setNewDiscussion(false);
+    setRequestedTask({ id, questionId });
+    study.updateContext({ inspector_collapsed: false });
+  };
   const [requestedJob, setRequestedJob] = useState<RelationshipJob>();
   useEffect(() => {
     setReferences([]);
@@ -1046,13 +1065,8 @@ export function Workspace({
     setNewDiscussion(false);
     setRequestedJob(undefined);
   }, [study.server.id]);
-  const openSource = async (source: {
-    release: string;
-    document_id: string;
-    identity?: string | null;
-    page?: number;
-  }) => {
-    pauseFollowing();
+  const openSource = (source: WorkspaceSource) => openWorkspaceDestination({ kind: "source", source }, "keep");
+  const showSource = (source: WorkspaceSource) => {
     study.updateContext({
       center: "source",
       inspector_collapsed: false,
@@ -1093,6 +1107,7 @@ export function Workspace({
       activityNames={Object.fromEntries((researchPath?.activities ?? []).map(item => [item.id, item.title]))}
       variableNames={variableNames}
       requestedTask={requestedTask}
+      deliveredTaskId={reportOpen ? undefined : historyArrival?.taskId}
       attachmentRequest={attachmentRequest}
       codeRuns={codeRuns.runs}
       onResearchAction={() => setResearchActionVersion((value) => value + 1)}
@@ -1100,10 +1115,10 @@ export function Workspace({
         await study.flush();
       }}
       onNavigate={(value) => {
-        if (value.target) resumePosition(value.target);
+        if (value.target) openWorkspaceDestination({ kind: "reading", position: value.target }, "keep");
       }}
-      onResumePosition={resumePosition}
-      onOpenDelivery={openPathTarget}
+      onResumePosition={position => openWorkspaceDestination({ kind: "reading", position }, "keep")}
+      onOpenDelivery={target => openWorkspaceDestination(pathDestination(target), "returnable")}
       assistance={assistance}
       sharedActivity={
         currentTask
@@ -1116,7 +1131,7 @@ export function Workspace({
           : undefined
       }
       openCard={(id) => setCard(findVariable(id))}
-      openSource={(source) => run(() => openSource(source))}
+      openSource={openSource}
       prompt={prompt}
       recommendationDraft={recommendationDraft}
       setRecommendationDraft={setRecommendationDraft}
@@ -1215,6 +1230,7 @@ export function Workspace({
     return run?.artifacts?.find((item) => item.name === chart.artifact_name)?.view?.title || analysis.title;
   }
   const navigationItems: WorkPage[] = [
+    ...comparisonPages.map(id => ({ id: "comparison:" + id, title: "共同样本模型比较", tooltip: study.server.delegations?.find(d => d.preparation_job_id === id)?.comparison_plan?.title, group: "analyses" as const })),
     ...openCoverageIds.map(id => ({ id: "coverage:" + id, title: "共同样本", tooltip: assistance.tasks.find(t => t.id === id)?.question, group: "materials" as const })),
     ...numberedExplorations(explorationPages).map((page) => ({
       id: page.id,
@@ -1268,6 +1284,7 @@ export function Workspace({
   const selectWorkPage = (id: string) => {
     pauseFollowing();
     if (id === "overview") navigateDisplay({ center: "overview" });
+    else if (id.startsWith("comparison:")) openGroupComparison(id.slice(11));
     else if (id.startsWith("coverage:")) openCoverage(id.slice(9));
     else if (processingPages.some((page) => page.id === id))
       navigateDisplay({ center: "processing", active_processing_id: id });
@@ -1292,6 +1309,7 @@ export function Workspace({
             {page.title}
           </span>
         ))}
+      {history.canReturn && !history.isOpen && <button className="history-return" onClick={history.open}><Icon name="arrow-left" size={15} />返回历程</button>}
       <WorkPageTabs
         pages={navigationItems}
         active={activeTab}
@@ -1301,6 +1319,9 @@ export function Workspace({
           if (processingPages.some((page) => page.id === id)) {
             closeProcessing(id, fallback);
             return;
+          }
+          else if (id.startsWith("comparison:")) {
+            setComparisonPages(ids => ids.filter(key => "comparison:" + key !== id));
           }
           else if (id.startsWith("coverage:")) {
             setOpenCoverageIds(ids => ids.filter(key => "coverage:" + key !== id));
@@ -1382,20 +1403,12 @@ export function Workspace({
             if (saved.id !== researchId || !next)
               throw new Error("未收到原研究委托的接续任务。");
             const followed = await assistance.followContinuation(next);
-            if (followed) {
-              setNewDiscussion(false);
-              setRequestedTask({ id: followed });
-              study.updateContext({ inspector_collapsed: false });
-            }
+            if (followed) openDiscussion(followed);
             await study.refresh();
           }}
           stopDisabled={assistance.busy}
           submitting={assistance.submitting}
-          onOpenTask={(id, questionId) => {
-            setNewDiscussion(false);
-            setRequestedTask({ id, questionId });
-            study.updateContext({ inspector_collapsed: false });
-          }}
+          onOpenTask={openDiscussion}
         />
       }
     >
@@ -1523,6 +1536,7 @@ export function Workspace({
             openDirectory={() => { history.close(); setAnalysisPicker(true); }}
             busy={pathBusy}
             pathError={pathError}
+            bookmark={history.bookmark}
             retryPath={retryPath}
             deliveryError={deliveryError}
             retryDelivery={() => setDeliveryRetry(value => value + 1)}
@@ -1531,7 +1545,7 @@ export function Workspace({
             version={pathVersion}
             path={researchPath?.research_id === study.server.id ? researchPath : undefined}
             selection={history.selection}
-            arrival={historyArrival && { ...historyArrival, activity: progressTurn?.primary_activity_id ?? historyArrival.activity, related: progressTurn?.activity_ids ?? historyArrival.related }}
+            arrival={historyArrival && { ...historyArrival, activity: progressTurn?.primary_activity_id ?? historyArrival.activity, related: progressTurn?.activity_ids ?? historyArrival.related, products: progressTurn?.products?.map(item => item.target) }}
             onOpenLatest={newestPage}
             onSelect={(selection) => {
               pauseFollowing();
@@ -1540,9 +1554,8 @@ export function Workspace({
             onOpen={openPathNode}
             onOpenFinding={openFindingOriginal}
             onOpenSource={(source) => {
-              history.close();
               setSourceFromShelf(false);
-              run(() => openSource(source));
+              openWorkspaceDestination({ kind: "source", source });
             }}
             onDiscuss={(reference) => {
               addReference(reference);
@@ -1689,7 +1702,7 @@ export function Workspace({
               openSource={(source) => {
                 setSourceFromShelf(true);
                 setMaterialsOpen(false);
-                run(() => openSource(source));
+                openSource(source);
               }}
             />
           </WorkspacePanel>
@@ -1746,6 +1759,19 @@ export function Workspace({
                     </div>
                     <div className="frontispiece-plate" aria-hidden="true"><img src={fieldNotes} alt="" className="frontispiece-notebook" /></div>
                   </div>
+                </section>
+              )}
+              {comparisonId && activeTab === "comparison:" + comparisonId && (
+                <section className="workspace-page" role="tabpanel" id={"workspace-panel-" + activeTab} aria-labelledby={"workspace-tab-" + activeTab}>
+                  <GroupComparison researchId={study.server.id} comparisonId={comparisonId}
+                    readVersion={comparisonTask?.products?.find(item => item.target.kind === "comparison_group" && item.target.id === comparisonId)?.comparison_progress?.read_version}
+                    deliveryLabel={comparisonDeliveryLabel(comparisonTask)}
+                    onOpenDiscussion={comparisonTask ? () => openPathTarget({ kind: "task", id: comparisonTask.id }) : undefined}
+                    onOpenResult={ref => openWorkspaceDestination({
+                      kind: "result",
+                      preferJob: true,
+                      original: { kind: "result", id: ref.result_handle, input_id: ref.input_id, content_result_id: ref.content_result_id },
+                    }, "returnable")} />
                 </section>
               )}
               {activeTab.startsWith("coverage:") && coverageTask?.result?.sample_coverage && (
@@ -1897,7 +1923,7 @@ export function Workspace({
                     task={candidateTask}
                     tasks={assistance.tasks}
                     cards={data.manifest.cards}
-                    openSource={(source) => run(() => openSource(source))}
+                    openSource={openSource}
                     closeSource={closeSourceReading}
                     assess={(measurement, concept) => {
                       return assistance.send(
@@ -1983,10 +2009,7 @@ export function Workspace({
                     requestedJob={
                       activeTab === "reading" ? requestedJob : undefined
                     }
-                    onDiscussion={(id, questionId) => {
-                      setRequestedTask({ id, questionId });
-                      study.updateContext({ inspector_collapsed: false });
-                    }}
+                    onDiscussion={openDiscussion}
                   />
                 </section>
               )}
@@ -2042,11 +2065,7 @@ export function Workspace({
                           results_view: "code",
                           code_reading: { run_id, artifact_name },
                         }),
-                      onDiscussion: (id, questionId) => {
-                        setNewDiscussion(false);
-                        setRequestedTask({ id, questionId });
-                        study.updateContext({ inspector_collapsed: false });
-                      },
+                      onDiscussion: openDiscussion,
                     }}
                   />
                 );
@@ -2213,7 +2232,7 @@ export function Workspace({
                   savePosition={(position) => {
                     cardPositions.current[card.id] = position;
                   }}
-                  openSource={(source) => run(() => openSource(source))}
+                  openSource={openSource}
                   sourcePreview={reader}
                   closeSource={closeSourceReading}
                 />

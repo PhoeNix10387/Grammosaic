@@ -8,6 +8,7 @@ import pytest
 
 from grammosaic.app import reports
 from grammosaic.app.report_narrative import ReportDraft
+from grammosaic.app.report_rendering import predictive_section
 from grammosaic.app.storage import (
     ArtifactRow,
     MemoryRow,
@@ -33,7 +34,6 @@ from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
 
 
-
 @pytest.mark.parametrize("kind", ["prior", "posterior"])
 def test_report_predictive_check_renders_family_component(kind):
     from research_methods.models.binary.predictive_types import PredictiveReview
@@ -54,7 +54,7 @@ def test_report_predictive_check_renders_family_component(kind):
         ),
     )
     relationships = SimpleNamespace(predictive_review=lambda *_: review)
-    html = reports.predictive_section(
+    html = predictive_section(
         relationships,
         "owner",
         "research",

@@ -39,7 +39,9 @@ export function useAssistant(
   const synchronizing = useRef<{ id: string; promise: Promise<void> } | null>(
     null,
   );
+  const [pollTag, setPollTag] = useState<string>();
   const requests = useRef(0);
+  const pollSnapshot = useRef<{ id: string; tag: string; tasks: Task[] } | undefined>(undefined);
   const lock = useRef(false);
   const commands = useRef(new Map<string, unknown>());
   const pending = useRef<{ path: string; body: StartTask } | null>(null);
@@ -91,10 +93,19 @@ export function useAssistant(
     },
     [id],
   );
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (conditional = false) => {
     const sequence = ++requests.current;
     let paused = false;
-    const values = await request<Task[]>(`/researches/${id}/tasks`, undefined, async response => {
+    const cached = conditional && pollSnapshot.current?.id === id ? pollSnapshot.current : undefined;
+    let tag: string | null = null;
+    let unchanged = false;
+    const values = await request<Task[]>(`/researches/${id}/tasks?view=workbench`,
+      cached ? { headers: { "If-None-Match": cached.tag } } : undefined, async response => {
+      if (response.status === 304 && cached) {
+        unchanged = true;
+        return cached.tasks;
+      }
+      tag = response.headers.get("ETag");
       paused = response.headers.get("X-Grammosaic-Assistant-Paused") === "usage-limit";
       return response.json();
     });
@@ -103,6 +114,10 @@ export function useAssistant(
       ownerScope.current === id &&
       sequence === requests.current
     ) {
+      if (unchanged) {
+        setConnectionError("");
+        return values;
+      }
       setPausedResearch(paused ? id : undefined);
       setTasks(values.sort((a, b) => a.created_at.localeCompare(b.created_at)));
       const state = JSON.stringify(
@@ -139,6 +154,10 @@ export function useAssistant(
         if (live.current && ownerScope.current === id)
           synchronizedTasks.current = state;
       }
+      if (sequence === requests.current && ownerScope.current === id) {
+        pollSnapshot.current = tag ? { id, tag, tasks: values } : undefined;
+        setPollTag(tag ?? undefined);
+      }
       setConnectionError("");
     }
     return values;
@@ -165,6 +184,8 @@ export function useAssistant(
     setConnectionError("");
     setFollowedTaskId(undefined);
     synchronizedTasks.current = "";
+    pollSnapshot.current = undefined;
+    setPollTag(undefined);
     pending.current = null;
     sending.current = undefined;
     setAcceptedMessage(undefined);
@@ -175,7 +196,7 @@ export function useAssistant(
     const poll = async () => {
       let runningTasks = false;
       try {
-        const values = await refresh();
+        const values = await refresh(true);
         runningTasks = values.some(
           (task) => activeTask(task) && task.status !== "waiting_for_input",
         );
@@ -276,7 +297,21 @@ export function useAssistant(
     ))
       await command(task, "stop");
     for (const delegation of latestStudy.current.server.delegations ?? []) {
-      if (["waiting", "delivering", "needs_input"].includes(delegation.status))
+      const comparisonDelivered =
+        delegation.deliverable === "model_comparison" &&
+        delegation.status === "needs_input" &&
+        remaining.some(
+          (task) =>
+            task.id === delegation.task_id &&
+            task.delegation_id === delegation.id &&
+            task.status === "succeeded" &&
+            task.result?.disposition === "deliver" &&
+            task.result.delivery?.status === "complete",
+        );
+      if (
+        !comparisonDelivered &&
+        ["waiting", "delivering", "needs_input"].includes(delegation.status)
+      )
         await request(`/researches/${id}/delegations/${delegation.id}/stop`, {
           method: "POST",
           body: JSON.stringify({ operation_id: operationId() }),
@@ -389,6 +424,7 @@ export function useAssistant(
     }, true);
   return {
     usagePaused: pausedResearch === id,
+    pollTag,
     tasks: tasks.filter((task) => !task.worker),
     workerTasks: tasks.filter(
       (task) =>

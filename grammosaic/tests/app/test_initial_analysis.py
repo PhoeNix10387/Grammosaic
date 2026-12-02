@@ -220,7 +220,15 @@ def test_start_reuses_ready_preparation_with_binding_outside_write(frozen, monke
                 row = session.get(PreparationRow, f.payload["id"])
                 if change == "plan":
                     actions.research.replace_plan(
-                        research, {**plan, "version": plan["version"] + 1}
+                        research,
+                        {
+                            **plan,
+                            "version": plan["version"] + 1,
+                            "definition": {
+                                **plan["definition"],
+                                "intercept_prior": {"center": 0.5, "sd": 1.5},
+                            },
+                        },
                     )
                 elif change == "preparation":
                     actions.research.replace_plan(

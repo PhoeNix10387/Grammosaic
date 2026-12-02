@@ -3,7 +3,7 @@
 import json
 
 from pydantic import Field
-from sqlalchemy import and_, case, func, or_, select, true
+from sqlalchemy import JSON, and_, case, func, or_, select, true
 
 from grammosaic.app.evidence.references import read_saved_evidence as saved_evidence  # noqa: F401
 from grammosaic.app.research.contracts import Model
@@ -237,7 +237,31 @@ def turn_context(
     }
 
 
-def event_view(event):
+def recommendation_wording(session, events):
+    """Identify a selected draft by the original send operation, including for older turns."""
+    sends = {
+        (event.task_id, event.payload["data"].get("operation_id")): event
+        for event in events if event.payload["kind"] == "message"
+        and event.payload["data"].get("source") == "user_request"
+        and event.payload["data"].get("operation_id")
+    }
+    if not sends:
+        return {}
+    selected = TaskRow.payload["session_context"]["selected_recommendation"]
+    rows = session.execute(select(
+        TaskRow.id, TaskRow.payload["request"]["operation_id"].as_string(),
+        selected["suggestion"]["message"].as_string(),
+    ).where(TaskRow.id.in_({key[0] for key in sends}), selected["index"].as_integer().is_not(None)))
+    wording = {}
+    for task_id, operation, draft in rows:
+        event = sends.get((task_id, operation))
+        if event and draft is not None:
+            wording[event.id] = ("assistant_suggestion" if event.payload["data"]["text"] == draft
+                                 else "edited_assistant_suggestion")
+    return wording
+
+
+def event_view(event, wording=None):
     data = event.payload["data"]
     kind = event.payload["kind"]
     value = {
@@ -250,6 +274,8 @@ def event_view(event):
     }
     if kind == "message":
         value.update(source=data.get("source", "host_continuation"), text=data.get("text", ""))
+        if wording and event.id in wording:
+            value["wording_source"] = wording[event.id]
     elif kind == "model_completed":
         from grammosaic.assistant.workflows.web_citations import visible_message
 
@@ -343,11 +369,11 @@ def history_read_link(event_id, task_id):
     }
 
 
-def original_call(session, event):
+def original_call(session, event, *, id_only=False):
     if event.payload["kind"] != "tool_completed":
         return None
     return session.scalar(
-        select(EventRow)
+        select(EventRow.id if id_only else EventRow)
         .where(
             EventRow.task_id == event.task_id,
             EventRow.generation == event.generation,
@@ -362,7 +388,7 @@ def original_call(session, event):
 
 def read_history(service, owner, research_id, request, *, current_task_id=None):
     with service.database.session() as session:
-        service.owned(session, owner, research_id)
+        service.require_owner(session, owner, research_id)
         query = (
             select(EventRow)
             .join(TaskRow)
@@ -400,8 +426,9 @@ def read_history(service, owner, research_id, request, *, current_task_id=None):
                 break
         page = events[: request.limit]
         items = []
+        wording = recommendation_wording(session, page)
         for event in page:
-            item = event_view(event)
+            item = event_view(event, wording)
             item["historical_context_only"] = True
             if current_task_id is not None:
                 item["relative_to_current_turn"] = (
@@ -442,16 +469,41 @@ def native_web_output(event):
     ]
 
 
-def recent_history(service, owner, research_id, task_id, *, turns=4):
+def parent_links(session, research_id, predecessor, task_id):
+    """Return this turn's owned predecessor links without loading their research snapshots."""
+    parent_id = TaskRow.payload["parent_id"].as_string().label("parent_id")
+    chain = (
+        select(TaskRow.id, parent_id)
+        .where(TaskRow.id == predecessor, TaskRow.research_id == research_id)
+        .cte(recursive=True)
+    )
+    # UNION of the same id and parent also terminates a cycle.
+    chain = chain.union(
+        select(TaskRow.id, parent_id)
+        .join(chain, TaskRow.id == chain.c.parent_id)
+        .where(TaskRow.research_id == research_id, TaskRow.id != task_id)
+    )
+    return dict(session.execute(select(chain.c.id, chain.c.parent_id)).all())
+
+
+def recent_history(service, owner, research_id, task_id, *, turns=4, index_errors=False):
     """Keep exact dialogue and index process history by its original task and generation."""
     with service.database.session() as session:
-        service.owned(session, owner, research_id)
-        task = session.get(TaskRow, task_id)
-        if task is None or task.research_id != research_id:
+        service.require_owner(session, owner, research_id)
+        parent_id = TaskRow.payload["parent_id"].as_string().label("parent_id")
+        task = session.execute(
+            select(
+                TaskRow.payload["session_context"]["through_event"].as_integer(),
+                parent_id,
+                TaskRow.payload["delegated_request"]["task_id"].as_string(),
+            ).where(TaskRow.id == task_id, TaskRow.research_id == research_id)
+        ).one_or_none()
+        if task is None:
             from grammosaic.errors import NotFoundError
 
             raise NotFoundError("Research turn not found")
-        before = task.payload["session_context"]["through_event"] + 1
+        boundary, predecessor, delegated_task = task
+        before = boundary + 1
         starts = list(
             session.scalars(
                 select(EventRow.id)
@@ -471,41 +523,44 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
         )
         adjacent_start = min(starts) if starts else before
         ancestors = set()
-        visited = set()
-        predecessor = task.payload.get("parent_id")
-        original = task.payload.get("delegated_request") or {}
-        if original.get("task_id") != task_id and original.get("task_id"):
-            ancestors.add(original["task_id"])
-        while predecessor and predecessor != task_id and predecessor not in visited:
-            visited.add(predecessor)
-            parent = session.get(TaskRow, predecessor)
-            if parent is None or parent.research_id != research_id:
+        if predecessor and predecessor != task_id:
+            parents = parent_links(session, research_id, predecessor, task_id)
+            if predecessor not in parents or any(
+                parent and parent != task_id and parent not in parents
+                for parent in parents.values()
+            ):
                 from grammosaic.errors import NotFoundError
 
                 raise NotFoundError("Research predecessor not found")
-            ancestors.add(parent.id)
-            predecessor = parent.payload.get("parent_id")
-        for identity in ancestors:
-            ancestor = session.get(TaskRow, identity)
-            if ancestor is None or ancestor.research_id != research_id:
-                from grammosaic.errors import NotFoundError
-
-                raise NotFoundError("Research predecessor not found")
-            original_start = session.scalar(
-                select(EventRow.id)
-                .where(
-                    EventRow.task_id == identity,
-                    EventRow.id < before,
-                    EventRow.payload["kind"].as_string() == "message",
-                    EventRow.payload["data"]["source"]
-                    .as_string()
-                    .in_({"user_request", "initial_question"}),
+            ancestors.update(parents)
+        if delegated_task and delegated_task != task_id and delegated_task not in ancestors:
+            if (
+                session.scalar(
+                    select(TaskRow.id).where(
+                        TaskRow.id == delegated_task, TaskRow.research_id == research_id
+                    )
                 )
-                .order_by(EventRow.id.desc())
-                .limit(1)
+                is None
+            ):
+                from grammosaic.errors import NotFoundError
+
+                raise NotFoundError("Research predecessor not found")
+            ancestors.add(delegated_task)
+        if ancestors:
+            starts.extend(
+                session.scalars(
+                    select(func.max(EventRow.id))
+                    .where(
+                        EventRow.task_id.in_(ancestors),
+                        EventRow.id < before,
+                        EventRow.payload["kind"].as_string() == "message",
+                        EventRow.payload["data"]["source"]
+                        .as_string()
+                        .in_({"user_request", "initial_question"}),
+                    )
+                    .group_by(EventRow.task_id)
+                )
             )
-            if original_start is not None:
-                starts.append(original_start)
         if not starts:
             return []
         events = list(
@@ -518,12 +573,11 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
                     EventRow.id < before,
                     or_(EventRow.id >= adjacent_start, TaskRow.id.in_(ancestors)),
                     or_(
-                        visible_history_events(),
+                        EventRow.payload["kind"].as_string().in_(VISIBLE | {"model_completed"}),
                         and_(
                             EventRow.payload["kind"].as_string() == "tool_started",
                             EventRow.payload["data"]["tool"].as_string() == "web.fetch",
                         ),
-                        EventRow.payload["kind"].as_string() == "model_completed",
                     ),
                 )
                 .order_by(EventRow.id)
@@ -554,21 +608,24 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
             and event.payload["data"].get("status") != "ok"
         }
         payload = ArtifactRow.payload
+        identity = func.json_object(
+            "tool",
+            payload["tool"].as_string(),
+            "status",
+            payload["status"].as_string(),
+            "result_ref",
+            payload["result_ref"].as_string(),
+            type_=JSON,
+        )
+        # Ordinary follow-ups retain the event's public error and exact location.
+        # Its failed input, code, diagnostics and original call are explicit history reads.
+        receipt = (
+            identity
+            if index_errors
+            else case((payload["status"].as_string() != "ok", payload), else_=identity)
+        )
         artifacts = session.execute(
-            select(
-                ArtifactRow.ref,
-                case(
-                    (payload["status"].as_string() != "ok", payload),
-                    else_=func.json_object(
-                        "tool",
-                        payload["tool"].as_string(),
-                        "status",
-                        payload["status"].as_string(),
-                        "result_ref",
-                        payload["result_ref"].as_string(),
-                    ),
-                ),
-            )
+            select(ArtifactRow.ref, receipt)
             .join(TaskRow)
             .where(TaskRow.research_id == research_id, ArtifactRow.ref.in_(references))
         )
@@ -578,6 +635,7 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
         latest_deliveries = {}
         items = []
         original_users = {}
+        wording = recommendation_wording(session, events)
         web_turns = set()
         for event in events:
             kind = event.payload["kind"]
@@ -623,7 +681,7 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
             ):
                 continue
             if relevant or native_output:
-                item = event_view(event)
+                item = event_view(event, wording)
                 if kind == "model_completed" and event.payload["data"].get("saved_web_sources"):
                     item["saved_web_sources"] = event.payload["data"]["saved_web_sources"]
                 if native_output:
@@ -631,10 +689,10 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
                     if native_user_event_id is not None:
                         item["native_web_user_event_id"] = native_user_event_id
                 item["read"] = history_read_link(event.id, event.task_id)
-                call = original_call(session, event)
-                if call is not None:
-                    item["call_read"] = history_read_link(call.id, event.task_id)
-                if failed and result is not None:
+                call_id = None if index_errors else original_call(session, event, id_only=True)
+                if call_id is not None:
+                    item["call_read"] = history_read_link(call_id, event.task_id)
+                if failed and result is not None and not index_errors:
                     feedback = dict(result)
                     arguments = dict(feedback.get("input") or {})
                     if feedback["tool"] == "code.execute":
@@ -669,11 +727,15 @@ def recent_history(service, owner, research_id, task_id, *, turns=4):
                     counts[tool] = counts.get(tool, 0) + 1
                 else:
                     index["background_event_count"] = index.get("background_event_count", 0) + 1
+        indexed_parents = dict(session.execute(
+            select(TaskRow.id, parent_id).where(
+                TaskRow.research_id == research_id, TaskRow.id.in_({key[0] for key in indexed})
+            )
+        ).all()) if indexed else {}
         for key, index in indexed.items():
-            original_task = session.get(TaskRow, key[0])
             relations = {}
-            if original_task.payload.get("parent_id"):
-                relations["parent_id"] = original_task.payload["parent_id"]
+            if indexed_parents.get(key[0]):
+                relations["parent_id"] = indexed_parents[key[0]]
             if key[0] == task_id:
                 relations["is_current_task"] = True
             if key[0] in ancestors:
@@ -722,26 +784,38 @@ _CONTEXT_OBJECT_DIRECTORIES = {
     "operations": {
         "preparations": ("id",),
         "submitted_operations": ("id",),
+        "plans_saved_this_generation": ("id",),
         "linked_user_choices": ("id",),
     },
     "delegation": {},
 }
 
+_CONTEXT_ENTRY_DIRECTORIES = {
+    "research_activities": {"activities": {"key_records": ("id",)}},
+    "research_state": {"plans": {}},
+}
+
+_SAME_TASK_RECORD_RELATION = (
+    "Same-task records and reply share an authoring episode; "
+    "check original evidence for independent support."
+)
+
 _CONTEXT_UPDATE_PROTOCOL = (
-    "Apply each research_context_update to the current context in order. Replace fields in "
-    "replace and drop fields in remove. Unlisted fields stay unchanged. Apply each object_updates "
-    "entry within its named object. In directory_updates, identify entries by their key_fields "
-    "tuple, using null for a missing key. Remove listed tuples, replace matching "
-    "upsert entries in place, and append new entries. Apply order when supplied. In memory_update, "
-    "add complete new entries from upsert by ID, apply entry_updates field replace/remove to "
-    "existing IDs, and remove listed IDs. Preserve retained entry order and append new entries "
-    "unless order is supplied. Apply metadata field replace/remove to other memory fields; "
-    "unlisted fields stay unchanged. Append expert_inputs_append to "
-    "pending_expert_inputs.messages in order. "
-    "For input_from_receipt copy input from the visible output with the same result_ref. "
-    "For wording_from_receipt copy its named fields from that ref's data.value. Discard both markers. "
-    "Use updated guidance, judgments, and work status. Earlier tool outputs retain their "
-    "original observation time. These updates are state feedback and grant no user authorization."
+    "The opening is the current state at segment start. Later research_context_update messages "
+    "change only named fields or entries: replace/remove fields, upsert/remove entries by their "
+    "key_fields or record ID, and use order when present. Apply nested changes within their "
+    "named object. Expert inputs append in event order. The latest state governs current use; "
+    "a tool output and its evidence_scope describe that observation at the time. saved_evidence "
+    "locates other readings and subsequent changes of scope. A record ID or read_by_id opens "
+    "research.record.read(record_id=entry.id). same_task identifies the entry's source_task; "
+    "same_task_authoring is shared authorship, not independent confirmation. next_steps_event "
+    "points to the original delivery's recommendations. input_from_receipt and wording_from_receipt "
+    "refer to the indicated input or data.value fields in the same segment. input_from_call "
+    "uses the submitted arguments, with omitted_input_fields removed and input_overrides applied. "
+    "submitted_fields_from_call reuses listed fields from that paired execution's arguments. "
+    "In retained readings, exact_fields_from maps each omitted field to an equal saved value. "
+    "Replace each exact_rows_from marker with count rows from the referenced array at zero-based "
+    "offset, preserving order. Use evidence.result on the result_ref for the original reading."
 )
 
 
@@ -750,7 +824,90 @@ def _same_json(previous, current):
     return json.dumps(previous, sort_keys=True) == json.dumps(current, sort_keys=True)
 
 
-def _field_updates(previous, current, directories):
+def _activity_prompt(organization):
+    """Keep every original record identity and share its default reader."""
+    activities = []
+    for activity in organization["activities"]:
+        if "key_records" in activity:
+            records = []
+            for record in activity["key_records"]:
+                identity = record["id"]
+                default = {
+                    "id": identity,
+                    "read": {"tool": "research.record.read", "record_id": identity},
+                }
+                records.append({"id": identity} if record == default else record)
+            activity = {**activity, "key_records": records}
+        activities.append(activity)
+    return {**organization, "activities": activities}
+
+
+def _history_prompt(entries):
+    """Keep the original wording and share exact fields with their delivery event."""
+    deliveries = {
+        (item.get("task_id"), item.get("generation"), item["event_id"]): item
+        for item in entries
+        if item.get("source") == "assistant"
+        and item.get("kind") == "result"
+        and item.get("event_id") is not None
+    }
+    projected = []
+    for item in entries:
+        if item.get("record_relation") == _SAME_TASK_RECORD_RELATION:
+            item = {**item, "record_relation": "same_task_authoring"}
+        continuation = item.get("continuation_context") or {}
+        event_id = (item.get("latest_delivery") or {}).get("event_id")
+        if "next_steps" in continuation and event_id is not None:
+            delivery = deliveries.get((item.get("task_id"), item.get("generation"), event_id))
+            if (
+                delivery is not None
+                and "next_steps" in delivery
+                and _same_json(continuation["next_steps"], delivery["next_steps"])
+            ):
+                shared = {key: value for key, value in continuation.items() if key != "next_steps"}
+                item = {**item, "continuation_context": {**shared, "next_steps_event": event_id}}
+        projected.append(item)
+    return projected
+
+
+def _link_selected_recommendation(frame, user_text):
+    """Use the sent wording and the visible parent event, preserving the original on edit."""
+    selection = frame.get("selected_recommendation")
+    if not selection or not isinstance(selection.get("suggestion"), dict):
+        return
+    suggestion = selection["suggestion"]
+    position = selection["index"]
+    for event in frame.get("recent_conversation", []):
+        if (
+            event.get("kind") == "result" and event.get("source") == "assistant"
+            and event.get("task_id") == selection["task_id"]
+            and event.get("generation") == selection["generation"]
+            and event.get("event_id") is not None
+            and 0 <= position < len(event.get("next_steps") or [])
+            and _same_json(event["next_steps"][position], suggestion)
+        ):
+            selection = dict(selection)
+            del selection["suggestion"]
+            selection["suggestion_from_event"] = event["event_id"]
+            frame["selected_recommendation"] = selection
+            target = dict(event["next_steps"][position])
+            steps = list(event["next_steps"])
+            steps[position] = target
+            event["next_steps"] = steps
+            break
+    else:
+        target = dict(suggestion)
+        frame["selected_recommendation"] = {**selection, "suggestion": target}
+
+    if (
+        frame.get("current_request", {}).get("source") == "actual_user_message"
+        and isinstance(user_text, str) and target.get("message") == user_text
+    ):
+        del target["message"]
+        target["message_from"] = "current_user_message"
+
+
+def _field_updates(previous, current, directories, *, entry_directories=None):
     changed = {
         key: value
         for key, value in current.items()
@@ -774,9 +931,22 @@ def _field_updates(previous, current, directories):
             continue
         delta = {
             "key_fields": list(keys),
-            "upsert": [entry for key, entry in new.items() if not _same_json(old.get(key), entry)],
+            "upsert": [],
             "remove": [key for key in old if key not in new],
         }
+        nested = (entry_directories or {}).get(field)
+        for key, entry in new.items():
+            if key in old and _same_json(old[key], entry):
+                continue
+            if nested is not None and key in old:
+                patch = {
+                    "key": key,
+                    "changes": _field_updates(old[key], entry, nested),
+                }
+                if len(json.dumps(patch)) < len(json.dumps(entry)):
+                    delta.setdefault("entry_updates", []).append(patch)
+                    continue
+            delta["upsert"].append(entry)
         retained_order = [key for key in old if key in new]
         appended_order = [key for key in new if key not in old]
         if retained_order + appended_order != list(new):
@@ -788,6 +958,32 @@ def _field_updates(previous, current, directories):
         "remove": removed,
         **({"directory_updates": directory_updates} if directory_updates else {}),
     }
+
+
+def _memory_updates(previous_memory, current_memory):
+    previous = {entry["id"]: entry for entry in previous_memory["entries"]}
+    entries = {entry["id"]: entry for entry in current_memory["entries"]}
+    delta = {
+        "upsert": [entry for key, entry in entries.items() if key not in previous],
+        "entry_updates": {
+            key: _field_updates(previous[key], entry, {})
+            for key, entry in entries.items()
+            if key in previous and not _same_json(previous[key], entry)
+        },
+        "remove": [key for key in previous if key not in entries],
+    }
+    retained_order = [key for key in previous if key in entries]
+    appended_order = [key for key in entries if key not in previous]
+    if retained_order + appended_order != list(entries):
+        delta["order"] = list(entries)
+    metadata = _field_updates(
+        {key: value for key, value in previous_memory.items() if key != "entries"},
+        {key: value for key, value in current_memory.items() if key != "entries"},
+        {},
+    )
+    if any(metadata.values()):
+        delta["metadata"] = metadata
+    return delta
 
 
 def _reuse_receipts(update, receipts):
@@ -835,18 +1031,150 @@ def _reuse_receipts(update, receipts):
             delta["replace"] = reuse_wording(identity, delta["replace"])
 
 
+def reference_call_input(result, call_id, submitted):
+    """Represent an echoed input by its actual native call and any effective changes."""
+    effective = result.get("input")
+    if not call_id or not isinstance(submitted, dict) or not isinstance(effective, dict):
+        return result
+    # A projected detail reader has already chosen which fields belong in this input.
+    if "input_read" in result:
+        return result
+    changes = {
+        key: value for key, value in effective.items()
+        if key not in submitted or not _same_json(submitted[key], value)
+    }
+    removed = [key for key in submitted if key not in effective]
+    fields = {"input_from_call": call_id}
+    if changes:
+        fields["input_overrides"] = changes
+    if removed:
+        fields["omitted_input_fields"] = removed
+    if len(json.dumps(fields, ensure_ascii=False)) >= len(json.dumps({"input": effective}, ensure_ascii=False)):
+        return result
+    return {**{key: value for key, value in result.items() if key != "input"}, **fields}
+
+
+def reference_code_submission(result, call_id, exchanges):
+    """Reuse exact execution declarations from the paired, still-supplied native call.
+
+    A later code.read remains independent: its originating call may have left the
+    reading segment. Never infer an origin from matching code or an analysis ID.
+    """
+    if not call_id or result.get("tool") != "code.execute" or result.get("status") != "ok":
+        return result
+    value = (result.get("data") or {}).get("value")
+    if not isinstance(value, dict) or not value.get("id"):
+        return result
+    call = next((item for item in reversed(exchanges)
+                 if item.get("type") == "function_call" and item.get("call_id") == call_id), None)
+    if call is None or call.get("name", "").replace("__", ".") != "code.execute":
+        return result
+    try:
+        submitted = json.loads(call.get("arguments", ""))
+    except (TypeError, ValueError):
+        return result
+    if not isinstance(submitted, dict):
+        return result
+    # Only declarations, never calculated values, effective bindings or errors.
+    # Whole-field equality also preserves redacted scientific declarations.
+    fields = [key for key in (
+        "code", "science_choices", "title", "language", "analysis_id",
+        "timeout_seconds", "background", "files", "operation_basis",
+    ) if key in value and key in submitted and _same_json(value[key], submitted[key])]
+    if not fields:
+        return result
+    projected = {key: item for key, item in value.items() if key not in fields}
+    projected["submitted_fields_from_call"] = {"call_id": call_id, "fields": fields}
+    if len(json.dumps(projected, ensure_ascii=False)) >= len(json.dumps(value, ensure_ascii=False)):
+        return result
+    return {**result, "data": {**result["data"], "value": projected}}
+
+
 class SessionPrompt:
     """A reading-segment opening followed by native exchanges and state updates."""
 
     def __init__(self, frame, history, registry):
+        from grammosaic.assistant.workflows.search_feedback import SearchOverlap
+
         self.frame, self.history, self.registry = frame, history, registry
+        self._search_overlap = SearchOverlap()
         self.exchanges = []
         self._batch_receipts = {}
+        self._resource_versions = {}
+        self._new_observations = {}
+        self._visible_evidence = {}
+        self._new_directories = {}
+        self._pending_sharing = set()
+        self._retained_anchors = {}
+        self.condensed_calls = set()
         self._native_web_history = [
             native for item in history for native in item.get("native_web_output", [])
         ]
         self._opening = None
         self._last_frame = None
+
+    def _locate_evidence(self, frame):
+        """Publish a new observation's reading scope at the observation itself.
+
+        The supplementary directory covers cold readings and changed context.
+        A handoff repopulates it from the host's complete evidence index.
+        """
+        if "saved_evidence" not in frame:
+            self._new_observations.clear()
+            return
+        scopes = frame.get("evidence_scopes", {})
+        already_indexed = {e["result_ref"] for e in (self._last_frame or {}).get("saved_evidence", [])}
+        directory = []
+        for entry in frame.get("saved_evidence", []):
+            ref = entry["result_ref"]
+            if ref in already_indexed:
+                self._visible_evidence.pop(ref, None)
+                directory.append(entry)
+                continue
+            if ref not in self._visible_evidence and ref not in self._new_observations:
+                directory.append(entry)
+                continue
+            reading = dict(entry)
+            scope = scopes.get(reading.get("scope_key"))
+            if scope is not None:
+                reading["answers"] = scope["answers"]
+                del reading["scope_key"]
+            if ref in self._visible_evidence:
+                if not _same_json(self._visible_evidence[ref], reading):
+                    # Adoption can change after reading. Its latest value now belongs
+                    # in current state, even if the researcher later reverses it.
+                    del self._visible_evidence[ref]
+                    directory.append(entry)
+                continue
+            index, result = self._new_observations[ref]
+            if entry.get("tool") != result["tool"] or entry.get("status") != result["status"]:
+                directory.append(entry)
+                continue
+            details = {key: value for key, value in reading.items()
+                       if key not in result or not _same_json(result[key], value)}
+            details.pop("supplied_in_call", None)
+            if details:
+                native = self.exchanges[index]
+                self.exchanges[index] = {**native, "output": json.dumps(
+                    {"evidence_scope": details, **result}, ensure_ascii=False
+                )}
+                if index in self._new_directories:
+                    retained = json.loads(self._new_directories[index])
+                    retained["evidence_scope"] = details
+                    self._new_directories[index] = json.dumps(retained, ensure_ascii=False)
+            self._visible_evidence[ref] = reading
+        current_ids = {entry["result_ref"] for entry in frame["saved_evidence"]}
+        directory.extend({"result_ref": ref, "availability": "absent_from_current_directory"}
+                         for ref in self._visible_evidence if ref not in current_ids)
+        self._new_observations.clear()
+        frame["saved_evidence"] = directory
+        if scopes:
+            used = {entry.get("scope_key") for entry in directory}
+            remaining = {key: value for key, value in scopes.items() if key in used}
+            if remaining:
+                frame["evidence_scopes"] = remaining
+            else:
+                frame.pop("evidence_scopes")
 
     def messages(self, guidance, skill_materials, evidence_index):
         catalogue = self.registry.catalogue()
@@ -908,10 +1236,7 @@ class SessionPrompt:
                 ]
                 if links:
                     entry["research_record_links"] = links
-                    entry["record_relation"] = (
-                        "Same-task records and reply share an authoring episode; "
-                        "check original evidence for independent support."
-                    )
+                    entry["record_relation"] = _SAME_TASK_RECORD_RELATION
             history_index.append(entry)
             # Preserve both sides together: follow-ups can refer to the previous
             # explanation just as they can refer to the previous user question.
@@ -940,7 +1265,7 @@ class SessionPrompt:
         frame = {
             **self.frame,
             "context_update_protocol": _CONTEXT_UPDATE_PROTOCOL,
-            "recent_conversation": history_index,
+            "recent_conversation": _history_prompt(history_index),
             "history_reader": {
                 "tool": "research.history",
                 "instructions": (
@@ -951,10 +1276,6 @@ class SessionPrompt:
                     "they do not establish repair of historical errors or current blockage."
                 ),
             },
-            "skills": [
-                {key: skill[key] for key in ("id", "summary", "parts", "part_summaries")}
-                for skill in catalogue
-            ],
             "active_skills": [
                 {key: material[key] for key in ("id", "part", "content")}
                 for material in sorted(
@@ -966,6 +1287,12 @@ class SessionPrompt:
         }
         if not history_index and "history_reader" not in self.frame:
             frame.pop("history_reader")
+        if "research_activities" in frame:
+            frame["research_activities"] = _activity_prompt(frame["research_activities"])
+        if "entries" in (frame.get("research_memory") or {}):
+            from grammosaic.assistant.workflows.segment_supply import memory_prompt
+
+            frame["research_memory"] = memory_prompt(frame["research_memory"])
         # Guidance remains authoritative in shared state. When the same version's
         # complete wording is already in memory, expose its identity here once.
         if isinstance(frame.get("research_state"), dict):
@@ -998,6 +1325,18 @@ class SessionPrompt:
             from grammosaic.assistant.tasks.reviewers import compact_evidence, compact_guidance
 
             frame = compact_evidence(compact_guidance(frame))
+        if frame.pop("_user_followup", False):
+            from grammosaic.assistant.tasks.followup import followup_frame, ordinary_turn
+
+            parent_id = frame.pop("_followup_parent", None)
+            if ordinary_turn(frame):
+                frame = followup_frame(frame, frame["recent_conversation"], parent_id)
+        _link_selected_recommendation(frame, text)
+        if frame.get("delegated_request") or frame.get("delegation"):
+            from grammosaic.assistant.tasks.continuation import continuation_frame
+
+            frame = continuation_frame(frame)
+        self._locate_evidence(frame)
         # Compare serialized projections, not aliases of mutable research objects.
         # Native reasoning/tool items are kept untouched in their original order.
         current = json.loads(json.dumps(frame, ensure_ascii=False, sort_keys=True))
@@ -1021,7 +1360,10 @@ class SessionPrompt:
                 previous = self._last_frame.get(field)
                 if isinstance(previous, dict) and isinstance(changed.get(field), dict):
                     object_updates[field] = _field_updates(
-                        previous, changed.pop(field), directories
+                        previous,
+                        changed.pop(field),
+                        directories,
+                        entry_directories=_CONTEXT_ENTRY_DIRECTORIES.get(field),
                     )
             if object_updates:
                 update["object_updates"] = object_updates
@@ -1037,35 +1379,9 @@ class SessionPrompt:
                     changed.pop("pending_expert_inputs")
             if "research_memory" in changed and "research_memory" in self._last_frame:
                 memory = changed.pop("research_memory")
-                previous = {
-                    entry["id"]: entry for entry in self._last_frame["research_memory"]["entries"]
-                }
-                entries = {entry["id"]: entry for entry in memory["entries"]}
-                delta = {
-                    "upsert": [entry for key, entry in entries.items() if key not in previous],
-                    "entry_updates": {
-                        key: _field_updates(previous[key], entry, {})
-                        for key, entry in entries.items()
-                        if key in previous and not _same_json(previous[key], entry)
-                    },
-                    "remove": [key for key in previous if key not in entries],
-                }
-                retained_order = [key for key in previous if key in entries]
-                appended_order = [key for key in entries if key not in previous]
-                if retained_order + appended_order != list(entries):
-                    delta["order"] = list(entries)
-                metadata = _field_updates(
-                    {
-                        key: value
-                        for key, value in self._last_frame["research_memory"].items()
-                        if key != "entries"
-                    },
-                    {key: value for key, value in memory.items() if key != "entries"},
-                    {},
+                update["memory_update"] = _memory_updates(
+                    self._last_frame["research_memory"], memory
                 )
-                if any(metadata.values()):
-                    delta["metadata"] = metadata
-                update["memory_update"] = delta
             _reuse_receipts(update, self._batch_receipts)
             if any(update.values()):
                 self.exchanges.append(
@@ -1087,7 +1403,6 @@ class SessionPrompt:
         opening = {
             key: current[key]
             for key in (
-                "skills",
                 "context_update_protocol",
                 "memory_refresh_note",
                 "tool_discovery",
@@ -1123,6 +1438,27 @@ class SessionPrompt:
 
     def extend(self, output):
         """Preserve every native output item, including opaque reasoning, in order."""
+        # Keep the full receipt until the provider actually returns a decision.
+        # Replace message objects, so an already captured wire request stays immutable.
+        if not any(item.get("type") in {"function_call", "message"} for item in output):
+            self.exchanges.extend(output)
+            return
+        for index, retained in self._new_directories.items():
+            item = self.exchanges[index]
+            self.exchanges[index] = {**item, "output": retained}
+            self.condensed_calls.add(item["call_id"])
+        self._new_directories.clear()
+        from grammosaic.assistant.workflows.segment_supply import share_retained_fields
+
+        for index in sorted(self._pending_sharing):
+            item = self.exchanges[index]
+            receipt = json.loads(item["output"])
+            shared = share_retained_fields(receipt, self._retained_anchors)
+            if not _same_json(shared, receipt):
+                self.exchanges[index] = {**item, "output": json.dumps(shared, ensure_ascii=False)}
+                self.condensed_calls.add(item["call_id"])
+        self._pending_sharing.clear()
+        self._search_overlap.consumed()
         self.exchanges.extend(output)
 
     def handoff(self, batch_start, saved_work, task_id, generation):
@@ -1195,11 +1531,42 @@ class SessionPrompt:
                 return False
             return isinstance(payload, dict) and payload.get("source") == "research_context_update"
 
+        pending = {
+            self.exchanges[i]["call_id"]: text for i, text in self._new_directories.items()
+        }
+        pending_sharing = {self.exchanges[i]["call_id"] for i in self._pending_sharing}
         self.exchanges = [item for item in tail if not is_context_update(item)]
+        self.exchanges = self._search_overlap.rebuild(self.exchanges)
+        self._new_directories = {
+            i: pending[item["call_id"]] for i, item in enumerate(self.exchanges)
+            if item.get("type") == "function_call_output" and item["call_id"] in pending
+        }
+        self._pending_sharing = {
+            i for i, item in enumerate(self.exchanges)
+            if item.get("type") == "function_call_output" and item["call_id"] in pending_sharing
+        }
+        self._retained_anchors.clear()
+        self._new_observations.clear()
+        self._visible_evidence.clear()
+        self.condensed_calls.intersection_update(replies)
         self._batch_receipts.clear()
         self._opening = self._last_frame = None
 
-    def append_output(self, call_id, result):
+    def append_output(self, call_id, result, *, submitted=None):
+        result = reference_code_submission(result, call_id, self.exchanges)
+        # An immutable receipt records the installed resources at observation time.
+        # A shared pointer identifies an identical manifest across tools; it does
+        # not claim these resources were all used for this scientific observation.
+        versions = result.get("resource_versions")
+        if call_id and isinstance(versions, dict) and versions:
+            key = tuple(sorted(versions.items()))
+            location = self._resource_versions.get(key)
+            if not location and result.get("result_ref") and result.get("status") == "ok":
+                location = result["result_ref"] + "#/resource_versions"
+                self._resource_versions[key] = location
+            if location:
+                result = {k: v for k, v in result.items() if k != "resource_versions"}
+                result["resource_versions_ref"] = location
         if (
             self._opening is not None and call_id and result.get("status") == "ok"
             and result.get("result_ref")
@@ -1209,11 +1576,25 @@ class SessionPrompt:
             if result.get("tool") == "research.record.save":
                 visible["data"] = result["data"]
             self._batch_receipts[result["result_ref"]] = visible
+        if submitted is not None:
+            result = reference_call_input(result, call_id, submitted)
         if call_id is None:
             self.exchanges.append(
                 {"role": "developer", "content": json.dumps(result, ensure_ascii=False)}
             )
         else:
+            from grammosaic.assistant.workflows.segment_supply import retained_receipt
+
+            retained = retained_receipt(result, submitted)
+            if result.get("tool") in {"data.wide_schema", "workspace.plan.read"}:
+                self._pending_sharing.add(len(self.exchanges))
+            result = self._search_overlap.project(result)
+            if result.get("status") == "ok" and result.get("result_ref") and "data" in result:
+                self._new_observations[result["result_ref"]] = (len(self.exchanges), result)
+            if retained is not None:
+                self._new_directories[len(self.exchanges)] = json.dumps(
+                    retained, ensure_ascii=False
+                )
             self.exchanges.append(
                 {
                     "type": "function_call_output",

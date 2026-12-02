@@ -24,9 +24,9 @@ with LiteratureKnowledgeBase(Path("library")) as library:
 
 ## 检索与阅读
 
-本项目负责资料检索与原文读取。研究收藏、阅读记忆、专家指导和报告采用由消费者保存，Grammosaic接合见[应用说明](../../grammosaic/docs/implementation/literature/README.md)。
+本项目负责资料检索与原文读取。研究收藏、阅读记忆、专家指导和报告采用由消费者保存，Grammosaic接合见[应用说明](../../grammosaic/docs/implementation/assistant-runtime.md#变量与文献发现)。
 
-当前 prose-only-v4 只将判为 prose 的块用于关键词与 embedding。示例、表格、代码、独立公式、图注和注释为 `role=context`、`searchable=false`，检索字段为空；它们仍可按原身份读取和引用。标题与 section path 用于显示，不作为正文命中依据。实际 prose 中仍可能混入作者名单和出版信息，见[真实资料盘点](../../grammosaic/docs/design/literature-foundation.md)。
+当前 prose-only-v4 只将判为 prose 的块用于关键词与 embedding。示例、表格、代码、独立公式、图注和注释为 `role=context`、`searchable=false`，检索字段为空；它们仍可按原身份读取和引用。标题与 section path 用于显示，不作为正文命中依据。实际 prose 中仍可能混入作者名单和出版信息。引用前应读回该块及相邻原文。
 
 ### 显式范围与通用检索
 
@@ -79,7 +79,7 @@ hits = library.rerank(query, hits, reranker.score, instruction=PROFILE["instruct
 
 [ChunkReader](../research_literature/reading/chunks.py) 按原源单元、start/end offset 与 text hash 验证 quote。合成连接与原叶片段分开，跨过未读对象的 prose 不能伪装连续引文。box 是 block 定位，不保证逐字高亮；定位与解析限制随来源保留。
 
-消费者可基于原文身份保存阅读记录，并用`contents`的`next_offset`继续分页。来源位置、转录准确性、检索相关性和科学支持分别表达。当前知识库不会因读取自动重解析或重建资产。应用紧凑视图、研究内证据回读及保存引用由[Grammosaic](../../grammosaic/docs/implementation/literature/README.md)负责。
+消费者可基于原文身份保存阅读记录，并用`contents`的`next_offset`继续分页。来源位置、转录准确性、检索相关性和科学支持分别表达。当前知识库不会因读取自动重解析或重建资产。应用紧凑视图、研究内证据回读及保存引用由[Grammosaic](../../grammosaic/docs/implementation/assistant-runtime.md#变量与文献发现)负责。
 
 ## 原生HTML书籍
 
@@ -97,4 +97,6 @@ HTML单元和检索块的`chapter`保留作者、标题、章节引用、原网�
 
 成功的目录／分片校验在进程内按文件身份与预期摘要复用，文件变化重新验证。目录包含WAL及data_version检查，内容变化拒绝，纯checkpoint可继续。单个知识库保留最多8个已验证分片连接并在关闭时释放；跨读者复用校验事实，不共享SQLite连接。显式维护检查仍全量计算。进程重启或缓存淘汰后首次访问会重新验证；分页优化不免除首次所用文件的完整性读取。
 
-本批保持已有全文、搜索行和向量不变。首页作者名单／出版信息仍可能参与搜索，不能把标题导航描述为已修复检索噪声。
+按校验和与字符区间调用 `quote` 时，返回引文、原文单元、偏移与来源书目信息。PDF 使用物理页，原生书籍使用章节和锚点。消费者可用同一份回执核对文字、定位原件和引用作品。
+
+语义检索的执行进程需具备可读取的编码模型和明确分配的计算设备。缺少这些资源时，编码器报告 `SemanticRetrievalUnavailable`；已安装的关键词检索和按位置读原文仍可用。该状态只说明一次能力不可用，不能据此认定资料未收录。

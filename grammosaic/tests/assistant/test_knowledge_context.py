@@ -68,7 +68,7 @@ def test_knowledge_guidance_remains_discoverable_without_preloading_or_overridin
     assert supplied["research_state"] == before["research_state"]
     assert supplied["research_memory"] == before["research_memory"]
     assert supplied["active_skills"] == []
-    assert "literature" in {item["id"] for item in supplied["skills"]}
+    assert "skills" not in supplied  # Discovery lives on the native skill functions.
     literature = registry.load("literature")
     prompt.messages(research_instructions(), [literature], [])
     updated = prompt.messages(research_instructions(), [literature], [])

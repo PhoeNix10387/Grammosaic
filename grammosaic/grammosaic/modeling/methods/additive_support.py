@@ -392,11 +392,7 @@ def collect_support(reader, specification, *, common_pairs=None, allow_alternate
             if "classification" in v
         },
     )
-    reference_kinds = (
-        {row["reference_id"]: row["kind"] for row in catalog.header["references"]}
-        if catalog.header.get("version") == "foundation-analysis-context-v1"
-        else {}
-    )
+    reference_kinds = {row["reference_id"]: row["kind"] for row in catalog.header["references"]}
     contributions = []
     for contribution in preview.contributions:
         lk, sk = contribution["language_object_key"], contribution["society_object_key"]

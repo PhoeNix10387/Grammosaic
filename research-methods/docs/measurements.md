@@ -1,0 +1,19 @@
+# Measurements and sampling
+
+## Description, transformation and dimension reduction
+
+Import these functions directly from `research_methods`. The caller defines eligibility, handles missing values and supplies weights with an explicit interpretation.
+
+- `weighted_distribution(kind, rows, *, category_labels=None, display_order=(), category_order=None)` takes finite values with finite, nonnegative weights for continuous, ordinal or nominal data. It returns the measurement kind, valid unit count, total weight and applicable numeric, histogram or category summaries. The standard deviation describes the weighted population. Empty continuous samples have undefined summaries (`None`). Supply `category_order` for cumulative ordinal proportions. `display_order` controls presentation.
+- `inverse_empirical_quantile(values, p)` returns the first observed value whose cumulative weight reaches the requested fraction, without interpolation. An empty input returns `None`.
+- `weighted_contingency(rows, row_order, column_order)` takes triples of row category, column category and weight. It returns cell weights and joint, row-conditional and column-conditional proportions. Each proportion uses the corresponding total as its denominator. A zero denominator yields `None`.
+- `numerical_value(kind, value, *, multiplier=1.0, offset=0.0, cutpoints=(), function='ln')` applies a fixed affine transformation, binning rule or numeric transformation (such as a logarithm). With `kind="bin"`, a value equal to a cutpoint goes into the lower bin. Bin codes are strings starting at `"1"`. Descriptive histograms use a square-root rule capped at ten bins, with interior boundaries assigned to the upper bin and the maximum included in the final bin.
+- `formula(expression, size)` compiles arithmetic over constants and ordered inputs `x1` through `xN`. `composite_value(mode, values, *, weights=())` supports `sum`, `mean`, `weighted_mean`, `count`, `any` and `all`. Sums use `math.fsum`. The last three modes require binary inputs, and `any` and `all` return string codes.
+- `fit_reduction_values(columns, numeric, *, algorithm, names=None, category_labels=None)` fits PCA, MCA or FAMD in the supplied column order. It gives each row equal weight and returns serializable encodings, population scales, loadings, inertia and warnings about adjacent tied eigenvalues. Standardization uses `ddof=0`. The largest absolute loading sets the positive direction of each axis. Directions within a tied eigenspace can vary across numerical environments.
+- `project_reduction_values(values, parameters)` projects a complete observation with the saved encoding and loadings. Unknown categories and nonfinite projections raise `ValueError`.
+
+## Sample selection and missing data
+
+Define the eligible population and inclusion event, then compare characteristics observed for both included and excluded units. Those comparisons can inform the choice of a selection model.
+
+In `research_methods.missing`, `pool_scalar_estimates` applies Rubin's rules to estimates of the same scalar target across imputations. `compare_complete_and_imputed` supports comparison with a complete-case analysis. Choose the imputation model for the study and identify any change in the population represented by the estimates.

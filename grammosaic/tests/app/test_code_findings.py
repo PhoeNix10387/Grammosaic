@@ -506,7 +506,7 @@ def test_domain_findings_require_owned_actual_exact_target(findings, target_kind
 
 
 def test_stdout_receipt_keeps_exact_code_run_when_saved_as_evidence(findings):
-    from grammosaic.research.records import _code_read_runs
+    from grammosaic.research.records import _cited_observations, _code_read_runs
 
     root = "result:excerpt"
     excerpt = {
@@ -520,6 +520,37 @@ def test_stdout_receipt_keeps_exact_code_run_when_saved_as_evidence(findings):
             "id": "current-run", "status": "succeeded", "stdout": "3 observed",
         }}}
         session.flush()
-        assert _code_read_runs(session, findings.research["id"], {root: excerpt}, [root]) == {"current-run"}
-        assert not _code_read_runs(session, findings.research["id"], {root: excerpt}, [root + "#/input"])
-        assert not _code_read_runs(session, "another-study", {root: excerpt}, [root])
+        assert _code_read_runs(_cited_observations(session, findings.research["id"], {root: excerpt}, [root])) == {"current-run"}
+        assert not _code_read_runs(_cited_observations(session, findings.research["id"], {root: excerpt}, [root + "#/input"]))
+        assert not _code_read_runs(_cited_observations(session, "another-study", {root: excerpt}, [root]))
+
+
+def test_linked_observation_proves_exact_artifact_independently_of_interpretation_status(findings):
+    from grammosaic.research.memory_contracts import MemoryEntry
+    from grammosaic.research.objects import RecordTarget
+    from grammosaic.research.records import _supporting_artifact_reads
+
+    same = RecordTarget(kind="code", id="current-run", artifact_name="same.html")
+    other_run = same.model_copy(update={"id": "old-run"})
+    other_file = same.model_copy(update={"artifact_name": "other.html"})
+    checked = MemoryEntry(id="prior", kind="evidence", record_type="finding", text="A scoped observation.",
+                          status="needs_review", targets=[same, other_run, other_file],
+                          source_task="finding-task", evidence_refs=["result:bound"])
+    with findings.service.database.session() as session:
+        row = session.get(ArtifactRow, ("finding-task", "result:bound"))
+        row.payload = {**row.payload, "tool": "code.artifact",
+                       "data": {"value": {"run_id": "current-run", "name": "same.html"}}}
+        session.flush()
+
+        def reads(record, rid=findings.research["id"]):
+            return _supporting_artifact_reads(session, rid, [record], [same, other_run, other_file])
+
+        assert reads(checked) == [same]
+        assert not reads(checked, "other-study")
+        assert not reads(checked.model_copy(update={"status": "superseded"}))
+        assert not reads(checked.model_copy(update={"targets": [other_file]}))
+        assert not reads(checked.model_copy(update={"evidence_refs": ["result:bound#/input"]}))
+        assert not reads(checked.model_copy(update={"evidence_refs": []}))
+        row.payload = {**row.payload, "status": "error"}
+        session.flush()
+        assert not reads(checked)

@@ -190,6 +190,74 @@ def test_compile_rejects_a_replaced_preparation_even_if_plan_text_unchanged(edit
     assert f.o.service.plans(f.o.owner, f.o.research["id"]) == [f.o.plan]
 
 
+def test_concurrent_dependence_revisions_keep_original_frozen_work(editable):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from grammosaic.errors import StaleVersionError
+    from grammosaic.research.objects import UpdateWorkspacePlanDependence
+
+    f = editable
+    path = f.root + "/plans/" + f.plan["id"]
+    response = f.o.a.post(path + "/compile", json=op(expected_version=1))
+    assert response.status_code == 200, response.text
+    original = response.json()
+    before = f.o.a.get(path).json()
+    frozen = f.service.preparations.get(f.o.owner, f.o.research["id"], before["preparation_job_id"])
+    barrier = Barrier(2)
+
+    def revise(sigma):
+        command = UpdateWorkspacePlanDependence(
+            **op(
+                plan_id=before["id"],
+                expected_version=before["version"],
+                updates=[{"field": "phylogeny", "value": {"sigma": sigma, "probability": 0.05}}],
+            )
+        )
+        barrier.wait(timeout=10)
+        try:
+            return f.service.update_plan_dependence(f.o.owner, f.o.research["id"], command)
+        except StaleVersionError:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(revise, (7, 9)))
+    assert results.count(None) == 1
+    receipt = next(result for result in results if result is not None)
+    assert receipt["previous_frozen_binding"] == {
+        "preparation_job_id": before["preparation_job_id"],
+        "analysis_plan_id": before["analysis_plan_id"],
+    }
+    assert receipt["changes"] == [
+        {
+            "field": "phylogeny",
+            "before": before["definition"]["parameters"]["phylogeny"],
+            "after": receipt["changes"][0]["after"],
+        }
+    ]
+    assert receipt["changes"][0]["after"]["sigma"] in (7, 9)
+    current = f.o.a.get(path).json()
+    assert current == {
+        **before,
+        "version": before["version"] + 1,
+        "analysis_plan_id": None,
+        "definition": {
+            **before["definition"],
+            "parameters": {
+                **before["definition"]["parameters"],
+                "phylogeny": receipt["changes"][0]["after"],
+            },
+        },
+    }
+    assert f.o.service.plan(f.o.owner, f.o.research["id"], original["id"]) == original
+    assert (
+        f.service.preparations.get(f.o.owner, f.o.research["id"], before["preparation_job_id"])
+        == frozen
+    )
+    assert original["id"] in f.o.a.get(f.root).json()["analyses"][0]["relationship_plan_ids"]
+    assert not f.o.service.executor.calls
+
+
 def test_linear_plan_routes_share_original_result_with_assistant_and_report(editable, monkeypatch):
     """Transport/lifecycle only: preparation and fit producers reuse synthetic assets."""
     from grammosaic.app.reports import read_report

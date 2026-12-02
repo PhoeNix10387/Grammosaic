@@ -12,8 +12,7 @@ from tests.fixtures.workspace import clients as clients  # noqa: F401
 
 def test_long_assistant_request_queues_without_shortening_timeout(clients, monkeypatch):
     from grammosaic.assistant.tools.dispatcher import ResearchTools
-    from tests.app.test_code_background import ManualExecutor
-    from tests.fixtures.workspace import create
+    from tests.fixtures.workspace import ManualExecutor, create
 
     client, _, config = clients
     rid = create(client)["id"]

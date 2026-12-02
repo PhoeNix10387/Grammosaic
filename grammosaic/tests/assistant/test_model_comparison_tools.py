@@ -81,20 +81,24 @@ def test_comparison_projection_keeps_scores_and_exact_detail_paths():
     assert raw == original
 
 
-def test_same_host_read_and_original_references():
+@pytest.mark.parametrize("reading", ["scores", "detail"])
+def test_same_host_read_and_original_references(reading):
     payload = {
         "value": {"comparable": False, "reasons": ["different weights"], "elpd_new_minus_old": None}
     }
     read = Mock(return_value=payload)
     ref = dict(result_id="r", input_id="i", content_result_id="c")
-    args = ModelComparisonInput(left={"result_id": "r"}, right={"result_id": "r2"})
+    arguments = {} if reading == "scores" else {"reading": reading}
+    args = ModelComparisonInput(left={"result_id": "r"}, right={"result_id": "r2"}, **arguments)
     resolve = Mock(
         side_effect=lambda owner, research, handle: {"input_id": "i", "content_result_id": "c"}
     )
     ctx = NS(owner="o", research_id="study")
     assert (
         model_comparison_evidence(
-            NS(relationships=NS(comparison=read, owned_result_reference=resolve)), ctx, args
+            NS(relationships=NS(owned_result_reference=resolve, **{
+                "comparison_scores" if reading == "scores" else "comparison": read,
+            })), ctx, args
         )
         is payload
     )
@@ -114,10 +118,10 @@ def test_no_background_or_read_request_can_start(message, monkeypatch):
     tools._workspace_write = Mock()
     args = CommonSampleStart(
         operation_id="common-operation",
-        left_plan_id="a",
-        right_plan_id="b",
-        left_expected_version=1,
-        right_expected_version=2,
+        plans=[
+            {"plan_id": "a", "expected_version": 1},
+            {"plan_id": "b", "expected_version": 2},
+        ],
         excerpt="在共同样本上拟合",
     )
     with pytest.raises(ToolFailure):
@@ -125,25 +129,26 @@ def test_no_background_or_read_request_can_start(message, monkeypatch):
     tools._workspace_write.assert_not_called()
 
 
-def test_explicit_start_preserves_both_plan_versions(monkeypatch):
+@pytest.mark.parametrize("number_of_plans", [2, 5])
+def test_explicit_start_preserves_order_and_every_plan_version(monkeypatch, number_of_plans):
     monkeypatch.setattr(
         "grammosaic.assistant.tasks.actions.read_user_request",
         lambda *a: NS(text="请在共同样本上拟合这两个方案"),
     )
     tools = WorkspaceTools()
     tools._workspace_write = Mock(return_value={"value": {"preparation": {"id": "queued"}}})
+    plans = [
+        {"plan_id": f"plan-{number}", "expected_version": number + 1}
+        for number in range(number_of_plans)
+    ]
     args = CommonSampleStart(
         operation_id="common-operation",
-        left_plan_id="a",
-        right_plan_id="b",
-        left_expected_version=1,
-        right_expected_version=2,
+        plans=plans,
         excerpt="在共同样本上拟合",
     )
     tools.workspace_start_common_sample(NS(), args)
-    command = tools._workspace_write.call_args.args[2]
-    assert (command.left_expected_version, command.right_expected_version) == (1, 2)
-    assert "excerpt" not in command.model_dump()
+    command = tools._workspace_write.call_args.args[2].model_dump()
+    assert command == {"operation_id": "common-operation", "plans": plans}
 
 
 @pytest.mark.parametrize("changed", ["result_id", "input_id", "content_result_id"])

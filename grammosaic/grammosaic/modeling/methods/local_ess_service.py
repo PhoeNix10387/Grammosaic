@@ -3,10 +3,10 @@
 import json
 from pathlib import Path
 
+from research_methods import execution as storage
 from research_methods.models.binary.ess import run_saved_ess, validate_local_ess_targets
 from research_methods.models.binary.execution import RUNNER as BINARY_RUNNER
 
-from . import relationship_runtime as storage
 from .local_ess_types import ConditionalLocalESS
 
 RUNNER = BINARY_RUNNER.with_name("local_ess.R")
@@ -14,7 +14,7 @@ RUNNER = BINARY_RUNNER.with_name("local_ess.R")
 
 def read_local_ess(directory, *, expected_input_id, expected_result_id):
     directory = Path(directory)
-    storage._verify(directory, "conditional-local-contrast-ess-v1")
+    storage.verify(directory, "conditional-local-contrast-ess-v1")
     state = json.loads((directory / "state.json").read_text())
     value = ConditionalLocalESS.model_validate_json((directory / "ess.json").read_text())
     if (
@@ -91,7 +91,7 @@ def calculate_local_ess(
     if stop_requested():
         raise InterruptedError("ESS calculation stopped before numerical reads")
     if not output.exists():
-        storage._new_directory(output)
+        storage.new_directory(output)
     state = dict(status="queued")
     storage.save(
         output / "request.json",
@@ -130,7 +130,7 @@ def calculate_local_ess(
         validate_local_ess_targets(value, view.input, view.parameters)
         if stop_requested():
             raise InterruptedError("ESS calculation stopped before saving")
-        storage._seal(output, value.version)
+        storage.seal(output, value.version)
         state.update(status="complete")
         storage.save(output / "state.json", state)
         return read_local_ess(

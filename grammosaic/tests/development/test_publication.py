@@ -22,6 +22,14 @@ def publication(tmp_path, monkeypatch):
     project = tmp_path / "project"
     for directory in ("grammosaic", "scripts", "frontend", "tests/fixtures", "data"):
         (project / directory).mkdir(parents=True)
+    for name in ("scripts/__init__.py", "scripts/ops/__init__.py", "scripts/dev/env.sh",
+                 "scripts/ops/serve_workspace.py", "scripts/ops/codex_surrogate.py"):
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(publish_internal.PROJECT_ROOT / name, project / name)
+    style = Path("grammosaic/research/visual_style.json")
+    (project / style).parent.mkdir(parents=True)
+    shutil.copy2(publish_internal.PROJECT_ROOT / style, project / style)
+    (project / "frontend/package.json").write_text("{}")
     skills = Path("grammosaic/assistant/skills/packages")
     shutil.copytree(publish_internal.PROJECT_ROOT / skills, project / skills)
     (project / "pyproject.toml").write_text('[project]\nname = "test"\n')
@@ -53,8 +61,11 @@ def publication(tmp_path, monkeypatch):
     def run(command, **kwargs):
         commands.append(command)
         if command == ["npm", "run", "build"]:
+            assert (kwargs["cwd"].parent / style).is_file()
+            (kwargs["cwd"] / "node_modules").mkdir()
             output = kwargs["cwd"] / "dist"
             output.mkdir()
+            (output / "world-reference.topo.json").write_text("synthetic map bytes")
             (output / "index.html").write_text("<main>Current UI</main>")
         return SimpleNamespace(returncode=1 if command[:2] == ["pm2", "describe"] else 0)
 
@@ -81,6 +92,13 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
     assert "deepseek_api_key" not in deployment
     assert "paratera_api_key" not in deployment
     assert (release / "frontend/dist/index.html").read_text() == "<main>Current UI</main>"
+    assert {p.name for p in (release / "frontend").iterdir()} == {"dist", "public"}
+    map_name = "world-reference.topo.json"
+    assert (release / "frontend/public" / map_name).samefile(release / "frontend/dist" / map_name)
+    assert not (release / "tests").exists()
+    assert not (release / "scripts/experiments").exists()
+    assert (release / "scripts/ops/serve_workspace.py").is_file()
+    assert list(release.parent.iterdir()) == [release]
     assert (release / "data").resolve() == config.data_root
     assert publication.asset_pointer.read_bytes() == (
         b"installed asset owned by the data installer"
@@ -262,3 +280,64 @@ def test_publication_preserves_selected_gpu_when_shell_has_no_override(publicati
     ]}))
     publish_internal.main()
     assert json.loads(definition.read_text())["apps"][0]["env"] == {"CUDA_VISIBLE_DEVICES": "1"}
+
+
+def test_idle_release_waits_for_preparation_and_independent_checks(tmp_path):
+    path = tmp_path / "test.sqlite3"
+    uploads = tmp_path / "uploads"
+    with sqlite3.connect(path) as db:
+        for name in ("tasks", "preparations", "relationship_jobs", "code_runs"):
+            db.execute(f"CREATE TABLE workspace_{name}(status TEXT, payload JSON)")
+        db.execute("INSERT INTO workspace_preparations VALUES ('running','{}')")
+        db.execute("INSERT INTO workspace_relationship_jobs VALUES ('succeeded',?)",
+                   (json.dumps({"predictive": {"posterior": "running"}}),))
+    with pytest.raises(SystemExit, match="preparation, model or diagnostic"):
+        publish_internal.require_idle(path, uploads)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE workspace_preparations SET status='ready'")
+        db.execute("UPDATE workspace_relationship_jobs SET payload='{}'")
+    directory = uploads / "study" / "paper"
+    directory.mkdir(parents=True)
+    (directory / "prepare").touch()
+    (directory / "text.json").write_text('{"status":"ready"}')
+    with pytest.raises(SystemExit, match="document preparation"):
+        publish_internal.require_idle(path, uploads)
+    (directory / "metadata.json").write_text('{"status":"failed"}')
+    publish_internal.require_idle(path, uploads)
+
+@pytest.mark.parametrize("failure", ["build", "busy"])
+def test_unpublished_build_is_discarded(publication, monkeypatch, failure):
+    def stop(*args, **kwargs):
+        if failure == "busy":
+            raise SystemExit("busy")
+        raise RuntimeError("build")
+
+    if failure == "build":
+        monkeypatch.setattr(publish_internal.subprocess, "run", stop)
+    else:
+        monkeypatch.setattr(sys, "argv", ["publish_internal", "--if-idle"])
+        monkeypatch.setattr(publish_internal, "require_idle", stop)
+    with pytest.raises((RuntimeError, SystemExit), match=failure):
+        publish_internal.main()
+    assert list((publication.config.runtime_root / "releases").iterdir()) == []
+    assert not (publication.config.runtime_root / "current-release").is_symlink()
+    assert ["pm2", "stop", publish_internal.NAME] not in publication.commands
+
+
+def test_build_only_preserves_offline_baseline_until_promotion(publication, monkeypatch):
+    root = publication.config.runtime_root
+    previous = root / "releases/previous"
+    previous.mkdir(parents=True)
+    (root / "current-release").symlink_to(previous)
+    definition = root / "internal-service.json"
+    definition.write_bytes(b"stopped service")
+    monkeypatch.setattr(sys, "argv", ["publish_internal", "--build-only"])
+    publish_internal.main()
+
+    candidate, = (d for d in previous.parent.iterdir() if d != previous)
+    assert json.loads((candidate / "manifest.json").read_text())["files"]["accounts-before.sqlite3"]
+    assert (root / "current-release").resolve() == previous
+    assert (candidate / "scripts/__init__.py").is_file()
+    assert (candidate / "scripts/ops/__init__.py").is_file()
+    assert definition.read_bytes() == b"stopped service"
+    assert not any(command[0] == "pm2" for command in publication.commands)

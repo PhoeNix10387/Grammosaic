@@ -69,6 +69,6 @@ for pair in pairs:
 
 逐条与原发布 CSV 核对 2,387 条 GB059、1,376 条 WALS 81A、2,768 条 D-PLACE 观察，原对象、变量、编码及值均一致。来源 null 按原声明解码，raw 读取逐字保留。长表与宽表、配对与属性的连接一致，JSONL／CSV 已导出。九份源准备／关联库的大小与修改时间保持不变。
 
-核查脚本、调用记录和产物位于 [消费核查目录](../../grammosaic/runtime/development/research-data-consumption-20261113/)。[Grambank 脚本](../../grammosaic/runtime/development/research-data-consumption-20261113/grambank/check.py)可传入新的消费者输出目录重跑；已有导出不会被覆盖。
+核查脚本、调用记录和产物位于 `grammosaic/runtime/development/research-data-consumption-20261113/`。`grammosaic/runtime/development/research-data-consumption-20261113/grambank/check.py`可传入新的消费者输出目录重跑；已有导出不会被覆盖。
 
 本轮没有发现需要修改生产实现的阻断。补充了身份连接、原缺失文字和两端地理的取用说明。该次核查使用工具函数与代码消费者，验证范围不包含研究 Agent 的自主行为；Grammosaic 的后续应用接合已完成。

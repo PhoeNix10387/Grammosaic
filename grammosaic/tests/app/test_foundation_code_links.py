@@ -155,3 +155,102 @@ def test_observed_keyed_and_matched_coverage(foundation_app):
     conflict = identities.iso_identity("norw1258")
     assert conflict["iso639_3_conflict"]
     assert len({iso for codes in conflict["iso639_3_candidates"].values() for iso in codes}) > 1
+
+
+def test_frozen_matching_summary_preserves_record_units_and_exact_examples(tmp_path):
+    import hashlib
+
+    from grammosaic.research.code import read_bound_assignment
+
+    def object_row(id):
+        return {"object_id": id, "name": id, "glottocode": None}
+
+    data = [
+        ("unique", "matched", "L1", "selected_unique_eligible", "exact_glottocode", 90),
+        ("nearest", "matched", "L1", "selected_nearest", "language_to_dialect", 5),
+        ("tie", "matched", "L2", "selected_random_tie", "exact_glottocode", 0),
+        ("old", "matched", "L2", None, None, None),
+        ("absent", "no_eligible_candidate", None, None, None, None),
+        ("ambiguity", "coordinate_unresolved", None, None, None, None),
+    ]
+    payload = {
+        "profile": {},
+        "foundation": {"language-society": {"matching_rule": "qualification-first-nearest-language-v2"}},
+        "societies": [object_row(row[0]) for row in data],
+        "languages": [object_row(id) for id in ("L1", "L2", "L3")],
+        "matches": [
+            {
+                "society_object_id": id, "state": state, "language_object_id": lang,
+                "selected_candidate_id": id if reason else None, "qualification": qualification,
+                "distance_km": distance,
+            }
+            for id, state, lang, reason, qualification, distance in data
+        ],
+        "candidates": [
+            {"society_object_id": id, "language_object_id": lang, "candidate_id": id,
+             "selected": True, "reason": reason}
+            for id, _, lang, reason, _, _ in data if reason
+        ] + [
+            {"society_object_id": "ambiguity", "language_object_id": lang, "selected": False,
+             "reason": "coordinate_unresolved"}
+            for lang in ("L1", "L2")
+        ],
+    }
+
+    path = tmp_path / "code-runs" / "run" / "files" / "match_frozen"
+    path.parent.mkdir(parents=True)
+    service = SimpleNamespace(config=SimpleNamespace(runtime_root=tmp_path))
+    descriptor = SimpleNamespace(name=path.name, kind="matching")
+    run = SimpleNamespace(id="run", title="Frozen", resolved_files=[descriptor])
+
+    def save():
+        body = json.dumps(payload).encode()
+        path.write_bytes(body)
+        descriptor.sha256 = hashlib.sha256(body).hexdigest()
+
+    save()
+    overview = read_bound_assignment(service, run, path.name)["summary"]
+    assert overview["society_records"] == overview["assignment_records"] == 6
+    assert overview["language_records"] == 3
+    assert overview["candidate_pairs"] == 5
+    assert overview["matched_society_records"] == 4
+    assert overview["distinct_selected_language_objects"] == 2
+    assert overview["language_objects_selected_by_multiple_societies"] == 2
+    assert overview["unmatched_language_records"] is None
+    assert overview["assignment_states"]["counts"] == {
+        "matched": 4, "no_eligible_candidate": 1, "coordinate_unresolved": 1,
+    }
+    assert overview["selected_qualifications"]["counts"] == {
+        "exact_glottocode": 2, "language_to_dialect": 1,
+    }
+    assert overview["selected_qualifications"]["unknown_records"] == 1
+    assert overview["distance_in_matched_selection"] == {"used": 2, "not_used": 1, "unknown": 1}
+    reasons = overview["selected_candidate_reasons"]
+    assert reasons["unknown_records"] == 1 and set(reasons["counts"].values()) == {1}
+    detail = overview["candidate_detail"]
+    assert detail["tool"] == "code.read"
+    assert detail["arguments"] == {"run_id": run.id, "matching_file": path.name}
+    assert detail["additional_argument"] == "society_object_id"
+    for reason, society_id in reasons["example_ids"].items():
+        selected = read_bound_assignment(service, run, path.name, society_id)
+        assert "summary" not in selected
+        assert selected["decision_example"]["selection_reason"] == reason
+        example = overview["example_decisions"][society_id]
+        for key in ("selection_reason", "distance_km", "qualification", "society"):
+            assert example[key] == selected["decision_example"][key]
+        assert example["language"] == selected["decision_example"]["selected_language"]
+    states = overview["assignment_states"]["example_ids"]
+    for state in ("no_eligible_candidate", "coordinate_unresolved"):
+        selected = read_bound_assignment(
+            service, run, path.name, states[state],
+        )
+        assert selected["decision_example"]["state"] == state
+        assert len(selected["candidates"]) == (2 if state == "coordinate_unresolved" else 0)
+
+    payload.pop("candidates")
+    save()
+    missing = read_bound_assignment(service, run, path.name)["summary"]
+    assert missing["candidate_pairs"] is None
+    assert missing["selected_candidate_reasons"]["unknown_records"] == 4
+    assert missing["distance_in_matched_selection"] == {"used": 0, "not_used": 0, "unknown": 4}
+    assert read_bound_assignment(service, run, path.name, "absent")["candidates"] is None

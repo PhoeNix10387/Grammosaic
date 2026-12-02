@@ -3,13 +3,31 @@
 import hashlib
 import json
 import logging
+import sqlite3
+import threading
+import zlib
+from pathlib import Path
 from time import monotonic
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import Field
-from sqlalchemy import JSON, Text, func, select, text, true, type_coerce
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Text,
+    func,
+    literal_column,
+    null,
+    select,
+    text,
+    true,
+    tuple_,
+    type_coerce,
+)
 from sqlalchemy.orm import defer
 
+from grammosaic.app.evidence.references import restore_predictive_selection
 from grammosaic.app.research.action_contracts import ActionContext
 from grammosaic.app.research.contracts import (
     Model,
@@ -22,7 +40,7 @@ from grammosaic.app.research.discussion_contracts import (
     ResearchObjectSnapshot,
 )
 from grammosaic.app.research.user_messages import UserMessage
-from grammosaic.app.storage import ArtifactRow, EventRow, ReceiptRecord, TaskRow
+from grammosaic.app.storage import ArtifactRow, EventRow, ModelRequestRow, ReceiptRecord, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.preparation_overview import PreparationOverview
 from grammosaic.assistant.tasks.usage import ResearchUsage
 from grammosaic.assistant.tools.contracts import (
@@ -40,7 +58,7 @@ from grammosaic.assistant.workflows.contracts import (
     SearchPlan,
 )
 from grammosaic.assistant.workflows.sample_coverage import CoverageFigure
-from grammosaic.config import ResourceConfig
+from grammosaic.config import ResourceConfig, variable_search_root
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.research.claims import Claim
 from grammosaic.research.delivery import DeliveryArtifact
@@ -233,12 +251,139 @@ def task_output(row):
     }
 
 
+
+def legacy_comparison_candidate(result):
+    if not result or result.get("disposition") != "deliver":
+        return False
+    if not (result.get("text") or "").strip():
+        return False
+    delivery = result.get("delivery") or {}
+    items = delivery.get("items", [])
+    if delivery.get("status") != "partial" or len(items) != 1:
+        return False
+    marker = items[0]
+    return (
+        marker.get("id") == "artifact:0"
+        and marker.get("state") == "missing"
+        and marker.get("description") == "result_interpretations"
+    )
+
+
+def project_comparison_result(session, task_id, generation, group, result):
+    """Read legacy completion from its final citations and same-attempt tool receipts."""
+    if (
+        not group
+        or not group.get("branches")
+        or any(branch.get("status") != "ready" for branch in group["branches"])
+        or not legacy_comparison_candidate(result)
+    ):
+        return result
+
+    from grammosaic.assistant.workflows.comparison_delivery import (
+        cited_comparison_refs,
+        comparison_items,
+    )
+
+    refs = cited_comparison_refs(result)
+    if not refs:
+        return result
+    artifact = ArtifactRow.payload
+    event_ref = func.json_extract(EventRow.payload, "$.data.result_ref")
+    event_tool = func.json_extract(EventRow.payload, "$.data.tool")
+    comparison_tools = ("analysis.result", "analysis.model_comparison")
+    # Build the same-attempt receipt set once. Re-scanning the event stream for each
+    # cited artifact repeatedly decodes unrelated model and tool event payloads.
+    committed = select(event_ref, event_tool).where(
+        EventRow.task_id == task_id,
+        EventRow.generation == generation,
+        func.json_extract(EventRow.payload, "$.kind") == "tool_completed",
+        func.json_extract(EventRow.payload, "$.data.status") == "ok",
+        event_tool.in_(comparison_tools),
+        event_ref.in_(refs),
+    )
+    artifact_tool = func.json_extract(artifact, "$.tool")
+    rows = session.execute(select(
+        ArtifactRow.ref,
+        artifact_tool,
+        func.json_quote(func.json_extract(artifact, "$.data.binding"), type_=JSON),
+        func.json_type(artifact, "$.data.value"),
+        func.json_quote(func.json_extract(artifact, "$.data.value.left"), type_=JSON),
+        func.json_quote(func.json_extract(artifact, "$.data.value.right"), type_=JSON),
+        func.json_extract(artifact, "$.data.value.value.comparable", type_=Boolean),
+    ).where(
+        ArtifactRow.task_id == task_id,
+        ArtifactRow.ref.in_(refs),
+        func.json_extract(artifact, "$.status") == "ok",
+        tuple_(ArtifactRow.ref, artifact_tool).in_(committed),
+    ).order_by(ArtifactRow.ref))
+    observations = {
+        ref: {
+            "tool": tool,
+            "status": "ok",
+            "data": {
+                "binding": binding,
+                "value": (
+                    {"left": left, "right": right, "value": {"comparable": comparable}}
+                    if tool == "analysis.model_comparison" else result_type == "object"
+                ),
+            },
+        }
+        for ref, tool, binding, result_type, left, right, comparable in rows
+    }
+    checked = comparison_items(group, refs, observations)
+    if checked and all(item.state == "fulfilled" for item in checked):
+        return {**result, "delivery": {
+            "status": "complete", "items": [item.model_dump(mode="json") for item in checked],
+        }}
+    return result
+
+
 class TaskStore:
     def __init__(self, service, config=None):
         self.config = config or ResourceConfig()
         self.service = service
         self.database = service.database
         self.usage = ResearchUsage(self.database)
+
+        self._poll_lock = threading.Lock()
+        self._poll_reader = None
+
+    def poll_tag(self, owner, research_id, *, view=None):
+        # data_version is comparable only on the same connection. This read-only
+        # observer never holds a transaction between requests.
+        path = self.database.engine.url.database
+        if not path or path == ":memory:" or self.database.engine.dialect.name != "sqlite":
+            return None
+        with self._poll_lock:
+            if self._poll_reader is None:
+                self._poll_reader = sqlite3.connect(
+                    Path(path).resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False
+                )
+                self._poll_epoch = uuid4().hex
+            version = self._poll_reader.execute("PRAGMA data_version").fetchone()[0]
+        key = json.dumps([self._poll_epoch, owner, research_id, version, view]).encode()
+        return '"' + hashlib.sha256(key).hexdigest() + '"'
+
+    def close_poll_reader(self):
+        with self._poll_lock:
+            if self._poll_reader is not None:
+                self._poll_reader.close()
+                self._poll_reader = None
+
+    def check_poll_owner(self, owner, research_id, task_id=None):
+        with self.database.session() as session:
+            if task_id is None:
+                self.service.require_owner(session, owner, research_id)
+            else:
+                self._require_task_owner(session, owner, research_id, task_id)
+
+    @staticmethod
+    def _require_task_owner(session, owner, research_id, task_id):
+        query = select(TaskRow.id).join(ResearchRecord, ResearchRecord.id == TaskRow.research_id).where(
+            TaskRow.id == task_id, TaskRow.research_id == research_id, ResearchRecord.owner_id == owner,
+        )
+        if session.scalar(query) is None:
+            raise NotFoundError
 
     def resources(self):
         from grammosaic.assistant.skills.registry import ROOT
@@ -250,7 +395,7 @@ class TaskStore:
                     ("literature", self.config.literature_root / "current.json", "sha256"),
                     (
                         "variables",
-                        self.config.data_root / "databases/search/current.json",
+                        variable_search_root(self.config) / "current.json",
                         "manifest_sha256",
                     ),
                 )
@@ -260,13 +405,13 @@ class TaskStore:
         }
 
     def owned(self, session, owner, research_id, task_id):
-        self.service.owned(session, owner, research_id)
+        self.service.require_owner(session, owner, research_id)
         row = session.get(TaskRow, task_id)
         if row is None or row.research_id != research_id:
             raise NotFoundError
         return row
 
-    def list(self, owner, research_id):
+    def summaries(self, owner, research_id, *, workbench=False) -> list[TaskSummary]:
         from grammosaic.research.activities import task_memberships
         from grammosaic.research.delivery import task_products
 
@@ -278,6 +423,8 @@ class TaskStore:
             if field
             not in {*columns, "worker", "reviewer_initial", "primary_activity_id", "activity_ids", "products"}
         ]
+        if workbench:
+            fields.remove("partial_data_overview")
         paths = [f"$.{field}" for field in fields]
         worker_fields = ("title", "parent_task_id", "parent_generation", "delegation_id", "role")
         review_fields = ("retry_of", "stage", "review_stage", "subject")
@@ -287,10 +434,18 @@ class TaskStore:
                 "$.reviewer_initial.summary",
                 *(f"$.worker.{field}" for field in worker_fields),
                 *(f"$.worker.review.{field}" for field in review_fields),
+                "$.comparison_delivery",
                 "$.visualization_delivery",
             ]
         )
         values = func.json_extract(TaskRow.payload, *paths, type_=JSON)
+        if workbench:
+            # Keep the overview identity while leaving scientific receipts in the original task.
+            overview_path = f"$[{fields.index('result')}].data_overview"
+            values = func.json_remove(
+                values, *(f"{overview_path}.{field}" for field in ("wide_schema", "wide_summary", "availability")),
+                type_=JSON,
+            )
         entries = func.json_each(TaskRow.payload, "$.references").table_valued("value")
         reference = entries.c.value
         references = select(
@@ -352,9 +507,13 @@ class TaskStore:
                     if row[-1] == "object":
                         worker["review"] = {
                             key: value
-                            for key, value in zip(review_fields, extras[7:-1], strict=True)
+                            for key, value in zip(review_fields, extras[7:-2], strict=True)
                             if value is not None
                         }
+                if extras[-2] and row[3] == "succeeded":
+                    projected["result"] = project_comparison_result(
+                        s, row[0], row[generation_column], extras[-2], projected.get("result"),
+                    )
                 result.append(
                     TaskSummary.model_validate(
                         {
@@ -370,9 +529,12 @@ class TaskStore:
                             "products": products.get(row[0], []),
                             "references": row[len(columns) + 1],
                         }
-                    ).model_dump(mode="json")
+                    )
                 )
             return result
+
+    def list(self, owner, research_id):
+        return [summary.model_dump(mode="json") for summary in self.summaries(owner, research_id)]
 
     def get(self, owner, research_id, task_id, *, include_products=False):
         from grammosaic.research.activities import task_memberships
@@ -380,12 +542,18 @@ class TaskStore:
 
         with self.database.session() as s:
             row = self.owned(s, owner, research_id, task_id)
+            output = task_output(row)
+            if row.status == "succeeded" and row.payload.get("comparison_delivery"):
+                output["result"] = project_comparison_result(
+                    s, row.id, row.generation,
+                    row.payload["comparison_delivery"], output.get("result"),
+                )
             if not include_products:
-                return task_output(row)
+                return output
             research = self.service.owned(s, owner, research_id)
             membership = task_memberships(s, research_id).get(task_id, ([], None))
             return {
-                **task_output(row),
+                **output,
                 "activity_ids": membership[0],
                 "primary_activity_id": membership[1],
                 "products": [
@@ -394,9 +562,22 @@ class TaskStore:
                 ],
             }
 
+    def model_request(self, owner, research_id, task_id, event_id):
+        """Read one original request for offline replay, including older inline events."""
+        with self.database.session() as s:
+            self._require_task_owner(s, owner, research_id, task_id)
+            event = s.get(EventRow, event_id)
+            if event is None or event.task_id != task_id or event.payload["kind"] != "model_started":
+                raise NotFoundError
+            data = dict(event.payload["data"])
+            if data.pop("request_archive", None) == "zlib-json-v1":
+                archived = s.scalars(select(ModelRequestRow).where(ModelRequestRow.event_id == event.id)).one()
+                data.update(json.loads(zlib.decompress(archived.compressed)))
+            return data
+
     def events(self, owner, research_id, task_id, after=0):
         with self.database.session() as s:
-            self.owned(s, owner, research_id, task_id)
+            self._require_task_owner(s, owner, research_id, task_id)
             events = [
                 {"id": r.id, "generation": r.generation, **r.payload}
                 for r in s.scalars(
@@ -487,23 +668,46 @@ class TaskStore:
                     data = event["data"]
                     if data["result_ref"] in sources:
                         event["data"] = {**data, "web_sources": sources[data["result_ref"]]}
+            legacy_results = [
+                event for event in events
+                if event["kind"] == "result" and legacy_comparison_candidate(event["data"])
+            ]
+            if legacy_results:
+                generation, status, group = s.execute(select(
+                    TaskRow.generation,
+                    TaskRow.status,
+                    TaskRow.payload["comparison_delivery"],
+                ).where(TaskRow.id == task_id)).one()
+                if status == "succeeded" and group:
+                    for event in legacy_results:
+                        if event["generation"] == generation:
+                            event["data"] = project_comparison_result(
+                                s, task_id, generation, group, event["data"],
+                            )
             return events
 
-    def artifacts(self, owner, research_id, task_id):
+    def artifacts(self, owner, research_id, task_id, *, reusable_tools=None):
         with self.database.session() as s:
-            self.owned(s, owner, research_id, task_id)
-            return {
-                r.ref: r.payload
-                for r in s.scalars(select(ArtifactRow).where(ArtifactRow.task_id == task_id))
-            }
+            self._require_task_owner(s, owner, research_id, task_id)
+            query = select(ArtifactRow).where(ArtifactRow.task_id == task_id)
+            if reusable_tools is not None:
+                query = query.where(literal_column("json_extract(payload, '$.tool')").in_(reusable_tools),
+                                    literal_column("json_extract(payload, '$.status')") == "ok",
+                                    text("""CASE WHEN json_extract(payload, '$.tool') = 'evidence.result' THEN json_type(payload, '$.data.predictive_selection') IS NULL ELSE 1 END"""))
+            saved = {r.ref: r.payload for r in s.scalars(query)}
+        if reusable_tools is not None:
+            return saved
+        return {ref: restore_predictive_selection(self.service, owner, research_id, artifact)
+                for ref, artifact in saved.items()}
 
     def artifact(self, owner, research_id, task_id, reference):
         with self.database.session() as session:
-            self.owned(session, owner, research_id, task_id)
+            self._require_task_owner(session, owner, research_id, task_id)
             row = session.get(ArtifactRow, (task_id, reference))
             if row is None:
                 raise NotFoundError("Evidence result not found")
-            return row.payload
+            artifact = row.payload
+        return restore_predictive_selection(self.service, owner, research_id, artifact)
 
     def event(self, session, row, kind, data):
         session.add(
@@ -523,7 +727,7 @@ class TaskStore:
         ).hexdigest()
         # A retry returns the original frozen request before re-reading attachments.
         with self.database.session() as previous_session:
-            self.service.owned(previous_session, owner, research_id)
+            self.service.require_owner(previous_session, owner, research_id)
             previous = previous_session.get(ReceiptRecord, (owner, body["operation_id"]))
             if previous is not None:
                 if previous.request_hash != digest:
@@ -681,8 +885,6 @@ class TaskStore:
                         raise ConflictError(
                             "原动作已接续到关联新任务；请打开该任务，不继续原代次。"
                         )
-                    if row.payload["input"]["evidence"] != research.payload["evidence"]:
-                        raise ConflictError("研究证据已变化，请发起新任务。")
                     if action == "reply" and not body["reply"].strip():
                         raise ConflictError("请填写补充内容。")
                     if action == "reply" and getattr(self.service, "actions", None) is not None:
@@ -764,10 +966,13 @@ class TaskStore:
 
     def live(self, task_id, generation):
         with self.database.session() as s:
-            r = s.get(TaskRow, task_id)
-            return (
-                r is not None and r.generation == generation and r.status in {"queued", "running"}
-            )
+            return s.scalar(
+                select(TaskRow.id).where(
+                    TaskRow.id == task_id,
+                    TaskRow.generation == generation,
+                    TaskRow.status.in_(("queued", "running")),
+                )
+            ) is not None
 
     def write(
         self, task_id, generation, kind, data, *, status=None, artifact=None, explained_fit=None
@@ -799,26 +1004,43 @@ class TaskStore:
         web_encoded = [(item["result_ref"], json.dumps(item)) for item in web_results]
         # Events and artifacts may contain large scientific reads. Encode before taking
         # SQLite's writer lock; the live-generation check still gates persistence.
+        compressed = None
+        if kind == "model_started":
+            fields = {key: data[key] for key in ("input", "tools", "schema") if key in data}
+            if fields:
+                raw = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()
+                compressed = zlib.compress(raw, level=1)
+                data = {key: value for key, value in data.items() if key not in fields}
+                data["request_archive"] = "zlib-json-v1"
         event_json = json.dumps({"kind": kind, "at": now(), "data": data})
         artifact_json = json.dumps(artifact) if artifact and artifact.get("result_ref") else None
         with self.database.session() as s:
             waiting_at = monotonic()
             s.execute(text("BEGIN IMMEDIATE"))
             locked_at = monotonic()
+            reads_review_progress = bool(
+                data.get("read_failure")
+                or artifact and artifact.get("tool") in ("analysis.predictive", "analysis.plan", "analysis.support")
+            )
+            requirement_field = TaskRow.payload["frozen_review_requirements"] if reads_review_progress else null()
             row, frozen_requirements = s.execute(
-                select(TaskRow, TaskRow.payload["frozen_review_requirements"])
+                select(TaskRow, requirement_field)
                 .options(defer(TaskRow.payload))
                 .where(TaskRow.id == task_id)
             ).one()
             if row.generation != generation or row.status not in {"queued", "running"}:
                 return False
-            s.execute(
+            inserted = s.execute(
                 EventRow.__table__.insert().values(
                     task_id=task_id,
                     generation=generation,
                     payload=type_coerce(event_json, Text),
                 )
             )
+            if compressed is not None:
+                s.execute(ModelRequestRow.__table__.insert().values(
+                    event_id=inserted.inserted_primary_key[0], compressed=compressed
+                ))
             for reference, payload in web_encoded:
                 s.execute(
                     text(
@@ -910,25 +1132,40 @@ class TaskStore:
                 row.payload = {**row.payload, "frozen_review_failures": {**failures, key: failure}}
             if kind == "requirements":
                 frozen_requirements = row.payload["frozen_review_requirements"]
-            if frozen_requirements and (
-                artifact or kind == "requirements" or data.get("read_failure")
-            ):
+            if frozen_requirements:
                 from grammosaic.assistant.workflows.frozen_reviews import progress_items
 
-                saved = {
-                    a.ref: a.payload
-                    for a in s.scalars(select(ArtifactRow).where(ArtifactRow.task_id == task_id))
-                }
-                saved.update(row.payload.get("frozen_review_failures", {}))
-                if artifact and artifact.get("result_ref"):
-                    saved[artifact["result_ref"]] = artifact
-                progress = progress_items(frozen_requirements, saved)
                 prior = row.payload.get("partial_delivery") or {"items": []}
-                rest = [
-                    i
-                    for i in prior["items"]
-                    if not i["id"].startswith(("facts:", "support:", "diagnostic:"))
-                ]
+                if artifact and artifact.get("result_ref") and artifact["tool"] == "analysis.predictive":
+                    progress = progress_items(frozen_requirements, {artifact["result_ref"]: artifact})
+                    updated = {item.id for item in progress}
+                    rest = [item for item in prior["items"] if item["id"] not in updated]
+                else:
+                    # Plan/support changes do not change the original predictive reading.
+                    saved = {
+                        a.ref: a.payload for a in s.scalars(select(ArtifactRow).where(
+                            ArtifactRow.task_id == task_id,
+                            literal_column("json_extract(payload, '$.tool')").in_(("analysis.plan", "analysis.support")),
+                        ))
+                    }
+                    saved.update(row.payload.get("frozen_review_failures", {}))
+                    rest = [item for item in prior["items"] if not item["id"].startswith(("facts:", "support:"))]
+                    if kind == "requirements":
+                        # Only bindings/status drive diagnostic progress, including inline legacy receipts.
+                        for ref, status_, kind_, state, scope, check_status, error in s.execute(text("""
+                            SELECT ref,json_extract(payload,'$.status'),json_extract(payload,'$.data.value.kind'),
+                                json_extract(payload,'$.data.value.status'),json_extract(payload,'$.data.value.value.model_scope'),
+                                json_extract(payload,'$.data.value.value.status'),json_extract(payload,'$.error')
+                            FROM workspace_task_artifacts WHERE task_id=:task AND json_extract(payload,'$.tool')='analysis.predictive'
+                        """), {"task": task_id}):
+                            saved[ref] = {"tool":"analysis.predictive", "result_ref":ref, "status":status_,
+                                "error":json.loads(error) if error else None,
+                                "data":{"value":{"kind":kind_, "status":state,
+                                    "value":{"status":check_status,"model_scope":scope}}}}
+                        rest = [item for item in rest if not item["id"].startswith("diagnostic:")]
+                    progress = progress_items(frozen_requirements, saved)
+                    updated = {item.id for item in progress}
+                    rest = [item for item in rest if item["id"] not in updated]
                 row.payload = {
                     **row.payload,
                     "partial_delivery": {
@@ -969,7 +1206,7 @@ class TaskStore:
                     kind,
                     wait,
                     hold,
-                    len(event_json) + len(artifact_json or ""),
+                    len(event_json) + len(artifact_json or "") + len(compressed or b""),
                 )
             return True
 
@@ -999,30 +1236,36 @@ class TaskStore:
             for row in s.scalars(
                 select(TaskRow).where(TaskRow.status.in_(["queued", "running", "stopping"]))
             ):
-                events = [
-                    e.payload
-                    for e in s.scalars(
-                        select(EventRow)
-                        .where(EventRow.task_id == row.id, EventRow.generation == row.generation)
-                        .order_by(EventRow.id)
-                    )
-                ]
-                starts = [e["data"] for e in events if e["kind"] == "model_started"]
-                ends = [
-                    e["data"] for e in events if e["kind"] in {"model_completed", "model_failed"}
-                ]
-                completed = {e.get("call_id") for e in ends if e.get("call_id")}
-                for index, call in enumerate(starts):
-                    if (call.get("call_id") and call["call_id"] not in completed) or (
-                        not call.get("call_id") and index >= len(ends)
+                calls = s.execute(
+                    select(
+                        EventRow.payload["kind"].as_string(),
+                        EventRow.payload["data"]["call_id"].as_string(),
+                        EventRow.payload["data"]["name"].as_string(),
+                    ).where(
+                        EventRow.task_id == row.id, EventRow.generation == row.generation,
+                        EventRow.payload["kind"].as_string().in_(
+                            ("model_started", "model_completed", "model_failed")
+                        ),
+                    ).order_by(EventRow.id)
+                )
+                starts, ends = [], []
+                for kind, call_id, name in calls:
+                    if kind == "model_started":
+                        starts.append((call_id, name))
+                    else:
+                        ends.append(call_id)
+                completed = set(ends)
+                for index, (call_id, name) in enumerate(starts):
+                    if (call_id and call_id not in completed) or (
+                        not call_id and index >= len(ends)
                     ):
                         self.event(
                             s,
                             row,
                             "external_call_unknown",
                             {
-                                "call_id": call.get("call_id"),
-                                "name": call["name"],
+                                "call_id": call_id,
+                                "name": name,
                                 "outcome": "unknown",
                                 "automatic_replay": False,
                             },

@@ -80,14 +80,9 @@ source定位实际输入／结果JSON、members.csv或绑定目录；`facts.poin
 
 ## 语言 Area
 
-语言Area复用绑定 `catalog-context-v1` 对象的既有采用点赋值，不使用社会Area替代，也不重新抽供体或拟合。
-`grammosaic.data.samples.language_area.read_language_areas(catalog, language_keys)` 按原object_key读取并核对point_id与方法。
-`open_inclusion` 默认打开原绑定目录，也可传同身份catalog复用验证；语言采用点与拟合成员位置不一致时拒绝。
+正式准备按语言对象保存地理记录。`read_language_areas(catalog, language_keys)` 读取其中的 Area 和坐标。`open_inclusion` 核对准备标识以及语言坐标与拟合成员的对应关系。
 
-`by_area` 提供有效Y语言分母、纳入／未纳入数、实际比例、平均后验纳入概率与依赖场均值。
-`area_catalog_id`、`area_method=paper_nearest`、`area_point_role=language_adopted_point` 和 `area_options`
-保留分类身份与角色。24个合法标签即使无语言也保留0计数、null比例／模型均值；未知Area单列，不丢分母。
-成员带 `language_area`、`language_area_state` 和可定位原目录的 `area_source`，不改写原members.csv。
+`area_options` 列出本次冻结上下文中语言具有的 Area。某地区在上下文中存在、但没有语言进入当前结果时，计数为 0，比例和均值为空。地区未知的成员单列并计入总体。`by_area` 给出各组的语言数、纳入数、实际比例、平均后验纳入概率和依赖场均值。成员的 `area_source` 指向该语言冻结的 `geography` 记录，可核查实际赋值方法、坐标和参照点。
 平均概率包含总体未纳入者；不能平均成员区间拼成组区间，也没有Area多边形几何。
 
 ## 纳入状态的预测检查

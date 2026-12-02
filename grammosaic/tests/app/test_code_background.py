@@ -1,7 +1,6 @@
 """Queued and longer execution use saved authorization and synthetic scripts only."""
 # ruff: noqa: F401,F811
 
-from concurrent.futures import Future
 from uuid import uuid4
 
 import pytest
@@ -10,23 +9,7 @@ from sqlalchemy import select
 
 from grammosaic.app.storage import CodeRunRow, EventRow, TaskRow
 from grammosaic.research import code
-from tests.fixtures.workspace import clients, create
-
-
-class ManualExecutor:
-    def __init__(self):
-        self.jobs = []
-
-    def submit(self, fn, *args):
-        future = Future()
-        self.jobs.append((future, fn, args))
-        return future
-
-    def run(self):
-        future, fn, args = self.jobs.pop(0)
-        result = fn(*args)
-        future.set_result(result)
-        return result
+from tests.fixtures.workspace import ManualExecutor, clients, create
 
 
 @pytest.fixture

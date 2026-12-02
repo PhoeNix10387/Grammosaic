@@ -1,13 +1,19 @@
 """Small identity-only fixtures: never run computations or open scientific artifacts."""
 
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from grammosaic.app.accounts import records as account_records  # noqa: F401
-from grammosaic.app.storage import PreparationRow, RelationshipJobRow, RelationshipResultRow
+from grammosaic.app.storage import (
+    CodeRunRow,
+    PreparationRow,
+    RelationshipJobRow,
+    RelationshipResultRow,
+)
 from grammosaic.data.measurements.models import Adoption, ContentReference, ExecutionInput
 from grammosaic.data.measurements.store import adoption_reference
 from grammosaic.research import judgment_dependencies as dependencies
@@ -17,6 +23,7 @@ from grammosaic.research import judgment_dependencies as dependencies
 def saved(monkeypatch):
     engine = create_engine("sqlite://")
     for table in (
+        CodeRunRow.__table__,
         PreparationRow.__table__,
         RelationshipJobRow.__table__,
         RelationshipResultRow.__table__,
@@ -162,3 +169,89 @@ def test_unrelated_nested_payload_is_not_evidence(saved):
         "operation": {"tool": {"execution_input": {"materials": [{"adoption": ref.model_dump()}]}}}
     }
     assert dependencies.resolve_material_dependencies(session, research, entry) == []
+
+
+def test_shared_frozen_reads_keep_individual_bindings_and_aspects(saved, monkeypatch):
+    session, research, ref = saved
+    store = dependencies.store_for(session)
+    reads = Counter()
+
+    def count_reads(method):
+        def read(*args):
+            reads[method] += 1
+            return getattr(store, method)(*args)
+
+        return read
+
+    monkeypatch.setattr(
+        dependencies,
+        "store_for",
+        lambda _session: SimpleNamespace(
+            adoption_content=count_reads("adoption_content"),
+            execution_input=count_reads("execution_input"),
+        ),
+    )
+
+    binding = {"analysis_result": "res", "analysis_input_id": "input"}
+    explicit = {"adoption": ref.model_dump(), "aspects": ["scope"], "reason": "Restricted claim"}
+    originals = [
+        {"record_type": "finding", "bindings": [binding]},
+        {
+            "record_type": "finding",
+            "bindings": [binding],
+            "material_dependencies": [explicit],
+        },
+        {
+            "record_type": "finding",
+            "bindings": [{**binding, "analysis_input_id": "other input"}],
+        },
+    ]
+    projected = dependencies.enrich_dependencies(session, research, [dict(e) for e in originals])
+    assert projected[0]["material_dependencies"][0]["aspects"] == list(dependencies.ASPECTS)
+    assert projected[1]["material_dependencies"] == [explicit]
+    assert projected[2]["status"] == "needs_review"
+    assert "saved analysis identity" in projected[2]["review_reasons"][0]
+    assert reads == {"adoption_content": 1, "execution_input": 1}
+
+    dependencies.enrich_dependencies(session, research, [dict(originals[0])])
+    assert reads == {"adoption_content": 2, "execution_input": 2}
+
+
+@pytest.mark.parametrize("status,expected_reads", [("running", 2), ("succeeded", 1)])
+def test_shared_code_reads_only_reuse_finished_successes(saved, status, expected_reads):
+    session, research, ref = saved
+    session.add(
+        CodeRunRow(
+            id="c",
+            research_id=research.id,
+            operation_id="create",
+            payload={
+                "status": status,
+                "resolved_files": [
+                    {
+                        "kind": "observations",
+                        "provenance": {"materials": [{"adoption": ref.model_dump()}]},
+                    }
+                ],
+            },
+        )
+    )
+    session.flush()
+    code_queries = []
+
+    def count(_conn, _cursor, statement, _args, _context, _many):
+        if "FROM workspace_code_runs" in statement:
+            code_queries.append(statement)
+
+    entries = [
+        {"record_type": "finding", "targets": [{"kind": "code", "id": "c"}]} for _ in range(2)
+    ]
+    engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        dependencies.enrich_dependencies(session, research, entries)
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert len(code_queries) == expected_reads
+    assert entries[0]["material_dependencies"] == entries[1]["material_dependencies"]
+    assert entries[0]["material_dependencies"][0]["aspects"] == ["measurement", "interpretations"]

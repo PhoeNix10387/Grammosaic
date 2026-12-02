@@ -8,6 +8,8 @@ from uuid import uuid4
 from sqlalchemy import select, text
 
 from grammosaic.app.relationships.contracts import (
+    AuthorizeRun,
+    PlanOut,
     StartRelationshipAnalysis,
     StopJob,
 )
@@ -20,6 +22,7 @@ from grammosaic.app.storage import (
     PreparationRow,
     ProposalRecord,
     ReceiptRecord,
+    RelationshipJobRow,
     ResearchActionRow,
     ResearchRecord,
     TaskRow,
@@ -32,6 +35,8 @@ from grammosaic.research.choices import (
     resolve_proposal,
     validate_references,
 )
+from grammosaic.research.materials import same_plan_inputs
+from grammosaic.research.objects import WorkspacePlan
 from grammosaic.research.workspace import now
 
 
@@ -62,8 +67,6 @@ class ResearchActionService:
         ):
             raise StaleVersionError("原助手任务已停止、失败或进入其他执行代次。")
         frozen = task.payload["input"]
-        if frozen["evidence"] != research.payload["evidence"]:
-            raise StaleVersionError("分析选择或输入证据已变化，请使用当前目标。")
         origin = c.ActionOrigin(
             **context.model_dump(),
             research_version=frozen["version"],
@@ -154,164 +157,211 @@ class ResearchActionService:
             _, task, _ = self._origin(session, owner, research_id, context)
             return read_user_message(session, task)
 
-    def start_requested(self, owner, research_id, command: c.StartRequestedAnalysis):
-        """Trusted semantic host only; ordinary tools cannot issue this command."""
-        from grammosaic.app.research.initial_analysis import read_prepared_start
-
-        prepared_start = read_prepared_start(self, owner, research_id, command)
-
-        def write(session):
-            context = command.context
-            identity = f"requested-analysis-{context.user_message_event_id}"
-            previous = session.get(ResearchActionRow, identity)
-            if previous is not None:
-                if previous.research_id != research_id:
-                    raise NotFoundError
-                raise ConflictError(f"此用户消息已开始分析，请读取原动作回执：{identity}。")
-            research, task, origin = self._origin(
-                session,
-                owner,
-                research_id,
-                c.ActionContext(task_id=context.task_id, generation=context.generation),
-            )
-            message = read_user_message(session, task, event_id=context.user_message_event_id)
-            if message.evidence != research.payload["evidence"]:
-                raise ConflictError("开始请求必须使用原用户消息的实际证据。")
-            references = [ref for ref in message.references if ref.kind == "plan"]
-            saved_receipt = task.payload.get("saved_plans", {}).get(context.workspace_plan_id)
-            saved = saved_receipt["value"] if saved_receipt else None
-            if (
-                saved is not None
-                and saved_receipt["generation"] == context.generation
-                and (saved["id"], saved["version"])
-                == (context.workspace_plan_id, context.workspace_plan_version)
-            ):
-                from grammosaic.research.objects import WorkspacePlan
-
-                original = WorkspacePlan.model_validate(saved)
-            else:
-                original = None
-            original = original or next(
+    def _requested_start_target(self, session, owner, research_id, context):
+        identity = f"requested-analysis-{context.user_message_event_id}"
+        previous = session.get(ResearchActionRow, identity)
+        if previous is not None:
+            if previous.research_id != research_id:
+                raise NotFoundError
+            raise ConflictError(f"此用户消息已开始分析，请读取原动作回执：{identity}。")
+        research, task, origin = self._origin(
+            session,
+            owner,
+            research_id,
+            c.ActionContext(task_id=context.task_id, generation=context.generation),
+        )
+        message = read_user_message(session, task, event_id=context.user_message_event_id)
+        if context.input_job_id is not None:
+            reference = next(
                 (
-                    ref.value
-                    for ref in references
-                    if ref.value.id == context.workspace_plan_id
-                    and ref.value.version == context.workspace_plan_version
+                    ref
+                    for ref in message.references
+                    if ref.kind == "input"
+                    and (ref.request.input_job_id, ref.request.input_id)
+                    == (context.input_job_id, context.input_id)
                 ),
                 None,
             )
-            if original is None:
-                from grammosaic.research.objects import WorkspacePlan
-
-                frozen_plan = next(
-                    (
-                        p
-                        for p in task.payload["input"]["plans"]
-                        if p["id"] == context.workspace_plan_id
-                        and p["version"] == context.workspace_plan_version
-                    ),
-                    None,
-                )
-                original = WorkspacePlan.model_validate(frozen_plan) if frozen_plan else None
-            current = next(
+            if reference is None:
+                raise ConflictError("原用户消息未附带此冻结输入。")
+            job = self.relationships._job(session, owner, research_id, context.input_job_id, "input")
+            if (
+                job.generation != reference.value.job.generation
+                or job.status != "ready"
+                or job.payload["input_id"] != context.input_id
+            ):
+                raise StaleVersionError("所附冻结输入的代次、状态或内容身份已改变。")
+            return research, task, origin, message, None, reference.value.plan
+        key = (context.workspace_plan_id, context.workspace_plan_version)
+        references = [
+            ref
+            for ref in message.references
+            if ref.kind == "plan" and (ref.value.id, ref.value.version) == key
+        ]
+        saved = task.payload.get("saved_plans", {}).get(context.workspace_plan_id)
+        if (
+            saved
+            and saved["generation"] == context.generation
+            and (saved["value"]["id"], saved["value"]["version"]) == key
+        ):
+            original = saved["value"]
+        elif references:
+            original = references[0].value.model_dump(mode="json")
+        else:
+            original = next(
                 (
                     p
-                    for p in research.payload.get("plans", [])
-                    if p["id"] == context.workspace_plan_id
+                    for p in task.payload["input"]["plans"]
+                    if (p["id"], p["version"]) == key
                 ),
                 None,
             )
-            if original is not None and current is not None:
-                # Preparation attaches a runtime handle without revising the saved design.
-                # Keep the bound handle so replacement during binding still conflicts.
-                original = original.model_copy(
-                    update={
-                        "preparation_job_id": (
-                            prepared_start.plan if prepared_start is not None else current
-                        )["preparation_job_id"]
-                    }
-                )
-            if original is None or current != original.model_dump(mode="json"):
-                raise StaleVersionError("原消息方案已改变，不能用新内容代替开始请求。")
-            from grammosaic.research.objects import to_execution_design
-
-            to_execution_design(original.definition, original.scope)
-            if not original.analysis_plan_id:
-                from grammosaic.app.research.initial_analysis import begin, start_prepared
-
-                if prepared_start is not None:
-                    return start_prepared(
-                        self,
-                        session,
-                        research,
-                        task,
-                        origin,
-                        message,
-                        command,
-                        original,
-                        prepared_start,
-                    )
-
-                return begin(self, session, research, task, origin, message, command, original)
+        current = next(
+            (p for p in research.payload["plans"] if p["id"] == context.workspace_plan_id),
+            None,
+        )
+        if (
+            original is None
+            or current is None
+            or not same_plan_inputs(current, original)
+            or original["analysis_plan_id"] != current["analysis_plan_id"]
+            or (
+                original["preparation_job_id"] is not None
+                and original["preparation_job_id"] != current["preparation_job_id"]
+            )
+        ):
+            raise StaleVersionError("原消息方案的科学选择或执行绑定已改变。")
+        frozen_analysis = None
+        if current["analysis_plan_id"]:
             frozen_analysis = next(
-                (ref.analysis_plan for ref in references if ref.value.id == original.id), None
+                (ref.analysis_plan for ref in references if ref.analysis_plan), None
             )
             if frozen_analysis is None:
-                from grammosaic.app.relationships.contracts import PlanOut
-
-                binding = task.payload.get("plan_bindings", {}).get(original.id)
+                binding = task.payload.get("plan_bindings", {}).get(current["id"])
                 frozen_analysis = PlanOut.model_validate(binding) if binding else None
-            if frozen_analysis is None or frozen_analysis.id != original.analysis_plan_id:
+            if frozen_analysis is None or frozen_analysis.id != current["analysis_plan_id"]:
                 raise ConflictError("原消息没有关联分析的实际保存修订。")
-            _, plan = self._plan_target(
-                session,
-                owner,
-                research_id,
-                original.analysis_plan_id,
-                frozen_analysis.revision,
-            )
-            target = dict(
-                plan_id=plan.id,
-                preparation=plan.payload["preparation"],
-                specification=plan.payload["specification"],
-            )
-            self._finish_source(session, task)
-            started, _ = self.relationships.start_in_session(
-                session,
-                owner,
-                research_id,
-                StartRelationshipAnalysis(
-                    operation_id=self._domain_operation(command),
-                    **target,
-                ),
-                authorization_note=f"用户请求开始分析（原消息 {message.event_id}）",
-                user_message_event_id=message.event_id,
-            )
-            from grammosaic.app.storage import RelationshipJobRow
-            from grammosaic.research.delegations import begin
+        return research, task, origin, message, current, frozen_analysis
 
+    def start_requested(self, owner, research_id, command: c.StartRequestedAnalysis):
+        """Trusted semantic host only; ordinary tools cannot issue this command."""
+        from grammosaic.app.research.initial_analysis import begin as prepare_analysis
+        from grammosaic.app.research.initial_analysis import read_prepared_start, start_prepared
+        from grammosaic.research.delegations import begin
+        from grammosaic.research.objects import to_execution_design
+
+        prepared_start = prepared_input = frozen = None
+        input_identity = None
+        with self.database.session() as session:
+            self.research.owned(session, owner, research_id)
+            new_start = session.get(ReceiptRecord, (owner, command.operation_id)) is None
+            if new_start:
+                _, _, _, _, _, frozen = self._requested_start_target(
+                    session, owner, research_id, command.context
+                )
+                if command.context.input_job_id is not None:
+                    input_identity = (command.context.input_job_id, command.context.input_id)
+                elif frozen is not None:
+                    ready = self.relationships.ready_run_input(
+                        session, research_id, frozen.id, frozen.revision
+                    )
+                    if ready:
+                        input_identity = (ready.id, ready.payload["input_id"])
+        if input_identity:
+            prepared_input = self.relationships.read_run_input(owner, research_id, *input_identity)
+        elif new_start and frozen is None:
+            prepared_start = read_prepared_start(self, owner, research_id, command)
+
+        def write(session):
+            research, task, origin, message, current, frozen = self._requested_start_target(
+                session, owner, research_id, command.context
+            )
+            if frozen is None:
+                original = WorkspacePlan.model_validate(current)
+                to_execution_design(original.definition, original.scope)
+                if prepared_start is not None:
+                    return start_prepared(
+                        self, session, research, task, origin, message, command, original,
+                        prepared_start,
+                    )
+                return prepare_analysis(
+                    self, session, research, task, origin, message, command, original
+                )
+
+            self._finish_source(session, task)
+            note = f"用户请求开始分析（原消息 {message.event_id}）"
+            if prepared_input is not None:
+                if any(
+                    prepared_input.plan[key] != getattr(frozen, key).model_dump(mode="json")
+                    for key in ("preparation", "specification")
+                ):
+                    raise ConflictError("所选冻结输入与原消息中的执行规格不同。")
+                job, _ = self.relationships.enqueue_in_session(
+                    session,
+                    owner,
+                    research_id,
+                    frozen.id,
+                    AuthorizeRun(
+                        operation_id=self._domain_operation(command),
+                        input_job_id=prepared_input.job_id,
+                        input_id=prepared_input.input_id,
+                        expected_revision=frozen.revision,
+                        authorized=True,
+                        authorization_note=note,
+                    ),
+                    kind="run",
+                    prepared_input=prepared_input,
+                )
+                plan = prepared_input.plan
+                row = session.get(RelationshipJobRow, job["id"])
+                row.binding = {**row.binding, "user_message_event_id": message.event_id}
+            else:
+                _, current_compiled = self.relationships._plan(
+                    session, owner, research_id, frozen.id
+                )
+                target = frozen.model_dump(mode="json")
+                if any(
+                    current_compiled.payload[key] != target[key]
+                    for key in ("preparation", "specification")
+                ):
+                    raise ConflictError("原消息中的执行规格已变化。")
+                started, _ = self.relationships.start_in_session(
+                    session,
+                    owner,
+                    research_id,
+                    StartRelationshipAnalysis(
+                        operation_id=self._domain_operation(command),
+                        plan_id=frozen.id,
+                        preparation=frozen.preparation,
+                        specification=frozen.specification,
+                    ),
+                    authorization_note=note,
+                    user_message_event_id=message.event_id,
+                )
+                plan, job = started["plan"], started["job"]
+                row = session.get(RelationshipJobRow, job["id"])
             begin(
                 session,
                 research,
-                original.model_dump(mode="json"),
-                session.get(RelationshipJobRow, started["job"]["id"]),
-                "input",
+                current,
+                row,
+                job["kind"],
                 source=task,
                 message=message,
                 deliverable="analysis_result",
             )
             receipt = c.ActionReceipt(
-                id=identity,
+                id=f"requested-analysis-{message.event_id}",
                 research_id=research_id,
                 action="start",
                 origin=origin,
                 user_message_event_id=message.event_id,
-                plan=started["plan"],
-                job=started["job"],
+                plan=plan,
+                job=job,
                 continuation_task_id=None,
                 created_at=now(),
             )
-            return self._record(session, "receipt", receipt), started["job"]
+            return self._record(session, "receipt", receipt), job
 
         return self._write(owner, research_id, "start", command, write)
 
@@ -510,6 +560,74 @@ class ResearchActionService:
                 **values, applicable=applicable, preparations=preparations
             ).model_dump(mode="json")
 
+    def assistant_operations(self, owner, research_id, context, *, observed_jobs=()):
+        """Load the live operations and task links supplied in the assistant frame."""
+        with self.database.session() as session:
+            task = self.tasks.owned(session, owner, research_id, context.task_id)
+            preparation = PreparationRow.payload
+            action = ResearchActionRow.payload
+            linked_task = (
+                (action["origin"]["task_id"].as_string() == context.task_id)
+                & (action["origin"]["generation"].as_integer() == context.generation)
+            ) | (action["continuation_task_id"].as_string() == context.task_id)
+            preparation_link = action["preparation"]["id"].as_string()
+            owned_preparations = select(PreparationRow.id).where(
+                PreparationRow.research_id == research_id,
+                PreparationRow.owner_id == owner,
+            )
+            live_preparations = owned_preparations.where(
+                PreparationRow.status.in_(("queued", "running"))
+                | (
+                    (PreparationRow.status == "ready")
+                    & preparation["analysis_requested"].as_boolean().is_(True)
+                    & preparation["analysis_stopped"].as_boolean().is_not(True)
+                    & preparation["analysis_input_job_id"].as_string().is_(None)
+                    & preparation["analysis_error"].as_string().is_(None)
+                ),
+            )
+            linked_preparation = preparation_link.in_(live_preparations)
+            if observed_jobs:
+                linked_preparation |= (
+                    action["job"]["id"].as_string().in_(observed_jobs)
+                    & preparation_link.in_(owned_preparations)
+                )
+            rows = list(session.scalars(
+                select(ResearchActionRow).where(
+                    ResearchActionRow.research_id == research_id,
+                    ResearchActionRow.kind.in_(("choice", "receipt")),
+                    linked_task
+                    | (
+                        (ResearchActionRow.kind == "receipt")
+                        & (action["action"].as_string() == "start")
+                        & linked_preparation
+                    ),
+                )
+            ))
+            receipts = [row.payload for row in rows if row.kind == "receipt"]
+            linked_preparations = {
+                receipt["preparation"]["id"] for receipt in receipts if receipt.get("preparation")
+            }
+            preparations = list(session.scalars(
+                select(PreparationRow.payload)
+                .where(
+                    PreparationRow.research_id == research_id,
+                    PreparationRow.owner_id == owner,
+                    PreparationRow.id.in_(live_preparations)
+                    | PreparationRow.id.in_(linked_preparations),
+                )
+                .order_by(preparation["created_at"].as_string().desc())
+            ))
+            return {
+                "plans_saved_this_generation": [
+                    {"id": saved["value"]["id"], "version": saved["value"]["version"]}
+                    for saved in task.payload.get("saved_plans", {}).values()
+                    if saved["generation"] == context.generation
+                ],
+                "choices": [row.payload for row in rows if row.kind == "choice"],
+                "receipts": receipts,
+                "preparations": preparations,
+            }
+
     def _plan_target(self, session, owner, research_id, plan_id, revision):
         research, plan = self.relationships._plan(session, owner, research_id, plan_id)
         if plan.revision != revision:
@@ -545,7 +663,7 @@ class ResearchActionService:
                     self._proposal_target(session, research_id, option.target.proposal_id)
                 elif option.action == "execute":
                     self._workspace_target(session, owner, research_id, option.target)
-            validate_references(session, task.research_id, refs)
+            validate_references(session, task.research_id, refs, service=self.research, owner=owner)
             result = c.QuestionOut(
                 id=str(uuid4()),
                 research_id=research_id,

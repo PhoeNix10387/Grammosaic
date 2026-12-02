@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from typing import Literal
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, field_validator
 
 from grammosaic.data.measurements.store import content_reference
 from grammosaic.data.samples.analysis_wide import (
@@ -17,7 +17,6 @@ from grammosaic.data.samples.analysis_wide import (
     VERSION,
     read_analysis_wide,
 )
-from grammosaic.data.samples.catalog_context_store import CatalogContextReader
 from grammosaic.data.samples.foundation_context import open_analysis_context
 from grammosaic.data.samples.frozen_groups import unknown_groups, within_groups
 from grammosaic.data.samples.frozen_review import FrozenPreparationReader, pointer_part
@@ -37,10 +36,35 @@ from grammosaic.data.samples.readable_store import _encode
 from grammosaic.data.samples.readable_types import ReadableColumn
 from grammosaic.data.samples.readable_utils import object_key
 
+PHYLOGENY_COLUMNS = {
+    "phylogeny_reference_kind": (
+        "Kind of the adopted frozen reference: exact_leaf uses an original EDGE root path, "
+        "grafted_leaf uses a synthetic terminal branch and its saved attachment path, "
+        "group shares one unit effect within the same reference, and independent has its own "
+        "unit effect apart from other references. Group and independent references have no "
+        "EDGE branches. Null means no resolved frozen kind."
+    ),
+    "phylogeny_match_kind": (
+        "Frozen language-to-reference match. parent_language_reference denotes a dialect "
+        "using its parent language's reference and therefore the same effect. Consult "
+        "phylogeny_reference_kind for the underlying numerical reference."
+    ),
+}
+
 
 class WideQuery(ReviewModel):
     variable_ids: list[str] | None = None
-    scope: GroupScope = Field(default_factory=GroupScope)
+    scope: GroupScope = Field(
+        default_factory=GroupScope,
+        description=(
+            "Restrictions within the original frozen rows. Omit or use null for the saved range."
+        ),
+    )
+
+    @field_validator("scope", mode="before", json_schema_input_type=GroupScope | None)
+    @classmethod
+    def default_to_frozen_range(cls, scope):
+        return GroupScope() if scope is None else scope
 
 
 class WidePage(ReviewModel):
@@ -54,6 +78,15 @@ class WidePage(ReviewModel):
     limit: int
     next_offset: int | None
     rows: list[dict[str, JsonValue]]
+
+
+class WidePhylogenyCoverage(ReviewModel):
+    denominator: int
+    tree_languages: int
+    by_reference_kind: dict[str, int]
+    by_match_kind: dict[str, int]
+    counting_unit: Literal["distinct_prepared_language"] = "distinct_prepared_language"
+    distinct_reference_ids_by_kind: dict[str, int] | None = None
 
 
 class WideSummary(ReviewModel):
@@ -73,6 +106,7 @@ class WideSummary(ReviewModel):
     sample_pairs: int | None
     mixed_languages: int | None
     issues: list[dict[str, JsonValue]]
+    phylogeny_coverage: WidePhylogenyCoverage | None = None
     denominator: str = (
         "Distinct language records with a usable Y observation, then restricted by the query "
         "scope. Y availability is therefore conditional on entry into this prepared table; "
@@ -90,7 +124,7 @@ class AnalysisWideReader(FrozenPreparationReader):
         header, table, guard = read_analysis_wide(
             directory, expected_preparation_id=expected_preparation_id
         )
-        catalog = (open_analysis_context if header.object_keys else CatalogContextReader)(
+        catalog = open_analysis_context(
             Path(catalog_path), expected_id=header.catalog_context_id
         )
         result = cls(header, table, [header.measurements[v.id] for v in header.variables], catalog)
@@ -286,6 +320,16 @@ class AnalysisWideReader(FrozenPreparationReader):
         self._language_glottocodes = {
             o.object_id: context[k].get("glottocode") for k, o in languages.items()
         }
+        reference_kinds = {
+            r["reference_id"]: r["kind"] for r in catalog.header.get("references", [])
+        }
+        self._language_phylogeny = {}
+        for key, language in languages.items():
+            phylogeny = context[key].get("phylogeny") or {}
+            self._language_phylogeny[language.object_id] = {
+                "phylogeny_reference_kind": reference_kinds.get(phylogeny.get("reference_id")),
+                "phylogeny_match_kind": phylogeny.get("match_kind"),
+            }
         self.source = NS(
             id=header.id,
             version=VERSION,
@@ -322,6 +366,7 @@ class AnalysisWideReader(FrozenPreparationReader):
         self.check()
         yid = self.header.response_variable_id
         columns = list(self.header.columns)
+        columns.extend(ReadableColumn(name=name, datatype="string") for name in PHYLOGENY_COLUMNS)
         columns.append(ReadableColumn(name=yid + "__status", datatype="string"))
         columns.extend(
             ReadableColumn(name=v.id + "__usable", datatype="boolean")
@@ -400,6 +445,15 @@ class AnalysisWideReader(FrozenPreparationReader):
                     "coordinates; its Area is not substituted in this column."
                 ),
                 "family_root": "Frozen classification root of the language endpoint.",
+                "phylogeny_reference": (
+                    "Adopted numerical reference ID. When BM is enabled, identical references "
+                    "share an effect. Tree-path covariance is shared root-path length divided "
+                    "by the geometric mean of the two root-to-reference lengths. Read the "
+                    "reference IDs in frozen rows (data.wide_page or the preparation CSV). "
+                    "For installed reference paths, use data.connections kind=phylogeny "
+                    "with those explicit reference_ids and verify provenance."
+                ),
+                **PHYLOGENY_COLUMNS,
             },
         )
 
@@ -408,11 +462,11 @@ class AnalysisWideReader(FrozenPreparationReader):
 
         return review_value_availability(self, query)
 
-    def classification_topology(self, query=None, *, language_ids=None, data_root=None):
+    def classification_topology(self, query=None, *, language_ids=None):
         from .classification_topology import read_classification_topology
 
         return read_classification_topology(
-            self, query, language_ids=language_ids, data_root=data_root
+            self, query, language_ids=language_ids
         )
 
     def _annotated_rows(self, query, ids, rows, *, review=None):
@@ -425,7 +479,7 @@ class AnalysisWideReader(FrozenPreparationReader):
                 pairs[row["language_id"], row["society_id"]],
                 languages[row["language_id"]],
             )
-            annotated = dict(row)
+            annotated = dict(row, **self._language_phylogeny[row["language_id"]])
             for vid in ids:
                 annotated[vid + "__status"] = (
                     "usable" if vid == self.header.response_variable_id else row[vid + "__status"]
@@ -447,6 +501,7 @@ class AnalysisWideReader(FrozenPreparationReader):
             name
             for name in cols
             if name in BASE_COLUMNS
+            or name in PHYLOGENY_COLUMNS
             or name in ids
             or any(
                 name == vid + suffix
@@ -551,6 +606,7 @@ class AnalysisWideReader(FrozenPreparationReader):
     def _project_rows(rows, ids):
         cols = (
             set(BASE_COLUMNS)
+            | set(PHYLOGENY_COLUMNS)
             | set(ids)
             | {
                 v + suffix
@@ -637,6 +693,20 @@ class AnalysisWideReader(FrozenPreparationReader):
             r["society_area"] or "unknown"
             for r in {r["society_id"]: r for r in rows if r["society_id"] is not None}.values()
         )
+        reference_kinds = Counter(
+            self._language_phylogeny[lid]["phylogeny_reference_kind"] or "unresolved"
+            for lid in languages
+        )
+        match_kinds = Counter(
+            self._language_phylogeny[lid]["phylogeny_match_kind"] or "unresolved"
+            for lid in languages
+        )
+        distinct_references = defaultdict(set)
+        for row in rows:
+            reference_id = row["phylogeny_reference"]
+            if reference_id is not None:
+                kind = self._language_phylogeny[row["language_id"]]["phylogeny_reference_kind"]
+                distinct_references[kind or "unresolved"].add(reference_id)
         return WideSummary(
             preparation_id=self.header.id,
             query=query,
@@ -657,4 +727,13 @@ class AnalysisWideReader(FrozenPreparationReader):
             sample_pairs=None,
             mixed_languages=None,
             issues=[],
+            phylogeny_coverage=WidePhylogenyCoverage(
+                denominator=len(languages),
+                tree_languages=reference_kinds["exact_leaf"] + reference_kinds["grafted_leaf"],
+                by_reference_kind=dict(sorted(reference_kinds.items())),
+                by_match_kind=dict(sorted(match_kinds.items())),
+                distinct_reference_ids_by_kind={
+                    kind: len(ids) for kind, ids in sorted(distinct_references.items())
+                },
+            ),
         )

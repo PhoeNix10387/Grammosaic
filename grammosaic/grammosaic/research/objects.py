@@ -143,6 +143,25 @@ class RecordTarget(Model):
         description="Optional exact mark IDs in this original native chart, from code.artifact(mark_query).",
     )
 
+    def overlaps(self, other: "RecordTarget") -> bool:
+        """Whether two references share an addressed research object or part of it."""
+        if (self.kind, self.id) != (other.kind, other.id):
+            return False
+        if self.artifact_name and other.artifact_name and self.artifact_name != other.artifact_name:
+            return False
+        return (
+            not self.selection_ids or not other.selection_ids
+            or not set(self.selection_ids).isdisjoint(other.selection_ids)
+        )
+
+    def evidence_for(self, requested: "RecordTarget") -> bool:
+        """A citation to a container cannot identify a particular file or mark inside it."""
+        if requested.artifact_name and self.artifact_name != requested.artifact_name:
+            return False
+        if requested.selection_ids and not self.selection_ids:
+            return False
+        return self.overlaps(requested)
+
     @model_validator(mode="after")
     def selected_marks(self):
         if self.selection_ids is not None:
@@ -347,6 +366,49 @@ class SaveWorkspacePlan(Operation, PlanContent):
     expected_version: int | None = Field(default=None, ge=1)
     reason: str = ""
     evidence_refs: list[str] = Field(default_factory=list)
+
+
+class PhylogenyUpdate(Model):
+    field: Literal["phylogeny"]
+    value: scientific.PhylogenyParameters | None
+
+
+class SpatialUpdate(Model):
+    field: Literal["spatial"]
+    value: scientific.SpatialParameters | None
+
+
+class FamilyHeterogeneityUpdate(Model):
+    field: Literal["family_heterogeneity"]
+    value: scientific.FamilyHeterogeneity | None
+
+
+class FamilyDecompositionUpdate(Model):
+    field: Literal["family_decomposition"]
+    value: scientific.FamilyDecomposition | None
+
+
+class DependenceRevisionBasis(Model):
+    reason: str = Field(min_length=1)
+    evidence_refs: list[str] = Field(default_factory=list)
+
+
+class UpdateWorkspacePlanDependence(Operation):
+    plan_id: str = Field(min_length=1)
+    expected_version: int = Field(ge=1)
+    updates: list[
+        Annotated[
+            PhylogenyUpdate | SpatialUpdate | FamilyHeterogeneityUpdate | FamilyDecompositionUpdate,
+            Field(discriminator="field"),
+        ]
+    ] = Field(min_length=1, max_length=4)
+    rationale: DependenceRevisionBasis | None = None
+
+    @model_validator(mode="after")
+    def unique_fields(self):
+        if len({update.field for update in self.updates}) != len(self.updates):
+            raise ValueError("同一次修改中每种依赖配置只能出现一次")
+        return self
 
 
 def to_execution_design(

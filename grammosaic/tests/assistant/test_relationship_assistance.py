@@ -86,12 +86,13 @@ def test_repeated_operation_state_does_not_replace_requested_result_and_predicti
             discoverable_tools=["analysis.result", "analysis.predictive"],
         ),
     )
-    surface = SessionPrompt({}, [], driver.skills)
-    catalogue = json.loads(surface.messages("guidance", [], [])[1]["content"])["skills"]
-    result_skill = next(skill for skill in catalogue if skill["id"] == "analysis")
-    assert {"binary-results", "diagnostics"} <= set(result_skill["parts"])
+    messages = SessionPrompt({}, [], driver.skills).messages("guidance", [], [])
+    assert "skills" not in json.loads(messages[1]["content"])
+    offered = {fn["name"]: fn for fn in driver.native_surface()[0]}
+    methods = offered["skill__analysis"]["parameters"]["properties"]["part"]["enum"]
+    assert {"binary-results", "diagnostics"} <= set(methods)
+    assert "analysis__start" not in offered
     driver.open_tools(["analysis.result", "analysis.predictive"])
-    assert "analysis.start" not in json.dumps(catalogue)
 
     def call(name, **arguments):
         return driver.apply(
@@ -107,10 +108,8 @@ def test_repeated_operation_state_does_not_replace_requested_result_and_predicti
         )
 
     feedback = call("research.actions", operation_id=None)
-    assert feedback["error"]["code"] == "no_progress"
-    assert feedback["repeated_invocation"]["tool"] == "research.actions"
-    assert feedback["previous_observation"] == compact(actions.model_dump(), candidate_read=True)
-    assert "other needed sources" in feedback["instruction"]
+    assert feedback["status"] == "ok"
+    assert feedback["result_ref"] == actions.result_ref
     assert not any(value["tool"] == "analysis.result" for value in ctx.results.values())
     driver.activate("analysis", "binary-results")
     driver.activate("analysis", "diagnostics")
@@ -317,8 +316,8 @@ def test_actual_tool_facts_definitions_contributions_locations_equal_http(curren
             json={"location": location},
         ).json()
         assert read.data["value"] == counterpart
-    assert checked(tools, ctx, "analysis.result", **result_binding(o)).status == "ok"
-    assert tools.call(ctx, "analysis.result", result_binding(o)).error.code == "no_progress"
+    overview = checked(tools, ctx, "analysis.result", **result_binding(o))
+    assert checked(tools, ctx, "analysis.result", **result_binding(o)) == overview
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,8 @@ link. No current-material lookup, scientific artifact read, or recursive payload
 is permitted here.
 """
 
+from functools import cached_property
+
 from sqlalchemy import select
 
 from grammosaic.app.storage import (
@@ -25,24 +27,133 @@ def _dict(value):
     return value.model_dump(mode="json") if hasattr(value, "model_dump") else value
 
 
-def validate_dependencies(session, research_id, dependencies):
-    """Validate explicit immutable references within this research's saved history."""
+def _validate_dependencies(dependencies, read_adoption):
     from grammosaic.research.memory_contracts import MaterialDependency
 
     result = []
     for value in dependencies:
         dependency = MaterialDependency.model_validate(_dict(value))
-        store_for(session).adoption_content(research_id, dependency.adoption)
+        read_adoption(dependency.adoption)
         result.append(dependency.model_dump(mode="json"))
     return result
 
 
+def validate_dependencies(session, research_id, dependencies):
+    """Validate explicit immutable references within this research's saved history."""
+    reads = _FrozenReads(session, {"id": research_id})
+    return _validate_dependencies(dependencies, reads.adoption)
+
+
+class _FrozenReads:
+    """Retain verified scientific originals only for one owned projection."""
+
+    def __init__(self, session, research):
+        self.session = session
+        self.research_id = research["id"] if isinstance(research, dict) else research.id
+        self.owner_id = (
+            research.get("owner_id") if isinstance(research, dict) else research.owner_id
+        )
+        self.adoptions = set()
+        self.preparations = {}
+        self.jobs = {}
+        self.results = {}
+        self.code_files = {}
+
+    @cached_property
+    def store(self):
+        return store_for(self.session)
+
+    def adoption(self, reference):
+        key = (reference.id, reference.digest)
+        if key not in self.adoptions:
+            self.store.adoption_content(self.research_id, reference)
+            self.adoptions.add(key)
+
+    def preparation(self, identity):
+        if identity in self.preparations:
+            return self.preparations[identity]
+        row = self.session.execute(
+            select(
+                PreparationRow.research_id,
+                PreparationRow.owner_id,
+                PreparationRow.payload["input"]["execution_input"],
+            ).where(PreparationRow.id == identity)
+        ).first()
+        if row is None or row[0] != self.research_id or (
+            self.owner_id is not None and row[1] != self.owner_id
+        ):
+            return ()
+        if not isinstance(row[2], dict):
+            return ()
+        execution = ExecutionInput.model_validate(row[2])
+        if execution.research_id != self.research_id or execution.execution_id != identity:
+            return ()
+        # The frozen execution must itself exist in the saved execution store.
+        try:
+            saved = self.store.execution_input(self.research_id, identity)
+        except KeyError:
+            return ()
+        if saved != execution:
+            raise ValueError("Preparation disagrees with its frozen execution input")
+        references = tuple(adoption_reference(adoption) for adoption in execution.materials)
+        self.preparations[identity] = references
+        return references
+
+    def job(self, identity):
+        if identity in self.jobs:
+            return self.jobs[identity]
+        row = self.session.execute(
+            select(
+                RelationshipJobRow.research_id,
+                RelationshipJobRow.kind,
+                RelationshipJobRow.binding["plan"]["preparation"]["source_preparation_id"],
+                RelationshipJobRow.payload["input_id"],
+                RelationshipJobRow.payload["content_result_id"],
+                RelationshipJobRow.status,
+            ).where(RelationshipJobRow.id == identity)
+        ).first()
+        if row is None or row[0] != self.research_id or row[1] not in {"input", "run"}:
+            return
+        # Processing may still assign the final input and result identities.
+        if row[5] in {"ready", "succeeded"} and row[2] and row[3] and row[4]:
+            self.jobs[identity] = row
+        return row
+
+    def result(self, identity):
+        if identity not in self.results:
+            # Project identity only. Saved numerical payloads remain unopened.
+            run_id = self.session.scalar(
+                select(RelationshipResultRow.run_id).where(RelationshipResultRow.id == identity)
+            )
+            if run_id is not None:
+                self.results[identity] = run_id
+        return self.results.get(identity)
+
+    def code(self, identity):
+        if identity in self.code_files:
+            return self.code_files[identity]
+        row = self.session.execute(
+            select(
+                CodeRunRow.research_id,
+                CodeRunRow.payload["resolved_files"],
+                CodeRunRow.payload["status"].as_string(),
+            ).where(CodeRunRow.id == identity)
+        ).first()
+        if row is None or row[0] != self.research_id:
+            return ()
+        files = row[1] or ()
+        if row[2] == "succeeded":
+            self.code_files[identity] = files
+        return files
+
+
 def resolve_material_dependencies(session, research, entry):
     """Return explicit and inferred exact references, without reading result tables."""
-    research_id = research["id"] if isinstance(research, dict) else research.id
-    owner_id = research.get("owner_id") if isinstance(research, dict) else research.owner_id
-    entry = _dict(entry)
-    result = validate_dependencies(session, research_id, entry.get("material_dependencies", []))
+    return _resolve_material_dependencies(_FrozenReads(session, research), _dict(entry))
+
+
+def _resolve_material_dependencies(reads, entry):
+    result = _validate_dependencies(entry.get("material_dependencies", []), reads.adoption)
     seen = {(d["adoption"]["id"], d["adoption"]["digest"]) for d in result}
     inferred = {}
     visited = set()
@@ -56,7 +167,7 @@ def resolve_material_dependencies(session, research, entry):
             combined = set(inferred[key]["aspects"]) | set(aspects or ASPECTS)
             inferred[key]["aspects"] = [aspect for aspect in ASPECTS if aspect in combined]
             return
-        store_for(session).adoption_content(research_id, reference)
+        reads.adoption(reference)
         inferred[key] = {
             "adoption": reference.model_dump(),
             "aspects": list(aspects or ASPECTS),
@@ -65,43 +176,12 @@ def resolve_material_dependencies(session, research, entry):
         result.append(inferred[key])
 
     def preparation(identity):
-        row = session.execute(
-            select(
-                PreparationRow.research_id,
-                PreparationRow.owner_id,
-                PreparationRow.payload["input"]["execution_input"],
-            ).where(PreparationRow.id == identity)
-        ).first()
-        if row is None or row[0] != research_id or (owner_id is not None and row[1] != owner_id):
-            return
-        if not isinstance(row[2], dict):
-            return
-        execution = ExecutionInput.model_validate(row[2])
-        if execution.research_id != research_id or execution.execution_id != identity:
-            return
-        # The frozen execution must itself exist in the saved execution store.
-        try:
-            saved = store_for(session).execution_input(research_id, identity)
-        except KeyError:
-            return
-        if saved != execution:
-            raise ValueError("Preparation disagrees with its frozen execution input")
-        for adoption in execution.materials:
-            add(
-                adoption_reference(adoption), f"Frozen adopted input used by preparation {identity}"
-            )
+        for reference in reads.preparation(identity):
+            add(reference, f"Frozen adopted input used by preparation {identity}")
 
     def job(identity, binding=None):
-        row = session.execute(
-            select(
-                RelationshipJobRow.research_id,
-                RelationshipJobRow.kind,
-                RelationshipJobRow.binding["plan"]["preparation"]["source_preparation_id"],
-                RelationshipJobRow.payload["input_id"],
-                RelationshipJobRow.payload["content_result_id"],
-            ).where(RelationshipJobRow.id == identity)
-        ).first()
-        if row is None or row[0] != research_id or row[1] not in {"input", "run"}:
+        row = reads.job(identity)
+        if row is None:
             return
         if binding and any(
             binding.get(key) and binding[key] != row[index]
@@ -121,23 +201,13 @@ def resolve_material_dependencies(session, research, entry):
         if kind == "preparation":
             preparation(identity)
         elif kind == "result":
-            # Project identity columns only; saved numerical payloads remain unopened.
-            row = session.execute(
-                select(RelationshipResultRow.run_id).where(RelationshipResultRow.id == identity)
-            ).first()
-            if row:
-                job(row[0], binding)
+            run_id = reads.result(identity)
+            if run_id:
+                job(run_id, binding)
         elif kind == "job":
             job(identity, binding)
         elif kind == "code":
-            row = session.execute(
-                select(CodeRunRow.research_id, CodeRunRow.payload["resolved_files"]).where(
-                    CodeRunRow.id == identity
-                )
-            ).first()
-            if row is None or row[0] != research_id:
-                return
-            for item in row[1] or []:
+            for item in reads.code(identity):
                 metadata = item.get("provenance", {})
                 if item.get("kind") == "preparation":
                     target("preparation", metadata.get("source_preparation_id"))
@@ -176,11 +246,12 @@ def enrich_dependencies(session, research, entries):
     """Attach frozen provenance to projected finding dictionaries in place."""
     from grammosaic.research.memory_contracts import MaterialDependency
 
+    reads = _FrozenReads(session, research)
     for entry in entries:
         value = _dict(entry)
         if value.get("record_type") == "finding":
             try:
-                dependencies = resolve_material_dependencies(session, research, value)
+                dependencies = _resolve_material_dependencies(reads, value)
             except (KeyError, ValueError) as error:
                 # Invalid saved bindings remain inspectable. Never substitute
                 # today's adoption or make one broken finding block all memory.

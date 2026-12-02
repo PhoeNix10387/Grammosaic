@@ -134,8 +134,10 @@ def test_web_receipt_to_shelf_next_task_record_and_report(
     assert reading.resource_versions == {}
     assert "publication" in reading.data["value"]["content"]["snippet"]
     page = call(tools, ctx, "literature.read", source_ref=page_ref)
-    assert page.data["value"]["reading"]["full_text_available"] is False
+    assert page.data["value"]["reading"]["scope"] == "citation_only"
     assert page.data["value"]["content"] == {}
+    # A second read resolves the same owned source even without an installed library.
+    assert tools.source_read(ctx, "literature.read", {"source_ref": snippet_ref}) == reading
     first_add = call(tools, ctx, "workspace.literature.add", source_ref=snippet_ref)
     shelf = tools.service.get(ctx.owner, ctx.research_id)["literature"]
     assert len(shelf) == 1 and shelf[0]["source_ref"] == snippet_ref
@@ -302,6 +304,11 @@ def test_runtime_continuation_indexes_native_web_sources(
     from tests.fixtures.assistant.native import current_frame, response
 
     monkeypatch.setattr(reviewers, "refresh", lambda *args, **kwargs: [])
+    def unexpected_directory(*args, **kwargs):
+        pytest.fail("Opening an ordinary turn scanned a research-wide directory")
+
+    monkeypatch.setattr("grammosaic.assistant.tasks.writing_sources.saved_source_entries", unexpected_directory)
+    monkeypatch.setattr("grammosaic.research.code.pairing_directory", unexpected_directory)
     ctx, store, receipts = retained(tools, native_response)
     persist(
         store,
@@ -335,12 +342,18 @@ def test_runtime_continuation_indexes_native_web_sources(
                 item for item in frame["saved_evidence"] if item.get("tool") == "literature.web"
             ]
             assert len(sources) == len(receipts)
-            assert {item["reading"]["scope"] for item in sources} == {"search_snippet", "page_read"}
+            assert {item["reading"]["scope"] for item in sources} == {"search_snippet", "citation_only"}
+            assert all(
+                item["reading_kind"] == (
+                    "web_discovery" if item["reading"]["scope"] == "search_snippet"
+                    else "web_source" if item.get("available_for_writing") else "source_metadata"
+                ) for item in sources
+            )
             assert {item["source"]["url"] for item in sources} == {
                 "https://wals.info/",
                 "https://example.com",
             }
-            assert all(item["reading"]["full_text_available"] is False for item in sources)
+            assert all("full_text_available" not in item["reading"] for item in sources)
             assert any(item.get("tool") == "literature.read" for item in frame["saved_evidence"])
             return response(
                 {
@@ -443,6 +456,14 @@ def test_standalone_passage_can_be_adopted_reviewed_and_cited(tools):
     next_ctx = tools.begin(ctx.owner, ctx.research_id)
     start(tools, next_ctx, store)
     assert selected in str(call(tools, next_ctx, "research.memory").data)
+    directory = call(tools, next_ctx, "evidence.sources")
+    entry = next(row for row in directory.data["items"] if row["result_ref"] == ref)
+    assert entry["reading"]["scope"] == "page_read"
+    assert entry["source"]["url"] == "https://example.org/article"
+    assert "Specific passage." not in str(entry)
+    original = call(tools, next_ctx, "evidence.result", **entry["read"]["arguments"])
+    assert original.data["value"]["data"]["value"]["passages"][1] == "Specific passage."
+    assert call(tools, begin(tools), "evidence.sources").data["items"] == []
     wrapped = persist(store, next_ctx, call(tools, next_ctx, "evidence.result", result_ref=selected))
     projected = tools._report_evidence(next_ctx, wrapped.result_ref)
     assert literature_sources([projected]) == [([wrapped.result_ref], ["Source title", "https://example.org/article"])]

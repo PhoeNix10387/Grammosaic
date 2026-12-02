@@ -49,6 +49,7 @@ def backend_research(research):
 
 def model_research_state(service, owner, research_id, research):
     """Current object directory; detailed scientific records have explicit readers."""
+    from grammosaic.research.measurement_interpretations import adopted_context
     from grammosaic.research.reading import research_overview
 
     overview = {
@@ -56,6 +57,9 @@ def model_research_state(service, owner, research_id, research):
         "files": research.get("files", []),
         "updated_at": research.get("updated_at"),
     }
+    overview["measurement_readings"] = adopted_context(
+        service, research_id, research.get("materials", [])
+    )
     for plan, saved_plan in zip(overview["plans"], research.get("plans", []), strict=True):
         materials = {item["id"]: item for item in saved_plan["variables"]}
         for variable in plan["variables"]:
@@ -246,15 +250,26 @@ def model_object_overview(overview, product_readings=None):
     return result
 
 
-def operation_context(state, task_id=None, job_reads=()):
-    """Separate current operations from published suggestions and historical receipts."""
-    state = state or {}
-    preparations = {value["id"]: value for value in state.get("preparations", [])}
-    current_jobs = {
+def operation_jobs(job_reads):
+    return {
         value["data"]["value"]["id"]: value["data"]["value"]
         for value in job_reads
         if value.get("tool") == "analysis.job" and value.get("status") == "ok"
     }
+
+
+def read_assistant_operations(tools, ctx):
+    return tools.service.actions.assistant_operations(
+        ctx.owner, ctx.research_id, tools.action_context(ctx),
+        observed_jobs=operation_jobs(ctx.results.values()),
+    )
+
+
+def operation_context(state, task_id=None, job_reads=()):
+    """Separate current operations from published suggestions and historical receipts."""
+    state = state or {}
+    preparations = {value["id"]: value for value in state.get("preparations", [])}
+    current_jobs = operation_jobs(job_reads)
 
     def unfinished(value):
         return value is not None and (
@@ -335,6 +350,8 @@ def operation_context(state, task_id=None, job_reads=()):
             if choice.get("continuation_task_id") == task_id
         ],
     }
+    if "plans_saved_this_generation" in state:
+        result["plans_saved_this_generation"] = state["plans_saved_this_generation"]
     if not result["preparations"] and not result["submitted_operations"]:
         result.pop("receipt_note")
     return result
@@ -441,24 +458,35 @@ def bounded_worker_context(ctx, row, requested_reads=()):
     }
 
 
-def worker_context(ctx, row, request_text, user_request, state, requested_reads):
-    if row.get("worker") is not None:
-        return bounded_worker_context(ctx, row, requested_reads)
+def cited_operations(ctx, state):
     operations = operation_context(state, ctx.task_id, ctx.results.values())
     for operation in operations["submitted_operations"]:
         started = operation["started_from"]
         if started is None:
             continue
         for ref, result in reversed(list(ctx.results.items())):
-            if result.get("status") != "ok" or result.get("tool") != "research.actions":
+            if result.get("status") != "ok" or result.get("tool") not in {
+                "research.actions", "analysis.start"
+            }:
                 continue
-            receipts = ((result.get("data") or {}).get("value") or {}).get("receipts", [])
+            value = (result.get("data") or {}).get("value") or {}
+            if value.get("id") == operation["id"] and value.get("action") == "start":
+                started["evidence_ref"] = ref + "#/data/value"
+                break
+            receipts = value.get("receipts", [])
             match = next(
                 (i for i, receipt in enumerate(receipts) if receipt["id"] == operation["id"]), None
             )
             if match is not None:
                 started["evidence_ref"] = ref + f"#/data/value/receipts/{match}"
                 break
+    return operations
+
+
+def worker_context(ctx, row, request_text, user_request, state, requested_reads):
+    if row.get("worker") is not None:
+        return bounded_worker_context(ctx, row, requested_reads)
+    operations = cited_operations(ctx, state)
     original_message = user_request.model_dump(mode="json") if user_request else None
     if original_message:
         # The user's command nonce belongs to its receipt, never a new model action.
@@ -524,49 +552,18 @@ def worker_context(ctx, row, request_text, user_request, state, requested_reads)
                if row.get("screen_focus_at_send") else {}),
         },
         **({"selected_recommendation": selected} if selected is not None else {}),
-        "completion_scope": "Complete the actual current request at its entrusted scope. "
-        "Finishing a report revision, reading check or other bounded delivery does not itself "
-        "reassess whether the scientific investigation should stop. When substantive review "
-        "treatment changes a report or judgment, save the treatment linked to the actual reports "
-        "and concerns, without closure_review. If the reviewed report is unchanged and no "
-        "concerns remain, deliver it directly; do not create a reason merely to record delivery. "
-        "Do not correct an earlier scientific closure merely to record that this task is done. "
-        "If the work changes scientific findings, uncertainty or the defensible stopping scope, "
-        "correct the affected judgments and reassess scientific closure when warranted.",
-        "activity_context_note": "research_activities is the current, partial organization of "
-        "actual work, not a complete account or a plan prerequisite. Activities can span turns "
-        "and background work. An inherited activity gives the starting point. Reuse it while the question holds; when evidence changes the question, scope or interpretation, organize the new stage and link the record explaining why. You organize their scientific meaning, hierarchy and supported "
-        "relations; the renderer chooses coordinates and routes. Read workbench/history for "
-        "substantial organization or retrospective work. Current effective judgments remain in "
-        "research_memory; key_records point to originals. Explicit objects retain their exact "
-        "meaning, browsing changes no inputs, and organization grants no new research authority.",
-        "memory_refresh_note": "research_memory is refreshed from shared records before each call. "
-        "Answer explanatory or unrelated questions in conversation. Write a research record or update an activity "
-        "only for a change in this study’s evidence, interpretation, decision, uncertainty or direction; "
-        "save the change and its basis, not the tutorial. "
-        "Each directory entry has a reading_role: current is an active finding, pending "
-        "requires review, history is superseded or retired, closure assesses stopping scope, "
-        "and context supplies guidance, concerns or checks. An active hypothesis is not "
-        "confirmed truth. A new closure does not replace an old finding: scientific "
-        "corrections require explicit supersedes or retire. Read historical explanations "
-        "and full closure answers through research.record.read as needed. "
-        "Context updates replace changed fields and update memory entries "
-        "by ID after tool feedback. A requirement's record_id points to its full wording "
-        "in research_memory; "
-        "read full records as needed. Old dialogue and tool observations retain their "
-        "time and scope. Knowledge summaries retain evidence_refs to saved source readings; "
-        "reuse an applicable qualified judgment, or read its exact evidence when the current "
-        "question needs more detail or challenges it. Saving a source is not adopting a claim. "
-        "Old observations do not override current guidance or corrections. "
-        "Preserve the originating user as "
-        "guidance author=user with source_message_event_id from the real originating user message "
-        "in this research: current_request.original_message.event_id or an earlier message read "
-        "from history. Never invent an event ID or reattribute historical user guidance to the "
-        "assistant. Your own suggestions use author=assistant. Saving guidance "
-        "does not implement it. On actual material, method or code changes, optionally attach "
-        "operation_basis: a short reason, exact saved guidance_ids (requirement:<id>:<version>) "
-        "and saved finding/reason record_ids. Explain what actually changed and what remains "
-        "unresolved, rather than narrating this metadata.",
+        "activity_context_note": (
+            "Activities organize the scientific path and can span turns. Key records link to "
+            "their originals. Read workbench/history when organizing substantial changes."
+        ),
+        "memory_refresh_note": (
+            "Each record's status, scope and revision links determine its current use. "
+            "A current hypothesis remains a hypothesis; a pending or historical judgment "
+            "needs checking before reuse. A closure applies to its stated scope. "
+            "A linked requirement carries its expert's words; the applied change is a separate "
+            "operation. Read source evidence when its meaning is disputed. Read the full "
+            "record by ID through research.record.read."
+        ),
         "delegated_request": delegated_request,
         "delegation": delegation,
         "research_state": {
@@ -582,6 +579,7 @@ def worker_context(ctx, row, request_text, user_request, state, requested_reads)
                 *(
                     "bag",
                     "materials",
+                    "measurement_readings",
                     "literature",
                     "files",
                     "products",

@@ -136,7 +136,7 @@ def test_existing_report_read_accepts_planless_work_and_excludes_withdrawn_guida
     client.post(root + f"/requirements/{guidance['id']}/remove", json=op(expected_version=1))
     service = client.app.state.actions.research
     owner = client.get("/api/auth/me").json()["id"]
-    relationships = SimpleNamespace(plans=lambda *args: [])
+    relationships = SimpleNamespace(plans=lambda *args, **kwargs: [])
     all_materials = collect_materials(service, relationships, owner, study["id"])
     assert all_materials.delegations[0].id == started["delegations"][0]["id"]
     assert all_materials.research.requirements == []

@@ -5,10 +5,11 @@ import type {
   HistorySource,
   PathEdge,
   PathNode,
+  PathTarget,
   ResearchPath,
 } from "../../shared/api/workspace";
 
-export type ActivityArrival = { key: string; activity?: string; related?: string[] };
+export type ActivityArrival = { key: string; activity?: string; related?: string[]; products?: PathTarget[] };
 export type { Activity, HistoryReading, HistorySource };
 export type SourceRef = components["schemas"]["ActivitySourceRef"];
 export type HistorySelection = {
@@ -26,6 +27,22 @@ export type ActivityGraphRelation = {
   target_id: string;
   record_id: string;
 };
+
+/** The analytical reading follows actual method ownership and its saved ancestors. */
+export function analysisTracks(activities: Activity[], methods: ReadonlyMap<string, readonly PathNode[]>, ungroupedId: string) {
+  const byId = new Map(activities.map(item => [item.id, item]));
+  const visible = new Set<string>();
+  for (const activity of activities) {
+    if (activity.id === ungroupedId || (!methods.has(activity.id) && !activity.reviewed_change)) continue;
+    let current = byId.get(activity.id);
+    while (current && !visible.has(current.id)) {
+      visible.add(current.id);
+      current = byId.get(current.parent_id ?? "");
+    }
+  }
+  if (!visible.size || !activities.some(a => !visible.has(a.id))) return;
+  return { activities: activities.filter(a => visible.has(a.id)), visible };
+}
 
 /** Hidden activity endpoints resolve to the closest visible ancestor. */
 export function activityGraph(

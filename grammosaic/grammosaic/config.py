@@ -10,6 +10,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
+def variable_search_root(config) -> Path:
+    return getattr(config, "variable_search_root", None) or (
+        config.runtime_root / "data/foundation-search"
+    )
+
+
 class ResourceConfig(BaseSettings):
     """Paths and settings for independent scientific and account services."""
 
@@ -77,11 +83,3 @@ class ResourceConfig(BaseSettings):
             return self.database_url_override
         path = (self.runtime_root / "state" / "accounts.sqlite3").resolve()
         return f"sqlite+pysqlite:///{path}"
-
-    @property
-    def edge_tree(self) -> Path:
-        return self.data_root / "public/edge/v2.0.0/upstream/summary.tree"
-
-    @property
-    def prepared_root(self) -> Path:
-        return self.data_root / "databases/prepared"

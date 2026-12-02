@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 from research_methods.models.binary.execution import RUNNER
 
+from grammosaic.modeling.methods import relationship_runtime as source_binding
 from grammosaic.modeling.methods.loo import LOOAvailability, SavedLOO, validate_loo_sample
 
 
@@ -100,13 +101,14 @@ stopifnot(!unstable$reliable,unstable$bad_pareto_k_count==1L)
 
 
 def test_saved_loo_lifecycle_preserves_original_sample_sources_and_fact(tmp_path, monkeypatch):
+    from research_methods import execution as storage
+
     from grammosaic.modeling.methods import additive_contracts as contracts
     from grammosaic.modeling.methods import additive_service as service
-    from grammosaic.modeling.methods import relationship_runtime as storage
     from tests.fixtures.modeling.additive_saved import frozen
 
     directory, input_view, _, _ = frozen(tmp_path, monkeypatch, ("nominal",))
-    original_runner = storage._run_r
+    original_runner = storage.run_r
     template = synthetic_loo()
     saved_loo = None
 
@@ -137,7 +139,7 @@ def test_saved_loo_lifecycle_preserves_original_sample_sources_and_fact(tmp_path
         raw["joint_posterior"]["sha256"] = storage.digest(posterior_path)
         storage.save(result_path, raw)
 
-    monkeypatch.setattr(storage, "_run_r", synthetic_runner)
+    monkeypatch.setattr(storage, "run_r", synthetic_runner)
     result_directory = tmp_path / "result"
     result = service.fit_saved(directory, result_directory, expected_input_id=input_view.input_id)
     original_bytes = (result_directory / "result.json").read_bytes()
@@ -172,11 +174,13 @@ def test_saved_loo_lifecycle_preserves_original_sample_sources_and_fact(tmp_path
 
 
 def test_attached_loo_keeps_core_identity_and_reads_exact_source(tmp_path, monkeypatch):
+    from research_methods import execution as storage
+
     from grammosaic.modeling.methods import additive_service as service
-    from grammosaic.modeling.methods import relationship_runtime as storage
+    from grammosaic.modeling.methods.model_comparison import read_comparison_member
     from tests.fixtures.modeling.additive_saved import frozen
 
-    actual_runner = storage._run_r
+    actual_runner = storage.run_r
     directory, input_view, _, _ = frozen(tmp_path, monkeypatch, ("nominal",))
     result_directory = tmp_path / "result"
     initial = service.fit_saved(directory, result_directory, expected_input_id=input_view.input_id)
@@ -186,7 +190,7 @@ def test_attached_loo_keeps_core_identity_and_reads_exact_source(tmp_path, monke
         for name in ("result.json", "manifest.json", "joint-posterior.json")
     }
     # Only the small PSIS calculation executes R, against synthetic saved draws.
-    monkeypatch.setattr(storage, "_run_r", actual_runner)
+    monkeypatch.setattr(storage, "run_r", actual_runner)
     value = service.calculate_loo(
         result_directory,
         expected_input_id=input_view.input_id,
@@ -213,19 +217,40 @@ def test_attached_loo_keeps_core_identity_and_reads_exact_source(tmp_path, monke
             expected_input_id=input_view.input_id,
             expected_result_id=initial.result_id,
         )
+
+    def read_scores():
+        return read_comparison_member(
+            directory,
+            result_directory,
+            input_id=input_view.input_id,
+            result_id=initial.result_id,
+        ).result.loo
+
+    assert read_scores() == value
+    for path, error in (
+        (result_directory / "joint-posterior.json", "Joint posterior hash differs"),
+        (result_directory / "loo" / "loo.json", "Frozen artifact bytes changed"),
+    ):
+        data = path.read_bytes()
+        path.write_bytes(data + b" ")
+        with pytest.raises(ValueError, match=error):
+            read_scores()
+        path.write_bytes(data)
     request = result_directory / "loo" / "request.json"
     raw = json.loads(request.read_text())
     code = "research_methods/validation.R"
-    assert raw["execution_code"][code] == storage.digest(storage.code_path(code))
+    assert raw["execution_code"][code] == storage.digest(source_binding.code_path(code))
     raw["result_id"] = "wrong-result"
     storage.save(request, raw)
-    storage._seal(request.parent, "relationship-loo-v1")
+    storage.seal(request.parent, "relationship-loo-v1")
     with pytest.raises(ValueError, match="source binding"):
         service.read_result(
             result_directory,
             expected_input_id=input_view.input_id,
             expected_result_id=initial.result_id,
         )
+    with pytest.raises(ValueError, match="source binding"):
+        read_scores()
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -247,7 +272,7 @@ def test_attached_loo_failure_keeps_fitted_result_readable(tmp_path, monkeypatch
 
     from research_methods import execution
 
-    monkeypatch.setattr(execution, "_run_r", fail)
+    monkeypatch.setattr(execution, "run_r", fail)
     with pytest.raises(type(error), match=str(error)):
         service.calculate_loo(
             output, expected_input_id=input_view.input_id, expected_result_id=result.result_id
@@ -270,8 +295,9 @@ def test_attached_loo_failure_keeps_fitted_result_readable(tmp_path, monkeypatch
 def test_loo_initialization_is_unpublished_until_state_exists(
     tmp_path, monkeypatch, initialization
 ):
+    from research_methods import execution as storage
+
     from grammosaic.modeling.methods import additive_service as service
-    from grammosaic.modeling.methods import relationship_runtime as storage
     from tests.fixtures.modeling.additive_saved import frozen
 
     directory, input_view, _, _ = frozen(tmp_path, monkeypatch, ("nominal",))
@@ -286,7 +312,7 @@ def test_loo_initialization_is_unpublished_until_state_exists(
         )
     if initialization == "staged_state":
         (sidecar / "state.json.tmp").write_text('{"status": "run')
-    monkeypatch.setattr(storage, "_run_r", lambda *a, **k: pytest.fail("reads cannot calculate"))
+    monkeypatch.setattr(storage, "run_r", lambda *a, **k: pytest.fail("reads cannot calculate"))
     assert (
         service.read_result_view(
             directory,

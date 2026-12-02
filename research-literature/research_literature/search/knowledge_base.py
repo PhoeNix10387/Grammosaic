@@ -386,7 +386,8 @@ class LiteratureKnowledgeBase:
 
     def quote(self, document_id, unit_id, start, end, text_sha256):
         with self.reader(document_id) as reader:
-            return reader.quote(unit_id, start, end, text_sha256)
+            quote = reader.quote(unit_id, start, end, text_sha256)
+        return {**quote, "source": self._source(self.documents[document_id], location=quote)}
 
     def close(self) -> None:
         for _, reader in self._readers.values():

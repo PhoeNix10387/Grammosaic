@@ -147,7 +147,7 @@ def test_native_loop_repairs_a_mixed_scope_conflict():
 
     research = {"evidence": "synthetic"}
     tools = synthetic_tools(check_scope)
-    tools.service = NS(get=lambda *_: research)
+    tools.service = NS(assistant_state=lambda *_: research)
     ctx = Invocation("owner", "research", research)
     agent = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=["synthetic"]))
     requests = []
@@ -222,7 +222,6 @@ def test_unknown_exploration_material_is_correctable_without_losing_owned_or_ver
     tools = object.__new__(ResearchTools)
     tools.service = service
     tools.resource_versions = lambda: {}
-    tools.reused_read = lambda *a, **kw: None
     tools.tools = {
         "exploration.read": Tool(
             "exploration.read",
@@ -246,12 +245,6 @@ def test_unknown_exploration_material_is_correctable_without_losing_owned_or_ver
     assert corrected.status == "ok"
     assert corrected.data["value"]["variables"] == [material["measurement"]["id"]]
 
-    # A real source version change still stops the read before domain resolution.
-    owned_calls = service.owned.call_count
-    research["evidence"] = "changed-evidence"
-    stale = tools.call(ctx, "exploration.read", {"query": {"variables": [material["id"]]}})
-    assert stale.error.code == "stale_version"
-    assert service.owned.call_count == owned_calls
     research["evidence"] = "original-evidence"
     service.owned.side_effect = InvalidAuthorizationError("Foreign research")
     denied = tools.call(ctx, "exploration.read", {"query": {"variables": [material["id"]]}})
@@ -305,11 +298,12 @@ def test_application_handles_resolve_frozen_ids_and_preserve_owned_checks():
     database_session.__enter__ = Mock(return_value=session)
     database_session.__exit__ = Mock(return_value=False)
     service.database = NS(session=lambda: database_session)
-    service.research = NS(owned=Mock())
+    service.research = NS(require_owner=Mock())
     service._job = Mock(return_value=NS(payload={"input_id": "frozen-input"}))
     service.result = Mock(return_value={"unchanged": "result"})
     service.input = Mock(return_value={"unchanged": "input"})
     assert service.resolve_result("owner", "research", "handle") == {"unchanged": "result"}
+    service.research.require_owner.assert_called_once_with(session, "owner", "research")
     service.result.assert_called_once_with(
         "owner", "research", "handle", "frozen-input", "frozen-result"
     )
@@ -319,3 +313,12 @@ def test_application_handles_resolve_frozen_ids_and_preserve_owned_checks():
     with pytest.raises(InvalidAuthorizationError):
         service.resolve_result("other-owner", "research", "handle")
     assert service.result.call_count == 1
+
+
+def test_missing_optional_semantic_resource_allows_another_evidence_route():
+    from research_literature.errors import SemanticRetrievalUnavailable
+    def no_semantic(*args):
+        raise SemanticRetrievalUnavailable("No configured retrieval device.")
+    result = dispatch(no_semantic, {"number": 1})
+    assert result.error.code == "service_unavailable"
+    assert "Keyword lookup" in result.error.message and not result.result_ref

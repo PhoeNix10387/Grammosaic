@@ -22,6 +22,7 @@ from grammosaic.research.choices import (
     ResolveProposal,
     SaveRequirement,
 )
+from grammosaic.research.comparison_delivery import CommonSampleReading, read_common_sample
 from grammosaic.research.data_connections import ConnectionQuery, read_connections
 from grammosaic.research.delegations import StartResearchDelegation, start_research
 from grammosaic.research.delivery import ReportDelivery
@@ -490,6 +491,10 @@ def install_routes(app, research, user):
     @app.post(base + "/plans/common-sample/start", response_model=CommonSampleStartOut)
     def start_common_sample(research_id: str, body: StartCommonSample, current: CurrentUser):
         return research.start_common_sample(current.id, research_id, body)
+
+    @app.get(base + "/common-sample/{preparation_job_id}", response_model=CommonSampleReading)
+    def common_sample_read(research_id: str, preparation_job_id: str, current: CurrentUser):
+        return read_common_sample(research, current.id, research_id, preparation_job_id)
 
     @app.post(base + "/plans/{plan_id}/start", response_model=WorkspacePlanStartOut)
     def start_plan(research_id: str, plan_id: str, body: StartWorkspacePlan, current: CurrentUser):

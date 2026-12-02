@@ -340,3 +340,7 @@ python -m research_data.cli --database language-society describe dplace:dplace-d
 ```
 
 方法说明包含规则、种子、等距容差及抽签身份规则。导出保护覆盖准备源目录和源发布资料。概览不携带完整对象或候选列表，完整记录可按需要直接交给代码。
+
+## 实现入口
+
+[工具入口](../research_data/tools.py)负责选择数据源和执行查询。[来源说明](../research_data/source_tools.py)组织可检索的对象与字段含义，[来源行读取](../research_data/source_rows.py)按查询选择原对象和列。[读取响应](../research_data/read_response.py)消费行流并生成统计、页面或导出文件，[分页约定](../research_data/tool_response.py)生成续读参数。Python、命令行和 Agent 使用同一套查询与导出行为。

@@ -6,15 +6,12 @@ import pytest
 
 from grammosaic.research import delegations
 from tests.fixtures.assistant.actions import artifact, step
-from tests.fixtures.assistant.frozen_reviews import finish
 from tests.fixtures.autoresearch import run_observed
 from tests.fixtures.data.code_foundation import code_foundation
 from tests.fixtures.data.derived_preparation import derived_preparation
 from tests.fixtures.data.preparation import sources
 from tests.fixtures.research_journey import native_journey as journey
 from tests.fixtures.workspace import clients, op
-
-pytestmark = pytest.mark.usefixtures("archived_multi_agent")
 
 
 def run_script(f, row, decisions):
@@ -42,27 +39,12 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
     f = journey
     f.runtime = f.a.app.state.assistant
     submitted = []
-    reviews = []
 
     def submit(owner, research_id, task):
-        review = (task.get("worker") or {}).get("review")
-        if review:
-            reviews.append(task)
-            from grammosaic.assistant.tools.worker_scope import review_report_ids
-            from tests.fixtures.assistant.actions import call
-
-            for report_id in review_report_ids(task["worker"]):
-                body = call(f, task, "workspace.report.read", report_id=report_id, reading="body")
-                assert body.status == "ok", body.error
-                assert body.data["value"]["body"]
-            finish(f.runtime, task)
-        else:
-            submitted.append(task)
+        assert task.get("worker") is None
+        submitted.append(task)
 
     monkeypatch.setattr(f.runtime, "submit", submit)
-
-    def read_review(index):
-        return step("research.worker.read", worker_id=reviews[index]["id"])
 
     response = f.a.post(
         f.root + "/bag",
@@ -159,7 +141,6 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
     preparation_id = plan()["preparation_job_id"]
     f.service.research.preparations._execute(preparation_id, 1, f.assets)
     assert len(submitted) == 2
-    assert not reviews
     after_preparation = submitted[-1]
     assert after_preparation["delegation_id"] == identity
     assert not after_preparation["background_delivery"]
@@ -206,10 +187,9 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
                 "step": {
                     "kind": "finish",
                     "disposition": "continue",
-                    "report": {"text": "The saved method is ready for review.", "gaps": []},
+                    "report": {"text": "The saved method is ready.", "gaps": []},
                 }
             },
-            lambda: read_review(0),
             lambda: {
                 "step": {
                     "kind": "finish",
@@ -274,10 +254,13 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
                 ),
                 lambda: step(
                     "workspace.plan.compare_start",
-                    left_plan_id=plan()["id"],
-                    right_plan_id=alternative()["id"],
-                    left_expected_version=plan()["version"],
-                    right_expected_version=alternative()["version"],
+                    plans=[
+                        {"plan_id": plan()["id"], "expected_version": plan()["version"]},
+                        {
+                            "plan_id": alternative()["id"],
+                            "expected_version": alternative()["version"],
+                        },
+                    ],
                 ),
                 lambda: {
                     "step": {
@@ -286,8 +269,6 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
                         "report": {"text": "The comparison method is saved.", "gaps": []},
                     }
                 },
-                lambda: read_review(0),
-                lambda: read_review(-1),
                 lambda: {
                     "step": {
                         "kind": "finish",
@@ -348,20 +329,28 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
             "qualification": "Synthetic saved evidence; no scientific acceptance claimed.",
         }
 
+    def private_draft_id():
+        draft = artifact(f, report_task, "workspace.report.generate")["data"]["value"]
+        assert draft["publication"] == "draft" and not draft["complete"]
+        assert current()["status"] != "completed"
+        assert f.a.get(f.root + "/reports").json() == []
+        assert f.a.get(f.root + "/reports/" + draft["id"]).status_code == 404
+        return draft["id"]
+
+    def request_publication(*, include_closure=True):
+        closure = artifact(f, report_task, "research.record.save")["data"]["value"]
+        return step(
+            "workspace.report.generate",
+            complete=True,
+            report_id=private_draft_id(),
+            closure_record_id=closure["id"] if include_closure else None,
+        )
+
     result = run_script(
         f,
         report_task,
         [
             *read_result,
-            lambda: step(
-                "workspace.report.generate",
-                complete=True,
-                report={
-                    "title": "Closure review has not yet been saved",
-                    "answer": report_claim("The saved relationship supports a bounded answer."),
-                },
-            ),
-            lambda: step("research.memory"),
             lambda: step(
                 "research.record.save",
                 record_type="reason",
@@ -379,7 +368,7 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
             ),
             lambda: step(
                 "workspace.report.generate",
-                complete=False,
+                complete=True,
                 closure_record_id=artifact(f, report_task, "research.record.save")["data"]["value"][
                     "id"
                 ],
@@ -420,27 +409,11 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
                     },
                 },
             ),
-        ],
-    )
-    assert result["result"]["disposition"] == "wait_background"
-    assert f.a.get(f.root + "/reports").json() == []
-    delivery_task = submitted[-1]
-    assert delivery_task["parent_id"] == report_task["id"]
-    draft_id = artifact(f, report_task, "workspace.report.generate")["data"]["value"]["id"]
-    result = run_script(
-        f,
-        delivery_task,
-        [
-            lambda: step("workspace.report.read", report_id=draft_id, reading="body"),
-            lambda: read_review(-1),
-            lambda: step(
-                "workspace.report.generate",
-                complete=True,
-                report_id=draft_id,
-                closure_record_id=artifact(f, report_task, "research.record.save")["data"]["value"][
-                    "id"
-                ],
-            ),
+            lambda: request_publication(include_closure=False),
+            lambda: step("workspace.report.read", report_id=private_draft_id(), reading="figures"),
+            request_publication,
+            lambda: step("workspace.report.read", report_id=private_draft_id(), reading="body"),
+            request_publication,
             lambda: {
                 "step": {
                     "kind": "finish",
@@ -453,14 +426,6 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
     assert current()["status"] == "completed", [
         item for item in f.strategy_requests[-1] if item.get("type") == "function_call_output"
     ]
-    scopes = [task["worker"]["review"] for task in reviews]
-    assert any(key.startswith("closure:") for scope in scopes for key in scope["nodes"])
-    assert any(
-        result["content_result_id"] == run["content_result_id"]
-        for scope in scopes
-        for node in scope["facts"]["nodes"].values()
-        for result in node.get("execution", {}).get("results", [])
-    )
     report_id = f.a.get(f.root + "/reports").json()[0]["id"]
     preview = f.a.get(f.root + "/reports/" + report_id).json()
     from grammosaic.app.reports import read_report
@@ -491,7 +456,7 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
     assert result_frames
     for frame in result_frames:
         assert frame["delegation"]["result"]["input_id"] == run["input_id"]
-        assert "analysis.result" in {item["name"] for item in frame["tools"]}
+        assert "analysis__result" in frame["native_functions"]
     assert "<svg" in report["html"]
     assert figure_run["result_handle"] in {
         figure["result_handle"]
@@ -507,8 +472,24 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
     assert artifact(f, report_task, "analysis.result")["result_ref"] in {
         evidence["reference"].partition("#")[0] for evidence in report["materials"]["evidence"]
     }
-    receipt = artifact(f, delivery_task, "workspace.report.generate")["data"]["value"]
-    assert receipt["id"] == report_id and "html" not in receipt
+    outputs = f.runtime.store.artifacts(f.owner, f.research["id"], report_task["id"]).values()
+    body_reads = [
+        item
+        for item in outputs
+        if item["tool"] == "workspace.report.read"
+        and item["status"] == "ok"
+        and item["input"].get("reading") == "body"
+    ]
+    assert len(body_reads) == 1
+    assert body_reads[0]["input"]["report_id"] == report_id
+    assert body_reads[0]["data"]["value"]["body"]
+    receipts = [
+        item["data"]["value"]
+        for item in outputs
+        if item["tool"] == "workspace.report.generate" and item["status"] == "ok"
+    ]
+    assert sorted(item["publication"] for item in receipts) == ["draft", "published"]
+    assert all(item["id"] == report_id and "html" not in item for item in receipts)
     rejected = [
         event["data"]
         for event in f.runtime.store.events(f.owner, f.research["id"], report_task["id"])
@@ -516,10 +497,10 @@ def test_selected_materials_prepare_fit_and_report_share_one_delegation(
         and event["data"]["tool"] == "workspace.report.generate"
         and event["data"]["status"] == "error"
     ]
-    assert len(rejected) == 1 and rejected[0]["error"]["code"] == "invalid_input"
+    assert [item["error"]["code"] for item in rejected] == ["invalid_input", "review_pending"]
     # Replayed completion callbacks do not create another assistant turn or report.
     delegations.feedback(f.service.research, "run", run["id"], run["generation"])
-    assert len(submitted) == (5 if compare else 4)
+    assert len(submitted) == (4 if compare else 3)
     assert len(f.a.get(f.root + "/reports").json()) == 1
     assert len([t["id"] for t in current()["targets"] if t["kind"] == "plan"]) == (
         2 if compare else 1

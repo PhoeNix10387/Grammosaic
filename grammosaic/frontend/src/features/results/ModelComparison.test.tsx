@@ -181,10 +181,10 @@ it("starts only the explicit selected current plans, without reading or fitting 
     expect(workspaceApi.startCommonSample).toHaveBeenCalledWith(
       "s",
       expect.objectContaining({
-        left_plan_id: "a",
-        right_plan_id: "b",
-        left_expected_version: 2,
-        right_expected_version: 3,
+        plans: [
+          { plan_id: "a", expected_version: 2 },
+          { plan_id: "b", expected_version: 3 },
+        ],
       }),
     ),
   );

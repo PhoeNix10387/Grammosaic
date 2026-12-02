@@ -7,6 +7,7 @@ from time import monotonic
 from sqlalchemy import text
 
 from grammosaic.app.storage import RelationshipJobRow
+from grammosaic.assistant.workflows.predictive_feedback import predictive_overview
 from grammosaic.modeling.methods.additive_contracts import OBSERVATION_MODEL, frozen_specification
 from grammosaic.modeling.methods.predictive_service import calculate_predictive_review
 
@@ -54,6 +55,7 @@ def calculate_for_run(service, identity, generation, binding, payload, directory
                 draws=None,
                 seed=request["seed"],
                 stop_requested=lambda: service.cancelled(identity, generation),
+                overview_projection=predictive_overview,
                 on_process_started=lambda pid: service.record_process(
                     identity, generation, pid
                 ),
@@ -110,6 +112,7 @@ def retry_for_run(service, identity, generation, kind):
                 draws=request["draws"] if kind == "prior" else None,
                 seed=request["seed"],
                 stop_requested=lambda: retry_cancelled(service, identity, generation, kind),
+                overview_projection=predictive_overview,
                 on_process_started=lambda pid: service.record_process(
                     identity, generation, pid, predictive_kind=kind
                 ),

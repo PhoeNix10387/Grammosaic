@@ -5,11 +5,8 @@ import time
 from copy import deepcopy
 from uuid import uuid4
 
-from pydantic import ValidationError
-
-from grammosaic.assistant.tools.dispatcher import REUSABLE_READS, ResearchTools, ToolFailure
+from grammosaic.assistant.tools.dispatcher import ResearchTools, ToolFailure
 from grammosaic.assistant.tools.handlers.frozen_reviews import FROZEN_REVIEW_READS
-from grammosaic.errors import ConflictError, NotFoundError
 
 
 class Journal(list):
@@ -51,6 +48,15 @@ class DurableTools(ResearchTools):
         self.preparation_delivery_target = None
         self.preparation_delivery_ids = None
 
+    @property
+    def overview_job_ids(self):
+        """The preparation jobs actually assigned to this background delivery."""
+        if self.preparation_delivery_target is None:
+            return ()
+        return tuple(sorted(self.preparation_delivery_ids or {
+            self.preparation_delivery_target["preparation_job_id"]
+        }))
+
     def workspace_plan(self, ctx, args):
         if self.delivery_binding is not None:
             if self.delivery_plan is None or args.plan_id != self.delivery_plan["id"]:
@@ -61,19 +67,18 @@ class DurableTools(ResearchTools):
         return super().workspace_plan(ctx, args)
 
     def check(self, ctx):
-        if not self.runtime.store.live(self.row["id"], self.generation):
+        if not ctx.cancelled.is_set() and not self.runtime.store.live(self.row["id"], self.generation):
             ctx.cancel()
         if ctx.cancelled.is_set():
             raise ToolFailure("cancelled", "Task stopped; late output discarded")
-        return super().check(ctx)  # The live state does not replace the frozen view.
 
-    def call(self, ctx, name, arguments, *, track_action=True):
-        self.check(ctx)
+    def call(self, ctx, name, arguments):
         if self.comparison_delivery is not None:
             references = [
                 reference for pair in self.comparison_delivery for reference in pair.values()
             ]
-            if name == "analysis.model_comparison" and arguments not in self.comparison_delivery:
+            pair = {side: arguments.get(side) for side in ("left", "right")}
+            if name == "analysis.model_comparison" and pair not in self.comparison_delivery:
                 raise ToolFailure(
                     "invalid_reference", "Comparison delivery must retain its original result pairs"
                 )
@@ -127,16 +132,13 @@ class DurableTools(ResearchTools):
                     "Background delivery may read the original work or ask the researcher; "
                     "it cannot change research materials or start calculations",
                 )
-        if (
-            self.preparation_delivery_target is not None
-            and arguments.get("preparation_job_id") is not None
-            and arguments["preparation_job_id"] not in (
-                self.preparation_delivery_ids
-                or {self.preparation_delivery_target["preparation_job_id"]}
-            )
-        ):
+        job_id = arguments.get("preparation_job_id")
+        assigned = self.overview_job_ids if job_id is not None else ()
+        if assigned and job_id not in assigned:
             raise ToolFailure(
-                "invalid_reference", "Overview reads must retain the original preparation"
+                "invalid_reference",
+                "Overview reads must retain the original preparation. Available "
+                "preparation_job_id values for this delivery: " + ", ".join(assigned),
             )
         if self.delivery_binding is not None:
             if name == "workspace.plan.read" and (
@@ -163,54 +165,10 @@ class DurableTools(ResearchTools):
                         "invalid_reference",
                         "Delivery reads must retain the original result and input",
                     )
-        if name in REUSABLE_READS:
-            try:
-                reused = self.reused_read(ctx, name, arguments, track_action=track_action)
-            except (
-                ToolFailure,
-                ConflictError,
-                NotFoundError,
-                ValidationError,
-                ValueError,
-                RuntimeError,
-                OSError,
-                KeyError,
-            ):
-                return super().call(ctx, name, arguments, track_action=track_action)
-            if reused is not None:
-                return reused  # No GPU queue or second dispatch for a compatible read.
-        search_object = {
-            "web.search": "公开资料", "variables.keyword": "变量", "variables.semantic": "变量",
-            "literature.keyword": "文献", "literature.hybrid": "文献", "literature.catalogue": "文献",
-        }.get(name)
-        phase = f"正在查找{search_object}" if search_object else {
-            "web.fetch": "正在核对网页来源",
-            "exploration.read": "检查样本与分布",
-            "analysis.result": "读取分析结果",
-            "analysis.predictive": "查看预测检查",
-            "analysis.predictive.retry": "重新执行预测检查",
-            "analysis.model_comparison": "比较模型结果",
-            "workspace.plan.save": "保存分析设置",
-            "workspace.plan.prepare": "准备分析资料",
-            "workspace.plan.start": "提交分析计算",
-            "workspace.visualize": "生成资料视图",
-            "workspace.report.generate": "撰写研究报告",
-            "workspace.report.read": "阅读研究报告",
-            "research.record.save": "更新研究判断",
-            "workspace.requirement.save": "保存专业意见",
-            "code.execute": "执行分析代码",
-            "code.read": "查看计算进展",
-            "code.artifact.replace": "登记采用的研究产物",
-            "chart.save": "更新研究图形",
-        }.get(name) or {
-            "variables": "核查测量",
-            "literature": "读取文献",
-            "analysis": "核对分析资料",
-            "proposals": "记录待采纳提议",
-        }.get(name.split(".")[0], "查看研究记录")
-        self.emit("progress", {"text": phase})
-        started = time.monotonic()
-        self.emit(
+        return super().call(ctx, name, arguments)
+
+    def execute_handler(self, ctx, name, arguments, handler, parsed):
+        accepted = self.emit(
             "tool_started",
             {
                 "tool": name,
@@ -222,12 +180,14 @@ class DurableTools(ResearchTools):
                 ),
             },
         )
+        if accepted is False:
+            ctx.cancel()
+            raise ToolFailure("cancelled", "Task stopped before tool execution")
         if name in {"variables.semantic", "literature.hybrid"}:
+            search_object = "变量" if name == "variables.semantic" else "文献"
             previous = None
-            while True:
+            while not self.runtime.gpu.acquire(timeout=0.5):
                 self.check(ctx)
-                if self.runtime.gpu.acquire(timeout=0.2):
-                    break
                 state = self.runtime.retrieval.status()["state"]
                 text = (f"正在准备查找{search_object}" if state == "loading"
                         else f"{search_object}查找暂不可用" if state == "failed"
@@ -236,15 +196,20 @@ class DurableTools(ResearchTools):
                     self.emit("progress", {"text": text})
                     previous = text
             try:
-                self.check(ctx)
                 if previous is not None:
-                    self.emit("progress", {"text": phase})
-                result = super().call(ctx, name, arguments, track_action=track_action)
+                    self.check(ctx)
+                    self.emit("progress", {"text": f"正在查找{search_object}"})
+                return handler(ctx, parsed)
             finally:
                 self.runtime.gpu.release()
-        else:
-            result = super().call(ctx, name, arguments, track_action=track_action)
-        self.runtime.store.write(
+        return handler(ctx, parsed)
+
+    def on_tool_completed(self, ctx, name, arguments, result, started):
+        from grammosaic.app.evidence.references import storable_selection
+
+        if result.error and result.error.code == "cancelled" and ctx.cancelled.is_set():
+            raise ToolFailure("cancelled", "Task stopped; late output discarded")
+        accepted = self.runtime.store.write(
             self.row["id"],
             self.generation,
             "tool_completed",
@@ -268,24 +233,25 @@ class DurableTools(ResearchTools):
                     else {}
                 ),
             },
-            artifact=result.model_dump(),
+            artifact=storable_selection(result.model_dump(), ctx.results),
         )
-        return result
+        return accepted
 
     def on_reused_read(self, ctx, result):
         key = (result.tool, result.result_ref, ctx.progress)
         if key not in self.delivered_reads:
             self.delivered_reads.add(key)
-            self.emit(
+            accepted = self.emit(
                 "evidence_reused",
                 {"result_ref": result.result_ref, "reason": "Compatible source read already saved"},
             )
+            if accepted is False:
+                ctx.cancel()
+                raise ToolFailure("cancelled", "Task stopped; late output discarded")
 
     def propose(self, ctx, a):
         if self.allowed_proposal_kinds is not None and a.kind not in self.allowed_proposal_kinds:
             raise ToolFailure("invalid_input", "此修改类型不属于本次请求。")
-        # The store's task generation is checked inside the proposal transaction as well.
-        self.check(ctx)
         return super().propose(ctx, a)
 
 

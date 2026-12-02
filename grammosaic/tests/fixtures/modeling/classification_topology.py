@@ -2,9 +2,8 @@
 
 import pytest
 
+from grammosaic.data.samples.foundation_context import freeze_foundation_context
 from grammosaic.data.samples.preparation_types import SourceIdentity
-from grammosaic.data.samples.readable_utils import key
-from tests.fixtures.data.legacy_store import Store, dump
 from tests.fixtures.data.preparation import node
 from tests.fixtures.modeling.additive import fixture, slim
 
@@ -20,28 +19,7 @@ def example(tmp_path):
         node("isol0001", "language"),
         node("part0001", "language", ["fami0001", "lost0001"]),
     ]
-    root = tmp_path / "data"
-    store = Store(root / "databases/prepared/glottolog/records.sqlite")
-    store.table("languoids", records, {})
-    store.db.execute(
-        "INSERT INTO metadata VALUES ('preparation',?)",
-        (
-            dump(
-                {
-                    "database": "glottolog",
-                    "source": "fixed",
-                    "provenance": {"version": "fixed"},
-                    "tables": {"languoids": len(records)},
-                }
-            ),
-        ),
-    )
-    store.db.commit()
-    store.db.close()
     source.sources["glottolog"] = SourceIdentity(snapshot="fixed", version="fixed")
-    catalog.header["source_table_content_ids"]["glottolog"] = {
-        "languoids": key("languoids", records)
-    }
     codes = [
         "lang0001",
         "lang0001",
@@ -66,4 +44,16 @@ def example(tmp_path):
             if code == "isol0001"
             else None
         )
-    return slim(source, catalog), root, records
+    frozen = freeze_foundation_context(
+        tmp_path / "context",
+        objects=list(context.values()),
+        sources={k: v.model_dump(mode="json") for k, v in source.sources.items()},
+        classification_nodes=[
+            dict(glottocode=r["ID"], ancestors=r["ancestors"], **r["sections"]["core"])
+            for r in records
+        ],
+        phylogeny={},
+        references=[],
+        provenance={},
+    )
+    return slim(source, frozen)

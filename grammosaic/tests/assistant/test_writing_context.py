@@ -13,7 +13,7 @@ from grammosaic.research.choices import SaveRequirement
 from grammosaic.research.claims import Claim
 from grammosaic.research.memory_contracts import MemoryEntry
 from grammosaic.research.records import SaveResearchRecord, read, save
-from tests.fixtures.assistant.native import current_frame
+from tests.fixtures.assistant.native import current_frame, expanded_memory
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -104,7 +104,8 @@ def test_same_turn_objection_withdrawal_updates_once_and_keeps_original_identity
     )
     assert tombstone["challenges_record_ids"] == [finding.id]
     assert "summary" not in tombstone and "reconsider_when" not in tombstone
-    assert current_frame(updated)["research_memory"] == frame["research_memory"]
+    assert tombstone["read_by_id"] is True
+    assert expanded_memory(current_frame(updated)["research_memory"]) == frame["research_memory"]
     assert prompt.messages("Research guidance", [], []) == updated
     assert frame["research_memory"]["entries"][0]["status"] == "active"
 
@@ -237,7 +238,11 @@ def test_correction_delta_replaces_old_prose_and_preserves_guidance_review_and_h
         None,
         [{"kind": "research_path", "value": {"node": {"record_id": old.id}}}],
     )
-    assert next(e for e in explicit["entries"] if e["id"] == old.id) == entries[old.id]
+    assert entries[old.id]["read_by_id"] is True
+    restored = expanded_memory(current_frame(updated)["research_memory"])
+    assert next(e for e in explicit["entries"] if e["id"] == old.id) == next(
+        e for e in restored["entries"] if e["id"] == old.id
+    )
     historical = read(tools.service, ctx.owner, ctx.research_id, old.id)
     assert historical.status == "superseded"
     assert historical.content == old.content and historical.qualification == old.qualification

@@ -131,7 +131,7 @@ beforeEach(() => {
     );
   vi.spyOn(workspaceApi, "activityWork").mockImplementation(async (research, signal) => {
     const fixture = await workspaceApi.history(research, { limit: 1 }, signal);
-    return { activities: fixture.activities, items: [] };
+    return { activities: fixture.activities, analyses: [], items: [] };
   });
   original = vi.spyOn(workspaceApi, "historySource").mockResolvedValue({
     event_id: 42,
@@ -239,7 +239,7 @@ it("opens each named artifact and the exact result referenced by a finding", asy
 });
 
 it("opens with the immediate semantic groups, then reads judgments, discussion and real products locally", async () => {
-  vi.mocked(workspaceApi.activityWork).mockResolvedValue({ activities, items: [{activity_ids: ["reading"], title: chart.title, target: path.nodes[0].target!}] });
+  vi.mocked(workspaceApi.activityWork).mockResolvedValue({ activities, analyses: [], items: [{activity_ids: ["reading"], title: chart.title, target: path.nodes[0].target!}] });
   render(<Harness />);
   const toggle = await screen.findByRole("button", {name: "展开落实专业读法的分析与成果"});
   fireEvent.click(toggle);
@@ -567,7 +567,7 @@ it("reveals the real hierarchy for a selected descendant without inventing paren
     3,
   );
   expect(graph.querySelectorAll("path[data-source]")).toHaveLength(0);
-  expect(within(graph).getByLabelText("研究问题及其子活动")).toBeTruthy();
+  expect(graph.querySelectorAll(".history-evidence-stems path")).toHaveLength(2);
   fireEvent.click(within(graph).getByRole("button", { name: /^研究问题/ }));
   fireEvent.click(
     within(graph).getByRole("button", { name: "收起研究问题的子活动" }),
@@ -633,10 +633,10 @@ it("pans just enough to keep the selected branch visible when its reader narrows
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      constructor(callback: () => void) {
-        resize = callback;
+      constructor(private callback: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains("history-activity-canvas")) resize = this.callback;
       }
-      observe() {}
       disconnect() {}
     },
   );
@@ -958,9 +958,7 @@ it("renders the saved seven-activity study as readable horizontal branches insid
     expect(within(graph).getByText(activity.title)).toBeTruthy();
     expect(within(graph).getByText(activity.question)).toBeTruthy();
   }
-  expect(
-    within(graph).getByLabelText(`${pluralityActivities[0].title}及其子活动`),
-  ).toBeTruthy();
+  expect(graph.querySelectorAll(".history-evidence-stems path")).toHaveLength(0);
   const edges = [...graph.querySelectorAll("path[data-source]")];
   expect(edges).toHaveLength(6);
   expect(
@@ -1018,4 +1016,25 @@ it("opens the overview for an ungrouped delivery without highlighting an unrelat
     arrival={{key: "first:1"}} onSelect={vi.fn()} onOpen={onOpen} />);
   await waitFor(() => expect(screen.getByRole("button", {name: "研究总览"}).getAttribute("aria-pressed")).toBe("true"));
   expect(document.querySelector(".history-arrival")).toBeNull();
+});
+
+it("shows ungrouped methods before organization and updates the same method when its result arrives", async () => {
+  const method = { id: "one", title: "婚后居住", status: "样本已准备" };
+  vi.mocked(workspaceApi.activityWork).mockResolvedValue({
+    activities: [], items: [], analyses: [method],
+  });
+  const page = render(<Harness version="before" />);
+  await screen.findByText("样本已准备");
+  const node = document.querySelector('[data-method="history:method:one"]');
+  expect(node).toBeTruthy();
+  const target = { kind: "job" as const, id: "original-run" };
+  vi.mocked(workspaceApi.activityWork).mockResolvedValue({
+    activities: [], items: [{ title: "分析结果", activity_ids: [], target }],
+    analyses: [{ ...method, status: "结果可读", target }],
+  });
+  page.rerender(<Harness version="after" />);
+  fireEvent.click(await screen.findByRole("button", {name: /结果可读.*婚后居住/}));
+  expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({target}));
+  expect(document.querySelector('[data-method="history:method:one"]')).toBe(node);
+  expect(screen.queryByText("样本已准备")).toBeNull();
 });

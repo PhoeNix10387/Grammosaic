@@ -5,7 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
-from pydantic import Field, model_validator
+from pydantic import Field
 from sqlalchemy import text
 
 from grammosaic.app.preparations.contracts import PreparationOut, PrepareCurrentSelection
@@ -18,7 +18,7 @@ from grammosaic.app.relationships.contracts import (
     StopJob,
 )
 from grammosaic.app.storage import PreparationRow, ReceiptRecord, RelationshipJobRow
-from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import Operation
 from grammosaic.research.operation_receipts import read_receipt, request_digest
@@ -43,52 +43,19 @@ class CommonSamplePlan(Model):
 
 
 class StartCommonSample(Operation):
-    plans: list[CommonSamplePlan] | None = Field(
-        default=None, min_length=2, description="Ordered saved plans. First is the baseline."
+    plans: list[CommonSamplePlan] = Field(
+        min_length=2, description="Ordered saved plans. First is the baseline."
     )
-    left_plan_id: str | None = None
-    right_plan_id: str | None = None
-    left_expected_version: int | None = Field(default=None, ge=1)
-    right_expected_version: int | None = Field(default=None, ge=1)
-
-    @model_validator(mode="after")
-    def complete_request(self):
-        pair = (
-            self.left_plan_id,
-            self.right_plan_id,
-            self.left_expected_version,
-            self.right_expected_version,
-        )
-        if self.plans is None and any(field is None for field in pair):
-            raise ValueError("Supply plans or both legacy plan IDs and versions")
-        if self.plans is not None and any(field is not None for field in pair):
-            raise ValueError("Use one common-sample request format")
-        return self
-
-    def members(self):
-        return (
-            self.plans
-            if self.plans is not None
-            else [
-                CommonSamplePlan(
-                    plan_id=self.left_plan_id, expected_version=self.left_expected_version
-                ),
-                CommonSamplePlan(
-                    plan_id=self.right_plan_id, expected_version=self.right_expected_version
-                ),
-            ]
-        )
 
 
 class FreezeObservations(Operation):
     plans: list[CommonSamplePlan] = Field(min_length=2)
 
-    def members(self):
-        return self.plans
-
 
 class FixedObservationRead(Model):
-    preparation_job_id: str
+    preparation_job_id: str = Field(
+        description="Group job ID from workspace.plan.freeze_observations → preparation.id."
+    )
 
 
 class CommonSampleStartOut(Model):
@@ -111,7 +78,7 @@ def start_common_sample(research, owner, research_id, command, *, task_context=N
         previous = read_receipt(session, owner, command.operation_id, digest)
         if previous is not None:
             return previous
-        members = command.members()
+        members = command.plans
         identities = [member.plan_id for member in members]
         if len(set(identities)) != len(identities):
             raise ConflictError("共同样本比较需要各不相同的已保存方案。")
@@ -368,7 +335,22 @@ def read_fixed_observations(research, owner, research_id, identity):
         row = research.preparations._owned(session, owner, research_id, identity)
         binding = row.binding.get("common_sample", {})
         if not binding.get("fixed_observations"):
-            raise NotFoundError("没有此共同观察冻结任务。")
+            if binding:
+                raise InvalidInputError(
+                    "This preparation belongs to a common-sample comparison. "
+                    "Use the original comparison operation to read its status and results."
+                )
+            if row.payload.get("ordinary_version") == "analysis-wide-preparation-v1":
+                raise InvalidInputError(
+                    f"{row.id} identifies a single frozen wide preparation. "
+                    "Use data.wide_schema for columns and provenance, data.wide_summary "
+                    "for coverage, or data.wide_page for the original rows. "
+                    f"Pass preparation_job_id={row.id}."
+                )
+            raise InvalidInputError(
+                f"{row.id} identifies a single preparation job. "
+                f"Use analysis.job with job_id={row.id} for its status and available reads."
+            )
         payload = row.payload
         sample = binding.get("sample")
         jobs = payload.get("comparison_input_job_ids", [])

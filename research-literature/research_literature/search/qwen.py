@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
+from research_literature.errors import SemanticRetrievalUnavailable
 from research_literature.search.profile import PROFILE
 from research_literature.search.qwen_profile import snapshot_path
 
@@ -16,16 +17,29 @@ class QwenEncoder:
         self.instruction = self.profile["instruction"] if instruction is None else instruction
         report = on_stage if on_stage is not None else lambda stage: None
         report("导入模型依赖")
-        import torch
-        from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer
+        try:
+            import torch
+        except ModuleNotFoundError as exc:
+            if exc.name != "torch":
+                raise
+            raise SemanticRetrievalUnavailable("The semantic retrieval runtime is not installed.") from exc
 
         report("检查 GPU 配置")
         if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
-            raise RuntimeError("Select exactly one CUDA device; no CPU fallback")
+            raise SemanticRetrievalUnavailable("Semantic retrieval requires one configured CUDA device.")
+        try:
+            snapshot = snapshot_path(cache, self.profile["reranker" if reranker else "embedding"])
+        except FileNotFoundError as exc:
+            raise SemanticRetrievalUnavailable("The selected retrieval model weights are not installed.") from exc
+        try:
+            from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer
+        except ModuleNotFoundError as exc:
+            if exc.name != "transformers":
+                raise
+            raise SemanticRetrievalUnavailable("The semantic retrieval runtime is not installed.") from exc
         torch.set_num_threads(8)
         self.torch = torch
         self.reranker = reranker
-        snapshot = snapshot_path(cache, self.profile["reranker" if reranker else "embedding"])
         report("读取分词器")
         self.tokenizer = AutoTokenizer.from_pretrained(
             snapshot, local_files_only=True, padding_side=profile["padding_side"]
