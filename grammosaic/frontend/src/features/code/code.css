@@ -71,8 +71,8 @@
   padding: 0.5rem;
   border-bottom: 2px solid var(--border);
 }
-.code-artifact-table .code-table-row-selected {
-  background: var(--accent-soft, #e7f0fa);
+.code-artifact-table [type="checkbox"] {
+  accent-color: var(--color-primary);
 }
 
 .code-artifact-table .code-table-cell-value {
@@ -97,8 +97,9 @@
 .code-artifact-table thead .code-table-select-column {
   z-index: 3;
 }
+.code-artifact-table .code-table-row-selected,
 .code-artifact-table .code-table-row-selected .code-table-select-column {
-  background: var(--accent-soft, #e7f0fa);
+  background: var(--color-selected-surface);
 }
 
 .code-figure-navigation,
@@ -173,8 +174,8 @@
   flex-wrap: wrap;
 }
 .native-code-heading .scientific-reading-title {
-  font-size: clamp(1.15rem, 2.1cqi, 1.65rem);
-  line-height: 1.32;
+  font: 600 clamp(21px, 2.9cqi, 32px)/1.38 var(--research-reading-title-font);
+  text-wrap: balance;
 }
 .native-code-figure { margin: 0; }
 .native-code-edit {
@@ -232,7 +233,7 @@
 .native-source-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 .native-code-source [role="region"] {

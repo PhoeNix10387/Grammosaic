@@ -18,9 +18,9 @@ import {
   applyReadingPosition,
   type ReadingPosition,
 } from "../sources/evidenceNavigation";
-import { discussionPosition } from "./discussionPosition";
+import { discussionPosition, originalChartPosition } from "./discussionPosition";
 
-import type { ResearchObjectReference } from "../../shared/api/workspace";
+import { workspaceApi, type ResearchObjectReference } from "../../shared/api/workspace";
 
 type Snapshot = components["schemas"]["TaskOut"]["references"][number];
 function SingleDiscussionContext({
@@ -60,7 +60,7 @@ function SingleDiscussionContext({
   )
     return null;
   const index = value.kind === "result" ? value.contrast_index : null;
-  const result = snapshot?.kind === "result" ? snapshot.value.value : undefined;
+  const result = snapshot.kind === "result" && "plan" in snapshot.value ? snapshot.value.value : undefined;
   const visual = snapshot.kind === "code" ? snapshot.visual_selection : undefined;
   const label =
     value.kind === "result" && value.category_difference_selection
@@ -194,6 +194,43 @@ function firstDiscussionTarget(refs: { request: ResearchObjectReference }[], ind
   );
 }
 
+function originalFigureLabel(ref: ResearchObjectReference) {
+  if (ref.kind === "result") return ref.category_difference_selection
+    ? `回到原图 · ${ref.category_difference_selection.cells.length} 格概率差`
+    : ref.family_comparison || ref.contrast_index != null ? "回到原图 · 所选对比" : "回到原模型结果";
+  if (ref.kind === "visualization") return ref.selection_label ? "回到原图 · " + ref.selection_label : "回到原分布图";
+  if (ref.kind === "code" && ref.selection_ids?.length) return `回到原图 · ${ref.selection_ids.length} 个选中对象`;
+  if (ref.kind === "code" && ref.artifact_name?.endsWith(".view.json")) return "回到原图 · " + ref.artifact_name;
+}
+
+function OriginalFigureLink({ research, reference, snapshot, onResume }: {
+  research: string; reference: ResearchObjectReference; snapshot?: Snapshot;
+  onResume: (position: ReadingPosition) => void;
+}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  const identity = JSON.stringify([research, reference]);
+  useEffect(() => () => pending.current?.abort(), [identity]);
+  return <div className="discussion-original">
+    <button type="button" disabled={busy} onClick={async () => {
+      const controller = new AbortController();
+      pending.current = controller;
+      setBusy(true);
+      setError("");
+      try {
+        const original = snapshot ?? await workspaceApi.readReference(research, reference, controller.signal);
+        const position = originalChartPosition(original);
+        if (!position) throw new Error("无法定位这次讨论所用的原图。");
+        if (!controller.signal.aborted) onResume(position);
+      } catch (failure) {
+        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "读取原图失败");
+      } finally { if (!controller.signal.aborted) setBusy(false); }
+    }}>{originalFigureLabel(reference)} <span aria-hidden="true">↗</span></button>
+    {error && <span role="alert">{error}</span>}
+  </div>;
+}
+
 function FullDiscussionContext({
   task,
   study,
@@ -216,7 +253,11 @@ function FullDiscussionContext({
   return (
     <>
       {task?.references.map((snapshot, index) =>
-        !firstDiscussionTarget(task.references, index) ? null : snapshot.kind ===
+        !firstDiscussionTarget(task.references, index) ? null :
+        onResume && task.result?.text && originalFigureLabel(snapshot.request) ? (
+          <OriginalFigureLink key={index} research={task.research_id} reference={snapshot.request}
+            snapshot={snapshot} onResume={onResume} />
+        ) : snapshot.kind ===
             "research_path" ||
           snapshot.kind === "activity" ||
           snapshot.kind === "report" ||
@@ -365,7 +406,10 @@ function LazyDiscussionContext({
   return (
     <>
       {task.references.map((reference, index) =>
-        !firstDiscussionTarget(task.references, index) ? null : (
+        !firstDiscussionTarget(task.references, index) ? null :
+        props.onResume && task.result?.text && originalFigureLabel(reference.request) ? (
+          <OriginalFigureLink key={index} research={task.research_id} reference={reference.request} onResume={props.onResume} />
+        ) : (
           <div className="assistant-detail discussion-context" key={index}>
             <button
               type="button"

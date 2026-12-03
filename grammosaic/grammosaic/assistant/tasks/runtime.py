@@ -767,6 +767,7 @@ class AssistantRuntime:
                         select(CodeRunRow.id).where(CodeRunRow.research_id == ctx.research_id).limit(1)
                     ) is not None
             requirements = TaskRequirements(
+                requested_output=row.get("requested_output"),
                 background_delivery=bool(
                     background_delivery or overview or review_delivery or report_resume
                 ),
@@ -801,7 +802,7 @@ class AssistantRuntime:
                 emit("interpretation_started", {"result_ids": requirements.result_ids})
             driver = ResearchAgent(tools, ctx, requirements, skills=registry)
             driver.draft_delivery = draft_delivery
-            if saved_draft and not report_resume:
+            if requirements.requested_output == "report" or (saved_draft and not report_resume):
                 driver.open_tools(["workspace.report.read", "workspace.report.generate"])
             if report_resume:
                 driver.open_tools(
@@ -868,6 +869,9 @@ class AssistantRuntime:
                     "use saved readings rather than probing domains from code. Request an upload only when the missing source is necessary and the researcher can provide it.",
                     "local_sources": "Uploaded files and installed literature. Use known source identifiers before broader searches.",
                 }
+            if requirements.requested_output == "report":
+                frame["requested_output"] = "Publish a research report in the workbench and hand it over in chat."
+                driver.activate("reporting", "entry")
             if saved_draft and not report_resume:
                 frame["saved_report_draft"] = {
                     "report_id": draft_delivery,

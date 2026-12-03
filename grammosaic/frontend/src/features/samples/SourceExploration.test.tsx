@@ -158,8 +158,8 @@ const result = {
   },
 };
 function setup() {
-  reader.mockImplementation((identity: string | null) => ({
-    value: identity?.includes("scope-options")
+  reader.mockImplementation((identity: string | null, _read, _refresh, options) => ({
+    value: !identity || options?.enabled === false ? undefined : identity.includes("scope-options")
       ? { nodes: [{ id: "bran0001", name: "Named branch" }], areas: ["A"] }
       : result,
     pending: false,
@@ -202,7 +202,7 @@ it("reads saved material IDs without sending material scope and accepts returned
       }),
     ).toBeTruthy(),
   );
-  const call = reader.mock.calls.find(([identity]) => identity);
+  const call = reader.mock.calls.find(([identity, , , options]) => identity && options?.enabled !== false);
   expect(JSON.parse(call![0])[1]).toEqual({
     variables: ["material:y", "material:x"],
     sample_variables: null,

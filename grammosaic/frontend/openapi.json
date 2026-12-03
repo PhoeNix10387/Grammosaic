@@ -5794,6 +5794,16 @@
               "type": "string",
               "title": "Name"
             }
+          },
+          {
+            "name": "glottocode_column",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "glottocode",
+              "title": "Glottocode Column"
+            }
           }
         ],
         "responses": {
@@ -5848,6 +5858,16 @@
             "schema": {
               "type": "string",
               "title": "Name"
+            }
+          },
+          {
+            "name": "glottocode_column",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "glottocode",
+              "title": "Glottocode Column"
             }
           }
         ],
@@ -10406,6 +10426,17 @@
               }
             ],
             "title": "Method Id"
+          },
+          "run_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run At"
           }
         },
         "additionalProperties": false,
@@ -12629,6 +12660,62 @@
         ],
         "title": "ChoiceOut"
       },
+      "CitedQuantity": {
+        "properties": {
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "paired_elpd_difference",
+              "held_out_score_difference",
+              "category_probability",
+              "category_probability_difference"
+            ],
+            "title": "Kind"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "semantics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Semantics"
+          },
+          "context": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reference",
+          "kind",
+          "values",
+          "semantics",
+          "context"
+        ],
+        "title": "CitedQuantity"
+      },
       "Claim": {
         "properties": {
           "citation_status": {
@@ -12639,14 +12726,16 @@
               "not_applicable"
             ],
             "title": "Citation Status",
-            "default": "not_applicable"
+            "default": "not_applicable",
+            "readOnly": true
           },
           "citation_issues": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "title": "Citation Issues"
+            "title": "Citation Issues",
+            "readOnly": true
           },
           "analysis_fact_refs": {
             "items": {
@@ -14456,7 +14545,15 @@
             "$ref": "#/components/schemas/CodeReference"
           },
           "value": {
-            "$ref": "#/components/schemas/CodeRun"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectedCodeRun"
+              },
+              {
+                "$ref": "#/components/schemas/CodeRun"
+              }
+            ],
+            "title": "Value"
           },
           "selection": {
             "anyOf": [
@@ -14611,6 +14708,13 @@
           "title": {
             "type": "string",
             "title": "Title"
+          },
+          "encoding": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Encoding"
           },
           "items": {
             "items": {
@@ -14830,6 +14934,28 @@
       },
       "CommonSampleReading": {
         "properties": {
+          "outcome_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Name"
+          },
+          "baseline_description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Description"
+          },
           "preparation_job_id": {
             "type": "string",
             "title": "Preparation Job Id"
@@ -15605,7 +15731,8 @@
                 "type": "null"
               }
             ],
-            "title": "Language Source"
+            "title": "Language Source",
+            "description": "For matching or candidates, choose a language_source and society_collection_id listed by profiles. Coverage derives the language source from measurement_ids."
           },
           "society_collection_id": {
             "anyOf": [
@@ -15616,7 +15743,8 @@
                 "type": "null"
               }
             ],
-            "title": "Society Collection Id"
+            "title": "Society Collection Id",
+            "description": "D-PLACE society collection. Required for matching and candidates, optional for measurement coverage."
           },
           "object_ids": {
             "anyOf": [
@@ -22557,7 +22685,7 @@
           "run_id"
         ],
         "title": "FrozenRunInput",
-        "description": "Mount an exact previously resolved input under its original logical name."
+        "description": "Mount an existing input by its original name. Its original JSON, CSV or other format is retained."
       },
       "GaussianPrior": {
         "properties": {
@@ -27533,6 +27661,13 @@
             "type": "array",
             "title": "Evidence Refs"
           },
+          "quantity_readings": {
+            "items": {
+              "$ref": "#/components/schemas/CitedQuantity"
+            },
+            "type": "array",
+            "title": "Quantity Readings"
+          },
           "source_readings": {
             "items": {
               "$ref": "#/components/schemas/ObservedSourceReading"
@@ -28078,6 +28213,16 @@
             ],
             "title": "Paired Se"
           },
+          "score_semantics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairedScoreSemantics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "pointwise": {
             "items": {
               "$ref": "#/components/schemas/ELPDDifference"
@@ -28501,7 +28646,7 @@
             "maxLength": 20000,
             "minLength": 1,
             "title": "Message",
-            "description": "The exact editable request shown to the researcher. Express the immediate research choice in their language. Carry existing settings through saved context and references. Include a technical choice here only when it is the decision being offered."
+            "description": "A short editable message the researcher can send to the assistant. Write from the researcher\u2019s perspective and ask for one immediate action the assistant can take with the available materials. Keep rationale in reason and carry settings through saved context and references."
           },
           "references": {
             "items": {
@@ -29779,6 +29924,16 @@
             ],
             "title": "Paired Se"
           },
+          "score_semantics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairedScoreSemantics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "limitations": {
             "items": {
               "type": "string"
@@ -29858,6 +30013,49 @@
           "query"
         ],
         "title": "PairedCoverageRow"
+      },
+      "PairedScoreSemantics": {
+        "properties": {
+          "unit": {
+            "type": "string",
+            "const": "log_predictive_density",
+            "title": "Unit"
+          },
+          "aggregation": {
+            "type": "string",
+            "const": "sum",
+            "title": "Aggregation"
+          },
+          "observation_unit": {
+            "type": "string",
+            "title": "Observation Unit"
+          },
+          "observations": {
+            "type": "integer",
+            "title": "Observations"
+          },
+          "direction": {
+            "type": "string",
+            "const": "new_minus_old",
+            "title": "Direction"
+          },
+          "uncertainty": {
+            "type": "string",
+            "const": "paired_standard_error_of_sum",
+            "title": "Uncertainty"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "unit",
+          "aggregation",
+          "observation_unit",
+          "observations",
+          "direction",
+          "uncertainty"
+        ],
+        "title": "PairedScoreSemantics"
       },
       "ParameterESS": {
         "properties": {
@@ -32201,6 +32399,42 @@
         ],
         "title": "PreparationInput"
       },
+      "PreparationMember": {
+        "properties": {
+          "preparation_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preparation Job Id"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "PreparationMember"
+      },
       "PreparationOptions": {
         "properties": {
           "binding": {
@@ -33677,6 +33911,31 @@
           "created_at"
         ],
         "title": "QuestionOut"
+      },
+      "RawFieldFilter": {
+        "properties": {
+          "column": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Column"
+          },
+          "values": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Values",
+            "description": "Match one of these exact source cell values."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column",
+          "values"
+        ],
+        "title": "RawFieldFilter"
       },
       "ReaderState": {
         "properties": {
@@ -36252,6 +36511,13 @@
             ],
             "title": "Evidence Scope"
           },
+          "quantity_readings": {
+            "items": {
+              "$ref": "#/components/schemas/CitedQuantity"
+            },
+            "type": "array",
+            "title": "Quantity Readings"
+          },
           "key_comparisons": {
             "items": {
               "$ref": "#/components/schemas/ResolvedKeyComparison"
@@ -37495,7 +37761,15 @@
             "$ref": "#/components/schemas/ResultDiscussion"
           },
           "value": {
-            "$ref": "#/components/schemas/OwnedResult"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectedResult"
+              },
+              {
+                "$ref": "#/components/schemas/OwnedResult"
+              }
+            ],
+            "title": "Value"
           },
           "family_comparison": {
             "anyOf": [
@@ -38958,6 +39232,7 @@
               "retire"
             ],
             "title": "Action",
+            "description": "A note keeps existing judgments current. To replace or withdraw a judgment, use correct or retire with its record ID in supersedes.",
             "default": "note"
           },
           "concern": {
@@ -39543,6 +39818,107 @@
           "components"
         ],
         "title": "SelectMaterialReductionComponents"
+      },
+      "SelectedCodeRun": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "const": "selection",
+            "title": "Scope",
+            "default": "selection"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "artifacts": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Artifacts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "artifacts"
+        ],
+        "title": "SelectedCodeRun"
+      },
+      "SelectedResult": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "const": "selection",
+            "title": "Scope",
+            "default": "selection"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "binding": {
+            "$ref": "#/components/schemas/RelationshipFocus"
+          },
+          "value": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Value"
+          },
+          "contrast": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contrast"
+          },
+          "outcome_reading": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Reading"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "binding",
+          "value"
+        ],
+        "title": "SelectedResult"
       },
       "ShelfDeliveryItem": {
         "properties": {
@@ -40304,6 +40680,21 @@
               }
             ],
             "title": "Record Ids"
+          },
+          "filters": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RawFieldFilter"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filters",
+            "description": "Select raw rows before writing the file. All field conditions must hold; column projection is independent."
           }
         },
         "additionalProperties": false,
@@ -40313,7 +40704,8 @@
           "kind",
           "source"
         ],
-        "title": "SourceTableInput"
+        "title": "SourceTableInput",
+        "description": "JSON object. Native fields are under rows[].values. Omit table for the database's table and column directory."
       },
       "SpatialParameters": {
         "properties": {
@@ -40692,6 +41084,18 @@
             "maxLength": 80,
             "minLength": 8,
             "title": "Operation Id"
+          },
+          "requested_output": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "report"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Output"
           },
           "viewing": {
             "anyOf": [
@@ -41592,6 +41996,25 @@
       },
       "TaskOut": {
         "properties": {
+          "requested_output": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "report"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Output"
+          },
+          "preparation_members": {
+            "items": {
+              "$ref": "#/components/schemas/PreparationMember"
+            },
+            "type": "array",
+            "title": "Preparation Members"
+          },
           "activity_ids": {
             "items": {
               "type": "string"
@@ -42087,6 +42510,17 @@
       },
       "TaskResult": {
         "properties": {
+          "discussion_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discussion Only"
+          },
           "report_review_wait": {
             "anyOf": [
               {
@@ -42318,6 +42752,25 @@
       },
       "TaskSummary": {
         "properties": {
+          "requested_output": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "report"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Output"
+          },
+          "preparation_members": {
+            "items": {
+              "$ref": "#/components/schemas/PreparationMember"
+            },
+            "type": "array",
+            "title": "Preparation Members"
+          },
           "activity_ids": {
             "items": {
               "type": "string"
@@ -45357,6 +45810,19 @@
       },
       "ViewSource": {
         "properties": {
+          "glottocode_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glottocode Column",
+            "description": "CSV column containing the member language Glottocode. Defaults to glottocode for sample_members."
+          },
           "member_group": {
             "anyOf": [
               {
@@ -46159,6 +46625,17 @@
       },
       "VisualSourceSnapshot": {
         "properties": {
+          "glottocode_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glottocode Column"
+          },
           "member_group": {
             "anyOf": [
               {

@@ -64,3 +64,28 @@ it("attaches the whole table by click or drag even with selected rows", () => {
     getData: (type) => values.get(type) ?? "",
   })).toEqual(payload);
 });
+
+
+it("opens the selected members from their source table and preserves their original row numbers", async () => {
+  vi.spyOn(codeApi, "read").mockImplementation(async (_study, id) => ({
+    artifacts: [{name: id === "original" ? "languages.csv" : "counts.csv", url: "/api/" + id}],
+  }) as Awaited<ReturnType<typeof codeApi.read>>);
+  vi.spyOn(codeApi, "text").mockImplementation(async (url) => url === "/api/original"
+    ? "language,code\nFirst,A\nSecond,B\nThird,C" : "category,n\nBoth,2");
+  render(<NativeSourceTable researchId="r" runId="plot" name="counts.csv" rowIndices={[0]}
+    members={[{key:"languages", runId:"original", name:"languages.csv", rows:[0, 2]}]} />);
+  fireEvent.click(screen.getByRole("button", {name:"查看所选成员 · 2 条"}));
+  await screen.findByRole("cell", {name:"Third"});
+  expect(screen.queryByText("Second")).toBeNull();
+  expect(screen.getAllByRole("row")).toHaveLength(3);
+  expect(screen.getByRole("checkbox", {name:"选择第 3 条记录"})).toBeTruthy();
+  const attach = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach, {once:true});
+  fireEvent.click(screen.getByRole("button",{name:"引用到对话"}));
+  expect(attach.mock.calls[0][0].detail.references[0]).toEqual({
+    kind:"code", run_id:"original", artifact_name:"languages.csv", row_indices:[0,2],
+  });
+  fireEvent.change(screen.getByLabelText("核对的数表"), {target:{value:"plot"}});
+  await screen.findByRole("cell", {name:"Both"});
+  expect(screen.getAllByRole("row")).toHaveLength(2);
+});

@@ -24,7 +24,8 @@ def test_native_material_and_plan_descriptions_explain_existing_operations():
     assert "measurement.interpret" in scope
     assert "not category inclusion" in scope
     workspace = tools["workspace__plan__read"]
-    assert "plans[].id from workspace.read" in workspace["description"]
+    assert "editable workspace plan ID" in workspace["description"]
+    assert "workspace.read" in workspace["description"]
     plan_id = workspace["parameters"]["properties"]["plan_id"]
     assert "Editable workspace plan ID" in plan_id["description"]
     numerical = tools["analysis__plan"]["description"]
@@ -136,3 +137,10 @@ def test_empty_pairing_output_directory_points_to_frozen_run_inputs():
 
     empty_runs = {**result, "input": {"view": "runs"}}
     assert compact(empty_runs) == empty_runs
+
+
+def test_report_author_never_supplies_the_host_citation_verdict():
+    tools = native_tools()
+    fields = tools["workspace__report__generate"]["parameters"]["$defs"]["ReportClaim"]["properties"]
+    assert {"source_refs", "evidence_refs", "qualification"} <= fields.keys()
+    assert fields.keys().isdisjoint({"citation_status", "citation_issues"})

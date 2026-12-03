@@ -19,6 +19,19 @@ it("explains native request timeouts without exposing the browser message", asyn
   });
 });
 
+it("describes a failed read without suggesting that pending edits were saved", async () => {
+  const fetch = vi.fn()
+    .mockRejectedValueOnce(new DOMException("signal timed out", "TimeoutError"))
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  vi.stubGlobal("fetch", fetch);
+  await expect(request("/researches/r/files/f/preview")).rejects.toMatchObject({
+    code: "request_timeout", message: "读取超时，请重试。",
+  });
+  await expect(request("/researches/r/files/f/preview")).rejects.toMatchObject({
+    status: 0, message: "网络连接中断，请检查连接后重试。",
+  });
+});
+
 it("preserves explicit cancellation as AbortError", async () => {
   const controller = new AbortController();
   controller.abort();

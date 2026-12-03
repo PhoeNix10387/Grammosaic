@@ -3,6 +3,9 @@
 from .followup import focus_ids
 
 
+from grammosaic.research.memory_contracts import routine_operation
+
+
 def _history(entries, selected, refs):
     deliveries = [e for e in entries if e.get("kind") == "result" and e.get("event_id")]
     full = {ref["event_id"] for ref in refs if ref.get("event_id")}
@@ -136,28 +139,9 @@ def continuation_frame(frame):
         entries = []
         for entry in memory["entries"]:
             if (
-                entry.get("read_by_id")
-                and entry["id"].startswith("operation:")
-                and entry.get("reading_role") == "context"
-                and entry.get("status") == "active"
-                and entry.get("applicability") in (None, "not_checked")
-                and (entry.get("origin") or {}).get("actor") == "assistant"
+                routine_operation(entry)
                 and entry["id"] not in focus
                 and not any(t.get("id") in focus for t in entry.get("targets", []))
-                and not any(
-                    entry.get(k)
-                    for k in (
-                        "superseded_by",
-                        "supersedes",
-                        "pending_impacts",
-                        "judgment_review",
-                        "concern",
-                        "limitations",
-                        "qualification",
-                        "review_reasons",
-                        "challenges_record_ids",
-                    )
-                )
             ):
                 # The operation's reason and links to guidance remain available
                 # even if the originating action is no longer the current task.

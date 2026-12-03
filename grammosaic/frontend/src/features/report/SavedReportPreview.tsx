@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { ProgressReport } from "../../shared/api/report";
 import { formatNumberText } from "../../shared/formatNumberText";
+import readingStyle from "./report-reading.css?raw";
 import "./report.css";
 
 const verbatimContent =
@@ -22,8 +23,8 @@ export function reportDeliveryHtml(report: ProgressReport): string {
     paragraph.textContent = limitation;
     section.append(paragraph);
   }
-  const heading = document.querySelector("h1");
-  if (heading) heading.after(section);
+  const introduction = document.querySelector("#research-introduction") ?? document.querySelector("h1");
+  if (introduction) introduction.after(section);
   else document.body.prepend(section);
   return (
     (document.doctype
@@ -32,7 +33,7 @@ export function reportDeliveryHtml(report: ProgressReport): string {
   );
 }
 
-function reportPreviewHtml(html: string) {
+function reportPreviewHtml(html: string, createdAt: string) {
   const document = new DOMParser().parseFromString(html, "text/html");
   const originalBlocks = new Set<Element>();
   // Progress reports place original questions, notes and requirements after
@@ -58,17 +59,24 @@ function reportPreviewHtml(html: string) {
     document.body,
     NodeFilter.SHOW_TEXT,
   );
-  let changed = false;
-  let hasUploadLinks = false;
+  const headerDate = document.querySelector("body > header > .report-meta");
+  const duplicateDate = headerDate?.textContent?.trim() === createdAt;
+  if (duplicateDate) headerDate?.remove();
+  let changed = duplicateDate;
+  let hasOriginalLinks = false;
   for (const link of document.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     const href = link.getAttribute("href");
-    if (!href || !uploadLink.test(href)) continue;
-    const url = new URL(href, window.location.origin);
-    if (url.origin !== window.location.origin || !uploadLink.test(url.pathname + url.hash)) continue;
-    link.href = url.href;
+    if (!href) continue;
+    if (uploadLink.test(href)) {
+      const url = new URL(href, window.location.origin);
+      if (url.origin !== window.location.origin || !uploadLink.test(url.pathname + url.hash)) continue;
+      link.href = url.href;
+    } else if (!/^https?:\/\//i.test(href)) {
+      continue;
+    }
     link.target = "_blank";
-    link.rel = "noopener";
-    hasUploadLinks = true;
+    link.rel = "noopener noreferrer";
+    hasOriginalLinks = true;
     changed = true;
   }
   while (textNodes.nextNode()) {
@@ -97,18 +105,19 @@ function reportPreviewHtml(html: string) {
         ? new XMLSerializer().serializeToString(document.doctype)
         : "") + document.documentElement.outerHTML
     : html;
-  return { html: preview.replace("</head>", '<base href="about:srcdoc"></head>'), hasUploadLinks };
+  const screenHead = `<base href="about:srcdoc"><style media="screen">${readingStyle}</style></head>`;
+  return { html: preview.replace(/<\/head>/i, () => screenHead), hasOriginalLinks };
 }
 
 export function SavedReportPreview({ report }: { report: ProgressReport }) {
   const preview = useMemo(
-    () => reportPreviewHtml(reportDeliveryHtml(report)),
-    [report.html, report.final_review_limitations],
+    () => reportPreviewHtml(reportDeliveryHtml(report), report.created_at),
+    [report.html, report.final_review_limitations, report.created_at],
   );
   return (
     <iframe
       title="研究报告预览"
-      sandbox={preview.hasUploadLinks ? "allow-downloads allow-popups allow-popups-to-escape-sandbox" : "allow-downloads"}
+      sandbox={preview.hasOriginalLinks ? "allow-downloads allow-popups allow-popups-to-escape-sandbox" : "allow-downloads"}
       srcDoc={preview.html}
       className="report-document"
     />

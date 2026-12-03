@@ -148,8 +148,11 @@ export function ProcessingControls({
           }),
         )}
       {method.kind === "binary" && (
-        <div className="processing-category-rows">
-          <p className="processing-category-key">选中为 1，其余有效类别为 0</p>
+        <div className="processing-binary-mapping">
+          <div className="processing-binary-heading">
+            <h3>类别如何编码</h3>
+            <span>选中为 1，其余有效类别为 0</span>
+          </div>
           {codes.map((code) => (
             <label key={code.ID}>
               <input
@@ -164,7 +167,10 @@ export function ProcessingControls({
                   })
                 }
               />
-              {code.Name ?? code.ID}
+              <span>{code.Name ?? code.ID}</span>
+              <output aria-label={`${code.Name ?? code.ID} 加工后的值`}>
+                {method.selected_codes.includes(code.ID) ? 1 : 0}
+              </output>
             </label>
           ))}
         </div>

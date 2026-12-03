@@ -374,3 +374,68 @@ def variable_search_feedback(result, data):
             "to the selected measurement before using them as evidence.",
         },
     }
+
+
+def selected_exploration_reading(snapshot):
+    """Count actual selected source objects and observations with their own units."""
+    from collections import Counter
+
+    members = snapshot["members"]
+    keys = members["object_keys"]
+    variables = members["variables"]
+    sample = members.get("sample") or snapshot.get("sample") or {}
+    reading = {
+        "selected_objects": len(keys),
+        **{
+            key: value
+            for key, value in (snapshot.get("request") or {}).items()
+            if key in ("visualization_id", "selection_label", "observation_material_id")
+            and value is not None
+        },
+        "columns": {
+            v.get("column_id") or v["variable_id"]: v.get("column_name")
+            or v.get("name")
+            or v["variable_id"]
+            for v in variables
+        },
+        "query_counts": {
+            key: sample[key]
+            for key in ("candidate_units", "common_units", "candidate_unit")
+            if key in sample
+        },
+    }
+    if members.get("missing_pattern") is not None:
+        reading.update(
+            selected_missing_pattern=members["missing_pattern"],
+            unit=sample.get("missing_pattern_unit"),
+        )
+    if members.get("coverage") is not None:
+        reading["selected_coverage"] = members["coverage"]
+    observations = members["observations"]
+    if len(keys) == 1:
+        reading["object_key"] = keys[0]
+        reading["observations"] = [
+            {
+                k: row[k]
+                for k in (
+                    "column_id",
+                    "variable_id",
+                    "name",
+                    "unit",
+                    "value",
+                    "status",
+                    "semantic_reason",
+                )
+                if row.get(k) is not None
+            }
+            for row in observations
+        ]
+    elif "selected_coverage" not in reading and "selected_missing_pattern" not in reading:
+        counts = {}
+        for row in observations:
+            column = row.get("column_id") or row["variable_id"]
+            counts.setdefault(column, Counter())[row["status"]] += 1
+        reading["observation_counts_by_column_and_status"] = {
+            key: dict(count) for key, count in counts.items()
+        }
+    return reading

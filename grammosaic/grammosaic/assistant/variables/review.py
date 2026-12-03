@@ -186,7 +186,19 @@ def review_groups(reviews, results, *, measurement_references=None):
             )
             if query and query not in queries:
                 queries.append(query)
-        gaps = [f"{gap}: {c.measurement.id}" for c in candidates for gap in c.data_gaps]
+        gaps = []
+        for candidate in candidates:
+            if not candidate.data_gaps:
+                continue
+            domain = candidate.measurement_definition.value_domain if candidate.measurement_definition else None
+            # An inspected codebook or declared measurement unit can describe the
+            # source without a separate prose definition. Keep the provenance
+            # note on the candidate; it is not an unfinished discovery operation.
+            if domain and (domain.unit or domain.categories and all(
+                category.label or category.description for category in domain.categories
+            )):
+                continue
+            gaps.extend(f"{gap}: {candidate.measurement.id}" for gap in candidate.data_gaps)
         if not candidates:
             gaps.insert(0, "No direct candidate recorded for the requested concept")
         groups.append(

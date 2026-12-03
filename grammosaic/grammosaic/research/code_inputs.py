@@ -47,16 +47,27 @@ class ObservationsInput(NamedInput):
     society_collection_id: str | None = Field(default=None, min_length=1)
 
 
+class RawFieldFilter(Model):
+    column: str = Field(min_length=1)
+    values: list[str] = Field(min_length=1, description="Match one of these exact source cell values.")
+
+
 class SourceTableInput(NamedInput):
+    """JSON object. Native fields are under rows[].values. Omit table for the database's table and column directory."""
     kind: Literal["source_table"]
     source: PublicSource
     table: str | None = Field(default=None, min_length=1)
     columns: list[str] | None = Field(default=None, min_length=1)
     record_ids: list[str] | None = Field(default=None, min_length=1)
+    filters: list[RawFieldFilter] | None = Field(
+        default=None,
+        description="Select raw rows before writing the file. All field conditions must hold; "
+        "column projection is independent.",
+    )
 
     @model_validator(mode="after")
     def select_table(self):
-        if self.table is None and (self.columns is not None or self.record_ids is not None):
+        if self.table is None and (self.columns is not None or self.record_ids is not None or self.filters):
             raise ValueError("A column or record selection requires a source table")
         return self
 
@@ -122,7 +133,7 @@ class ArtifactInput(NamedInput):
 
 
 class FrozenRunInput(NamedInput):
-    """Mount an exact previously resolved input under its original logical name."""
+    """Mount an existing input by its original name. Its original JSON, CSV or other format is retained."""
 
     kind: Literal["run_input"]
     run_id: str = Field(min_length=1)
@@ -358,6 +369,7 @@ def resolve_files(service, owner, research_id, requests, directory):
             resolved.append(original)
             continue
         rows = None
+        payload = None
         if (
             item.kind
             in {
@@ -493,6 +505,7 @@ def resolve_files(service, owner, research_id, requests, directory):
                 table=item.table,
                 columns=item.columns,
                 record_ids=item.record_ids,
+                filters=[(f.column, f.values) for f in item.filters or ()],
             )
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
@@ -511,6 +524,7 @@ def resolve_files(service, owner, research_id, requests, directory):
             provenance.update(
                 table=item.table,
                 record_ids=item.record_ids,
+                **({"filters": [f.model_dump() for f in item.filters]} if item.filters else {}),
                 row_meaning="original table row"
                 if item.table is not None
                 else "source table schema",
@@ -666,7 +680,7 @@ def resolve_files(service, owner, research_id, requests, directory):
         target = directory / item.name
         target.write_bytes(data)
         target.chmod(0o444)
-        layout = file_layout(data, fmt)
+        layout = json_layout(payload) if fmt == "json" and payload is not None else file_layout(data, fmt)
         if item.kind == "matching":
             layout["selection_rule"] = payload["selection_rule"]
             layout["observation_join"] = {

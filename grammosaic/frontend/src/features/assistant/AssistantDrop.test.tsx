@@ -311,6 +311,21 @@ it("sends current screen separately from explicit attachments", () => {
   );
 });
 
+it("shows a quoted viewing object once and keeps both roles when sending", () => {
+  send.mockClear();
+  render(
+    <ModalDiscussionContext.Provider value={original}>
+      <View />
+    </ModalDiscussionContext.Provider>,
+  );
+  expect(screen.queryByText("当前查看")).toBeNull();
+  expect(screen.getByRole("button", { name: "移除引用 1" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  expect(send).toHaveBeenCalledWith("保留我的问题", expect.objectContaining({
+    references: [original], viewing: original,
+  }));
+});
+
 it("reveals one prior turn at a time and quotes its answer and selected chart into the existing draft", () => {
   const chart = {
     kind: "code",
@@ -442,6 +457,12 @@ it("labels selected CSV attachments with their record count without sending", ()
   expect(screen.getByText("数表 · 所选 2 条记录")).toBeTruthy();
   expect(add).toHaveBeenCalledExactlyOnceWith(reference);
   expect(send).not.toHaveBeenCalled();
+});
+it("identifies a single source row by the same record number shown in its table", () => {
+  render(<View initialReferences={[{
+    kind: "code", run_id: "run", artifact_name: "observations.csv", row_indices: [63],
+  }]} />);
+  expect(screen.getByTitle("observations.csv").textContent).toContain("第 64 条记录");
 });
 it("distinguishes a whole file attachment from its code run", () => {
   render(

@@ -10,4 +10,11 @@ def paired_elpd_difference(old_points, new_points):
         if (item.y if hasattr(item, "y") else item["y"]) not in (0, 1):
             raise ValueError("Binary language LOO requires a coded binary outcome")
     task = "binary-language-loo"
-    return _paired(old_points, new_points, old_task=task, new_task=task, key="language_object_key")
+    return _paired(
+        old_points,
+        new_points,
+        old_task=task,
+        new_task=task,
+        key="language_object_key",
+        observation_unit="language",
+    )

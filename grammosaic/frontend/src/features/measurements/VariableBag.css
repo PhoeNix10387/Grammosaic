@@ -125,54 +125,54 @@
 }
 .bag-items .bag-item {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) 54px;
-  align-items: center;
-  gap: 4px;
+  grid-template-columns: 17px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-content: center;
+  column-gap: 7px;
   min-height: 48px;
-  box-sizing: border-box;
-  padding: 4px 6px;
-  margin: 0 0 3px;
-  border: 1px solid transparent;
-  border-bottom-color: var(--color-border);
-  border-radius: 6px;
-  background: var(--color-surface);
+  padding: 5px 6px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--color-border);
   cursor: grab;
 }
 .bag-items .bag-item:hover {
-  border-color: var(--color-decoration-line);
-  background: var(--color-page);
+  background: var(--color-surface-soft);
 }
 .bag-items .bag-item[data-selected] {
   background: var(--color-selected-surface);
-  outline: 1px solid var(--color-primary);
-  outline-offset: -1px;
+  border-radius: 6px;
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-emphasis) 45%, transparent);
 }
 .bag-item > input {
-  width: 16px;
-  height: 16px;
-  margin: 0 2px;
+  grid-row: 1;
+  align-self: start;
+  width: 14px;
+  height: 14px;
+  margin: 3px 0;
   accent-color: var(--color-primary);
 }
 .bag-item .bag-item-label {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: center;
-  gap: 3px;
+  grid-column: 2 / -1;
+  grid-row: 1 / 3;
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
+  align-items: center;
   min-width: 0;
-  min-height: 0;
-  padding: 2px 0;
-  text-align: left;
+  padding: 0;
   border: 0;
   background: transparent;
+  text-align: left;
   cursor: grab;
   white-space: normal;
 }
 .bag-item-name {
+  grid-column: 1 / -1;
   overflow-wrap: anywhere;
+  font-size: var(--text-body);
+  font-weight: 550;
   line-height: 1.4;
-  font-size: var(--text-small);
-  font-weight: 600;
 }
 .bag-item-meta {
   display: flex;
@@ -198,12 +198,11 @@
 .bag-item-meta code {
   font-size: 11px;
 }
-.bag-item[data-focused] {
-  border-color: var(--color-primary);
-}
 .bag-row-actions {
-  display: grid;
-  grid-template-columns: repeat(2, 26px);
+  grid-column: 3;
+  grid-row: 2;
+  align-self: center;
+  display: flex;
   gap: 2px;
   opacity: 0;
   pointer-events: none;
@@ -217,10 +216,10 @@
 .bag-row-actions button {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  min-width: 26px;
-  min-height: 26px;
+  width: 24px;
+  height: 21px;
+  min-width: 24px;
+  min-height: 21px;
   padding: 3px;
 }
 .bag-pagination {

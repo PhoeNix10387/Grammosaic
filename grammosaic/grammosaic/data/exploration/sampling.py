@@ -64,6 +64,7 @@ def sample_variables(query):
 def coverage_stages(population, sample=None):
     """Summarize independent columns; a joint count requires an evaluated counterpart."""
     observed = defaultdict(set)
+    repeated = defaultdict(set)
     usable = defaultdict(set)
     keyed = defaultdict(set)
     codes = defaultdict(set)
@@ -71,6 +72,8 @@ def coverage_stages(population, sample=None):
         col = row.column_id
         if row.observation_id is not None:
             observed[col].add(row.object_key)
+            if row.unit_observation_count > 1:
+                repeated[col].add(row.object_key)
         if not (row.selection_eligible and row.unit_usable):
             continue
         usable[col].add(row.object_key)
@@ -96,6 +99,7 @@ def coverage_stages(population, sample=None):
         "columns": [
             {"column_id": v.column_id, "unit": v.unit,
              "source_observed_objects": len(observed[v.column_id]),
+             "multiple_observation_objects": len(repeated[v.column_id]),
              "usable_objects": len(usable[v.column_id]),
              "usable_objects_with_glottocode": len(keyed[v.column_id]),
              "distinct_usable_glottocodes": len(codes[v.column_id])}

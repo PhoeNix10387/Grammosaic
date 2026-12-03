@@ -1,3 +1,4 @@
+import { navigateSpatialObjects, spatialObjectKeys } from "./spatialKeyboard";
 import { formatNumber } from "../../shared/formatNumber";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { geoGraticule10, geoNaturalEarth1, geoPath } from "d3-geo";
@@ -281,11 +282,15 @@ export function FrozenRecordMap({
           event.currentTarget as SVGElement,
         );
     };
-    const hiddenInOverview = (point: RecordMapPoint) =>
-      areaOverview && (!point.selected || representedPoints.has(point.key));
+    // An Area glyph already represents its members. Mount their individual marks at detail zoom.
+    const visiblePoints = areaOverview
+      ? points.filter((point) => point.selected && !representedPoints.has(point.key))
+      : points;
+    const previousFocus = document.activeElement;
+    const markerHadFocus = markers.current?.contains(previousFocus);
     const joined = select(markers.current!)
       .selectAll<SVGGElement, RecordMapPoint>("g.member-map-object")
-      .data(points, (d) => d.key)
+      .data(visiblePoints, (d) => d.key)
       .join((enter) => {
         const group = enter.append("g").attr("class", "member-map-object");
         group.append("path");
@@ -302,9 +307,7 @@ export function FrozenRecordMap({
       .attr("data-object-key", (d) => d.key)
       .attr("data-role", (d) => d.role)
       .attr("role", "button")
-      .attr("aria-hidden", (d) => (hiddenInOverview(d) ? "true" : null))
-      .attr("tabindex", (d) => (hiddenInOverview(d) ? -1 : 0))
-      .style("display", (d) => (hiddenInOverview(d) ? "none" : null))
+      .attr("tabindex", -1)
       .attr(
         "aria-label",
         (d) =>
@@ -381,6 +384,7 @@ export function FrozenRecordMap({
         (d) =>
           `${d.name} · ${d.stateLabel} · 经度 ${formatNumber(d.longitude)} / 纬度 ${formatNumber(d.latitude)}`,
       );
+    if (markerHadFocus && !previousFocus?.isConnected) svg.current?.focus({ preventScroll: true });
     // Exiting keys are removed by join; continuing keys retain focus and DOM identity.
     return () => {
       joined.on(".records", null);
@@ -472,9 +476,11 @@ export function FrozenRecordMap({
         viewBox={`0 0 ${size.width} ${size.height}`}
         role="group"
         aria-label={label}
+        aria-description={spatialObjectKeys}
         data-area-overview={areaOverview || undefined}
         tabIndex={0}
         onKeyDown={(event) => {
+          if (navigateSpatialObjects(event)) return;
           if (event.target !== event.currentTarget || !behavior.current) return;
           const pan = {
             ArrowLeft: [40, 0],
@@ -576,7 +582,7 @@ export function FrozenRecordMap({
                     }
                     transform={`translate(${x},${y})`}
                     role="button"
-                    tabIndex={0}
+                    tabIndex={-1}
                     aria-label={description}
                     aria-description={basisDescription}
                     aria-pressed={state}

@@ -471,3 +471,12 @@ it("shows unavailable research without opening it and preserves delete and creat
   fireEvent.click(screen.getByRole("button", { name: "新建研究" }));
   expect(screen.getByLabelText("你想研究什么问题？")).toBeTruthy();
 });
+
+it("identifies the open study by its identity after filtering the library", () => {
+  render(<ResearchPicker {...defaults()} currentId={studies[3].id} />);
+  const current = screen.getByRole("button", {name: /^Relationship question 3/});
+  expect(current.getAttribute("aria-current")).toBe("true");
+  fireEvent.change(screen.getByRole("textbox", {name: "查找研究"}), {target: {value: "question 4"}});
+  expect(screen.queryByText("当前研究")).toBeNull();
+  expect(screen.getByRole("button", {name: /^Relationship question 4/}).hasAttribute("aria-current")).toBe(false);
+});

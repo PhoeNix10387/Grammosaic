@@ -2,7 +2,9 @@ import { SavedSampleDistribution } from "../samples/SavedSampleDistribution";
 import { ScientificFields, ScientificTable } from "./ScientificTable";
 import { DecompositionResult } from "./DecompositionResult";
 import { FamilyComparisons } from "./FamilyComparisons";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { ComparisonReturnContext } from "./comparisonNavigation";
+import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
 import { ResearchElement } from "../../shared/ResearchElement";
 import type { components } from "../../shared/api/generated";
@@ -547,6 +549,12 @@ export function RelationshipResult({
       : {}),
   };
   const referenceKey = JSON.stringify(resultReference);
+  const returnToComparison = useContext(ComparisonReturnContext)(resultReference);
+  const singlePredictor = input.terms.length === 1 ? input.terms[0] : undefined;
+  const predictorTitle = singlePredictor && (
+    input.measurements.find(item => item.variable_id === singlePredictor.variable_id)?.name
+    || singlePredictor.label || singlePredictor.variable_id
+  );
   useEffect(() => {
     onResultReference?.(resultReference);
   }, [referenceKey, onResultReference]);
@@ -561,18 +569,23 @@ export function RelationshipResult({
     path={`/researches/${encodeURIComponent(research)}/relationships/inputs/${encodeURIComponent(result.input_job_id)}/distribution?input_id=${encodeURIComponent(input.input_id)}`} />;
   return (
     <section className="relationship-result" aria-label="冻结关系模型结果">
-      <div className="result-identity">
-        <h2 className="result-title scientific-reading-title">{input.outcome.name}</h2>
+      <header className="result-identity">
+        {returnToComparison && (
+          <button type="button" className="text-button result-comparison-back" onClick={returnToComparison}>
+            <Icon name="arrow-left" size={14} />返回共同样本比较
+          </button>
+        )}
+        <h2 className="result-title scientific-reading-title">{predictorTitle || input.outcome.name}</h2>
+        {predictorTitle && <p className="result-outcome-name">预测的语言特征 · {input.outcome.name}</p>}
         <div className="result-identity-meta">
           <p
             className="result-event-definition"
             title={`事件：${outcomeCategoryLabel(input.outcome.event)}（Y=1） · 对照：${outcomeCategoryLabel(input.outcome.complement)}（Y=0）`}
           >
-            事件：{input.outcome.event.label ?? input.outcome.event.code_id}（Y=1）
-            {" · 对照："}
-            {input.outcome.complement.label ?? input.outcome.complement.code_id}（Y=0）
+            预测的情况：{outcomeCategoryLabel(input.outcome.event)}
+            {" · 对照情况："}
+            {outcomeCategoryLabel(input.outcome.complement)}
           </p>
-          <button onClick={() => setDistributionId(result.id)}>探索分布</button>
           <button
             type="button"
             className="text-button result-reading-action result-sample-reading"
@@ -581,17 +594,18 @@ export function RelationshipResult({
             aria-haspopup="dialog"
             onClick={() => setReading({ kind: "contributions" })}
           >
-            {input.sample.languages} 原语言 · {input.sample.contributions} 社会贡献
+            {input.sample.languages} 种语言 · {input.sample.contributions} 条贡献记录
           </button>
+          <button className="text-button result-reading-action" onClick={() => setDistributionId(result.id)}>探索分布</button>
         </div>
-      </div>
+      </header>
       <header className="result-command-bar">
         <div className="result-command-actions">
           {input.terms.length > 1 && (
             <label>
-              X
+              比较的特征
               <select
-                aria-label="查看的 X"
+                aria-label="比较的特征"
                 value={displayedVariable}
                 onChange={(event) => {
                   if (view === "family") setView("main");
@@ -615,16 +629,6 @@ export function RelationshipResult({
                 ))}
               </select>
             </label>
-          )}
-          {input.terms.length === 1 && (
-            <span className="result-single-variable">
-              X ·{" "}
-              {input.measurements.find(
-                (item) => item.variable_id === focusedVariable,
-              )?.name ??
-                input.terms[0].label ??
-                focusedVariable}
-            </span>
           )}
           {(decomposed || value.family_heterogeneity) && (
             <select
@@ -651,7 +655,7 @@ export function RelationshipResult({
           )}
           {reviewPrediction && (
             <span className="result-quality-warning" role="alert">
-              预测比较需核查
+              个别语言的预测评分可能不稳定
             </span>
           )}
           <div className="result-reading-actions">

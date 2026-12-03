@@ -14,7 +14,7 @@ import numpy as np
 
 from research_literature.catalog.curation import CATEGORIES, PRIORITIES
 from research_literature.errors import LiteratureUnavailableError
-from research_literature.reading.chunks import ChunkReader
+from research_literature.reading.chunks import ChunkReader, located_block, located_content
 from research_literature.reading.identity import sha256, text_hash
 from research_literature.reading.validation import (
     catalog_signature,
@@ -356,8 +356,13 @@ class LiteratureKnowledgeBase:
                 if kind == "chunks"
                 else reader.get(kind, identity)
             )
-        item = self.documents[document_id]
-        return {"source": self._source(item, location=value.get("hit", value)), "content": value}
+        return self._located_read(self.documents[document_id], value)
+
+    def _located_read(self, item, value):
+        source = self._source(item, location=value.get("hit", value))
+        if source.get("location_kind") == "chapter":
+            value = located_content(value)
+        return {"source": source, "content": value}
 
     def reading_context(self, document_id: str, identity: str) -> dict:
         with self.reader(document_id) as reader:
@@ -366,10 +371,7 @@ class LiteratureKnowledgeBase:
                 if identity.startswith("unit:")
                 else reader.context(identity, adjacent=True)
             )
-        return {
-            "source": self._source(self.documents[document_id], location=value["hit"]),
-            "content": value,
-        }
+        return self._located_read(self.documents[document_id], value)
 
     def contents(self, document_id: str, *, offset=0, limit=40, view="units") -> dict:
         """Observed reading entries or ordered source units, both explicitly paginated."""
@@ -379,10 +381,11 @@ class LiteratureKnowledgeBase:
             page = (reader.overview if view == "overview" else reader.contents)(
                 offset=offset, limit=limit
             )
-        return {
-            "source": self._source(self.documents[document_id]),
-            **page,
-        }
+        source = self._source(self.documents[document_id])
+        if source.get("location_kind") == "chapter":
+            key = "entries" if view == "overview" else "units"
+            page[key] = [located_block(unit) for unit in page[key]]
+        return {"source": source, **page}
 
     def quote(self, document_id, unit_id, start, end, text_sha256):
         with self.reader(document_id) as reader:
@@ -440,7 +443,7 @@ class LiteratureKnowledgeBase:
         elif source_format == "html":
             source["location_kind"] = "chapter"
             if location and location.get("chapter"):
-                source["chapter"] = location["chapter"]
+                source["chapter"] = {k: v for k, v in location["chapter"].items() if k != "page_idx"}
         return source
 
     def hit(self, ordinal: int, *, adjacent: bool = False) -> dict:
@@ -455,7 +458,11 @@ class LiteratureKnowledgeBase:
             or text_hash(hit["text"]) != hit["text_sha256"]
         ):
             raise ValueError("Search hit and source chunk differ")
-        return {"hit": hit, "source": self._source(hit, location=block), "context": context}
+        reading = self._located_read(hit, context)
+        context, source = reading["content"], reading["source"]
+        if source.get("location_kind") == "chapter":
+            hit = {k: v for k, v in hit.items() if k not in {"page", "pages"}}
+        return {"hit": hit, "source": source, "context": context}
 
     def _retrieve(self, search, limit, *, categories, work_ids, priority):
         """Apply explicit catalogue filters before channel candidate selection."""

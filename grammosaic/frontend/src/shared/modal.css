@@ -1,3 +1,6 @@
+.modal:not(:has(iframe)) > .modal-frame-return {
+  display: none;
+}
 .modal .modal-heading {
   gap: 8px;
   padding: 8px 16px 8px 24px;
@@ -40,9 +43,19 @@
   border-color: var(--color-border);
   background: var(--color-selected-surface);
 }
+.modal .modal-heading h2 > span {
+  font: inherit;
+  color: inherit;
+  display: inline-block;
+  max-width: 100%;
+}
 .modal .modal-heading h2:focus-visible {
+  outline: none;
+}
+.modal .modal-heading h2:focus-visible > span {
   outline: 2px solid var(--color-focus);
-  outline-offset: 4px;
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 .modal.modal-reading {
   position: fixed;
@@ -84,18 +97,6 @@
 .modal-footer button {
   white-space: normal;
 }
-.modal-reading.variable-definition-dialog .modal-body {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.variable-definition-dialog .card-reader {
-  flex: 1;
-  min-height: 0;
-  max-height: none;
-  overscroll-behavior: contain;
-}
-
 .assistant-dock-home,
 .assistant-dock-content {
   display: flex;
@@ -151,6 +152,19 @@
 .modal.modal-with-assistant.modal-assistant-collapsed[open] {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
+}
+
+/* Size the source reader to its text measure and the assistant actually in view. */
+.modal.measurement-definition-window { --definition-reader-width: 62rem; }
+.modal.measurement-definition-window.modal-with-assistant[open] {
+  width: min(calc(var(--definition-reader-width) + var(--modal-assistant-width) + 4px), calc(100vw - 32px));
+}
+.modal.measurement-definition-window.modal-assistant-collapsed[open] {
+  width: min(var(--definition-reader-width), calc(100vw - 32px));
+}
+
+.modal.measurement-definition-window:has([data-reading="comparison"]) {
+  --definition-reader-width: 78rem;
 }
 
 .modal-assistant-splitter {

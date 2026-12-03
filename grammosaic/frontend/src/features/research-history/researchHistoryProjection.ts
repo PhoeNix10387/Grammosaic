@@ -17,6 +17,10 @@ export type HistorySelection = {
   source?: SourceRef | null;
 };
 export const sourceKey = (source: SourceRef) => `${source.kind}:${source.id}`;
+export function activityJudgment(activity: Activity, findings?: Record<string, string> | null) {
+  return activity.reviewed_change?.title?.trim() || findings?.[activity.id]?.trim() || "";
+}
+
 export const relationLabels = {
   progression: "推进",
   correction: "修正",

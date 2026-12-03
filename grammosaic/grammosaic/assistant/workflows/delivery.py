@@ -89,6 +89,7 @@ class RequiredInput(FrozenInput):
 
 
 class TaskRequirements(Model):
+    requested_output: Literal["report"] | None = None
     background_delivery: bool = False
     variable_read_ids: list[str] = Field(default_factory=list)
     discoverable_tools: list[str] = Field(default_factory=list)
@@ -163,14 +164,14 @@ class ResearchDelivery:
             ):
                 continue
             value = observed["data"]["value"]
-            identities = set(value.get("fulfilled_result_ids", []))
-            if not identities.intersection(required.result_ids):
+            if value.get("publication") != "published" or reference in self.ctx.loaded_evidence_refs:
                 continue
+            identities = set(value.get("fulfilled_result_ids", []))
             saved_results.update(identities)
             read_items.append(
                 DeliveryItem(
                     id="report:" + value["report_id"],
-                    description="Saved report explains the required original results",
+                    description="Published research report",
                     state="fulfilled",
                     evidence_refs=[reference],
                 )
@@ -384,13 +385,6 @@ class ResearchDelivery:
             DeliveryItem(id=f"artifact:{i}", description=m, state="missing")
             for i, m in enumerate(missing)
         )
-        if not missing and not required.comparison_group:
-            items.insert(
-                0,
-                DeliveryItem(
-                    id="artifacts", description="Required research artifacts", state="fulfilled"
-                ),
-            )
         self.delivery = Delivery(
             status="partial" if any(i.state != "fulfilled" for i in items) else "complete",
             items=items,
@@ -667,6 +661,13 @@ class ResearchDelivery:
                 "read any completed products and continue the request."
             )
         result = self.validate_delivery(report)
+        if (self.requirements.requested_output == "report" and disposition in {"answer", "deliver"}
+                and not any(item.id.startswith("report:") for item in self.delivery.items)):
+            raise ValueError(
+                "The Generate Report action requested a published workbench document. "
+                "Save the draft with workspace.report.generate, read it and publish it. "
+                "Use blocked if an obstacle prevents publication."
+            )
         if (
             disposition == "continue"
             and next_steps
@@ -675,6 +676,7 @@ class ResearchDelivery:
             and self.ctx.task_generation is not None
             and self.delivery.status == "complete"
             and self.current_delegation() is None
+            and self.requirements.requested_output != "report"
             and not getattr(self, "draft_delivery", None)
             and not getattr(self, "review_delivery_id", None)
             and not any(item["blocking"] for item in self.published_questions())

@@ -211,8 +211,28 @@ def freeze_discussion(researches, owner, research_id, request, view):
             if request.category_difference_selection is not None
             else None
         )
+        captured = value
+        if cells is not None or request.contrast_index is not None or family is not None:
+            from grammosaic.modeling.methods.result_semantics import adopted_definition, matched_probability_difference
+            from grammosaic.errors import GrammosaicError
+            from grammosaic.research.result_selection import select_result
+
+            scientific = value["value"]
+            if request.contrast_index is not None:
+                saved = (scientific.get("category_probabilities") or {}).get("result") or {}
+                matched = matched_probability_difference(saved, scientific["contrasts"][request.contrast_index]["definition"])
+                if matched:
+                    cells = [matched[1]]
+            outcome = scientific["input"]["outcome"]["variable_id"]
+            try:
+                definition = adopted_definition(researches.relationships.measurement(
+                    owner, research_id, value["input_job_id"], request.input_id, outcome
+                ))
+            except (GrammosaicError, FileNotFoundError):
+                definition = {"status": "unavailable"}
+            captured = select_result(value, request, cells or [], definition, family)
         snapshot = ResultDiscussionSnapshot(
-            request=request, value=value, family_comparison=family, category_differences=cells
+            request=request, value=captured, family_comparison=family, category_differences=cells
         )
         view.update(
             center="analysis",
@@ -722,18 +742,19 @@ def freeze_reference(researches, owner, research_id, request):
             members=members,
         ).model_dump(mode="json")
     if request.kind == "code":
-        from grammosaic.app.research.discussion_contracts import CodeSnapshot
+        from grammosaic.app.research.discussion_contracts import CodeSnapshot, SelectedCodeRun
         from grammosaic.research.code import read_artifact, read_run, read_table_selection
 
         value = read_run(researches, owner, research_id, request.run_id)
         selection = None
         visual_selection = None
         if request.artifact_name is not None:
-            path, _ = read_artifact(
-                researches, owner, research_id, request.run_id, request.artifact_name
-            )
-            if request.row_indices is not None:
-                selection = read_table_selection(path, request.row_indices)
+            if request.selection_ids is None:
+                path, _ = read_artifact(
+                    researches, owner, research_id, request.run_id, request.artifact_name
+                )
+                if request.row_indices is not None:
+                    selection = read_table_selection(path, request.row_indices)
             if request.selection_ids is not None:
                 from grammosaic.research.code_views import read_visual_selection
 
@@ -745,6 +766,12 @@ def freeze_reference(researches, owner, research_id, request):
                     request.artifact_name,
                     request.selection_ids,
                 )
+        if selection is not None or visual_selection is not None:
+            value = SelectedCodeRun(
+                id=value.id, title=value.title, status=value.status,
+                artifacts=[a.model_dump(mode="json", include={"name", "media_type", "size", "sha256"})
+                           for a in value.artifacts if a.name == request.artifact_name],
+            )
         return CodeSnapshot(
             request=request, value=value, selection=selection, visual_selection=visual_selection
         ).model_dump(mode="json")

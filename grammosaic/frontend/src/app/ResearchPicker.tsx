@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { ResearchSummary } from "../shared/api/client";
 import { Modal } from "../shared/Modal";
-import { ResearchAtlas } from "../shared/ResearchAtlas";
+import fieldNotes from "../assets/field-notes.webp";
 import "./research-picker.css";
 
 type Action = { kind: "create" | "delete" } | { kind: "select"; id: string };
@@ -13,6 +13,7 @@ function ResearchChoice({
   remove,
   disabled,
   opening,
+  current,
   first,
 }: {
   research: ResearchSummary;
@@ -20,6 +21,7 @@ function ResearchChoice({
   remove?: (button: HTMLButtonElement) => void;
   disabled: boolean;
   opening: boolean;
+  current: boolean;
   first?: RefObject<HTMLButtonElement | null>;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -50,6 +52,7 @@ function ResearchChoice({
     <article className="picker-row">
       <button
         className="research-choice"
+        aria-current={current || undefined}
         disabled={disabled || !research.available}
         onClick={select}
         ref={first}
@@ -62,6 +65,7 @@ function ResearchChoice({
           {label}
         </span>
         <small>
+          {current && <span className="picker-current">当前研究</span>}
           {opening
             ? "正在打开…"
             : research.updated_at
@@ -105,6 +109,7 @@ function ResearchChoice({
 
 export function ResearchPicker({
   items,
+  currentId,
   select,
   create,
   close,
@@ -115,6 +120,7 @@ export function ResearchPicker({
   pendingQuestion,
 }: {
   items: ResearchSummary[];
+  currentId?: string;
   select: (research: ResearchSummary) => Promise<void>;
   create: (question: string) => Promise<void>;
   close?: () => void;
@@ -209,6 +215,13 @@ export function ResearchPicker({
       <Modal
         className="research-picker-dialog"
         title={creating ? "新研究" : "我的研究"}
+        headingContent={!creating && (
+          <div className="picker-heading-actions">
+            <span>{items.length} 项研究</span>
+            <button type="button" className="primary" ref={newButton}
+              disabled={locked} onClick={() => changeMode(true)}>新建研究</button>
+          </div>
+        )}
         close={locked || deleting ? undefined : close}
       >
         {creating ? (
@@ -223,9 +236,11 @@ export function ResearchPicker({
           >
             <div className="picker-scroll">
               {!deleting && feedback}
-              <div className="picker-atlas"><ResearchAtlas /></div>
               <div className="picker-question-field">
-                <label htmlFor={id + "-question"}>你想研究什么问题？</label>
+                <div className="picker-question-heading">
+                  <label htmlFor={id + "-question"}>你想研究什么问题？</label>
+                  <img src={fieldNotes} alt="" />
+                </div>
                 <textarea
                   id={id + "-question"}
                   ref={input}
@@ -235,7 +250,6 @@ export function ResearchPicker({
                   onChange={(event) => {
                     if (!pendingQuestion) setQuestion(event.target.value);
                   }}
-                  placeholder="输入研究问题…"
                   disabled={locked}
                   readOnly={!!pendingQuestion}
                   aria-describedby={id + "-hint"}
@@ -278,23 +292,8 @@ export function ResearchPicker({
           </form>
         ) : (
           <div className="research-picker" aria-busy={locked}>
-            <div className="picker-tools">
-              <div className="picker-intro">
-                <div>
-                  <strong>继续你的研究</strong>
-                  <span>{items.length} 项研究</span>
-                </div>
-                <button
-                  type="button"
-                  className="primary"
-                  ref={newButton}
-                  disabled={locked}
-                  onClick={() => changeMode(true)}
-                >
-                  新建研究
-                </button>
-              </div>
-              {(searchShown || items.length > 4) && (
+            {(searchShown || items.length > 4) && (
+              <div className="picker-tools">
                 <input
                   className="picker-search"
                   ref={search}
@@ -304,8 +303,8 @@ export function ResearchPicker({
                   disabled={locked}
                   onChange={(event) => setQuery(event.target.value)}
                 />
-              )}
-            </div>
+              </div>
+            )}
             <div className="picker-scroll">
               {!deleting && feedback}
               <div className="picker-list">
@@ -313,6 +312,7 @@ export function ResearchPicker({
                   <ResearchChoice
                     key={research.id}
                     research={research}
+                    current={research.id === currentId}
                     first={index === 0 ? firstChoice : undefined}
                     disabled={locked}
                     opening={

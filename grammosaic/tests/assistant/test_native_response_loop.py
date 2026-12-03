@@ -934,13 +934,13 @@ def test_finish_is_terminal_and_does_not_execute_later_calls(tools):
         ({"text": None}, True, "共同样本有 584 种语言。"),
         ({}, True, "共同样本有 584 种语言。"),
         ({"text": " "}, True, "共同样本有 584 种语言。"),
-        ({"text": "结构化答复。"}, True, "结构化答复。"),
+        ({"text": "共同样本有 584 种语言。"}, True, "共同样本有 584 种语言。"),
         ({"text": "null", "report": {"text": "Report reply."}}, True, "共同样本有 584 种语言。"),
         ({"text": "Structured reply."}, False, "Structured reply."),
         ({"text": "null"}, False, None),
     ],
 )
-def test_terminal_finish_preserves_the_public_answer(
+def test_terminal_finish_delivers_one_unambiguous_body(
     tools, arguments, has_message, expected
 ):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
@@ -964,6 +964,20 @@ def test_terminal_finish_preserves_the_public_answer(
     assert result["disposition"] == "answer"
     assert result["text"] == expected
     assert result["delivery"]["status"] == ("complete" if expected else "partial")
+
+
+def test_conflicting_terminal_bodies_request_one_delivery_without_rereading(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]))
+    def finish(call_id):
+        return {"type": "function_call", "name": "finish", "call_id": call_id,
+                "arguments": json.dumps({"disposition": "answer", "text": "完整回答。"})}
+    result = asyncio.run(agent.run(None, {}, saved=[
+        {"output": [message({"text": "另一份正文。"}), finish("first")]},
+        {"output": [finish("clarified")]},
+    ]))
+    assert result["text"] == "完整回答。"
+    assert "Two different public reply bodies" in str(agent.records)
 
 
 def test_tools_are_discovered_without_skill_loading_and_scope_errors_return_feedback(tools):
@@ -1235,6 +1249,29 @@ def test_exact_permitted_reader_returns_the_observation_without_a_discovery_roun
     reply = asyncio.run(agent.run(SimpleNamespace(respond=respond), {}))
     assert reply["text"] == "Read the current study."
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("arguments", [{"question": "How are the samples linked?"}, {"kind": "matching"}])
+def test_bad_connection_parameters_do_not_discard_a_separate_read(tools, arguments):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]), TaskRequirements(
+        allowed_tools=["data.connections", "research.context"],
+    ))
+
+    async def respond(**request):
+        outputs = [json.loads(item["output"]) for item in request["input"]
+                   if item.get("type") == "function_call_output"]
+        if outputs:
+            assert [r["status"] for r in outputs] == ["invalid_parameters", "ok"]
+            assert "input_value=" not in outputs[0]["diagnostic"]
+            return {"output": [message({"text": "Read the study before selecting the pairing."})]}, {}
+        return {"output": [
+            {"type": "function_call", "call_id": "bad", "name": "data__connections",
+             "arguments": json.dumps(arguments)},
+            {"type": "function_call", "call_id": "other", "name": "research__context", "arguments": "{}"},
+        ]}, {}
+
+    assert asyncio.run(agent.run(SimpleNamespace(respond=respond), {}))["text"].startswith("Read the study")
 
 
 @pytest.mark.parametrize("failure", ["not_found", "service_unavailable"])

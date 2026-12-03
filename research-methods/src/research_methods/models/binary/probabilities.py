@@ -211,7 +211,8 @@ def summarize_joint_draws(meta, contributions, joint, *, expected_result_id, see
         differences=differences,
         continuous=continuous,
         provenance=dict(
-            sampling=joint["sampling"], contribution_order="frozen_contributions_order"
+            sampling=joint["sampling"], contribution_order="frozen_contributions_order",
+            quantity_semantics=c.category_quantity_semantics(),
         ),
         limitations=[
             "当前实际语言样本上的条件关联，不是因果效果或世界语言总体预测。",

@@ -3,8 +3,10 @@ import { formatNumber, formatNumericText } from "../../shared/formatNumber";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../../shared/api/generated";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
+import { categoryFlowLayout } from "./categoryFlowLayout";
+import { availabilityColors } from "../../shared/scientificVisuals";
 import { Icon } from "../../shared/Icon";
-import { dragSelectedMark, ResearchElement } from "../../shared/ResearchElement";
+import { dragSelectedMark, requestResearchAttachment, ResearchElement } from "../../shared/ResearchElement";
 import { operationLabel, TransformDistribution } from "./TransformEditor";
 import "./TransformComparisonView.css";
 
@@ -40,18 +42,22 @@ function categoryLabel(variable: Variable, value: Value | undefined) {
       )?.label ?? reading(value))
     : reading(value);
 }
-function groups(rows: Row[], variable: Variable) {
-  const result = new Map<string, { key: string; label: string; rows: Row[] }>();
+function groups(rows: Row[], variable: Variable, binary?: { event: string }) {
+  const result = new Map<string, { key: string; label: string; definition: string; unavailable: boolean; rows: Row[] }>();
   for (const row of rows) {
     const value = row.values[variable.variable_id];
     const key = categoryKey(value);
-    const group = result.get(key) ?? {
-      key,
-      label: categoryLabel(variable, value),
-      rows: [] as Row[],
-    };
+    let group = result.get(key);
+    if (!group) {
+      const definition = categoryLabel(variable, value);
+      const code = value?.reason === "usable" ? String(value.value) : "";
+      let label = definition;
+      if (binary && code === "0") label = "0 · 其余有效类别";
+      if (binary && code === "1") label = `1 · ${binary.event}`;
+      group = { key, label, definition, unavailable: value?.reason !== "usable", rows: [] };
+      result.set(key, group);
+    }
     group.rows.push(row);
-    result.set(key, group);
   }
   return [...result.values()];
 }
@@ -161,11 +167,15 @@ export function TransformComparisonView({
   const flowRows = categorical && hideMissing
     ? value.rows.filter(row => available(source, false, row) && available(output, false, row))
     : value.rows;
-  const left = groups(flowRows, source);
-  const right = groups(flowRows, output);
+  const left = sourceNumeric ? [] : groups(flowRows, source);
+  const selectedCodes = value.method.kind === "binary" ? value.method.selected_codes : [];
+  const singleEvent = selectedCodes.length === 1
+    ? source.distribution.categories?.find((item) => item.code === selectedCodes[0])?.label
+    : undefined;
+  const right = outputNumeric ? [] : groups(flowRows, output, selectedCodes.length ? { event: singleEvent || "所选类别" } : undefined);
   const categoryFilter = (items: ReturnType<typeof groups>) =>
     items.filter((group) =>
-      group.label.toLowerCase().includes(categoryQuery.toLowerCase()),
+      [group.label, group.definition].some(text => text.toLowerCase().includes(categoryQuery.toLowerCase())),
     );
   const matchedTargets = new Set(
     categoryFilter(right).map((group) => group.key),
@@ -220,20 +230,20 @@ export function TransformComparisonView({
   const flowHeight =
     Math.max(1, leftVisible.length, rightVisible.length) * flowRowHeight;
   const flows = new Map<string, { a: number; b: number; rows: Row[] }>();
-  if (categorical)
+  if (categorical) {
+    const sourceIndex = new Map(leftVisible.map((group, i) => [group.key, i]));
+    const targetIndex = new Map(rightVisible.map((group, i) => [group.key, i]));
     for (const row of flowRows) {
-      const a = leftVisible.findIndex(
-        (group) => group.key === categoryKey(row.values[source.variable_id]),
-      );
-      const b = rightVisible.findIndex(
-        (group) => group.key === categoryKey(row.values[output.variable_id]),
-      );
-      if (a < 0 || b < 0) continue;
+      const a = sourceIndex.get(categoryKey(row.values[source.variable_id]));
+      const b = targetIndex.get(categoryKey(row.values[output.variable_id]));
+      if (a == null || b == null) continue;
       const key = `${a}:${b}`;
       const flow = flows.get(key) ?? { a, b, rows: [] as Row[] };
       flow.rows.push(row);
       flows.set(key, flow);
     }
+  }
+  const { targetSlots, strokes } = categoryFlowLayout([...flows.values()], leftVisible.length, rightVisible.length, flowRowHeight);
   const axis = (
     variable: Variable,
     isNumeric: boolean,
@@ -296,16 +306,17 @@ export function TransformComparisonView({
     (count, flow) => count + flow.rows.length,
     0,
   );
-  const maxFlow = Math.max(
-    1,
-    ...[...flows.values()].map((flow) => flow.rows.length),
-  );
   const objectLabel =
     value.unit === "original_language_record"
-      ? "原语言"
+      ? "语言记录"
       : value.unit === "original_society_record"
-        ? "原社会"
-        : "原对象";
+        ? "社会记录"
+        : "对象";
+  const recordCount = (count: number) => `${count.toLocaleString("zh-CN")} ${objectLabel === "对象" ? "个" : "条"}${objectLabel}`;
+  const selectedCount = (rows: Row[]) =>
+    rows.reduce((count, row) => count + Number(selected.has(row.object_key)), 0);
+  const pressedState = (count: number, total: number): boolean | "mixed" =>
+    count > 0 && count < total ? "mixed" : count > 0;
   const flowLabels = (
     items: ReturnType<typeof groups>,
     side: "来源" | "目标",
@@ -314,19 +325,27 @@ export function TransformComparisonView({
       className="comparison-flow-labels"
       style={{ gridAutoRows: flowRowHeight }}
     >
-      {items.map((group) => (
-        <button
-          key={group.key}
-          type="button"
-          aria-pressed={group.rows.some((row) => selected.has(row.object_key))}
-          aria-label={`${side}类别 ${group.label}：${group.rows.length} 个原对象`}
-          title={group.label}
-          onClick={() => choose(group.rows)}
-        >
-          <span>{group.label}</span>
-          <strong>{group.rows.length}</strong>
-        </button>
-      ))}
+      {items.map((group, index) => {
+        const count = selectedCount(group.rows);
+        const pressed = pressedState(count, group.rows.length);
+        const partial = pressed === "mixed" ? `已选 ${recordCount(count)}，共 ${recordCount(group.rows.length)}` : undefined;
+        return (
+          <button
+            key={group.key}
+            style={side === "目标" ? { gridRow: targetSlots[index] + 1 } : undefined}
+            data-unavailable={group.unavailable || undefined}
+            type="button"
+            aria-pressed={pressed}
+            aria-description={partial}
+            aria-label={`${side}类别 ${group.label}：${recordCount(group.rows.length)}`}
+            title={partial ? `${group.definition} · ${partial}` : group.definition}
+            onClick={() => choose(group.rows)}
+          >
+            <span>{group.label}</span>
+            <strong>{partial && `${count} / `}{group.rows.length}</strong>
+          </button>
+        );
+      })}
     </div>
   );
   const detailValue = (variable: Variable, label: string) => {
@@ -382,8 +401,8 @@ export function TransformComparisonView({
             </h4>
             <p>
               {categorical
-                ? "从左侧原类别读到右侧新类别。连线越宽，经过该对应的原对象越多。"
-                : "每个点对应一个原对象。横轴为原输入，纵轴为已保存产物。"}
+                ? `左侧是原类别，右侧是加工后的类别。连线越宽，对应的${objectLabel}越多。`
+                : `每个点对应${recordCount(1)}。横轴是加工前的值，纵轴是加工后的值。`}
             </p>
           </div>
           <div className="comparison-figure-tools">
@@ -490,39 +509,31 @@ export function TransformComparisonView({
                     className="comparison-main-chart comparison-flow-chart"
                     aria-label="类别流向，线宽表示原对象数"
                   >
-                    {[...flows.entries()].map(([key, flow]) => {
-                      const from = (flow.a + 0.5) * flowRowHeight;
-                      const to = (flow.b + 0.5) * flowRowHeight;
-                      const label = `${leftVisible[flow.a].label} → ${rightVisible[flow.b].label}：${flow.rows.length} 个原对象`;
+                    {strokes.map(({ a, b, rows, from, to, width }) => {
+                      const key = `${a}:${b}`;
+                      const label = `${leftVisible[a].label} → ${rightVisible[b].label}：${recordCount(rows.length)}`;
+                      const path = `M 0 ${from} C 44 ${from},56 ${to},100 ${to}`;
+                      const missing = leftVisible[a].unavailable || rightVisible[b].unavailable;
                       return (
-                        <path
+                        <g
                           key={key}
                           role="button"
                           tabIndex={0}
                           aria-label={label}
-                          aria-pressed={flow.rows.some((row) =>
-                            selected.has(row.object_key),
-                          )}
-                          d={`M 0 ${from} C 44 ${from},56 ${to},100 ${to}`}
-                          strokeWidth={(28 * flow.rows.length) / maxFlow}
-                          vectorEffect="non-scaling-stroke"
-                          className={
-                            flow.rows.some((row) =>
-                              selected.has(row.object_key),
-                            )
-                              ? "is-selected"
-                              : ""
-                          }
-                          onClick={() => choose(flow.rows)}
+                          aria-pressed={pressedState(selectedCount(rows), rows.length)}
+                          onClick={() => choose(rows)}
                           onKeyDown={(event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
-                              choose(flow.rows);
+                              choose(rows);
                             }
                           }}
                         >
                           <title>{label}</title>
-                        </path>
+                          <path className="flow-hit" d={path} strokeWidth={Math.max(14, width + 4)} vectorEffect="non-scaling-stroke" />
+                          <path className="flow-focus" d={path} strokeWidth={width + 3} vectorEffect="non-scaling-stroke" />
+                          <path className="flow-mark" d={path} strokeWidth={width} style={{ stroke: missing ? availabilityColors.unavailableInk : availabilityColors.usable }} vectorEffect="non-scaling-stroke" />
+                        </g>
                       );
                     })}
                   </svg>
@@ -538,7 +549,7 @@ export function TransformComparisonView({
               {flowCount > 0 && flowCount < value.rows.length && (
                 <p className="comparison-paired-note">
                   当前流向含 {flowCount}{" "}
-                  / {value.rows.length} 个原对象。
+                  / {recordCount(value.rows.length)}。
                 </p>
               )}
             </>
@@ -610,7 +621,7 @@ export function TransformComparisonView({
                   : ""}
               </div>
               <p className="comparison-paired-note">
-                当前配对 {plottedRows.length} 个原对象。
+                当前配对 {recordCount(plottedRows.length)}。
                 {unavailableCount > 0 &&
                   `${unavailableCount} 个对象因数值未可用或缺少有效类别而留在对象列表。`}
                 {value.rows.length > plottedRows.length + unavailableCount &&
@@ -622,8 +633,14 @@ export function TransformComparisonView({
         {selected.size > 0 && (
           <div className="comparison-selection">
             <span>
-              已选 {selected.size} 个{objectLabel}
+              已选 {recordCount(selected.size)}
             </span>
+            {researchId && reference && (
+              <button className="text-button" type="button"
+                onClick={() => requestResearchAttachment(researchId, reference)}>
+                讨论选区
+              </button>
+            )}
             <button
               className="text-button"
               type="button"
@@ -699,7 +716,7 @@ export function TransformComparisonView({
         <summary>
           <strong>逐个对象对照</strong>
           <span>
-            {value.rows.length} 个{objectLabel}
+            {recordCount(value.rows.length)}
           </span>
         </summary>
         <div className="comparison-object-table">

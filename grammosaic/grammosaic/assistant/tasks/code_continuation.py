@@ -13,7 +13,7 @@ from sqlalchemy import select, text
 
 from grammosaic import assistant
 from grammosaic.app.research.user_messages import read_user_message
-from grammosaic.app.storage import CodeRunRow, EventRow, TaskRow
+from grammosaic.app.storage import ArtifactRow, CodeRunRow, EventRow, TaskRow
 from grammosaic.errors import ConflictError, NotFoundError
 
 log = logging.getLogger(__name__)
@@ -36,6 +36,7 @@ def completed_run_reads(session, research_id, continuation_id):
         .where(
             CodeRunRow.research_id == research_id,
             CodeRunRow.payload["continuation_task_id"].as_string() == continuation_id,
+            CodeRunRow.payload["task_context"]["task_id"].as_string() != continuation_id,
         )
         .order_by(CodeRunRow.payload["created_at"].as_string(), CodeRunRow.id)
     )
@@ -79,6 +80,29 @@ def _undelivered(session, row):
     return not identity or _was_superseded(session, session.get(TaskRow, identity))
 
 
+def _answered_code_runs(session, source):
+    """Terminal code reads already supplied to the turn that delivered a complete answer."""
+    result = source.payload.get("result") or {}
+    if result.get("disposition") not in {"answer", "deliver"} or (result.get("delivery") or {}).get("status") != "complete":
+        return set()
+    data = EventRow.payload["data"]
+    value = ArtifactRow.payload["data"]["value"]
+    return set(session.execute(
+        select(value["id"].as_string(), value["status"].as_string())
+        .select_from(EventRow)
+        .join(ArtifactRow, (ArtifactRow.task_id == EventRow.task_id)
+              & (ArtifactRow.ref == data["result_ref"].as_string()))
+        .where(
+            EventRow.task_id == source.id,
+            EventRow.generation == source.generation,
+            EventRow.payload["kind"].as_string() == "tool_completed",
+            data["status"].as_string() == "ok",
+            data["tool"].as_string().in_(("code.read", "code.execute")),
+            value["status"].as_string().in_(("succeeded", "failed", "timed_out")),
+        )
+    ))
+
+
 def after_turn(runtime, owner, research_id, task_id, generation):
     """Cover code which finished before its originating turn became successful."""
     if getattr(runtime, "closing", False):
@@ -89,17 +113,21 @@ def after_turn(runtime, owner, research_id, task_id, generation):
     dispatch(runtime.store.service, owner, research_id, task_id=task_id)
     deliver(runtime.store.service, owner, research_id, task_id=task_id)
     with runtime.store.service.database.session() as session:
-        rows = session.scalars(
-            select(CodeRunRow).where(
+        notice = CodeRunRow.payload["continuation_task_id"].as_string()
+        rows = session.execute(
+            select(CodeRunRow.payload["task_context"], notice)
+            .outerjoin(TaskRow, TaskRow.id == notice)
+            .where(
                 CodeRunRow.research_id == research_id,
                 CodeRunRow.payload["background"].as_boolean().is_(True),
                 CodeRunRow.payload["status"].as_string().in_(["succeeded", "failed", "timed_out"]),
-            )
+                notice.is_(None) | (TaskRow.status == "stopped"),
+            ).distinct()
         )
         contexts = {
-            tuple(sorted((row.payload.get("task_context") or {}).items()))
-            for row in rows
-            if _undelivered(session, row)
+            tuple(sorted((context or {}).items()))
+            for context, notice_id in rows
+            if not notice_id or _was_superseded(session, session.get(TaskRow, notice_id))
         }
     for context in contexts:
         if context:
@@ -131,35 +159,41 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
     service = runtime.store.service
     from grammosaic.research.background_work import deliver, latest_background_turn, mark
 
-    delegated = False
-    worker = False
     with service.database.session() as session:
-        session.execute(text("BEGIN IMMEDIATE"))
-        service.owned(session, owner, research_id)
-        source = session.get(TaskRow, context["task_id"])
-        worker = bool(source and source.payload.get("worker"))
-        if worker and not assistant.MULTI_AGENT_ENABLED:
-            return
-        if source and source.research_id == research_id and source.payload.get("delegation_id"):
-            delegated = True
-            if source.generation == context["generation"] and source.status in {
-                "running",
-                "succeeded",
-                "waiting_for_input",
-            }:
+        scope = session.execute(
+            select(TaskRow.payload["worker"], TaskRow.payload["delegation_id"].as_string())
+            .where(TaskRow.id == context["task_id"], TaskRow.research_id == research_id,
+                   TaskRow.generation == context["generation"])
+        ).one_or_none()
+    if scope is None:
+        return
+    worker, delegation_id = scope
+    if worker and not assistant.MULTI_AGENT_ENABLED:
+        return
+    if delegation_id:
+        with service.database.session() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            service.owned(session, owner, research_id)
+            source = session.get(TaskRow, context["task_id"])
+            if (
+                source is None or source.research_id != research_id
+                or source.generation != context["generation"]
+                or source.payload.get("delegation_id") != delegation_id
+            ):
+                return
+            if source.status in {"running", "succeeded", "waiting_for_input"}:
+                saved = CodeRunRow.payload["task_context"]
                 for row in session.scalars(
-                    select(CodeRunRow).where(CodeRunRow.research_id == research_id)
+                    select(CodeRunRow).where(
+                        CodeRunRow.research_id == research_id,
+                        saved["task_id"].as_string() == source.id,
+                        saved["generation"].as_integer() == source.generation,
+                        CodeRunRow.payload["background"].as_boolean().is_(True),
+                        CodeRunRow.payload["status"].as_string().in_(("succeeded", "failed", "timed_out")),
+                    )
                 ):
-                    saved = row.payload.get("task_context") or {}
-                    if (
-                        saved.get("task_id") == source.id
-                        and saved.get("generation") == context["generation"]
-                        and row.payload.get("background")
-                        and row.payload.get("status") in {"succeeded", "failed", "timed_out"}
-                    ):
-                        mark(row, source.payload["delegation_id"])
-            session.commit()
-    if delegated:
+                    mark(row, delegation_id)
+                session.commit()
         deliver(service, owner, research_id)
         return
     with runtime.lock:
@@ -201,6 +235,14 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
                     and row.payload["status"] in {"succeeded", "failed", "timed_out"}
                 ]
                 if not rows:
+                    return
+                answered = _answered_code_runs(session, source)
+                for row in rows:
+                    if (row.id, row.payload["status"]) in answered:
+                        row.payload = {**row.payload, "continuation_task_id": source.id}
+                rows = [row for row in rows if row.payload.get("continuation_task_id") != source.id]
+                if not rows:
+                    session.commit()
                     return
                 # Keep all completions from a request on the same line of turns.
                 # A research action may supersede an unread continuation. An

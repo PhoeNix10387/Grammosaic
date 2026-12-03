@@ -291,6 +291,7 @@ it("renders the saved material snapshot and binds its frozen adoption to continu
   const dock = {
     attach: () => () => {},
     reveal: () => {},
+    collapsedOnOpen: () => false,
     preserveReading: () => () => {},
     setReference,
   };

@@ -28,6 +28,19 @@ def test_http_and_assistant_read_same_saved_connections(foundation_app):
 
     profiles = read({"kind": "profiles"})
     assert profiles["total"] == len(profiles["items"]) == 14
+    from grammosaic.assistant.workflows.tool_feedback import compact
+    receipt = tools.call(context, "data.connections", {"kind": "profiles"})
+    directory = compact(receipt.model_dump())["data"]["value"]["items"]
+    assert [row[:2] for row in directory["rows"]] == [
+        [profile["language_source"], profile["collection_id"]] for profile in profiles["items"]
+    ]
+    query = {"kind": "coverage", "measurement_ids": ["wals:41A", "dplace:B014"],
+             "society_collection_id": "dplace-dataset-binford"}
+    assert read({**query, "language_source": "wals"}) == read(query)
+    mismatch = client.post(f"/api/researches/{research_id}/data-connections/read",
+                           json={**query, "language_source": "grambank"})
+    assert mismatch.status_code == 422
+
     assert {p["collection_id"] for p in profiles["items"]} >= {
         "dplace-dataset-binford",
         "dplace-dataset-ccmc",

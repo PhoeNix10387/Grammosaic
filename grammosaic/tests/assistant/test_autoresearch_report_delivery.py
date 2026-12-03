@@ -1036,7 +1036,9 @@ def test_all_narrative_claims_retain_evidence_and_original_saved_report(delivery
 def test_invalid_evidence_in_any_section_prevents_the_entire_delivery(delivery, section):
     f, host, ctx, _ = delivery
     draft = ReportDraft(title="No partial delivery", answer=finding())
-    invalid = finding("unknown#/data/value")
+    from grammosaic.app.report_narrative import ReportClaim
+
+    invalid = ReportClaim.model_validate(finding("unknown#/data/value"))
     if section == "findings":
         draft.findings = [ReportFinding(title="Unsupported finding", claim=invalid)]
     else:

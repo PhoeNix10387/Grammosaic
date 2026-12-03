@@ -16,7 +16,7 @@ import {
   userDiscussionMessage,
 } from "./discussionMessages";
 import { Icon } from "../../shared/Icon";
-import { activeTask } from "./taskState";
+import { activeTask, deliveredAnswerText } from "./taskState";
 import type { Task } from "./taskState";
 import {
   AssistantActivity,
@@ -177,18 +177,23 @@ export function Assistant({
     focusedTask ?? currentConversationTask(tasks, study.server.delegations);
   const previousRounds = discussionRoundsBefore(tasks, task, study.server.delegations);
   const history = previousRounds.slice(Math.max(0, previousRounds.length - historyCount));
-  const showPreviousRound = () => {
+  const showPreviousRound = (keepPosition: boolean) => {
     const anchor = outputRef.current?.querySelector<HTMLElement>(
       ".assistant-history-round, .assistant-current-message",
     );
-    if (anchor) historyAnchor.current = { top: anchor.getBoundingClientRect().top, element: anchor };
+    if (keepPosition && anchor) historyAnchor.current = { top: anchor.getBoundingClientRect().top, element: anchor };
     setHistoryCount((count) => count + 1);
   };
   useLayoutEffect(() => {
     const anchor = historyAnchor.current;
     historyAnchor.current = null;
     const output = outputRef.current;
-    if (!anchor || !output) return;
+    if (!output || historyCount === 0) return;
+    if (!anchor) {
+      output.scrollTop = 0;
+      output.querySelector<HTMLElement>(".assistant-history-round")?.focus({ preventScroll: true });
+      return;
+    }
     const top = output.scrollTop + anchor.element.getBoundingClientRect().top - anchor.top;
     const spacer = historySpacer.current;
     // Keep short conversations at the same position even when they cannot scroll yet.
@@ -197,6 +202,12 @@ export function Assistant({
       spacer.style.height = `${spacer.offsetHeight + missing}px`;
     output.scrollTop = top;
   }, [historyCount]);
+  const returnFromHistory = () => {
+    setHistoryCount(0);
+    if (historySpacer.current) historySpacer.current.style.height = "";
+    if (outputRef.current) outputRef.current.scrollTop = 0;
+    requestAnimationFrame(() => outputRef.current?.querySelector<HTMLButtonElement>(".assistant-previous-round")?.focus({ preventScroll: true }));
+  };
   const taskQuestion = (item: Task): { source: Task; text: string } => {
     if (item.origin !== "host_continuation") return { source: item, text: item.question };
     const delegation = study.server.delegations?.find(
@@ -569,6 +580,7 @@ export function Assistant({
     if (canDropReference) receiveAttachment(attachmentRequest);
   }, [attachmentRequest, canDropReference]);
   const result = task?.result;
+  const answerText = deliveredAnswerText(task, activity.events);
   const readableSources = result?.sources ?? task?.partial_sources ?? [];
   const literatureMaterials = Array.from(
     new Map(readableSources.map((source) => [source.work_id, source])).values(),
@@ -579,6 +591,8 @@ export function Assistant({
     const title = artifact?.view?.title;
     if (value.selection_ids?.length)
       return `${title ?? "图形"} · 所选 ${value.selection_ids.length} 个对象`;
+    if (value.row_indices?.length === 1)
+      return `数表 · 第 ${value.row_indices[0] + 1} 条记录`;
     if (value.row_indices?.length)
       return `数表 · 所选 ${value.row_indices.length} 条记录`;
     if (!value.artifact_name) return run?.title ?? "代码运行";
@@ -670,11 +684,6 @@ export function Assistant({
               返回当前讨论
             </button>
           )}
-        {historyCount < previousRounds.length && (
-          <button type="button" className="assistant-previous-round" onClick={showPreviousRound}>
-            查看上一轮
-          </button>
-        )}
       </div>
       <div className="assistant-output" ref={outputRef} onWheel={(event) => {
         if (event.deltaY >= 0 || event.ctrlKey || event.currentTarget.scrollTop > 1 ||
@@ -683,12 +692,18 @@ export function Assistant({
         // Momentum from a single trackpad gesture should open only one round.
         const elapsed = now - lastWheelRound.current;
         lastWheelRound.current = now;
-        if (elapsed > 220) showPreviousRound();
+        if (elapsed > 220) showPreviousRound(true);
       }}>
+        {historyCount < previousRounds.length && (
+          <button type="button" className="assistant-previous-round" onClick={() => showPreviousRound(false)}>
+            <Icon name="history" size={14} /> 查看上一轮
+          </button>
+        )}
         {history.map((round) => (
           <AssistantHistoryRound
             key={round.request.id}
             round={round}
+            onReturn={returnFromHistory}
             onDiscuss={discussMessage}
             study={study}
             onResume={onResumePosition}
@@ -706,10 +721,10 @@ export function Assistant({
               <AssistantMessageActions
                 key={`${task.id}:${task.generation}:user`}
                 text={userMessage.text}
-                onDiscuss={() => discussMessage(originalQuestion.source, userMessage.text, userMessage.references)}
+                onDiscuss={(excerpt) => discussMessage(originalQuestion.source, excerpt, userMessage.references)}
               />
             </div>
-            {(activeTask(task) ||
+            {((activeTask(task) && !answerText) ||
                 task.result?.disposition === "wait_background" ||
                 task.result?.disposition === "wait_researcher") && (
               <AssistantActivity
@@ -739,17 +754,17 @@ export function Assistant({
             {interimEvents.length > 0 && (
               <AssistantMessages
                 events={interimEvents}
-                finalText={result?.text}
+                finalText={answerText}
                 onDiscuss={(text) => discussMessage(task, text, taskMessageReferences(task))}
               />
             )}
-            {result?.text && (
+            {answerText && (
               <div className="assistant-answer assistant-message">
-                <ResearchMarkdown text={result.text} />
+                <ResearchMarkdown text={answerText} />
                 <AssistantMessageActions
                   key={`${task.id}:${task.generation}:answer`}
-                  text={result.text}
-                  onDiscuss={() => discussMessage(task, result.text!, assistantDiscussionReferences(task))}
+                  text={answerText}
+                  onDiscuss={(excerpt) => discussMessage(task, excerpt, assistantDiscussionReferences(task))}
                 />
               </div>
             )}
@@ -762,7 +777,7 @@ export function Assistant({
                   <p>{formatNumberText(result.reason ?? "")}</p>
                 <AssistantMessageActions
                   text={result.question}
-                  onDiscuss={() => discussMessage(task, result.question!, taskMessageReferences(task))}
+                  onDiscuss={(excerpt) => discussMessage(task, excerpt, taskMessageReferences(task))}
                 />
                 </div>
               )}
@@ -925,6 +940,7 @@ export function Assistant({
       {task && (
         <AssistantPageLinks
           task={task}
+          readingHistory={history.length > 0}
           onOpenCandidates={openCandidates}
           onOpenCoverage={onOpenCoverage}
           onOpenDelivery={onOpenDelivery}
@@ -985,7 +1001,8 @@ export function Assistant({
           </small>
         )}
         {messageTooLong && <small role="alert">消息超过 20000 字，请缩短后发送。</small>}
-        {discussionReference && hasDiscussionReference(discussionReference) && (
+        {discussionReference && hasDiscussionReference(discussionReference) &&
+          !submittedReferences.some(item => JSON.stringify(item) === JSON.stringify(discussionReference)) && (
           <div className="assistant-viewing">
             <strong>当前查看</strong> {referenceLabel(discussionReference)}
           </div>
@@ -1001,7 +1018,8 @@ export function Assistant({
             <span
               key={JSON.stringify(value)}
               title={
-                value.kind === "variable" ? value.measurement.id : undefined
+                value.kind === "variable" ? value.measurement.id
+                  : value.kind === "code" ? value.artifact_name ?? undefined : undefined
               }
             >
               {hasObjectDetail(value) ? <AssistantDetail

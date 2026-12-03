@@ -375,6 +375,44 @@ def test_progress_uses_frozen_run_and_explicit_interpretation(clients):
     assert progress()[0]["status"] == "结果可读"
 
 
+def test_method_catalog_uses_each_runs_original_working_version(clients):
+    from grammosaic.app.storage import (
+        RelationshipPlanRow, RelationshipRevisionRow, RelationshipJobRow, RelationshipResultRow,
+    )
+    a, _, _ = clients
+    rid = create(a)["id"]
+    with a.app.state.database.session() as db:
+        study = db.get(ResearchRecord, rid)
+        method = {"id": "working", "title": "Case marking", "version": 2}
+        study.payload = {**study.payload, "plans": [method]}
+        for n, version in enumerate([1, 2, 2], start=1):
+            pid, jid, result_id = f"p{n}", f"j{n}", f"r{n}"
+            frozen = {"workspace_plan": {**method, "version": version}}
+            db.add(RelationshipPlanRow(id=pid, revision=1, research_id=rid, payload=frozen))
+            db.flush()
+            db.add(RelationshipRevisionRow(plan_id=pid, revision=1, payload=frozen))
+            db.add(RelationshipJobRow(id=jid, plan_id=pid, research_id=rid, status="succeeded",
+                                      kind="run", generation=1, binding={},
+                                      payload={"revision": 1, "created_at": f"2026-12-0{n}",
+                                               "result_handle": result_id}))
+            db.flush()
+            db.add(RelationshipResultRow(id=result_id, run_id=jid, payload={"generation":1}))
+        db.commit()
+    endpoint = f"/api/researches/{rid}/history/work"
+    catalog = ok(a.get(endpoint))
+    entry, = catalog["analyses"]
+    assert entry["status"] == "2 份结果 · 最近一份可读"
+    assert entry["target"]["result_id"] == "r3"
+    assert {item["target"]["result_id"] for item in catalog["items"] if item["method_id"] == "working"} == {"r1","r2","r3"}
+    with a.app.state.database.session() as db:
+        study = db.get(ResearchRecord, rid)
+        study.payload = {**study.payload, "plans": [{**method, "version": 3}]}
+        db.commit()
+    revised = ok(a.get(endpoint))
+    assert revised["analyses"][0]["status"] == "已保存方案"
+    assert len([i for i in revised["items"] if i["method_id"] == "working"]) == 3
+
+
 def test_history_retains_distinct_delivered_readings_of_one_visualization(clients):
     from grammosaic.app.storage import VisualizationRow
 

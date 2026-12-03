@@ -1,12 +1,7 @@
 import { formatNumber } from "../../shared/formatNumber";
 import { effectColor, effectColors } from "../../shared/scientificVisuals";
-import { useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { Fragment, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import type { components } from "../../shared/api/generated";
-import {
-  ResearchElement,
-  requestResearchAttachment,
-} from "../../shared/ResearchElement";
-import type { ResearchObjectReference } from "../../shared/api/workspace";
 import "./category-difference-matrix.css";
 
 type Difference = components["schemas"]["CategoryProbabilityDifference"];
@@ -15,6 +10,12 @@ type Level = { code_id: string; label: string };
 const points = (value: number) => formatNumber(100 * value);
 const cellKey = ({ from_code_id, to_code_id }: Cell) =>
   JSON.stringify([from_code_id, to_code_id]);
+// Break at existing separators before splitting a source term mid-word.
+function AxisLabel({ text }: { text: string }) {
+  return <span title={text}>{text.split(/(?<=[/_])/u).map((part, i) =>
+    <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>
+  )}</span>;
+}
 type Point = { x: number; y: number };
 const pointer = (event: PointerEvent): Point => ({
   x: event.clientX,
@@ -27,6 +28,24 @@ const rectangle = (a: Point, b: Point) => ({
   bottom: Math.max(a.y, b.y),
 });
 
+function moveBetweenCells(button: HTMLButtonElement, key: string) {
+  const cell = button.closest("td");
+  const row = cell?.parentElement as HTMLTableRowElement | null;
+  const body = row?.parentElement as HTMLTableSectionElement | null;
+  if (!cell || !row || !body) return;
+  const rows = Array.from(body.rows);
+  const vertical = key === "ArrowUp" || key === "ArrowDown";
+  const line = vertical ? rows.map(item => item.cells[cell.cellIndex]) : Array.from(row.cells);
+  const buttons = line.flatMap(item => {
+    const candidate = item?.querySelector<HTMLButtonElement>("button[data-matrix-cell]");
+    return candidate ? [candidate] : [];
+  });
+  const index = buttons.indexOf(button);
+  const next = key === "Home" ? 0 : key === "End" ? buttons.length - 1 :
+    index + (key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1);
+  buttons[next]?.focus();
+}
+
 /** Presentation of saved directed differences; never subtract marginal summaries. */
 export function CategoryDifferenceMatrix({
   levels,
@@ -34,18 +53,17 @@ export function CategoryDifferenceMatrix({
   current,
   selectedCells,
   onSelectCells,
-  research,
-  discussionReference,
 }: {
   levels: Level[];
   differences: Difference[];
   current?: Difference;
   selectedCells?: Cell[];
   onSelectCells: (cells: Cell[]) => void;
-  research?: string;
-  discussionReference?: ResearchObjectReference;
 }) {
-  const lookup = new Map(differences.map((item) => [cellKey(item), item]));
+  const visibleIds = new Set(levels.map(level => level.code_id));
+  const lookup = new Map(differences
+    .filter(item => item.from_code_id !== item.to_code_id && visibleIds.has(item.from_code_id) && visibleIds.has(item.to_code_id))
+    .map(item => [cellKey(item), item]));
   const gesture = useRef<{
     id: number;
     start: Point;
@@ -53,7 +71,6 @@ export function CategoryDifferenceMatrix({
   }>(undefined);
   const suppressClick = useRef(false);
   const [box, setBox] = useState<ReturnType<typeof rectangle>>();
-  const [edited, setEdited] = useState(false);
   const mode = (event: {
     shiftKey: boolean;
     ctrlKey: boolean;
@@ -65,7 +82,6 @@ export function CategoryDifferenceMatrix({
         ? "add"
         : "replace";
   const select = (cells: Cell[], operation: ReturnType<typeof mode>) => {
-    setEdited(true);
     const selection = new Map(
       (operation === "replace" ? [] : (selectedCells ?? [])).map((cell) => [
         cellKey(cell),
@@ -146,6 +162,9 @@ export function CategoryDifferenceMatrix({
     });
     select(cells, mode);
   };
+  const [keyboardCell, setKeyboardCell] = useState<string>();
+  const tabTarget = [keyboardCell, current && cellKey(current)].find(key => key && lookup.has(key))
+    ?? lookup.keys().next().value;
   const selectionKeys = selectedCells && new Set(selectedCells.map(cellKey));
   const extent = Math.max(
     0.01,
@@ -176,7 +195,9 @@ export function CategoryDifferenceMatrix({
       >
         <div className="category-reading-heading">
           <h3>类别间概率差</h3>
-          <span>列类别 − 行类别 · 百分点</span>
+          <span>
+            每格是列类别减去行类别的预测概率差，单位为百分点。
+          </span>
         </div>
         {pairs.length > 0 && (
           <p className="matrix-finding">
@@ -187,7 +208,6 @@ export function CategoryDifferenceMatrix({
         )}
         <div
           className="category-matrix-scroll"
-          tabIndex={0}
           aria-label="浏览完整概率差矩阵"
           onPointerDown={(event) => {
             if (event.button !== 0 || !(event.target instanceof Element))
@@ -213,6 +233,21 @@ export function CategoryDifferenceMatrix({
             if (event.key === "Escape" && selectedCells?.length) {
               event.stopPropagation();
               select([], "replace");
+              return;
+            }
+            const button = event.target;
+            if (!(button instanceof HTMLButtonElement) || !button.dataset.matrixCell) return;
+            if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) &&
+                !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+              event.preventDefault();
+              moveBetweenCells(button, event.key);
+            } else if ((event.key === "Enter" || event.key === " ") &&
+                (event.shiftKey || event.ctrlKey || event.metaKey) && !event.altKey) {
+              const entry = lookup.get(button.dataset.matrixCell);
+              if (entry) {
+                event.preventDefault();
+                select([entry], mode(event));
+              }
             }
           }}
         >
@@ -229,7 +264,7 @@ export function CategoryDifferenceMatrix({
             />
           )}
           <table style={{ "--category-count": levels.length } as CSSProperties}>
-            <caption>后验中位数 · 圆点表示逐项95%等尾后验区间不包含0</caption>
+            <caption className="sr-only">后验中位数 · 圆点表示逐项95%等尾后验区间不包含0</caption>
             <thead>
               <tr>
                 <th scope="col">行：参照 / 列：目标</th>
@@ -243,7 +278,7 @@ export function CategoryDifferenceMatrix({
                         : undefined
                     }
                   >
-                    <span title={level.label}>{level.label}</span>
+                    <AxisLabel text={level.label} />
                   </th>
                 ))}
               </tr>
@@ -259,7 +294,7 @@ export function CategoryDifferenceMatrix({
                         : undefined
                     }
                   >
-                    <span title={row.label}>{row.label}</span>
+                    <AxisLabel text={row.label} />
                   </th>
                   {levels.map((column) => {
                     if (row.code_id === column.code_id)
@@ -292,7 +327,7 @@ export function CategoryDifferenceMatrix({
                     const key = cellKey(item);
                     const selected =
                       selectionKeys?.has(key) ??
-                      (!edited && current != null && cellKey(current) === key);
+                      (current != null && cellKey(current) === key);
                     return (
                       <td key={column.code_id}>
                         <button
@@ -300,6 +335,8 @@ export function CategoryDifferenceMatrix({
                           aria-label={description}
                           title={description}
                           aria-pressed={selected}
+                          tabIndex={key === tabTarget ? 0 : -1}
+                          onFocus={() => setKeyboardCell(key)}
                           data-matrix-cell={key}
                           style={
                             {
@@ -314,6 +351,7 @@ export function CategoryDifferenceMatrix({
                             select([item], mode(event));
                           }}
                         >
+                          {median > 0 ? "+" : ""}
                           {points(median)}
                           {excludesZero && (
                             <span
@@ -332,29 +370,6 @@ export function CategoryDifferenceMatrix({
             </tbody>
           </table>
         </div>
-        {!!selectedCells?.length && (
-          <div className="category-matrix-selection">
-            {research && discussionReference ? (
-              <ResearchElement
-                researchId={research}
-                reference={discussionReference}
-                label={`讨论所选 ${selectedCells.length} 格`}
-                onOpen={() =>
-                  requestResearchAttachment(research, discussionReference)
-                }
-              />
-            ) : (
-              <span>已选 {selectedCells.length} 格</span>
-            )}
-            <button
-              type="button"
-              className="text-button probability-reading-action"
-              onClick={() => select([], "replace")}
-            >
-              清除选择
-            </button>
-          </div>
-        )}
         <div className="category-matrix-key">
           <div
             className="category-matrix-legend"
@@ -377,8 +392,17 @@ export function CategoryDifferenceMatrix({
             <span>+{points(extent)}</span>
           </div>
           <p className="category-matrix-note">
-            {differences.length} 个保存方向
+            ● 逐项 95% 后验区间不含零
           </p>
+          {selectedCells && selectedCells.length > 1 && (
+            <button
+              type="button"
+              className="text-button probability-reading-action"
+              onClick={() => select([selectedCells[0]], "replace")}
+            >
+              仅看当前比较
+            </button>
+          )}
         </div>
         {missing && (
           <p className="category-matrix-note">

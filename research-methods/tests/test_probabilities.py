@@ -149,6 +149,10 @@ def test_category_and_continuous_changes_keep_draw_pairing_and_language_weights(
         sampling={},
     )
     result = summarize_joint_draws(meta, rows, joint, expected_result_id="r", seed=5)
+    meaning = result.provenance["quantity_semantics"]
+    assert meaning["category_probability"]["aggregation"] == "equal_weight_mean_over_languages_within_each_draw"
+    assert meaning["category_probability_difference"]["direction"] == "to_minus_from"
+    assert meaning["posterior_summary"]["point_statistic"] == "median"
     pa = expit(eta - np.column_stack([0.5 * (a + b), b]) + a[:, None]).mean(axis=1)
     pb = expit(eta - np.column_stack([0.5 * (a + b), b]) + b[:, None]).mean(axis=1)
     assert result.differences[0].posterior.mean == pytest.approx((pb - pa).mean())

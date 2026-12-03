@@ -57,16 +57,20 @@ def test_comparison_projection_keeps_scores_and_exact_detail_paths():
     for key in (
         "comparable",
         "reasons",
-        "differences",
         "elpd_new_minus_old",
         "paired_se",
         "limitations",
     ):
         assert observed[key] == value[key]
-    assert observed["old"]["loo"] == side["loo"]
-    assert observed["new"]["diagnostics"] == side["diagnostics"]
+    assert observed["changed_fields"] == ["prior"]
+    assert observed["old"]["loo"]["result"] == {"looic": 12, "reliable": False}
+    assert "parameters" not in observed["new"] and "diagnostics" not in observed["new"]
+    assert "specification" not in observed["old"]["input"]
+    detailed = compact({**raw, "input": {"reading": "detail"}})
+    assert detailed["data"]["value"]["value"]["old"]["parameters"] == side["parameters"]
     assert observed["old"]["input"]["sample"] == side["input"]["sample"]
     assert "design" not in observed["old"]["input"]
+    assert observed["new"]["model_read"]["arguments"] == {"result_id": "b", "reading": "detail"}
     assert "pointwise" not in observed
     for key, reader in projected["detail_reads"].items():
         assert resolve({"saved": raw}, reader["arguments"]["result_ref"]) == value[key]

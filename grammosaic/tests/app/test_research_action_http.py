@@ -50,7 +50,12 @@ def test_http_discussion_retains_owned_result_after_browsing_and_retry(owned, mo
         "family_comparison": None,
         "category_difference_selection": None,
     }
-    assert frozen["value"] == original
+    selected = frozen["value"]
+    assert selected["scope"] == "selection"
+    assert selected["contrast"] == original["value"]["contrasts"][0]
+    assert selected["binding"]["analysis_input_id"] == o.input_id
+    assert selected["binding"]["analysis_content_result_id"] == o.result_id
+    assert "contrasts" not in selected["value"]
     assert frozen["changes_scope"] is False
     assert task["input"]["view"]["center"] == "overview"
     assert task["input"]["view"]["analysis_plan"] is None

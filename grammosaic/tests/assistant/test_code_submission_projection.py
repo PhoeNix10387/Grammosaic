@@ -8,6 +8,19 @@ import pytest
 from grammosaic.assistant.tasks.session import SessionPrompt, reference_code_submission
 
 
+@pytest.mark.parametrize("tool", ["code.execute", "code.read"])
+def test_stdout_requested_for_next_decision_is_delivered_whole_and_remains_addressable(tool):
+    from grammosaic.assistant.workflows.code_feedback import code_run_feedback
+
+    original = {"id": "saved", "status": "succeeded", "stdout": "observed: 105 of 321\n"}
+    result = {"tool": tool, "status": "ok", "result_ref": "E1", "input": {"return_stdout": True}}
+    projected = code_run_feedback(result, tool, {}, original)
+    assert projected["data"]["value"]["stdout"] == original["stdout"]
+    ordinary = code_run_feedback({**result, "input": {}}, tool, {}, original)
+    assert "stdout" not in ordinary["data"]["value"]
+    assert ordinary["detail_reads"]["stdout"]["arguments"] == {"result_ref": "E1#/data/value/stdout"}
+
+
 def example(name="code__execute"):
     submitted = {
         "science_choices": {"method": "Exact estimator " * 40, "rationale": "Author reason"},
@@ -140,3 +153,15 @@ def test_handoff_keeps_paired_origin_and_dropped_batches_cannot_supply_later_rea
     view = json.loads(prompt.exchanges[-1]["output"])["data"]["value"]
     assert "submitted_fields_from_call" not in view
     assert view == receipt["data"]["value"]
+
+
+def test_evidence_directory_identifies_explicit_stdout_and_keeps_the_exact_reader():
+    from grammosaic.assistant.workflows.evidence_directory import evidence_reading
+
+    result = {"tool": "code.execute", "status": "ok", "result_ref": "E1",
+              "input": {"return_stdout": True}, "data": {"value": {"id": "run", "status": "succeeded", "stdout": "12 of 45"}}}
+    entry = evidence_reading(result, {"E1": result})
+    assert entry["reading_kind"] == "execution_output"
+    assert entry["stdout_read"]["arguments"]["result_ref"] == "E1#/data/value/stdout"
+    result["input"] = {}
+    assert evidence_reading(result, {"E1": result})["reading_kind"] == "execution_receipt"

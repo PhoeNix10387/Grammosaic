@@ -85,7 +85,7 @@ hits = library.rerank(query, hits, reranker.score, instruction=PROFILE["instruct
 
 WALS以整部参考书复用本页所有目录／检索／阅读接口。`source_format`区分`html`与`pdf`，`source_path`仅供宿主访问；公开回执移除本地路径。`/sources/{document_id}/file`提供所选原文件，原PDF入口继续可用。HTML原文窗口带章节目录，沙箱限制脚本执行。
 
-HTML单元和检索块的`chapter`保留作者、标题、章节引用、原网址和锚点。内部`page`／`pages`仅用于兼容排序，不代表印刷页码；引用输出使用`location_kind=chapter`和`chapter`，不返回假页码。检索每次仅附当前章节信息，不重复发送全书章节清单。原文件与解析位置均按内容身份核对。
+HTML单元和检索块的`chapter`保留作者、标题、章节引用、原网址和锚点。HTML 源单元的内部顺序用于定位。搜索、分片和上下文读取均以 `location_kind=chapter` 标明章节位置，提供章节原网址。物理页码适用于 PDF。检索每次仅附当前章节信息，不重复发送全书章节清单。原文件与解析位置均按内容身份核对。
 
 ## 按需目录、分页与读取复用
 

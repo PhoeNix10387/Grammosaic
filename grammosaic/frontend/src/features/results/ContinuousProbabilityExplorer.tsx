@@ -254,7 +254,7 @@ export function ContinuousProbabilityExplorer({
         </p>
       </div>
       <div className="continuous-difference-card">
-        <h3>四分位概率差</h3>
+        <h3>从较低到较高取值，概率相差多少？</h3>
         <ProbabilityDifference
           posterior={curve.q25 !== curve.q75 ? curve.difference : null}
           target={{

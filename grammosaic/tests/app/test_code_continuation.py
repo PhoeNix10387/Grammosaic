@@ -99,6 +99,46 @@ def continuation(clients, monkeypatch):
     return runtime, service, owner, research, source, context, pool, submitted, status, run
 
 
+@pytest.mark.parametrize("waiting", [False, True])
+def test_only_unanswered_terminal_reads_wake_origin_again(continuation, waiting):
+    from grammosaic.app.storage import ArtifactRow, EventRow
+
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    observed, pending, other_generation = run("failed"), run(), run()
+    with service.database.session() as session:
+        task = session.get(TaskRow, source["id"])
+        task.status = "succeeded"
+        task.payload = {**task.payload, "result": {
+            "disposition": "wait_background" if waiting else "deliver",
+            "delivery": {"status": "partial" if waiting else "complete"},
+        }}
+        for identity, observed_status, generation in [
+            (observed, "failed", source["generation"]),
+            (pending, "running", source["generation"]),
+            (other_generation, "succeeded", source["generation"] - 1),
+        ]:
+            reference = "result:" + identity
+            session.add(ArtifactRow(task_id=task.id, ref=reference, payload={
+                "tool": "code.read", "status": "ok", "data": {"value": {"id": identity, "status": observed_status}},
+            }))
+            session.add(EventRow(task_id=task.id, generation=generation, payload={
+                "kind": "tool_completed", "data": {"tool": "code.read", "status": "ok", "result_ref": reference},
+            }))
+        session.commit()
+    after_turn(runtime, owner, research["id"], source["id"], source["generation"])
+    pool.drain()
+    assert len(submitted) == 1
+    child = submitted[0][-1]
+    with service.database.session() as session:
+        assert not completed_run_reads(session, research["id"], source["id"])
+        actual = {r["run_id"] for r in completed_run_reads(session, research["id"], child["id"])}
+        assert actual == ({observed, pending, other_generation} if waiting else {pending, other_generation})
+        assert session.get(CodeRunRow, observed).payload["continuation_task_id"] == (child["id"] if waiting else source["id"])
+    after_turn(runtime, owner, research["id"], source["id"], source["generation"])
+    pool.drain()
+    assert len(submitted) == 1
+
+
 def test_fast_completion_and_after_turn_deduplicate_and_keep_actual_request(continuation):
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
     identity = run("failed")

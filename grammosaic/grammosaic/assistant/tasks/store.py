@@ -70,6 +70,7 @@ logger = logging.getLogger(__name__)
 
 
 class StartTask(Operation):
+    requested_output: Literal["report"] | None = None
     viewing: ResearchObjectReference | None = None
     references: list[ResearchObjectReference] = Field(default_factory=list)
     expected_version: int = Field(ge=1)
@@ -136,6 +137,7 @@ class ReportReviewWait(Model):
 
 
 class TaskResult(Model):
+    discussion_only: bool | None = None  # Set by the host on completed deliveries.
     report_review_wait: ReportReviewWait | None = None
     sample_coverage: CoverageFigure | None = None
     worker_output: dict | None = None
@@ -165,7 +167,25 @@ class TaskResult(Model):
     fit_executed: Literal[False] = False
 
 
+class PreparationMember(Model):
+    preparation_job_id: str | None = None
+    generation: int | None = None
+    status: str
+
+
+def preparation_members(branches):
+    return [
+        PreparationMember(
+            preparation_job_id=item.get("preparation_job_id"), generation=item.get("generation"),
+            status="failed" if item.get("error") and item.get("status") == "ready" else item["status"],
+        ).model_dump()
+        for item in branches or []
+    ]
+
+
 class TaskPresentation(Model):
+    requested_output: Literal["report"] | None = None
+    preparation_members: list[PreparationMember] = Field(default_factory=list)
     activity_ids: list[str] = Field(default_factory=list)
     primary_activity_id: str | None = None
     products: list[DeliveryArtifact] = Field(default_factory=list)
@@ -240,6 +260,8 @@ def task_output(row):
         k: v
         for k, v in {
             **row.payload,
+            "requested_output": (row.payload.get("request") or {}).get("requested_output"),
+            "preparation_members": preparation_members((row.payload.get("preparation_delivery_group") or {}).get("branches")),
             "id": row.id,
             "research_id": row.research_id,
             "kind": row.kind,
@@ -421,11 +443,14 @@ class TaskStore:
             field
             for field in TaskPresentation.model_fields
             if field
-            not in {*columns, "worker", "reviewer_initial", "primary_activity_id", "activity_ids", "products"}
+            not in {*columns, "worker", "reviewer_initial", "primary_activity_id", "activity_ids", "products", "preparation_members"}
         ]
         if workbench:
             fields.remove("partial_data_overview")
-        paths = [f"$.{field}" for field in fields]
+        paths = [
+            "$.request.requested_output" if field == "requested_output" else f"$.{field}"
+            for field in fields
+        ]
         worker_fields = ("title", "parent_task_id", "parent_generation", "delegation_id", "role")
         review_fields = ("retry_of", "stage", "review_stage", "subject")
         paths.extend(
@@ -434,6 +459,7 @@ class TaskStore:
                 "$.reviewer_initial.summary",
                 *(f"$.worker.{field}" for field in worker_fields),
                 *(f"$.worker.review.{field}" for field in review_fields),
+                "$.preparation_delivery_group.branches",
                 "$.comparison_delivery",
                 "$.visualization_delivery",
             ]
@@ -507,7 +533,7 @@ class TaskStore:
                     if row[-1] == "object":
                         worker["review"] = {
                             key: value
-                            for key, value in zip(review_fields, extras[7:-2], strict=True)
+                            for key, value in zip(review_fields, extras[7:-3], strict=True)
                             if value is not None
                         }
                 if extras[-2] and row[3] == "succeeded":
@@ -519,6 +545,7 @@ class TaskStore:
                         {
                             **dict(zip(columns, row[: len(columns)], strict=True)),
                             **projected,
+                            "preparation_members": preparation_members(extras[-3]),
                             "input_question": extras[0] or "",
                             "reviewer_initial": {"summary": extras[1]}
                             if extras[1] is not None
@@ -720,8 +747,9 @@ class TaskStore:
 
     def command(self, owner, research_id, action, request, task_id=None):
         body = request.model_dump()
-        if body.get("viewing") is None:
-            body.pop("viewing", None)
+        for optional in ("viewing", "requested_output"):
+            if body.get(optional) is None:
+                body.pop(optional, None)
         digest = hashlib.sha256(
             json.dumps([research_id, task_id, action, body], sort_keys=True).encode()
         ).hexdigest()
@@ -883,7 +911,7 @@ class TaskStore:
                         for event in s.scalars(select(EventRow).where(EventRow.task_id == row.id))
                     ):
                         raise ConflictError(
-                            "原动作已接续到关联新任务；请打开该任务，不继续原代次。"
+                            "这项工作已在后续讨论中继续。请查看最新进展。"
                         )
                     if action == "reply" and not body["reply"].strip():
                         raise ConflictError("请填写补充内容。")
@@ -1030,11 +1058,30 @@ class TaskStore:
             ).one()
             if row.generation != generation or row.status not in {"queued", "running"}:
                 return False
+            if kind == "result" and status == "succeeded":
+                # Derive the presentation from committed work in this generation. Membership
+                # of an older activity or reading a frozen result is not a research change.
+                payload = row.payload
+                discussion_only = (
+                    payload.get("origin", "user") == "user"
+                    and not payload.get("background_delivery")
+                    and payload.get("history_change_generation") != generation
+                    and data.get("disposition") in {"answer", "deliver"}
+                    and not any(data.get(key) for key in (
+                        "sample_coverage", "candidate_groups", "data_overview", "proposals",
+                    ))
+                    and not explained_fit
+                )
+                data = {**data, "discussion_only": discussion_only}
+                event_payload = func.json_set(type_coerce(event_json, Text), "$.data.discussion_only",
+                                              func.json("true" if discussion_only else "false"))
+            else:
+                event_payload = type_coerce(event_json, Text)
             inserted = s.execute(
                 EventRow.__table__.insert().values(
                     task_id=task_id,
                     generation=generation,
-                    payload=type_coerce(event_json, Text),
+                    payload=event_payload,
                 )
             )
             if compressed is not None:
@@ -1062,6 +1109,9 @@ class TaskStore:
                     ),
                     {"task_id": task_id, "ref": artifact["result_ref"], "payload": artifact_json},
                 )
+                if (data.get("workspace_changed") and data.get("status") == "ok") or delivered_visualization is not None:
+                    if row.payload.get("history_change_generation") != generation:
+                        row.payload = {**row.payload, "history_change_generation": generation}
                 if delivered_visualization is not None and artifact.get("research_id") == row.research_id:
                     delivery = row.payload.get("visualization_delivery") or {}
                     items = delivery["items"] if delivery.get("generation") == generation else []

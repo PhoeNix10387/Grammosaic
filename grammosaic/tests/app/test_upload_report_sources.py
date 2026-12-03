@@ -127,3 +127,16 @@ def test_exact_literal_search_block_is_already_located_original_text():
     for ptr in ("", "/data/value/items", "/data/value/items/0/page", "/data/value/source/title"):
         unselected = report_evidence("upload#" + ptr, original, None)
         assert not report_source_reading(unselected)
+
+def test_saved_upload_citation_handoff_keeps_exact_page_without_duplicating_its_text():
+    from grammosaic.assistant.tasks.writing_sources import located_writing_source
+
+    root = "result:uploaded"
+    source = dict(receipt(page=8), result_ref=root)
+    target = root + "#/data/value/text"
+    descriptor = located_writing_source(target, {root: source}.get)["citation"]
+    assert descriptor["source_ref"] == target
+    assert descriptor["scope"] == "uploaded_preview"
+    assert descriptor["location"]["page_start"] == 8
+    assert source["data"]["value"]["text"] not in str(descriptor)
+    assert not located_writing_source(root + "#/data/value/source/title", {root: source}.get)

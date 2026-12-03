@@ -45,6 +45,13 @@ def test_http_and_assistant_share_real_source_definition(foundation_app, identit
     document_id = original["documents"][0]["document_id"]
     body = client.get(f"/api/measurements/{path}/source", params={"document_id": document_id})
     body.raise_for_status()
+    database, variable_id = identity.split(":")
+    if database in {"dplace", "grambank"}:
+        source = body.json()["bibliography"]
+        assert source["url"].endswith("/parameters/" + variable_id)
+        assert variable_id in source["title"] and reading["measurement"]["name"] in source["title"]
+        if database == "dplace":
+            assert source["citation"] == original["dataset"]["citation"]
     assistant_body = tools.read_variable_sources(
         None, VariableSourceRead(ids=[identity], document_id=document_id)
     )["items"][0]["source_details"]
@@ -115,7 +122,7 @@ def test_keyword_and_source_tools_use_new_catalogue_through_dispatcher(foundatio
     assert result.data["items"]
     assert all("parameter" not in hit["card"] for hit in result.data["items"])
     repeated = tools.call(
-        context, "variables.keyword", {"query": "alienable", "limit": 5}, track_action=False
+        context, "variables.keyword", {"query": "alienable", "limit": 5}
     )
     assert repeated.status == "ok", repeated.model_dump()
     assert repeated.data == result.data

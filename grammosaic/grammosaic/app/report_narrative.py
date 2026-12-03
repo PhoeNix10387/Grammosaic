@@ -12,6 +12,7 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research.claims import Claim
 from grammosaic.research.key_comparisons import ComparisonRef
 from grammosaic.research.objects import VisualizationView
+from grammosaic.research.quantity_readings import CitedQuantity, cited_quantities
 
 PROSE = MarkdownIt("commonmark", {"html": False}).enable("table")
 BIBLIOGRAPHY_FIELDS = (
@@ -152,6 +153,7 @@ class ReportDraft(Model):
 
 
 class ReportEvidence(Model):
+    quantity_readings: list[CitedQuantity] = Field(default_factory=list, exclude_if=lambda v: not v)
     reference: str
     source_reference: str | None = None
     reading_scope: str | None = None
@@ -215,6 +217,13 @@ def report_evidence(reference, artifact, resolved):
         original = (artifact.get("data") or {}).get("value")
         if isinstance(original, dict):
             value = {key: original[key] for key in ("run_id", "name") if key in original}
+    elif tool == "variables.read":
+        from grammosaic.app.evidence.references import selected_public_definition
+
+        source = selected_public_definition(artifact, reference.partition("#")[2])
+        if source:
+            value = {"source": source}
+            reading_scope = "measurement_definition"
     elif tool == "variables.source":
         items = (artifact.get("data") or {}).get("items", [])
         pointer = reference.partition("#")[2]
@@ -228,9 +237,14 @@ def report_evidence(reference, artifact, resolved):
         body = details.get("section") or details.get("document") or {}
         dataset = details.get("dataset") or {}
         if body.get("text"):
+            from grammosaic.data.sources.foundation import parameter_bibliography
+
+            database = (details.get("source") or {}).get("database")
             source = details.get("bibliography")
+            if not source and database != "wals":
+                source = parameter_bibliography(database, details.get("variable") or {})
             if not source:
-                # Older saved chapter receipts contain the immutable document locator.
+                # A WALS chapter is addressed by its document rather than its measurement number.
                 chapter = re.fullmatch(
                     r"wals:document:chapter_texts:(\d+):text", body.get("document_id", "")
                 )
@@ -241,6 +255,8 @@ def report_evidence(reference, artifact, resolved):
                     }
             if source:
                 value = {"source": source}
+                if body.get("heading_path"):
+                    value["location"] = {"section": body["heading_path"][-1]}
         elif dataset.get("citation") and details.get("variable"):
             value = {
                 "source": {key: dataset[key] for key in ("citation", "doi") if dataset.get(key)}
@@ -292,7 +308,6 @@ def report_evidence(reference, artifact, resolved):
             if isinstance(resolved, dict) and "tool" in resolved and "data" in resolved
             else resolved
         )
-        value = bibliography(returned)
         # A passage pointer still cites its enclosing source, never neighboring hits.
         pointer = reference.partition("#")[2]
         ancestors = [artifact]
@@ -309,22 +324,31 @@ def report_evidence(reference, artifact, resolved):
             ),
             None,
         )
-        if source is not None and pointer:
-            selected = bibliography(resolved)
+        if source is None and isinstance(returned, dict):
+            body = returned.get("value", returned)
+            if isinstance(body, dict) and isinstance(body.get("source"), dict):
+                source = body
+                ancestors.append(body)
+        if source is not None:
             location = {}
+            native_chapter = source["source"].get("location_kind") == "chapter"
             source_index = next(index for index, part in enumerate(ancestors) if part is source)
             selected_chapter = None
             for part in ancestors[source_index:]:
                 if isinstance(part, dict):
-                    for position in (part.get("hit"), part.get("location"), part):
+                    content = part.get("context") or part.get("content") or {}
+                    selected_block = content.get("hit", content) if isinstance(content, dict) else {}
+                    for position in (part.get("hit"), selected_block, part.get("location"), part):
                         if isinstance(position, dict):
                             location.update(
                                 {
                                     key: position[key]
                                     for key in BIBLIOGRAPHY_FIELDS
-                                    if key.startswith("page") and key in position
+                                    if not native_chapter and key.startswith("page") and key in position
                                 }
                             )
+                            if native_chapter and position.get("section_path"):
+                                location["section"] = position["section_path"][-1]
                     if isinstance(part.get("chapter"), dict):
                         selected_chapter = bibliography({"chapter": part["chapter"]})["chapter"]
             value = {"source": bibliography(source["source"])}
@@ -332,19 +356,25 @@ def report_evidence(reference, artifact, resolved):
                 value["source"]["chapter"] = selected_chapter
             if location:
                 value["location"] = location
-            if selected:
-                value["selected"] = selected
-    elif tool == "analysis.model_comparison" and isinstance(resolved, dict):
-        content = resolved.get("data", resolved)
-        if isinstance(content, dict):
-            content = content.get("value", content)
+        else:
+            value = bibliography(returned)
+    elif tool == "analysis.model_comparison" and reference.partition("#")[2] in {
+        "", "/data", "/data/value", "/data/value/value"
+    }:
+        content = ((artifact.get("data") or {}).get("value") or {}).get("value")
         if isinstance(content, dict) and "elpd_new_minus_old" in content:
             value = {
                 key: content[key]
-                for key in ("elpd_new_minus_old", "paired_se", "reasons", "limitations")
+                for key in (
+                    "comparable", "elpd_new_minus_old", "paired_se",
+                    "reasons", "limitations", "score_semantics",
+                )
+                if key in content
             }
             for side in ("old", "new"):
-                original = content[side]["input"]["specification"]
+                original = ((content.get(side) or {}).get("input") or {}).get("specification")
+                if original is None:
+                    continue
                 value[side] = {
                     "input": {
                         "specification": {
@@ -371,6 +401,7 @@ def report_evidence(reference, artifact, resolved):
         tool=tool,
         reading_scope=reading_scope,
         value=value,
+        quantity_readings=cited_quantities(reference, artifact, reference.partition("#")[2]),
         binding=artifact_binding(artifact),
         research_id=artifact.get("research_id"),
         evidence=artifact.get("evidence"),
@@ -679,7 +710,7 @@ def _literature_sources(evidence):
             if not source or source.get("purpose") != "literature":
                 continue
         elif (
-            item.tool not in {"variables.source", "web.search", "web.fetch"}
+            item.tool not in {"variables.read", "variables.source", "web.search", "web.fetch"}
             and not item.tool.startswith("literature.")
         ):
             continue
@@ -694,7 +725,9 @@ def _literature_sources(evidence):
             durable_identity = (
                 str(identifier).strip().lower() if identifier else str(source.get("url") or "")
             )
-            identity = (
+            # The same published chapter may be read through a measurement or the library.
+            public_chapter = chapter.get("url") or (source.get("url") if not identifier else None)
+            identity = ("url", public_chapter) if public_chapter else (
                 durable_identity,
                 # Title metadata is the fallback when no durable work identifier was saved.
                 "" if durable_identity else str(source.get("title", "")),
@@ -702,7 +735,15 @@ def _literature_sources(evidence):
                 "" if durable_identity else str(source.get("year", "")),
                 str(chapter.get("id") or chapter.get("title") or ""),
             )
-            text = list(dict.fromkeys(entries(context)))
+            citation = chapter.get("citation") or source.get("citation")
+            if citation:
+                locator = context.get("location") or {}
+                text = list(dict.fromkeys(filter(None, [
+                    citation, chapter.get("url") or source.get("url"),
+                    source.get("doi"), *entries(locator),
+                ])))
+            else:
+                text = list(dict.fromkeys(entries(context)))
             if not text:
                 continue
             refs, bibliography = sources.setdefault(identity, ({}, []))
@@ -712,6 +753,10 @@ def _literature_sources(evidence):
                 if isinstance(content, dict):
                     location = content.get("location") or content.get("hit") or content
             locations = refs.setdefault(item.reference, [])
+            if isinstance(location, dict) and isinstance(location.get("section"), str):
+                section = "小节：" + location["section"]
+                if section not in locations:
+                    locations.append(section)
             for field in dict.fromkeys(entries(location)):
                 if field.startswith(("页码：", "行号：")) and field not in locations:
                     locations.append(field)
@@ -743,8 +788,10 @@ def report_source_reading(item):
             return False
     elif item.tool not in {
         "literature.read", "literature.contents", "literature.quote", "literature.web",
-        "variables.source", "web.search", "web.fetch", "research.files",
+        "variables.read", "variables.source", "web.search", "web.fetch", "research.files",
     }:
+        return False
+    if item.tool == "variables.read" and item.reading_scope != "measurement_definition":
         return False
     return len(_literature_sources([item])) == 1
 
@@ -795,6 +842,7 @@ def render_narrative(
             if item.binding.get("analysis_result") == result["id"]:
                 citations[item.reference] = (f"report-result-{index}", f"分析 {index}")
     comparisons = []
+    from grammosaic.app.report_quantities import quantity_text
     for item in materials.evidence:
         if item.tool != "analysis.model_comparison":
             continue
@@ -803,7 +851,7 @@ def render_narrative(
             continue
         index = len(comparisons) + 1
         citations[item.reference] = (f"report-comparison-{index}", f"模型比较 {index}")
-        comparisons.append(value)
+        comparisons.append((value, item.quantity_readings))
     evidence_by_ref = {item.reference: item for item in materials.evidence}
     cited_refs = {
         reference
@@ -814,6 +862,19 @@ def render_narrative(
             or report_source_reading(evidence_by_ref.get(reference))
         )
     }
+    quantity_notes = {}
+    for claim in draft.claims():
+        for ref in dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs]):
+            item = evidence_by_ref.get(ref)
+            if not item or not item.quantity_readings:
+                continue
+            if item.tool == "analysis.model_comparison" and isinstance(item.value, dict):
+                continue  # The complete comparison already has a linked report section.
+            identity = tuple(q.model_dump_json() for q in item.quantity_readings)
+            index, _ = quantity_notes.setdefault(
+                identity, (len(quantity_notes) + 1, item.quantity_readings)
+            )
+            citations[ref] = (f"report-quantity-{index}", f"数值依据 {index}")
     bibliography = _literature_sources(
         [item for item in materials.evidence if item.reference in cited_refs]
     )
@@ -909,9 +970,9 @@ def render_narrative(
         pieces.append(
             f'<div id="report-figure-{number}" class="report-figure">'
             f'<p class="figure-number">图 {number}</p>'
-            + (f'<p class="figure-source">{escape(source)}</p>' if source else "")
-            + (f'<p class="figure-caption">{escape(caption)}</p>' if caption else "")
             + figure
+            + (f'<p class="figure-caption">{escape(caption)}</p>' if caption else "")
+            + (f'<p class="figure-source">{escape(source)}</p>' if source else "")
             + "</div>"
         )
 
@@ -1018,9 +1079,11 @@ def render_narrative(
     pieces.append("</section>")
     if comparisons:
         pieces.append("<section><h2>同样本模型比较</h2>")
-        for index, value in enumerate(comparisons, start=1):
+        for index, (value, readings) in enumerate(comparisons, start=1):
             pieces.append(f'<article id="report-comparison-{index}"><h3>模型比较 {index}</h3>')
             for side, label in (("old", "原方案"), ("new", "对照方案")):
+                if side not in value:
+                    continue
                 original = value[side]["input"]
                 pieces.append(
                     "<p>"
@@ -1029,13 +1092,10 @@ def render_narrative(
                     + escape(method_summary(original["specification"]))
                     + "</p>"
                 )
-            pieces.append(
-                "<p>ELPD 差（对照减原方案）："
-                + escape(str(value["elpd_new_minus_old"]))
-                + "；配对标准误："
-                + escape(str(value["paired_se"]))
-                + "。</p>"
-            )
+            for reading in readings:
+                pieces.append("<p>" + escape(quantity_text(reading)) + "</p>")
+            if value.get("comparable") is False:
+                pieces.append("<p>两项分析缺少可直接比较的留出预测评分。</p>")
             pieces.append(
                 "<ul>"
                 + "".join(
@@ -1043,6 +1103,14 @@ def render_narrative(
                     for reason in [*value["reasons"], *value["limitations"]]
                 )
                 + "</ul></article>"
+            )
+        pieces.append("</section>")
+    if quantity_notes:
+        pieces.append("<section><h2>数值依据</h2>")
+        for index, readings in quantity_notes.values():
+            body = "".join("<p>" + escape(quantity_text(q)) + "</p>" for q in readings)
+            pieces.append(
+                f'<article id="report-quantity-{index}"><h3>数值依据 {index}</h3>{body}</article>'
             )
         pieces.append("</section>")
     if bibliography:

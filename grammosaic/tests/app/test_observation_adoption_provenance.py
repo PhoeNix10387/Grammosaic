@@ -97,6 +97,7 @@ def test_source_exports_ignore_shelf_and_readings_but_materials_freeze_adoption(
         "column_id": lab.material["measurement"]["id"],
         "observation_id": "original-row",
         "selection_eligible": True,
+        "unit_observation_count": 1,
         "unit_usable": False,
         "raw_value": "b",
         "source_codes": ["b"],

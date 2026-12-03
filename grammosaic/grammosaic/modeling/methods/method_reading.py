@@ -12,6 +12,31 @@ from pydantic import JsonValue
 from .additive_contracts import CONTRACT, OBSERVATION_MODEL
 
 
+def comparison_design(definition):
+    """Scientific scope declared by an additive plan (or its frozen specification)."""
+    if not definition:
+        return {}
+    scope = {}
+    parameters = definition.get("parameters") or {}
+    if parameters.get("spatial") is not None:
+        scope["spatial_reference"] = "Geographic proximity of the contributing societies at their adopted locations."
+    if parameters.get("phylogeny") is not None:
+        scope["phylogenetic_reference"] = "Shared ancestry of the observed languages."
+    family = definition.get("family_heterogeneity") or {}
+    if family.get("intercept_prior") is not None:
+        scope["family_intercept"] = "Baseline outcome levels may differ across language families."
+    decomposition = definition.get("family_decomposition")
+    if decomposition:
+        scope["separate_within_between"] = {
+            "predictor": decomposition["focal_variable_id"],
+            "within": "Comparison relative to that language family's predictor composition or mean.",
+            "between": "Comparison of predictor composition or means across families.",
+        }
+    elif "family_decomposition" in definition and (family or parameters.get("phylogeny") is not None):
+        scope["predictor_scope"] = "No explicit within/between-family split. Accounting for relatedness alone does not isolate a within-family association."
+    return scope
+
+
 def method_reading(
     definition: dict[str, JsonValue] | None = None,
     *,
@@ -77,6 +102,7 @@ def method_reading(
     )
     reading = {
         "analysis_contract": CONTRACT,
+        **({"comparison_design": comparison_design(supplied)} if supplied and values_source == "saved_definition" else {}),
         "observation_model": OBSERVATION_MODEL,
         "values_source": values_source if definition is not None else "method_only",
         "values_meaning": (

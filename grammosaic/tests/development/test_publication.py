@@ -192,7 +192,7 @@ if PACKAGE == 'research_literature':
 @pytest.mark.parametrize(
     "failure", ["backup", "manifest", "switch", "definition", "initialize", "health"]
 )
-def test_failure_after_stop_restores_original_service(publication, monkeypatch, failure):
+def test_publication_failure_preserves_original_service(publication, monkeypatch, failure):
     from grammosaic.app.accounts import initialization
 
     root = publication.config.runtime_root
@@ -240,6 +240,9 @@ def test_failure_after_stop_restores_original_service(publication, monkeypatch, 
         publish_internal.main()
     assert current.resolve() == old_release
     assert definition.read_bytes() == original_definition
+    if failure in {"backup", "manifest"}:
+        assert ["pm2", "stop", publish_internal.NAME] not in publication.commands
+        return
     assert publication.commands[-1] == [
         "pm2", "start", str(definition), "--only", publish_internal.NAME
     ]
@@ -341,3 +344,36 @@ def test_build_only_preserves_offline_baseline_until_promotion(publication, monk
     assert (candidate / "scripts/ops/__init__.py").is_file()
     assert definition.read_bytes() == b"stopped service"
     assert not any(command[0] == "pm2" for command in publication.commands)
+
+def test_open_tab_can_fetch_old_hashed_assets_after_switch(tmp_path):
+    from grammosaic.app.http import create_app
+    from fastapi.testclient import TestClient
+    from scripts.ops.serve_workspace import mount_workbench
+
+    shared = tmp_path / "web-assets"
+    previous, current = (tmp_path / version for version in ("one", "two"))
+    for release, tag in ((previous, "11111111"), (current, "22222222")):
+        assets = release / "frontend/dist/assets"
+        assets.mkdir(parents=True)
+        (assets / f"ReportPanel-{tag}.js").write_text(tag)
+        (assets / f"style-{tag}.css").write_text("body{}")
+        (assets / "draft.txt").write_text(tag)
+        (assets.parent / "index.html").write_text(tag)
+        publish_internal.retain_frontend_assets(release, shared)
+    app = create_app(ResourceConfig(runtime_root=tmp_path / "runtime", database_url_override=None))
+    mount_workbench(app, current / "frontend/dist", shared)
+    client = TestClient(app)
+    assert client.get("/").text == "22222222"
+    assert client.get("/").headers["cache-control"] == "no-store"
+    assert not (shared / "draft.txt").exists()
+    for tag in ("11111111", "22222222"):
+        asset = client.get(f"/assets/ReportPanel-{tag}.js")
+        assert asset.text == tag
+        assert "immutable" in asset.headers["cache-control"]
+    assert client.get("/assets/missing-aaaaaaaa.js").status_code == 404
+    assert client.get("/api/missing").status_code == 404
+    (current / "frontend/dist/assets/ReportPanel-11111111.js").write_text("different")
+    client.close()
+    app.state.database.dispose()
+    with pytest.raises(RuntimeError, match="Conflicting content"):
+        publish_internal.retain_frontend_assets(current, shared)

@@ -7,6 +7,7 @@ import {
 import { operationId } from "../../shared/api/client";
 import type { Study } from "../../shared/study";
 import { Icon } from "../../shared/Icon";
+import { ReadingTable } from "../../shared/ReadingTable";
 import { Modal } from "../../shared/Modal";
 import { PdfReading } from "./PdfReading";
 import "./FileShelf.css";
@@ -34,6 +35,8 @@ export function FileShelf({ study }: { study: Study }) {
   const [reading, setReading] = useState<ResearchFile | null>(null);
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [previewError, setPreviewError] = useState("");
+  const [readingPage, setReadingPage] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState(1);
   const [sheet, setSheet] = useState<string | undefined>();
@@ -41,23 +44,29 @@ export function FileShelf({ study }: { study: Study }) {
   useEffect(() => {
     if (!reading || !reading.readable || preparedPdf(reading)) return;
     let active = true;
-    setPreview(null);
+    setReadingPage(true);
     setPreviewError("");
     filesApi.preview(study.server.id, reading.id, offset, page, sheet).then(
       (value) => {
         if (active) {
+          setReadingPage(false);
           setPreview(value);
           setSheets(value.sheets ?? []);
         }
       },
       (cause: Error) => {
-        if (active) setPreviewError(cause.message);
+        if (active) {
+          setReadingPage(false);
+          setPreviewError(cause.message);
+        }
       },
     );
     return () => {
       active = false;
     };
-  }, [reading, study.server.id, offset, page, sheet]);
+  }, [reading, study.server.id, offset, page, sheet, attempt]);
+  const visibleOffset = preview?.offset ?? 0;
+  const visiblePage = preview?.page ?? 1;
   const upload = async () => {
     if (!pending || busy) return;
     setBusy(true);
@@ -203,15 +212,17 @@ export function FileShelf({ study }: { study: Study }) {
       </ul>
       {reading && (
         <Modal
+          className="file-preview-window"
           title={reading.filename}
           layout="reading"
           close={() => setReading(null)}
         >
-          <div className="file-reading">
-            <p>
+          <div className="file-reading" data-tabular={!!preview?.columns || undefined}>
+            <p className="file-reading-source">
+              <span>
               {reading.purpose === "literature" ? "参考文献" : "研究数据"} ·{" "}
               {reading.filename.split(".").pop()?.toUpperCase()} ·{" "}
-              {fileSize(reading.size)} ·{" "}
+              {fileSize(reading.size)}</span>
               <a
                 href={filesApi.download(study.server.id, reading.id)}
                 download={reading.filename}
@@ -226,6 +237,7 @@ export function FileShelf({ study }: { study: Study }) {
                   aria-label="工作表"
                   value={sheet ?? preview?.sheet ?? sheets[0]}
                   onChange={(event) => {
+                    setPreview(null);
                     setSheet(event.target.value);
                     setOffset(0);
                   }}
@@ -238,23 +250,23 @@ export function FileShelf({ study }: { study: Study }) {
                 </select>
               </label>
             )}
+            {previewError && (
+              <p role="alert" className="file-read-error">{previewError} {preview && "仍显示原页。"} <button type="button" onClick={() => setAttempt(n => n + 1)}>重试读取</button></p>
+            )}
             {preparedPdf(reading) ? (
               <PdfReading key={reading.id} research={study.server.id} file={reading.id} />
             ) : !reading.readable ? (
               <p>{reading.read_error || "暂不能预览此文件。"}</p>
-            ) : previewError ? (
-              <p role="alert">{previewError}</p>
             ) : !preview ? (
-              <p role="status">正在读取…</p>
+              !previewError && <p role="status">正在读取…</p>
             ) : (
               <>
                 {preview.columns && (
-                  <div className="file-table-scroll">
-                    <table>
+                  <ReadingTable className="file-table-scroll" label="原文件数据表" page={visibleOffset}>
                       <thead>
                         <tr>
                           {preview.columns.map((column, i) => (
-                            <th key={i}>{column}</th>
+                            <th key={i} scope="col">{column}</th>
                           ))}
                         </tr>
                       </thead>
@@ -273,27 +285,26 @@ export function FileShelf({ study }: { study: Study }) {
                           </tr>
                         ))}
                       </tbody>
-                    </table>
-                  </div>
+                  </ReadingTable>
                 )}
                 {preview.text != null && (
                   <pre className="file-text">{preview.text}</pre>
                 )}
                 {preview.total_rows != null && preview.total_rows > 30 && (
-                  <nav aria-label="文件行分页">
+                  <nav aria-label="文件行分页" aria-busy={readingPage}>
                     <button
-                      disabled={offset === 0}
-                      onClick={() => setOffset(Math.max(0, offset - 30))}
+                      disabled={visibleOffset === 0}
+                      onClick={() => setOffset(Math.max(0, visibleOffset - 30))}
                     >
                       上一页
                     </button>{" "}
-                    <span>
-                      {offset + 1}–{Math.min(offset + 30, preview.total_rows)} /{" "}
+                    <span aria-live="polite">
+                      {visibleOffset + 1}–{Math.min(visibleOffset + 30, preview.total_rows)} /{" "}
                       {preview.total_rows} 行
                     </span>{" "}
                     <button
-                      disabled={offset + 30 >= preview.total_rows}
-                      onClick={() => setOffset(offset + 30)}
+                      disabled={visibleOffset + 30 >= preview.total_rows}
+                      onClick={() => setOffset(visibleOffset + 30)}
                     >
                       下一页
                     </button>
@@ -301,15 +312,15 @@ export function FileShelf({ study }: { study: Study }) {
                 )}
                 {!preview.columns &&
                   preview.format !== "pdf" &&
-                  (offset > 0 || preview.next_offset != null) && (
-                    <nav aria-label="文件文本分页">
+                  (visibleOffset > 0 || preview.next_offset != null) && (
+                    <nav aria-label="文件文本分页" aria-busy={readingPage}>
                       <button
-                        disabled={offset === 0}
-                        onClick={() => setOffset(Math.max(0, offset - 30))}
+                        disabled={visibleOffset === 0}
+                        onClick={() => setOffset(Math.max(0, visibleOffset - 30))}
                       >
                         上一段
                       </button>{" "}
-                      <span>第 {offset + 1} 行起</span>{" "}
+                      <span>第 {visibleOffset + 1} 行起</span>{" "}
                       <button
                         disabled={preview.next_offset == null}
                         onClick={() => setOffset(preview.next_offset!)}
@@ -319,19 +330,19 @@ export function FileShelf({ study }: { study: Study }) {
                     </nav>
                   )}
                 {preview.page_count != null && preview.page_count > 1 && (
-                  <nav aria-label="文件页分页">
+                  <nav aria-label="文件页分页" aria-busy={readingPage}>
                     <button
-                      disabled={page === 1}
-                      onClick={() => setPage(page - 1)}
+                      disabled={visiblePage === 1}
+                      onClick={() => setPage(visiblePage - 1)}
                     >
                       上一页
                     </button>{" "}
                     <span>
-                      {page} / {preview.page_count} 页
+                      {visiblePage} / {preview.page_count} 页
                     </span>{" "}
                     <button
-                      disabled={page >= preview.page_count}
-                      onClick={() => setPage(page + 1)}
+                      disabled={visiblePage >= preview.page_count}
+                      onClick={() => setPage(visiblePage + 1)}
                     >
                       下一页
                     </button>

@@ -4,6 +4,9 @@
   --text-body: 13px;
   --text-title: 15px;
   --text-reading: 13.5px;
+  --research-reading-title-font: "Noto Serif SC", "Songti SC", SimSun, Georgia, serif;
+  --research-reading-title-size: clamp(25px, 3.5cqi, 39px);
+  --research-reading-inset: clamp(16px, 2.8cqi, 38px);
   /* Basic interface colors; scientific encodings and status cues stay local. */
   --color-page: #f2efe9;
   --color-surface: #fffefb;

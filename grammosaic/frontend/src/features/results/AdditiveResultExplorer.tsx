@@ -136,7 +136,7 @@ export function AdditiveResultExplorer({
       <div className="result-explorer-controls">
         {showFocusControl && (
           <label htmlFor={`${id}-x`}>
-            查看的 X
+            比较的特征
             <select
               id={`${id}-x`}
               value={variable}

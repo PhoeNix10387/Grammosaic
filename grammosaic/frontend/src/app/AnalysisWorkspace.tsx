@@ -1,3 +1,4 @@
+import { progressFor, useGroupProgress } from "../features/analysis/groupProgress";
 import {
   useCallback,
   useEffect,
@@ -119,6 +120,10 @@ export function AnalysisWorkspace({
       analysis.relationship_plan_ids.includes(j.plan_id),
     ),
   };
+  const progress = progressFor(useGroupProgress(), [
+    ...(requestedJob ? [{kind: "job", id: requestedJob.id}] : related.plans.map(plan => ({kind: "plan", id: plan.id}))),
+    ...plans.map(plan => plan.preparation_job_id ? {kind: "preparation", id: plan.preparation_job_id} : undefined),
+  ]);
   const runs = results.runs.filter((r) => analysis.code_run_ids.includes(r.id));
   const section = study.context.analysis_section ?? "results";
   const activePlan = plans.find((plan) => plan.id === study.context.active_plan_id) ?? plans[0];
@@ -336,6 +341,7 @@ export function AnalysisWorkspace({
         {execution}
       </div>
       <div className="analysis-section" hidden={section !== "results"}>
+        {progress && <small>{progress.label}</small>}
         <ResearchResults
           {...results}
           actions={section === "results" ? detailActions : undefined}

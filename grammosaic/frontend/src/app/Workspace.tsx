@@ -1,3 +1,4 @@
+import { groupProgress, GroupProgressContext } from "../features/analysis/groupProgress";
 import { useAssistantExpansion } from "../features/assistant/useAssistantExpansion";
 import fieldNotes from "../assets/field-notes.webp";
 import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
@@ -45,17 +46,19 @@ import {
   visualizationsApi,
   type VisualizationSummary,
 } from "../shared/api/visualizations";
-import { TransformProvenance } from "../features/analysis/TransformEditor";
+import { operationLabel, TransformProvenance } from "../features/analysis/TransformEditor";
 import {
   MaterialProcessingWorkspace,
   type MaterialProcessingDraft,
 } from "../features/analysis/MaterialProcessingWorkspace";
+import { SavedTransformComparison } from "../features/analysis/SavedTransformComparison";
 import { processingReference, resumeMaterialIds } from "./processingPages";
 import { useCodeRuns } from "../features/code/useCodeRuns";
 import type { ProgressReport } from "../shared/api/report";
 import {
   ResearchElement,
   RESEARCH_ATTACHMENT_EVENT,
+  requestResearchAttachment,
   allowResearchAttachmentDrop,
   dropResearchAttachment,
   hasResearchElementDrag,
@@ -101,19 +104,17 @@ import type { components } from "../shared/api/generated";
 import type { WorkspaceData } from "../shared/data";
 import type { Study } from "../shared/study";
 
-const ReportPanel = React.lazy(() =>
-  import("../features/report/ReportPanel").then((m) => ({
-    default: m.ReportPanel,
-  })),
-);
+import { lazyReading } from "../shared/LazyReading";
 
-const SourceReader = React.lazy(() =>
-  import("../features/sources/SourceReader").then((m) => ({
-    default: m.SourceReader,
-  })),
-);
+import { readingModule } from "../shared/readingModule";
+
+const ReportPanel = lazyReading("报告", attempt =>
+  readingModule("ReportPanel", () => import("../features/report/ReportPanel"), attempt).then(m => m.ReportPanel));
+const SourceReader = lazyReading("来源", attempt =>
+  readingModule("SourceReader", () => import("../features/sources/SourceReader"), attempt).then(m => m.SourceReader));
 
 import { GroupComparison } from "../features/results/GroupComparison";
+import { ComparisonReturnContext, comparisonResultKey } from "../features/results/comparisonNavigation";
 import { JointCoverageFigure } from "../features/samples/JointCoverageFigure";
 
 export function Workspace({
@@ -131,6 +132,8 @@ export function Workspace({
 }) {
   const [comparisonId, setComparisonId] = useState<string>();
   const [comparisonPages, setComparisonPages] = useState<string[]>([]);
+  const [restorePlanId, setRestorePlanId] = useState<string>();
+  const comparisonOrigins = useRef(new Map<string, { comparisonId: string; planId: string; label: string }>());
   const [coverageId, setCoverageId] = useState<string>();
   const [openCoverageIds, setOpenCoverageIds] = useState<string[]>([]);
   const draftPausedFollow = useRef(false);
@@ -520,6 +523,10 @@ export function Workspace({
   const card = variableCards.find(
     (c) => c.id === context.card?.id && c.sha256 === context.card.sha256,
   );
+  const viewedMaterial = context.card_material_id
+    ? study.server.materials.find((item) => item.id === context.card_material_id)
+    : undefined;
+  const [comparisonReading, setComparisonReading] = useState<ResearchObjectReference | null>(null);
   const cardReference: ResearchObjectReference | undefined = card
     ? context.card_material_id
       ? {
@@ -918,10 +925,11 @@ export function Workspace({
             : latestTarget.position,
       ])
     : "";
-  const openGroupComparison = (id: string) => {
+  const openGroupComparison = (id: string, planId?: string) => {
     navigateDisplay({center: "overview"});
     setComparisonPages(ids => ids.includes(id) ? ids : [...ids, id]);
     setComparisonId(id);
+    setRestorePlanId(planId);
   };
   const openCoverage = (id: string) => {
     navigateDisplay({center: "overview"});
@@ -1057,6 +1065,7 @@ export function Workspace({
   };
   const [requestedJob, setRequestedJob] = useState<RelationshipJob>();
   useEffect(() => {
+    comparisonOrigins.current.clear();
     setReferences([]);
     setAttachmentRequest(undefined);
     setPrompt("");
@@ -1117,7 +1126,7 @@ export function Workspace({
       onNavigate={(value) => {
         if (value.target) openWorkspaceDestination({ kind: "reading", position: value.target }, "keep");
       }}
-      onResumePosition={position => openWorkspaceDestination({ kind: "reading", position }, "keep")}
+      onResumePosition={position => openWorkspaceDestination({ kind: "reading", position }, "returnable")}
       onOpenDelivery={target => openWorkspaceDestination(pathDestination(target), "returnable")}
       assistance={assistance}
       sharedActivity={
@@ -1167,7 +1176,6 @@ export function Workspace({
   );
   const reader =
     context.center === "source" && context.reader ? (
-      <React.Suspense fallback={<div className="source-reader">读取来源…</div>}>
         <SourceReader
           study={study}
           onResume={resumePosition}
@@ -1175,7 +1183,6 @@ export function Workspace({
           returnLabel={sourceFromShelf ? "文献材料架" : undefined}
           onReturn={sourceFromShelf ? closeSourceReading : undefined}
         />
-      </React.Suspense>
     ) : undefined;
   const sourceLiterature =
     context.reader &&
@@ -1184,6 +1191,7 @@ export function Workspace({
         item.document_id === context.reader?.document_id &&
         item.release === context.reader?.release,
     );
+  const overviewDelivery = assistance.tasks.filter(task => task.preparation_members?.length).map(task => task.id).join("|");
   const preparationBindings = study.server.plans.map((plan) => plan.preparation_job_id).join("|");
   useEffect(() => {
     const controller = new AbortController();
@@ -1207,7 +1215,7 @@ export function Workspace({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [study.server.id, preparationBindings]);
+  }, [study.server.id, preparationBindings, overviewDelivery]);
   useEffect(() => {
     if (context.center === "preparation") {
       const plan = study.server.plans.find((item) => item.preparation_job_id === context.preparation?.id);
@@ -1218,6 +1226,15 @@ export function Workspace({
   }, [context.center, context.preparation?.id]);
   function readingTitle(analysis: ResearchAnalysis) {
     const reading = readingForOpen(analysis);
+    if (reading.analysis_section === "results" && reading.results_view === "model" &&
+        reading.analysis_result && reading.analysis_input_id && reading.analysis_content_result_id) {
+      const origin = comparisonOrigins.current.get(comparisonResultKey({
+        result_handle: reading.analysis_result,
+        input_id: reading.analysis_input_id,
+        content_result_id: reading.analysis_content_result_id,
+      }));
+      if (origin) return origin.label;
+    }
     const chart = reading.code_reading;
     if (!chart?.artifact_name || reading.results_view !== "code" ||
         reading.analysis_section !== "results" || analysis.question ||
@@ -1265,7 +1282,7 @@ export function Workspace({
       return {
         ...page,
         title,
-        tooltip: title !== page.title ? page.title : undefined,
+        tooltip: title !== page.title && readingForOpen(page).results_view === "code" ? page.title : undefined,
         group: "analyses" as const,
         type: "分析",
       };
@@ -1371,8 +1388,13 @@ export function Workspace({
   const candidateTask =
     assistance.tasks.find((task) => task.id === context.candidates?.task_id) ??
     latestCandidates;
+  const analysisGroups = React.useMemo(() => relationships.loaded && !relationships.error
+    ? groupProgress(study.server.id, assistance.tasks, preparations, relationships.plans, relationships.jobs) : new Map(),
+    [study.server.id, assistance.tasks, preparations, relationships.plans, relationships.jobs, relationships.loaded, relationships.error]);
   return (
+    <GroupProgressContext.Provider value={analysisGroups}>
     <ModalAssistantProvider
+      homeCollapsed={!!context.inspector_collapsed}
       assistant={assistant}
       discussionRequest={requestedTask}
       attachmentRequest={attachmentRequest}
@@ -1558,9 +1580,8 @@ export function Workspace({
               openWorkspaceDestination({ kind: "source", source });
             }}
             onDiscuss={(reference) => {
-              addReference(reference);
               setNewDiscussion(false);
-              study.updateContext({ inspector_collapsed: false });
+              requestResearchAttachment(study.server.id, reference);
             }}
           />
         )}
@@ -1577,7 +1598,8 @@ export function Workspace({
               })
             }
           >
-            <Icon name="folder" size={22} />
+            <Icon name="folder" size={18} />
+            <span aria-hidden="true">研究</span>
           </button>
           <span className="sidebar-divider" />
           <button
@@ -1590,7 +1612,8 @@ export function Workspace({
             aria-expanded={history.isOpen}
             onClick={history.open}
           >
-            <Icon name="tree" size={22} />
+            <Icon name="tree" size={18} />
+            <span aria-hidden="true">历程</span>
           </button>
           <button
             id="workspace-materials-toggle"
@@ -1605,7 +1628,8 @@ export function Workspace({
             }}
             onClick={() => setMaterialsOpen(!materialsOpen)}
           >
-            <Icon name="library" size={22} />
+            <Icon name="library" size={18} />
+            <span aria-hidden="true">材料</span>
           </button>
           <button
             id="workspace-assistant-toggle"
@@ -1626,7 +1650,8 @@ export function Workspace({
               })
             }
           >
-            <Icon name="chat" size={22} />
+            <Icon name="chat" size={18} />
+            <span aria-hidden="true">助手</span>
           </button>
           <button
             className="sidebar-button"
@@ -1640,7 +1665,8 @@ export function Workspace({
               setReportOpen(true);
             }}
           >
-            <Icon name="book" size={22} />
+            <Icon name="book" size={18} />
+            <span aria-hidden="true">报告</span>
           </button>
           <div className="sidebar-bottom">
             <details
@@ -1736,6 +1762,13 @@ export function Workspace({
                 </button>
               </p>
             )}
+            <ComparisonReturnContext.Provider value={result => {
+              const origin = comparisonOrigins.current.get(comparisonResultKey(result));
+              return origin && (() => {
+                pauseFollowing();
+                openGroupComparison(origin.comparisonId, origin.planId);
+              });
+            }}>
             <section
               ref={display}
               className="research-display"
@@ -1764,14 +1797,18 @@ export function Workspace({
               {comparisonId && activeTab === "comparison:" + comparisonId && (
                 <section className="workspace-page" role="tabpanel" id={"workspace-panel-" + activeTab} aria-labelledby={"workspace-tab-" + activeTab}>
                   <GroupComparison researchId={study.server.id} comparisonId={comparisonId}
+                    restorePlanId={restorePlanId}
                     readVersion={comparisonTask?.products?.find(item => item.target.kind === "comparison_group" && item.target.id === comparisonId)?.comparison_progress?.read_version}
                     deliveryLabel={comparisonDeliveryLabel(comparisonTask)}
                     onOpenDiscussion={comparisonTask ? () => openPathTarget({ kind: "task", id: comparisonTask.id }) : undefined}
-                    onOpenResult={ref => openWorkspaceDestination({
-                      kind: "result",
-                      preferJob: true,
-                      original: { kind: "result", id: ref.result_handle, input_id: ref.input_id, content_result_id: ref.content_result_id },
-                    }, "returnable")} />
+                    onOpenResult={(ref, row) => {
+                      comparisonOrigins.current.set(comparisonResultKey(ref), { comparisonId, planId: row.plan_id, label: row.label });
+                      openWorkspaceDestination({
+                        kind: "result",
+                        preferJob: true,
+                        original: { kind: "result", id: ref.result_handle, input_id: ref.input_id, content_result_id: ref.content_result_id },
+                      }, "returnable");
+                    }} />
                 </section>
               )}
               {activeTab.startsWith("coverage:") && coverageTask?.result?.sample_coverage && (
@@ -2071,6 +2108,7 @@ export function Workspace({
                 );
               })}
             </section>
+            </ComparisonReturnContext.Provider>
           </main>
           <WorkspacePanel
             id="workspace-assistant"
@@ -2130,7 +2168,6 @@ export function Workspace({
           }
         >
           {(reportOpen || reportVisited) && (
-            <React.Suspense fallback={<div role="status">读取报告…</div>}>
               <ReportPanel
                 study={study}
                 active={reportOpen}
@@ -2140,22 +2177,22 @@ export function Workspace({
                 work={currentReportWork(study.server.id, assistance.tasks, reportTaskId)}
                 onGenerate={(planId) => assistance.send(
                   reportRequest(planId),
-                  { references: planId ? [{ kind: "plan", plan_id: planId }] : [] },
+                  { requested_output: "report", references: planId ? [{ kind: "plan", plan_id: planId }] : [] },
                 )}
                 onReportChange={setDisplayedReport}
               />
-            </React.Suspense>
           )}
         </Modal>
         {card && (
           <Modal
-            title={card.name}
-            discussionReference={cardReference}
+            title={viewedMaterial?.name ?? card.name}
+            className="measurement-definition-window"
+            discussionReference={comparisonReading?.kind === "transform" && comparisonReading.variable_id === card.id ? comparisonReading : cardReference}
             layout="reading"
             close={() => setCard(undefined)}
           >
             <div className="object-reading">
-              {product && (
+              {product && !viewedMaterial && (
                 <header className="object-reading-header">
                   <ResearchElement
                     researchId={study.server.id}
@@ -2181,7 +2218,7 @@ export function Workspace({
                     })
                   }
                 >
-                  添加到变量背包
+                  加入材料架
                 </button>
               )}
               {product && !context.card_material_id ? (
@@ -2202,9 +2239,7 @@ export function Workspace({
                           research: study.server.id,
                           id: context.card_material_id,
                           revision: JSON.stringify([
-                            study.server.materials.find(
-                              (item) => item.id === context.card_material_id,
-                            ),
+                            viewedMaterial,
                             study.server.measurement_readings?.[
                               context.card_material_id
                             ],
@@ -2212,9 +2247,17 @@ export function Workspace({
                         }
                       : undefined
                   }
-                  relatedContent={
+                  comparisonContent={product && product.method.kind !== "code" ? active => (
+                    <SavedTransformComparison
+                      research={study.server.id} variableId={product.measurement.id}
+                      onReferenceChange={setComparisonReading} active={active}
+                    />
+                  ) : undefined}
+                  sourceContent={
                     product ? (
                       <TransformProvenance
+                        showDefinition={false}
+                        inputNames={product.input_materials.map(item => item.name)}
                         product={product}
                         research={study.server.id}
                       />
@@ -2224,8 +2267,10 @@ export function Workspace({
                     <ResearchElement
                       researchId={study.server.id}
                       reference={cardReference!}
-                      label={card.id.split(":").pop() ?? card.id}
-                      detail={card.database}
+                      label={product ? operationLabel[product.method.kind] : card.id.split(":").pop() ?? card.id}
+                      detail={viewedMaterial && viewedMaterial.name !== card.name
+                        ? `${card.database} · ${card.name}`
+                        : card.database}
                     />
                   }
                   position={cardPositions.current[card.id] ?? 0}
@@ -2341,5 +2386,6 @@ export function Workspace({
         )}
       </div>
     </ModalAssistantProvider>
+    </GroupProgressContext.Provider>
   );
 }

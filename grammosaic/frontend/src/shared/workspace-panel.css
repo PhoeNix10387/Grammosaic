@@ -61,7 +61,7 @@
   gap: 4px;
   min-height: var(--workbench-toolbar-height);
   padding: 5px var(--workbench-panel-padding);
-  background: var(--color-surface);
+  background: var(--color-surface-soft);
   border-bottom: 1px solid var(--color-border);
   touch-action: none;
   cursor: move;
@@ -75,16 +75,15 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: var(--text-body);
-  font-weight: 600;
+  font-family: var(--research-reading-title-font);
+  font-size: 16px;
+  font-weight: 650;
   color: var(--color-text);
 }
 .workspace-panel-handle > svg:first-child {
   color: var(--color-primary);
   box-sizing: content-box;
-  padding: 4px;
-  border-radius: 7px;
-  background: var(--color-surface-soft);
+  padding: 3px;
 }
 .workspace-panel-actions {
   display: flex;
@@ -109,6 +108,19 @@
   border: 0;
   background: transparent;
   color: var(--color-text-secondary);
+}
+.workspace-panel-placement {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.workspace-panel-placement button {
+  width: 25px;
+  height: 24px;
+  min-height: 24px;
+  border-radius: 6px;
 }
 .workspace-panel-handle button:hover,
 .workspace-panel-handle button[aria-pressed="true"] {

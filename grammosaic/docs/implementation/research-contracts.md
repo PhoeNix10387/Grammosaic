@@ -20,6 +20,9 @@
 
 `workspace.plan.read`、`analysis.plan` 和 `analysis.job` 为已就绪的冻结宽表返回 `code_input`。可逐份复制到 `code.execute.files`，每份引用带有独立文件名。挂载按 `preparation_job_id` 查找本研究的准备作业，并按 `content_digest` 核对表的内容身份。省略查询或将查询的 `scope` 写为 `null` 时读取原准备保存的范围。运行的 `resolved_files` 和 `/work/files.json` 记录作业、内容摘要、查询与行数。挂载失败时，运行错误标识输入文件、作业及失败环节。[代码输入与来源](../../grammosaic/research/code_inputs.py)
 
+`data.source_schema` 可直接列出数据库的原表和字段。选定表后还能查看来源声明的字段类型、缺失值和分隔方式。挂载公共数据库的原表时，`source_table.filters` 按原列值选择记录，同一条件的多个取值取并集，各条件取交集。选行先于选列，投影后的每行仍保留原表行号和来源身份。`/work/files.json` 是已挂载文件的清单。读取程序按清单中的路径及格式打开文件，原表 JSON 的 `rows[].values` 保存原字段。脚本的当前目录是 `/work`，写在 `outputs/` 下的文件随执行回执登记为产物。按运行身份和文件名调用 `code.artifact` 可读回该产物。`code.read(matching_file=…)` 读取挂载到这次运行的配对输入。
+
+在聚合图中，绘图行和成员行可以出自不同的已存运行。成员引用包含成员表、原行号和语言标识列。原表采用其他列名时，作者可用 `glottocode_column` 指明该列。成员数表按原行号显示所选记录，引用和后续探索使用同一选区。多份成员表可在展开的阅读区切换，绘图汇总表可单独核对。地图按具有位置的语言或点位绘制，成员行数仍按原观测计数。修订图可以更正同项分析中未能显示的原声明，原表和原声明均保留。[图形修订与成员](../../grammosaic/research/code_views.py) · [成员分布](../../grammosaic/research/sample_distribution.py)
 
 ## 原话、活动与研究判断
 
@@ -29,6 +32,6 @@
 
 报告对象保存生成时的 HTML、实际引用的材料与来源。正文的来源引用指向已阅读的段落，研究证据指向已存运行或产物，关键比例另绑定原表分子、分母和参照组。同一来源多次出现可共用书目项并分别保留返回位置。[数值比较](../../grammosaic/research/key_comparisons.py) · [正文及引文渲染](../../grammosaic/app/report_narrative.py)
 
-同一写作请求可保存多份私有草稿。主助手核读当前草稿再按其身份发布；仅有经过核对的一处图注修订可沿用已读底稿。正式列表和预览按发布状态筛选，导出使用保存的原 HTML。持续委托另将最终报告与委托绑定，后台完成与停止按实际任务代次处理。修订已交付的解释时可用新稿沿用正确的原分析。[发布前核读](../../grammosaic/app/report_publication.py) · [报告保存](../../grammosaic/app/reports.py) · [委托交付读取](../../grammosaic/research/delivery.py)
+同一写作请求可保存多份私有草稿。主助手核读当前草稿再按其身份发布；仅有经过核对的一处图注修订可沿用已读底稿。引用修订可用 `citation_edits` 在当前草稿中按 `claim_path` 替换确切的已读来源。修订改变引文后须核读新版正文。引用研究记录时，保存报告与单项读取使用同一份记录视图，包含依据对象和采用变更的确切读法。一次写入只解析报告实际引用的记录。正式列表和预览按发布状态筛选，导出使用保存的原 HTML。持续委托另将最终报告与委托绑定，后台完成与停止按实际任务代次处理。修订已交付的解释时可用新稿沿用正确的原分析。[发布前核读](../../grammosaic/app/report_publication.py) · [报告保存](../../grammosaic/app/reports.py) · [委托交付读取](../../grammosaic/research/delivery.py)
 
 助手按所需内容读取同一版报告。`body` 读取默认可见正文，`figures` 读取图题、图注及图内可读数据，`draft` 读作者稿，`details` 供核对支持材料，`html` 取得原渲染文档。图形位置和视觉遮挡须在实际渲染中核实。[报告阅读投影](../../grammosaic/assistant/workflows/report_reading.py) · [研究判断及其修订](../technical-manual/judgments-and-reports.md)

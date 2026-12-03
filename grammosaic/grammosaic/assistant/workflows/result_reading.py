@@ -3,53 +3,11 @@
 from copy import deepcopy
 from itertools import combinations
 
+from grammosaic.modeling.methods.method_reading import comparison_design
+from grammosaic.modeling.methods.result_semantics import (
+    adopted_definition, fields, matched_probability_difference, saved_quantity_semantics,
+)
 from grammosaic.assistant.relationship_versions import RESULT_VIEW_VERSIONS, contrast_names
-
-
-def fields(record, *keys):
-    return {key: record[key] for key in keys if key in record}
-
-
-def definition_summary(text):
-    # Grambank publishes a named Summary alongside its procedure and bibliography.
-    import re
-
-    summary = re.search(r"^## +Summary[^\S\n]*\n(.*?)(?=^#{1,2} |\Z)", text or "", re.M | re.S)
-    return summary[1].strip() if summary else text
-
-
-def adopted_definition(record):
-    """Carry the frozen source meaning and the interpretation actually used in the fit."""
-    return {
-        "definition": definition_summary(record["variable"].get("definition")),
-        "adopted_interpretations": [
-            {
-                **fields(reading, "statement", "known_information", "unresolved_information"),
-                "category_rules": [
-                    fields(
-                        rule,
-                        "code",
-                        "semantic",
-                        "basis",
-                        "known_information",
-                        "unresolved_information",
-                    )
-                    for rule in reading.get("category_rules", [])
-                ],
-            }
-            for reading in record.get("interpretations", [])
-        ],
-    }
-
-
-def saved_quantity_semantics(value, saved):
-    """Resolve the quantity contract attached to the saved result format."""
-    semantics = value.get("quantity_semantics") or {}
-    if not semantics and saved.get("version") == "sample-category-probabilities-v1":
-        from grammosaic.modeling.methods.result_semantics import result_quantity_semantics
-
-        semantics = result_quantity_semantics()
-    return semantics
 
 
 def category_probability_semantics(value, saved):
@@ -61,7 +19,7 @@ def category_probability_semantics(value, saved):
         if setting == "set_target_X_to_code_id_in_all_society_contributions":
             setting = "Set the selected predictor to this category in every contribution."
         return {
-            **fields(probability, "unit", "conditioning", "reading"),
+            **fields(probability, "unit", "reference_population", "aggregation", "conditioning", "reading"),
             "setting": setting,
             **fields(posterior, "point_statistic", "interval"),
         }
@@ -71,6 +29,17 @@ def category_probability_semantics(value, saved):
 def probability_variables(value):
     saved = (value.get("category_probabilities") or {}).get("result") or {}
     return list(dict.fromkeys(row["variable_id"] for row in saved.get("categories", [])))
+
+
+def probability_reference(value, saved):
+    return {
+        "reference_languages": value["input"]["sample"]["languages"],
+        "semantics": category_probability_semantics(value, saved),
+        "support_meaning": (
+            "Observed support counts describe the original observations in each category. "
+            "They are not the denominator of the common-reference model probability."
+        ),
+    }
 
 
 def category_probability_chart(value, variable_id, result_ref):
@@ -109,12 +78,8 @@ def category_probability_chart(value, variable_id, result_ref):
         ),
         "outcome_name": outcome.get("name"),
         "event": fields(outcome["event"], "code_id", "label", "definition"),
-        "reference_languages": frozen["sample"]["languages"],
-        "semantics": category_probability_semantics(value, saved),
-        "support_meaning": (
-            "Observed support counts describe the original observations in each category. "
-            "They are not the denominator of the common-reference model probability."
-        ),
+        **probability_reference(value, saved),
+        "comparison_design": comparison_design(frozen.get("specification")),
         "estimates": [
             {
                 "code_id": row["code_id"],
@@ -133,6 +98,90 @@ def category_probability_chart(value, variable_id, result_ref):
             if row["variable_id"] == variable_id
         ],
     }
+
+
+def selected_result_reading(snapshot, root=None):
+    """Present selected evidence once; located reads address the frozen attachment."""
+    owned = snapshot["value"]
+    value = owned["value"]
+    frozen = value["input"]
+    meaning = value.get("quantity_semantics") or {}
+    result = {
+        "sample": frozen["sample"],
+        "outcome": frozen["outcome"],
+        "outcome_reading": owned.get("outcome_reading"),
+        "outcome_definition_read": {
+            "tool": "analysis.measurement",
+            "arguments": {
+                "input_job_id": owned["binding"]["analysis_input_job"],
+                "variable_id": frozen["outcome"]["variable_id"],
+            },
+        },
+        "whole_result_read": {
+            "tool": "analysis.result",
+            "arguments": {"result_id": owned["id"], "reading": "detail"},
+        },
+    }
+    if frozen["terms"]:
+        term = frozen["terms"][0]
+        result["predictor"] = term
+    if owned.get("contrast"):
+        result["contrast"] = owned["contrast"]
+        result["contrast_meaning"] = meaning.get("relationship")
+        if root:
+            result["contrast_ref"] = root + "/value/contrast"
+    if snapshot.get("family_comparison") is not None:
+        result["family_comparison"] = snapshot["family_comparison"]
+        result["family_support"] = value.get("family_support", [])
+        if root:
+            result["family_comparison_ref"] = root + "/family_comparison"
+    rows = snapshot.get("category_differences") or []
+    if rows:
+        saved = value["category_probabilities"]["result"]
+        difference = meaning.get("category_probability_difference") or {}
+        summary = meaning.get("posterior_summary") or {}
+        result["comparison"] = {
+            **fields(
+                difference,
+                "reference_population",
+                "aggregation",
+                "direction",
+                "unit",
+                "display_multiplier",
+                "display_unit",
+                "conditioning",
+            ),
+            **fields(summary, "point_statistic", "interval"),
+            "cells": [
+                {**row, **({"evidence_ref": f"{root}/category_differences/{i}"} if root else {})}
+                for i, row in enumerate(rows)
+            ],
+        }
+        result["endpoints"] = [
+            {
+                **row,
+                **(
+                    {
+                        "evidence_ref": f"{root}/value/value/category_probabilities/result/categories/{i}"
+                    }
+                    if root
+                    else {}
+                ),
+            }
+            for i, row in enumerate(saved["categories"])
+        ]
+        result["support_meaning"] = (
+            "Endpoint support counts observed category members. Each modeled probability averages over the same included languages."
+        )
+        result["chart_read"] = {
+            "tool": "analysis.result",
+            "arguments": {
+                "result_id": owned["id"],
+                "reading": "category_probability",
+                "variable_id": rows[0]["variable_id"],
+            },
+        }
+    return result
 
 
 def fit_findings(value, frozen_definitions):
@@ -189,12 +238,16 @@ def fit_findings(value, frozen_definitions):
             "weight_policy",
             "multi_society_languages",
         ),
+        "comparison_design": comparison_design(frozen.get("specification")),
         "dependence_components": [
             key for key, val in (value.get("dependence") or {}).items() if val is not None
         ],
         "family_decomposition": bool(value.get("family_decomposition")),
         "family_heterogeneity": bool(value.get("family_heterogeneity")),
-        "probability": fields(probability, "status", "reason"),
+        "probability": {
+            **fields(probability, "status", "reason"),
+            **(probability_reference(value, saved) if saved.get("categories") else {}),
+        },
         **fields(saved, "reference", "aggregation", "interval", "unavailable"),
         "category_estimates": [
             {
@@ -241,20 +294,6 @@ def located_facts(value, result_ref):
 
 def fact_ids(value, result_ref):
     return {fact["id"] for fact in located_facts(value, result_ref)}
-
-
-def matched_probability_difference(probabilities, definition):
-    """Locate the unique saved estimate for the selected category direction."""
-    if definition["kind"] != "category_comparison":
-        return None
-    matches = [
-        (index, estimate)
-        for index, estimate in enumerate(probabilities.get("differences", []))
-        if estimate["variable_id"] == definition["variable_id"]
-        and estimate["from_code_id"] == definition["denominator_code_id"]
-        and estimate["to_code_id"] == definition["numerator_code_id"]
-    ]
-    return matches[0] if len(matches) == 1 else None
 
 
 def model_result(value, result_ref):

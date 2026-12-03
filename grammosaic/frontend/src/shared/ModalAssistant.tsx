@@ -22,6 +22,7 @@ type Dock = {
     reveal?: () => void,
   ) => () => void;
   reveal: () => void;
+  collapsedOnOpen: () => boolean;
   preserveReading: () => () => void;
   setReference: (
     slot: HTMLElement,
@@ -75,16 +76,20 @@ export const ModalDiscussionContext =
 export function ModalAssistantProvider({
   assistant,
   workStatus,
+  homeCollapsed = false,
   discussionRequest,
   attachmentRequest,
   children,
 }: {
   assistant: ReactNode;
   workStatus?: ReactNode;
+  homeCollapsed?: boolean;
   discussionRequest?: { id: string; questionId?: string };
   attachmentRequest?: object;
   children: ReactNode;
 }) {
+  const homeHidden = useRef(homeCollapsed);
+  homeHidden.current = homeCollapsed;
   const [inModal, setInModal] = useState(false);
   const [discussionReference, setDiscussionReference] =
     useState<ResearchObjectReference | null>(null);
@@ -155,6 +160,10 @@ export function ModalAssistantProvider({
       restore();
     };
     return {
+      collapsedOnOpen() {
+        const parent = slots.at(-1);
+        return parent && !parent.home ? parent.element.hidden : homeHidden.current;
+      },
       reveal() {
         slots.at(-1)?.reveal?.();
       },

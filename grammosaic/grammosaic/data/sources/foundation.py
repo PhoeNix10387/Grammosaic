@@ -22,6 +22,25 @@ def split_identity(identity):
     return database, variable_id
 
 
+def parameter_bibliography(database, variable):
+    """Resolve a public measurement's own page from its database-native identifier."""
+    providers = {
+        "grambank": ("Grambank", "https://grambank.clld.org/parameters"),
+        "dplace": ("D-PLACE", "https://d-place.org/parameters"),
+        "wals": ("WALS", "https://wals.info/feature"),
+    }
+    identifier = variable.get("variable_id")
+    if not identifier or database not in providers:
+        return None
+    from urllib.parse import quote
+
+    label, site = providers[database]
+    title = f"{label} {identifier}"
+    if variable.get("name"):
+        title += f" · {variable['name']}"
+    return {"title": title, "url": f"{site}/{quote(identifier, safe='')}"}
+
+
 class FoundationData:
     def __init__(self, root):
         self.root = Path(root).expanduser().resolve()
@@ -129,6 +148,14 @@ class FoundationData:
                             "citation": chapter["citation"],
                             "url": f"https://wals.info/chapter/{chapter['chapter_id']}",
                         }
+                if (document_id or section_id) and database in {"grambank", "dplace"}:
+                    selected["bibliography"] = parameter_bibliography(database, variable)
+                    if database == "dplace" and variable.get("dataset_id"):
+                        dataset = next(reader.table(
+                            "datasets", filters={"contribution_id": variable["dataset_id"]}
+                        ), {})
+                        if dataset.get("citation"):
+                            selected["bibliography"]["citation"] = dataset["citation"]
                 if document_id is not None:
                     if document_id not in {link["document_id"] for link in links}:
                         raise NotFoundError

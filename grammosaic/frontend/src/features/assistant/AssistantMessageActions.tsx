@@ -55,7 +55,7 @@ export function AssistantMessageActions({
   onDiscuss,
 }: {
   text: string;
-  onDiscuss: () => void;
+  onDiscuss: (excerpt: string) => void;
 }) {
   const [copyStatus, setCopyStatus] = useState("");
   return (
@@ -72,7 +72,25 @@ export function AssistantMessageActions({
       >
         <Icon name={copyStatus === "已复制" ? "check" : "copy"} size={15} />
       </button>
-      <button type="button" aria-label="从这里继续讨论" title="从这里继续讨论" onClick={onDiscuss}><Icon name="reply" size={15} /></button>
+      <button
+        type="button"
+        aria-label="从这里继续讨论"
+        title="从这里继续讨论，可先选中一段原话"
+        onMouseDown={(event) => {
+          if (event.button === 0) event.preventDefault();
+        }}
+        onClick={(event) => {
+          const message = event.currentTarget.closest(".assistant-message");
+          const controls = event.currentTarget.closest(".assistant-message-actions");
+          const selection = window.getSelection();
+          const range = selection?.rangeCount === 1 ? selection.getRangeAt(0) : undefined;
+          const excerpt = range && !range.collapsed && message?.contains(range.commonAncestorContainer)
+            && controls && !range.intersectsNode(controls) ? selection?.toString() : undefined;
+          onDiscuss(excerpt?.trim() ? excerpt : text);
+        }}
+      >
+        <Icon name="reply" size={15} />
+      </button>
       <span className={copyStatus === "复制失败" ? undefined : "sr-only"} aria-live="polite">{copyStatus}</span>
     </div>
   );

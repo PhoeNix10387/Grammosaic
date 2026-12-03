@@ -2531,6 +2531,23 @@ it("announces a newly completed discussion on its own activity once and respects
   expect(screen.getByLabelText("本轮推进").textContent).toBe("follow-up-activity");
 });
 
+it("keeps a read-only explanation beside its original figure and announces a subsequent correction", async () => {
+  const task = { id: "explain", research_id: "r", generation: 1, status: "running",
+    created_at: "2026-10-24T06:00:00Z", updated_at: "2026-10-24T06:00:00Z", primary_activity_id: "case-model",
+    references: [], products: [] } as unknown as Task;
+  state.tasks = [task];
+  const view = render(<View initialContext={{center: "analysis", active_analysis_id: "a"}} />);
+  state.tasks = [{...task, status: "succeeded", result: {discussion_only: true, disposition: "answer", fit_executed: false}}];
+  view.rerender(<View />);
+  expect(screen.queryByRole("dialog", {name: "研究历程"})).toBeNull();
+  expect(screen.getByRole("tabpanel", {name: "保存分析"})).toBeTruthy();
+  state.tasks = [{...task, id: "correction"}, ...state.tasks];
+  view.rerender(<View />);
+  state.tasks[0] = {...state.tasks[0], status: "succeeded", result: {discussion_only: false, disposition: "answer", fit_executed: false}};
+  view.rerender(<View />);
+  expect(await screen.findByRole("dialog", {name: "研究历程"})).toBeTruthy();
+});
+
 it("does not announce an old completed turn when the research is reopened", () => {
   state.tasks = [{
     id: "saved", research_id: "r", generation: 1, status: "succeeded",

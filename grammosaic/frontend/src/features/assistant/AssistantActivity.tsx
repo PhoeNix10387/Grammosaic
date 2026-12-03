@@ -676,7 +676,7 @@ export function AssistantMessages({
               >
                 {timestamp(event.at)}
                 <ResearchMarkdown text={text} />
-                {onDiscuss && <AssistantMessageActions text={text} onDiscuss={() => onDiscuss(text)} />}
+                {onDiscuss && <AssistantMessageActions text={text} onDiscuss={onDiscuss} />}
               </div>
             );
           });

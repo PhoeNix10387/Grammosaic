@@ -155,11 +155,6 @@ export function VariableBag({
       : material.scope.kind === "society"
         ? "社会"
         : "语言";
-  const nameFor = (material: Material) => material.name;
-  const sharedMeasurement = new Set(
-    bag.filter((item, index) => bag.findIndex(other => other.measurement.id === item.measurement.id) !== index)
-      .map(item => item.measurement.id),
-  );
   const databaseFor = (material: Material) =>
     cardFor(material)?.database ?? material.measurement.id.split(":")[0];
   const ordered =
@@ -174,7 +169,7 @@ export function VariableBag({
     const card = cardFor(measurement);
     return (
       (group === "全部" || kindFor(measurement) === group) &&
-      `${measurement.measurement.id} ${nameFor(measurement)} ${sharedMeasurement.has(measurement.measurement.id) ? "" : card?.name ?? ""} ${card?.database ?? ""}`
+      `${measurement.measurement.id} ${measurement.name} ${card?.name ?? ""} ${card?.database ?? ""}`
         .toLocaleLowerCase()
         .includes(query.trim().toLocaleLowerCase())
     );
@@ -344,9 +339,11 @@ export function VariableBag({
   );
   const row = (measurement: Material) => {
     const card = cardFor(measurement);
-    const name = nameFor(measurement);
+    const name = measurement.name;
+    const product = productFor(measurement);
+    const inspection = !product ? "定义" : product.method.kind === "code" ? "定义与加工依据" : "定义与加工前后";
     const sourceName = card?.name || name;
-    const displayAlias = name !== sourceName && sharedMeasurement.has(measurement.measurement.id);
+    const title = name === sourceName ? name : `${name} · ${sourceName}`;
     const kind = kindFor(measurement);
     const checked = selected.includes(identity(measurement));
     return (
@@ -384,12 +381,11 @@ export function VariableBag({
           type="button"
           className="bag-item-label"
           aria-pressed={checked}
-          title={sourceName}
-          {...tooltipProps(sourceName)}
+          title={title}
+          {...tooltipProps(title)}
           onClick={(event) => toggle(measurement, event.shiftKey)}
         >
-          <span className="bag-item-name">{sourceName}</span>
-          {displayAlias && <small>材料名 · {name}</small>}
+          <span className="bag-item-name">{name}</span>
           <span className="bag-item-meta">
             <span className="bag-item-kind">
               {kind === "加工" ? "加工产物" : kind}
@@ -402,7 +398,6 @@ export function VariableBag({
                 <code>{measurement.measurement.id.split(":").pop()}</code>
               </>
             )}
-
           </span>
         </button>
         <div className="bag-row-actions">
@@ -410,14 +405,14 @@ export function VariableBag({
             <button
               type="button"
               className="text-button"
-              title="查看定义"
-              aria-label={`查看 ${name} 的定义`}
+              title={`查看${inspection}`}
+              aria-label={`查看 ${name} 的${inspection}`}
               onClick={() => openCard(card, measurement.id)}
             >
               <Icon name="book" size={15} />
             </button>
           )}
-          {productFor(measurement) && (
+          {product && !card && (
             <button
               type="button"
               className="text-button"
@@ -678,7 +673,7 @@ export function VariableBag({
                       {hiddenSelected.length > 0 && (
                         <span
                           className="bag-hidden-selection"
-                          title={hiddenSelected.map(nameFor).join("、")}
+                          title={hiddenSelected.map((item) => item.name).join("、")}
                         >
                           含 {hiddenSelected.length} 项未显示
                         </span>

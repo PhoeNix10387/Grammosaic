@@ -29,6 +29,7 @@ export function ResearchHistoryWindow({
   return (
     <Modal
       title="研究历程"
+      headingContent={view.question && <span className="history-study-question" title={view.question}>{view.question}</span>}
       layout="reading"
       className="research-path-window"
       close={close}

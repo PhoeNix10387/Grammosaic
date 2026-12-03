@@ -51,9 +51,9 @@ it("gives the primary graph the first reading and loads family detail only on re
     />,
   );
   expect(screen.getByText("主要概率图").closest("[hidden]")).toBeNull();
-  const eventDefinition = screen.getByText(/^事件：/);
-  expect(eventDefinition.textContent).toContain("Y=1");
-  expect(eventDefinition.textContent).toContain("Y=0");
+  const eventDefinition = screen.getByText(/^预测的情况：/);
+  expect(eventDefinition.title).toContain("Y=1");
+  expect(eventDefinition.title).toContain("Y=0");
   expect(eventDefinition.closest("[hidden]")).toBeNull();
   expect(screen.getByRole("button", { name: /^查看样本：/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "查看样本" })).toBeNull();
@@ -80,7 +80,7 @@ it("keeps unreliable prediction warnings visible before opening diagnostics", ()
       })}
     />,
   );
-  expect(screen.getByRole("alert").textContent).toBe("预测比较需核查");
+  expect(screen.getByRole("alert").textContent).toBe("个别语言的预测评分可能不稳定");
   expect(screen.queryByText("完整预测评分")).toBeNull();
   expect(screen.queryByRole("button", { name: "查看诊断" })).toBeNull();
 

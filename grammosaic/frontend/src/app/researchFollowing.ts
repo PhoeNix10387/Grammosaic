@@ -101,7 +101,9 @@ export function useTurnDelivery(
 
   const turn = finished[0];
   const current = turn && (visit.current.active.has(turnKey(turn)) || time(turn.created_at) >= visit.current.opened);
-  const arrival = current ? {
+  // Inherited activities and older products do not turn a read-only answer into new progress.
+  const progress = turn && !turn.result?.discussion_only;
+  const arrival = current && progress ? {
     key: turnKey(turn), activity: turn.primary_activity_id ?? undefined,
     related: turn.activity_ids ?? [], taskId: turn.id, generation: turn.generation,
   } : undefined;

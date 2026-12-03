@@ -21,6 +21,7 @@ export async function request<T>(
   init: RequestInit = {},
   decode?: (response: Response) => Promise<T>,
 ): Promise<T> {
+  const readsOnly = ["GET", "HEAD"].includes((init.method ?? "GET").toUpperCase());
   const response = await fetch("/api" + path, {
     ...init,
     signal: init.signal ?? AbortSignal.timeout(30000),
@@ -30,11 +31,11 @@ export async function request<T>(
     if (error instanceof Error && error.name === "TimeoutError")
       throw new ApiError(
         0,
-        "请求超时，尚未确认操作结果，请检查后重试。",
+        readsOnly ? "读取超时，请重试。" : "请求超时，尚未确认操作结果，请检查后重试。",
         "request_timeout",
       );
     if (error instanceof TypeError)
-      throw new ApiError(0, "网络连接中断，请重试；当前编辑仍保留在窗口中。");
+      throw new ApiError(0, readsOnly ? "网络连接中断，请检查连接后重试。" : "网络连接中断，尚未确认请求结果。");
     throw error;
   });
   if (response.status === 304 && decode && new Headers(init.headers).has("If-None-Match"))
@@ -47,7 +48,7 @@ export async function request<T>(
       window.dispatchEvent(new Event("session-expired"));
     throw new ApiError(
       response.status,
-      typeof body.detail === "string" ? body.detail : "请求内容无法保存",
+      typeof body.detail === "string" ? body.detail : "服务器未能完成请求。",
       typeof body.code === "string" ? body.code : undefined,
       Array.isArray(body.issues) ? body.issues : undefined,
       Array.isArray(body.collections) ? body.collections : undefined,

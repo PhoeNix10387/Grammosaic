@@ -125,6 +125,28 @@ def _analysis_source_reads(input_view, input_job_id, *, result_id=None, preparat
     return reads
 
 
+def pairwise_interval_counts(rows):
+    """Separate displayed directions from distinct unordered category comparisons."""
+    groups = {}
+    for row in rows:
+        endpoints = (row.get("from_code_id"), row.get("to_code_id"))
+        interval = row.get("posterior") or {}
+        lower, upper = interval.get("q025"), interval.get("q975")
+        if None in endpoints or endpoints[0] == endpoints[1] or lower is None or upper is None:
+            continue
+        pairs, directions = groups.setdefault(row["variable_id"], ({}, {}))
+        excluded = lower > 0 or upper < 0
+        directions[endpoints] = excluded
+        pair = tuple(sorted(endpoints))
+        pairs[pair] = pairs.get(pair, False) or excluded
+    return [
+        {"variable_id": variable, "pairs_with_interval": len(pairs),
+         "pairs_excluding_zero": sum(pairs.values()), "directions_with_interval": len(directions),
+         "directions_excluding_zero": sum(directions.values())}
+        for variable, (pairs, directions) in groups.items()
+    ]
+
+
 def _paired_probability_read(value, result_ref, variable_id=None):
     """A marginal overview can point straight to the frozen joint differences."""
     from grammosaic.assistant.workflows.result_reading import saved_quantity_semantics
@@ -138,6 +160,9 @@ def _paired_probability_read(value, result_ref, variable_id=None):
     return {
         "saved_pairwise_differences": {
             **{key: meaning[key] for key in ("unit", "direction") if key in meaning},
+            "interval_counts": pairwise_interval_counts(
+                row for row in rows if variable_id is None or row["variable_id"] == variable_id
+            ),
             "read": evidence_read(result_ref + "#/data/value" + pointer),
         }
     }
@@ -197,6 +222,9 @@ def model_result_feedback(result, data, value):
     frozen = view["input"]
     specification = frozen.get("specification")
     if specification is not None:
+        from grammosaic.modeling.methods.method_reading import comparison_design
+
+        view["comparison_design"] = comparison_design(specification)
         # Result readers already have the outcome, bindings and resolved terms.
         frozen["specification"] = execution_receipt_view(
             {
@@ -261,6 +289,9 @@ def model_result_feedback(result, data, value):
         probabilities["differences"].update(
             direction_fields=direction_fields,
             directions=[[row[key] for key in direction_fields] for row in differences],
+            interval_counts=pairwise_interval_counts(differences),
+            interval_scope="Individual posterior intervals. Reversing a pair changes its sign. "
+                           "These counts do not estimate a null false-positive rate.",
         )
     defer(
         probabilities,
@@ -454,6 +485,38 @@ def model_sample_feedback(result, name, value):
 def model_comparison_feedback(result, data, value):
     owned = dict(value)
     comparison = dict(owned["value"])
+    if (result.get("input") or {}).get("reading", "scores") == "scores":
+        from .result_reading import fields
+
+        root = result["result_ref"] + "#/data/value/value"
+        overview = fields(comparison, "comparable", "reasons", "elpd_new_minus_old",
+                          "paired_se", "score_semantics", "limitations")
+        details = {}
+        for side in ("old", "new"):
+            original = comparison[side]
+            frozen = original.get("input") or {}
+            spec = frozen.get("specification") or {}
+            loo = original.get("loo") or {}
+            endpoint = fields(original, "result_id")
+            endpoint["input"] = {
+                **fields(frozen, "input_id"), "sample": fields(frozen.get("sample") or {},
+                    "languages", "societies", "contributions"),
+                "outcome": fields(frozen.get("outcome") or {}, "name", "variable_id", "unit"),
+                "predictors": [term["variable_id"] for term in spec.get("terms", []) if "variable_id" in term],
+            }
+            endpoint["loo"] = {**fields(loo, "status"), "result": fields(loo.get("result") or {},
+                "elpd_loo", "looic", "p_loo", "mcse_elpd_loo",
+                "observations", "observation_unit", "method", "reliable", "bad_pareto_k_count",
+                "nonfinite_pareto_k_count", "pareto_k_threshold")}
+            handle = owned["left" if side == "old" else "right"]["result_id"]
+            endpoint["model_read"] = {"tool": "analysis.result", "arguments": {"result_id": handle, "reading": "detail"}}
+            overview[side] = endpoint
+            details[side] = evidence_read(root + "/" + side)
+        for key in ("differences", "pointwise"):
+            if key in comparison:
+                details[key] = {"records": len(comparison[key]), **evidence_read(root + "/" + key)}
+        overview["changed_fields"] = [item["field"] for item in comparison.get("differences", [])]
+        return {**result, "data": {**data, "value": {**owned, "value": overview}}, "detail_reads": details}
     detail_reads = {}
     for side in ("old", "new"):
         saved = comparison[side]
@@ -527,5 +590,11 @@ def model_comparison_feedback(result, data, value):
                 "tool": "analysis.result",
                 "arguments": {"result_id": owned[original]["result_id"], "reading": "detail"},
             }
+    score_scope = (
+        "Paired predictive differences use the sign new minus old. score_semantics specifies "
+        "how the held-out scores were combined and what paired_se measures."
+        if comparison.get("comparable") else
+        "No paired predictive difference is available. Read reasons for the comparison boundary."
+    )
     owned["value"] = comparison
-    return {**result, "data": {**data, "value": owned}, "detail_reads": detail_reads}
+    return {**result, "data": {**data, "value": owned}, "reading_note": score_scope, "detail_reads": detail_reads}

@@ -91,7 +91,7 @@ def test_nonce_and_choices_are_host_bound_and_plain_reply_needs_no_menu(tools):
                 "step": {
                     "kind": "finish",
                     "disposition": "answer",
-                    "report": {"text": "Read complete."},
+                    "text": "Read complete.",
                 }
             }
         )

@@ -60,6 +60,41 @@ def source_context(value):
     return view
 
 
+def search_passage(item, reference):
+    """Read the matched passage once, with its source and original quotation limits."""
+    context = item["context"]
+    hit = context["hit"]
+    source = item.get("source") or {}
+    origin = {k: source[k] for k in (
+        "kind", "work_id", "document_id", "title", "authors", "year", "doi", "url",
+        "release", "source_format", "location_kind",
+    ) if source.get(k) not in (None, [], "")}
+    chapter = source.get("chapter")
+    if chapter:
+        origin["chapter"] = {k: chapter[k] for k in ("id", "title", "authors", "url", "citation") if chapter.get(k)}
+    location = {k: hit[k] for k in (
+        "id", "section_path", "section", "anchor", "chapter", "unit_id", "precision",
+        "location_precision", "quote_mode", "limitations",
+    ) if hit.get(k) not in (None, [], "")}
+    if source.get("location_kind") == "chapter":
+        if hit.get("section_path"):
+            location["section"] = hit["section_path"][-1]
+    else:
+        location.update({k: hit[k] for k in ("page", "pages") if hit.get(k) not in (None, [], "")})
+    return {
+        "source": origin,
+        "location": location,
+        "text": hit.get("source_text") or hit.get("text") or "",
+        "source_ref": reference,
+        "context_ref": reference + "/context",
+        "related": {
+            key: len(context[key]) for key in (
+                "related_units", "adjacent_blocks", "deferred_context_ids", "deferred_neighbor_ids"
+            ) if context.get(key)
+        },
+    }
+
+
 def literature_search_view(result):
     """Show why each passage was found; keep the complete contextual read addressable."""
     terms = set(re.findall(r"\w+", (result.get("input") or {}).get("query", "").casefold()))
@@ -80,6 +115,9 @@ def literature_search_view(result):
             for key in ("work_id", "document_id", "title", "authors", "year", "doi")
             if original_source.get(key)
         }
+        chapter = original_source.get("chapter")
+        if isinstance(chapter, dict):
+            source["chapter"] = {k: chapter[k] for k in ("id", "title", "authors", "url") if chapter.get(k)}
         priority = (original_source.get("classification") or {}).get("priority")
         if priority:
             source["priority"] = priority
@@ -93,7 +131,7 @@ def literature_search_view(result):
             "section": hit.get("section_path") or item["hit"].get("section_path"),
             **{
                 key: hit[key]
-                for key in ("page", "chapter", "anchor", "precision", "location_precision")
+                for key in ("page", "anchor", "precision", "location_precision")
                 if hit.get(key) is not None
             },
             "excerpt": excerpt.strip(),
@@ -105,9 +143,9 @@ def literature_search_view(result):
         "items": items,
         "reading_note": (
             "Each source_index selects a zero-based entry in sources. Excerpts are for discovery. "
-            "Before citing, pass source_ref to literature.read for the full saved passage and available context. "
+            "Read source_ref with evidence.result for the full matched passage, bibliographic source and location. "
             "Use the same source_ref with workspace.literature.add to retain the work. "
-            "Use it as result_ref with evidence.result for the exact saved hit and context record."
+            "Use literature.read for the wider saved reading context. Follow quote_mode when quoting exact wording."
         ),
     }
 

@@ -478,10 +478,10 @@ export function TransformEditor({
       disabled={busy}
     >
       {!!inputs.length && (
-        <div className="transform-inputs" aria-label="加工输入">
+        <div className="transform-inputs" aria-label="加工输入" data-single={inputs.length === 1 || undefined}>
           {inputs.map((input, i) => (
             <span key={input.id}>
-              <small>x{i + 1}</small>
+              <small className="transform-input-key">x{i + 1}</small>
               <span className="transform-input-caption">
                 <strong>{input.name}</strong>
                 {(input.scopeLabel || input.unit) && (
@@ -490,11 +490,10 @@ export function TransformEditor({
                   </small>
                 )}
               </span>
-              {onRemoveInput && (
+              {onRemoveInput && inputs.length > 1 && (
                 <button
                   type="button"
                   aria-label={`移除加工输入 ${input.name}`}
-                  disabled={inputs.length === 1}
                   onClick={() => onRemoveInput?.(input.id)}
                 >
                   ×
@@ -1054,10 +1053,12 @@ export function TransformProvenance({
   product,
   research,
   inputNames,
+  showDefinition = true,
 }: {
   product: TransformSummary;
   research: string;
   inputNames?: string[];
+  showDefinition?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const saved = useRelationshipRead(
@@ -1079,7 +1080,7 @@ export function TransformProvenance({
         <p>
           <strong>代码生成测量</strong> · {product.name}
         </p>
-        {product.definition && <p>{product.definition}</p>}
+        {showDefinition && product.definition && <p>{product.definition}</p>}
         <p>保存原执行中的测量与实际输入；取用此材料不会重新运行代码。</p>
         <button
           className="text-button"
@@ -1109,7 +1110,7 @@ export function TransformProvenance({
   const scope = product.estimation_scope;
   return (
     <section className="transform-provenance" aria-label="固定参数与来源">
-      {product.definition && <p>{product.definition}</p>}
+      {showDefinition && product.definition && <p>{product.definition}</p>}
       <div className="transform-source-chain">
         <div>
           <small>原变量</small>

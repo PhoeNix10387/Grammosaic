@@ -408,6 +408,23 @@ def test_result_attachment_uses_one_scientific_overview_with_exact_selection_rea
     assert "enum" not in result_schema["result_ref"]
     assert "enum" not in result_schema["fact_refs"]["items"]
 
+    relationships = Mock()
+    relationships.result.return_value = owned
+    relationships.measurement.return_value = {"variable": {"definition": "Frozen outcome"}}
+    relationships.family_comparison.return_value = family
+    scoped = freeze_reference(SimpleNamespace(relationships=relationships), "owner", "study",
+                              ResultDiscussion.model_validate(request))
+    scoped_ctx = Invocation("owner", "study", {"evidence": None}, references=[scoped])
+    (receipt,) = read_discussion(None, scoped_ctx)
+    focused = compact(receipt)["data"]["value"]["selection"]
+    key = "contrast" if selection == "contrast" else "family_comparison"
+    expected = value["contrasts"][0] if key == "contrast" else family
+    assert focused[key] == expected
+    assert resolve(scoped_ctx.results, focused[key+"_ref"]) == expected
+    assert receipt["data"]["binding"] == scientific["data"]["binding"]
+    assert focused["whole_result_read"]["arguments"] == {"result_id": owned["id"], "reading": "detail"}
+    assert "facts" not in scoped["value"]["value"]
+
 
 def test_report_writing_projection_keeps_body_and_detail_entry_points():
 

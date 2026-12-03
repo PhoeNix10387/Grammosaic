@@ -101,7 +101,11 @@ def test_installed_hit_retained_as_exact_activity_source(library_tools, monkeypa
     source_ref = compact(search.model_dump())["data"]["items"][0]["source_ref"]
     original_item = search.data["items"][0]
     exact = call(worker, ctx, "evidence.result", result_ref=source_ref)
-    assert compact(exact.model_dump(), result_lookup=ctx.results.__getitem__)["data"]["value"] == original_item
+    assert exact.data["value"] == original_item
+    passage = compact(exact.model_dump(), result_lookup=ctx.results.__getitem__)["data"]["value"]
+    assert passage["source_ref"] == source_ref
+    assert passage["text"] == original_item["context"]["hit"]["text"]
+    assert call(worker, ctx, "evidence.result", result_ref=passage["context_ref"]).data["value"] == original_item["context"]
     reading = call(worker, ctx, "literature.read", source_ref=source_ref)
     shown = compact(reading.model_dump())["data"]
     assert shown["source"]["release"] == "test-v1"

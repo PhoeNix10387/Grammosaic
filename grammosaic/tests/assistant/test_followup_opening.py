@@ -194,6 +194,37 @@ def test_failed_code_and_unrelated_attachment_details_have_exact_original_reader
     assert "private-long-program" not in str(msgs)
 
 
+def test_selection_follows_members_across_runs_and_separates_same_turn_operations():
+    from grammosaic.assistant.tasks.followup import relevant_memory
+    from grammosaic.research.objects import RecordTarget
+
+    def source(run, file):
+        return {"kind": "code", "id": run, "artifact_name": file}
+
+    def operation(identity, target):
+        return {
+            "id": identity, "reading_role": "context", "status": "active", "read_by_id": True,
+            "origin": {"actor": "assistant"}, "source_task": "previous", "targets": [target],
+        }
+
+    plotted = source("draw", "means.csv")
+    members = source("older", "societies.csv")
+    entries = [
+        operation("operation:plotted", plotted), operation("operation:members", members),
+        operation("operation:sibling", source("draw", "other.csv")),
+        operation("operation:unrelated", source("parallel", "other.csv")),
+        {"id": "finding", "source_task": "previous", "targets": [plotted],
+         "related_record_ids": ["expert"]},
+        {"id": "expert", "record_type": "expert_guidance", "targets": [members],
+         "summary": "Keep individual societies distinguishable."},
+    ]
+    targets = [RecordTarget.model_validate(v) for v in (plotted, members)]
+    shown = relevant_memory(entries, {"draw", "older"}, set(), {"previous"}, set(), targets)
+    assert {r["id"] for r in shown} == {"operation:plotted", "operation:members", "finding", "expert"}
+    explicit = relevant_memory(entries, {"draw", "older"}, {"operation:sibling"}, {"previous"}, set(), targets)
+    assert "operation:sibling" in {r["id"] for r in explicit}
+
+
 def test_old_answer_brings_current_revision_and_scoped_expert_reason():
     history = [event("old-turn", 100, "assistant", "Originally we counted both forms.")]
     records = [

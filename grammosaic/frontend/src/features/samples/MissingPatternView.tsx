@@ -1,6 +1,6 @@
 import { savedMeasurementReason } from "./sampleReasons";
 import { explorationColumnId } from "./explorationColumns";
-import { useState } from "react";
+import { Fragment, useId, useState } from "react";
 import type { ExplorationResult } from "../../shared/api/workspace";
 import { formatNumber } from "../../shared/formatNumber";
 import {
@@ -51,11 +51,9 @@ function reasonStatus(reason: string) {
 function FrequencyBar({
   units,
   scale,
-  common,
 }: {
   units: number | null | undefined;
   scale: number | null | undefined;
-  common?: boolean;
 }) {
   if (
     units == null ||
@@ -67,7 +65,7 @@ function FrequencyBar({
     return null;
   return (
     <span
-      className={`missing-frequency-track${common ? " is-common" : ""}`}
+      className="missing-frequency-track"
       aria-hidden="true"
     >
       <span style={{ width: `${(100 * units) / scale}%` }} />
@@ -103,6 +101,7 @@ export function MissingPatternView({
     selection: GroupCoverageSelection,
   ) => void;
 }) {
+  const detailsId = useId();
   const single = (value.sample_column_ids ?? value.sample_variables).length === 1;
   const [reading, setReading] = useState(
     selectedCoverage ? "coverage" : single && selectedPattern == null ? "original" : "joint",
@@ -204,6 +203,61 @@ export function MissingPatternView({
     0,
     ...patterns.slice(rp * 6, rp * 6 + 6).map((_, i) => rp * 6 + i + 1),
   ];
+  const details = active && (
+    <div id={detailsId} className="missing-row-details" aria-label="所选组合详情">
+      <strong>
+        {selectedIndex === 0 ? "全部有效" : `组合 ${selectedIndex}`} ·{" "}
+        {count(active.units)}{" "}
+        {selectedIndex === 0 ? candidateUnit : patternUnit}
+      </strong>
+      {active.cause_groups?.length ? (
+        <>
+          {sharedCauseColumns && (
+            <p>{Object.keys(active.reasons).map(label).join("、")}</p>
+          )}
+          <dl className="missing-cause-counts">
+            {active.cause_groups.map((group) => {
+              const byCause = new Map<string, string[]>();
+              for (const [id, status] of Object.entries(
+                active.reasons,
+              )) {
+                const reason = group.reasons[id] ?? status;
+                const cause = group.reasons[id] ? savedMeasurementReason(reason) : reasonLabel(status);
+                byCause.set(cause, [
+                  ...(byCause.get(cause) ?? []),
+                  label(id),
+                ]);
+              }
+              return (
+                <div key={JSON.stringify(group.reasons)}>
+                  <dt>
+                    {Array.from(byCause, ([cause, names]) =>
+                      sharedCauseColumns
+                        ? cause
+                        : names.join("、") + "：" + cause,
+                    ).join("；")}
+                  </dt>
+                  <dd>{count(group.units)}</dd>
+                </div>
+              );
+            })}
+          </dl>
+        </>
+      ) : selectedIndex === 0 ? (
+        <p>
+          所有共同样本变量均唯一有效{paired ? "，并有固定配对" : ""}。
+        </p>
+      ) : (
+        <ul>
+          {Object.entries(active.reasons).map(([id, reason]) => (
+            <li key={id}>
+              {label(id)}：{reasonLabel(reason)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
   return (
     <div
       className="description-missing missing-pattern-view"
@@ -238,34 +292,17 @@ export function MissingPatternView({
           <section className="missing-overview" aria-label="共同样本概览">
             <div>
               <div className="missing-overview-heading">
-                <h3>{single ? "原记录覆盖" : "候选与共同有效"}</h3>
-                <p>
-                  计数单位 · <span>{candidateUnit}</span>
-                </p>
+                <h3>{single ? "有效记录" : "共同样本"}</h3>
+                <span>{candidateUnit}</span>
               </div>
-              <dl className="missing-overview-counts" aria-label="联合样本计数">
-                <div>
-                  <dt>候选</dt>
-                  <dd>
-                    <FrequencyBar
-                      units={value.candidate_units}
-                      scale={candidateScale}
-                    />
-                    <strong>{count(value.candidate_units)}</strong>
-                  </dd>
-                </div>
-                <div>
-                  <dt>共同有效</dt>
-                  <dd>
-                    <FrequencyBar
-                      units={value.common_units}
-                      scale={candidateScale}
-                      common
-                    />
-                    <strong>{count(value.common_units)}</strong>
-                  </dd>
-                </div>
-              </dl>
+              <div className="missing-overview-counts">
+                <strong>{count(value.common_units)}</strong>
+                <span> / {count(value.candidate_units)} 候选</span>
+              </div>
+              <div className="missing-overview-support">
+                <FrequencyBar units={value.common_units} scale={candidateScale} />
+                {candidateScale >= value.common_units && <span>未纳入 {count(candidateScale - value.common_units)}</span>}
+              </div>
             </div>
             {paired && (
               <div className="missing-paired-support">
@@ -383,129 +420,80 @@ export function MissingPatternView({
                     else onPatternSelection?.(row.reasons);
                   };
                   return (
-                    <tr
-                      key={index}
-                      onClick={select}
-                      data-selected={selectedIndex === index || undefined}
-                    >
-                      <th scope="row">
-                        <button aria-pressed={selectedIndex === index}>
-                          {index === 0 ? "全部有效" : `组合 ${index}`}
-                        </button>
-                        {scopedColumn && index !== 0 && (
-                          <small className="missing-hidden-reasons">
-                            其余列原因{" "}
-                            {
-                              Object.keys(row.reasons).filter(
-                                (id) => id !== scopedColumn,
-                              ).length
-                            }
-                          </small>
-                        )}
-                      </th>
-                      {visibleColumns.map((id) => {
-                        const reason = row.reasons[id] ?? "usable";
-                        const status = reasonStatus(reason);
-                        return (
-                          <td key={id} data-status={reason}>
-                            <span
-                              tabIndex={0}
-                              className={`missing-mark is-${status}`}
-                              title={`${label(id)}：${reasonLabel(reason)}`}
-                              aria-label={`${label(id)}：${reasonLabel(reason)}`}
-                            >
-                              {status === "usable"
-                                ? "●"
-                                : status === "uncertain"
-                                  ? "？"
-                                  : status === "missing"
-                                    ? "×"
-                                    : "○"}
-                            </span>
-                            {reason !== "usable" && (
-                              <small className="missing-reason-label">
-                                {reasonLabel(reason)}
-                              </small>
+                    <Fragment key={index}>
+                      <tr
+                        onClick={select}
+                        data-selected={selectedIndex === index || undefined}
+                      >
+                        <th scope="row">
+                          <button aria-pressed={selectedIndex === index} aria-controls={selectedIndex === index ? detailsId : undefined}>
+                            {index === 0 ? "全部有效" : `组合 ${index}`}
+                          </button>
+                          {scopedColumn && index !== 0 && (
+                            <small className="missing-hidden-reasons">
+                              其余列原因{" "}
+                              {
+                                Object.keys(row.reasons).filter(
+                                  (id) => id !== scopedColumn,
+                                ).length
+                              }
+                            </small>
+                          )}
+                        </th>
+                        {visibleColumns.map((id) => {
+                          const reason = row.reasons[id] ?? "usable";
+                          const status = reasonStatus(reason);
+                          return (
+                            <td key={id} data-status={reason}>
+                              <span
+                                className={`missing-mark is-${status}`}
+                                title={`${label(id)}：${reasonLabel(reason)}`}
+                                aria-label={`${label(id)}：${reasonLabel(reason)}`}
+                              >
+                                {status === "usable"
+                                  ? "●"
+                                  : status === "uncertain"
+                                    ? "？"
+                                    : status === "missing"
+                                      ? "×"
+                                      : "○"}
+                              </span>
+                              {reason !== "usable" && (
+                                <small className="missing-reason-label">
+                                  {reasonLabel(reason)}
+                                </small>
+                              )}
+                            </td>
+                          );
+                        })}
+                        <td className="missing-frequency">
+                          <div className="missing-frequency-content">
+                            <strong>{count(row.units)}</strong>
+                            {index !== 0 && (
+                              <FrequencyBar
+                                units={row.units}
+                                scale={patternScale}
+                              />
                             )}
-                          </td>
-                        );
-                      })}
-                      <td className="missing-frequency">
-                        <div className="missing-frequency-content">
-                          <strong>{count(row.units)}</strong>
-                          {index !== 0 && (
-                            <FrequencyBar
-                              units={row.units}
-                              scale={patternScale}
-                            />
-                          )}
-                          {index === 0 && !sameUnit && (
-                            <small>{candidateUnit}</small>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
+                            {index === 0 && !sameUnit && (
+                              <small>{candidateUnit}</small>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                      {selectedIndex === index && (
+                        <tr className="missing-selection-detail">
+                          <td colSpan={visibleColumns.length + 2}>{details}</td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })}
               </tbody>
             </table>
           </div>
           <div className="missing-combination-footer">
-            {active && (
-              <div className="missing-row-details" aria-label="所选组合详情">
-                <strong>
-                  {selectedIndex === 0 ? "全部有效" : `组合 ${selectedIndex}`} ·{" "}
-                  {count(active.units)}{" "}
-                  {selectedIndex === 0 ? candidateUnit : patternUnit}
-                </strong>
-                {active.cause_groups?.length ? (
-                  <>
-                    {sharedCauseColumns && (
-                      <p>{Object.keys(active.reasons).map(label).join("、")}</p>
-                    )}
-                    <dl className="missing-cause-counts">
-                      {active.cause_groups.map((group) => {
-                        const byCause = new Map<string, string[]>();
-                        for (const [id, status] of Object.entries(
-                          active.reasons,
-                        )) {
-                          const reason = group.reasons[id] ?? status;
-                          const cause = group.reasons[id] ? savedMeasurementReason(reason) : reasonLabel(status);
-                          byCause.set(cause, [
-                            ...(byCause.get(cause) ?? []),
-                            label(id),
-                          ]);
-                        }
-                        return (
-                          <div key={JSON.stringify(group.reasons)}>
-                            <dt>
-                              {Array.from(byCause, ([cause, names]) =>
-                                sharedCauseColumns
-                                  ? cause
-                                  : names.join("、") + "：" + cause,
-                              ).join("；")}
-                            </dt>
-                            <dd>{count(group.units)}</dd>
-                          </div>
-                        );
-                      })}
-                    </dl>
-                  </>
-                ) : selectedIndex === 0 ? (
-                  <p>
-                    所有共同样本变量均唯一有效{paired ? "，并有固定配对" : ""}。
-                  </p>
-                ) : (
-                  <ul>
-                    {Object.entries(active.reasons).map(([id, reason]) => (
-                      <li key={id}>
-                        {label(id)}：{reasonLabel(reason)}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
+            {!visible.includes(selectedIndex) && details}
             {pageControls(rp, patternPages, setRowPage, "缺失组合分页")}
           </div>
         </>

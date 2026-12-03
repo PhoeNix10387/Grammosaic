@@ -7,7 +7,7 @@ import {
   type ZoomTransform,
 } from "d3-zoom";
 import { writeResearchElementDrag } from "../../shared/ResearchElement";
-import { activityGraph, analysisTracks, type Activity, type ActivityArrival } from "./researchHistoryProjection";
+import { activityGraph, activityJudgment, analysisTracks, type Activity, type ActivityArrival } from "./researchHistoryProjection";
 import { layoutActivityGraph } from "./researchHistoryLayout";
 import type { PathNode } from "../../shared/api/workspace";
 import type { PathPosition } from "./researchPathLayout";
@@ -80,7 +80,7 @@ export function ActivityCanvas({
   const cameraAnchor = useRef<string>(undefined);
   const tracks = useMemo(() => analysisTracks(activities, methodsByActivity, ungroupedId), [activities, methodsByActivity, ungroupedId]);
   const [allActivities, setAllActivities] = useState(restored?.allActivities ?? false);
-  const groups = useMemo(() => ideaGroups(activities, methodsByActivity, ungroupedId), [activities, methodsByActivity, ungroupedId]);
+  const groups = useMemo(() => ideaGroups(activities, methodsByActivity, ungroupedId, findings), [activities, methodsByActivity, ungroupedId, findings]);
   const canSummarize = groups.length > 0 && activities.filter(a => a.id !== ungroupedId).length > 2;
   const [overview, setOverview] = useState(restored?.overview ?? false);
   const far = overview && canSummarize;
@@ -394,7 +394,12 @@ export function ActivityCanvas({
         focus.x + focus.width,
         focus.y + focus.height,
       ]);
-      let dx = revealOffset(left, right, size.width);
+      // Opening the reader changes the usable canvas. Keep the chosen branch
+      // within that canvas, including space on either side for its connections.
+      const widthChanged = size.width !== lastCameraSize.current.width;
+      let dx = widthChanged || selected !== lastSelection.current
+        ? (size.width - left - right) / 2
+        : revealOffset(left, right, size.width);
       let dy = revealOffset(top, bottom, size.height);
       // The floating conversation overlays the graph without resizing its canvas.
       const panel = arrivalKey && document.querySelector("#workspace-assistant.floating")?.getBoundingClientRect();
@@ -548,6 +553,8 @@ export function ActivityCanvas({
             .map((activity) => {
               const position = positions.get(activity.id)!;
               const change = activity.reviewed_change;
+              const judgment = activityJudgment(activity, findings);
+              const reading = judgment || activity.question?.trim();
               const trackMethods = methodsByActivity.get(activity.id);
               const outcome = trackMethods?.[0]?.title.match(/^(.+?)\s+~\s+/u)?.[0];
               const commonPrefix = outcome && trackMethods?.every(m => m.title.startsWith(outcome)) ? outcome : "";
@@ -588,9 +595,9 @@ export function ActivityCanvas({
                       }}
                     >
                       <strong>{activity.title}</strong>
-                      {activity.reviewed_change
-                        ? <p className="history-node-revision">{activity.reviewed_change.title}</p>
-                        : activity.question && <p>{activity.question}</p>}
+                      {reading && reading !== activity.title.trim() && (
+                        <p className={change ? "history-node-revision" : judgment ? "history-node-finding" : undefined}>{reading}</p>
+                      )}
                     </button>}
                     {commonPrefix && <small className="history-track-outcome">{commonPrefix.replace(/\s+~\s+$/u, "")}</small>}
                     {methodLabels?.map(({ method, label, code }) => <button key={method.id} type="button" data-method={method.id}

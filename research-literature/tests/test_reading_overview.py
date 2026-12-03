@@ -100,3 +100,16 @@ def test_no_headings_does_not_fabricate_a_summary(tmp_path):
     finally:
         reader.close()
         _entries.cache_clear()
+
+
+def test_chapter_location_keeps_original_text_without_the_storage_page_number():
+    from research_literature.reading.chunks import located_content
+    chapter = {"id": "34", "title": "Chapter", "anchor": "chapter-34", "page_idx": 34}
+    block = {"chapter": chapter, "pages": [35], "text": "Original", "section_path": ["Examples"]}
+    adjacent = {"chapter": chapter, "page": 35, "text": "Related"}
+    raw = {"hit": block, "related_units": [adjacent]}
+    value = located_content(raw)
+    assert value["hit"]["section_path"] == ["Examples"] and value["hit"]["text"] == "Original"
+    assert "pages" not in value["hit"] and "page" not in value["related_units"][0]
+    assert value["hit"]["chapter"] == {"id": "34", "title": "Chapter", "anchor": "chapter-34"}
+    assert raw["hit"]["pages"] == [35]

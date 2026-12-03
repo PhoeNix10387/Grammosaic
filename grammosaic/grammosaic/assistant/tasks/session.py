@@ -795,17 +795,16 @@ _CONTEXT_ENTRY_DIRECTORIES = {
     "research_state": {"plans": {}},
 }
 
-_SAME_TASK_RECORD_RELATION = (
-    "Same-task records and reply share an authoring episode; "
-    "check original evidence for independent support."
-)
-
 _CONTEXT_UPDATE_PROTOCOL = (
     "The opening is the current state at segment start. Later research_context_update messages "
     "change only named fields or entries: replace/remove fields, upsert/remove entries by their "
     "key_fields or record ID, and use order when present. Apply nested changes within their "
     "named object. Expert inputs append in event order. The latest state governs current use; "
-    "a tool output and its evidence_scope describe that observation at the time. saved_evidence "
+    "a tool output and its evidence_scope describe that observation at the time. "
+    "An original_read reopens the exact saved observation after its body leaves the request. "
+    "For extended close reading, use tools(names=[], keep_readings=[...]) alongside other "
+    "calls in the same decision; list the receipt handles to keep open for comparison. "
+    "Use [] to release that selection. saved_evidence "
     "locates other readings and subsequent changes of scope. A record ID or read_by_id opens "
     "research.record.read(record_id=entry.id). same_task identifies the entry's source_task; "
     "same_task_authoring is shared authorship, not independent confirmation. next_steps_event "
@@ -853,8 +852,6 @@ def _history_prompt(entries):
     }
     projected = []
     for item in entries:
-        if item.get("record_relation") == _SAME_TASK_RECORD_RELATION:
-            item = {**item, "record_relation": "same_task_authoring"}
         continuation = item.get("continuation_context") or {}
         event_id = (item.get("latest_delivery") or {}).get("event_id")
         if "next_steps" in continuation and event_id is not None:
@@ -1103,10 +1100,9 @@ class SessionPrompt:
         self._resource_versions = {}
         self._new_observations = {}
         self._visible_evidence = {}
-        self._new_directories = {}
-        self._pending_sharing = set()
-        self._retained_anchors = {}
-        self.condensed_calls = set()
+        from grammosaic.assistant.workflows.working_evidence import EvidenceWindow
+
+        self.readings = EvidenceWindow()
         self._native_web_history = [
             native for item in history for native in item.get("native_web_output", [])
         ]
@@ -1158,10 +1154,7 @@ class SessionPrompt:
                 self.exchanges[index] = {**native, "output": json.dumps(
                     {"evidence_scope": details, **result}, ensure_ascii=False
                 )}
-                if index in self._new_directories:
-                    retained = json.loads(self._new_directories[index])
-                    retained["evidence_scope"] = details
-                    self._new_directories[index] = json.dumps(retained, ensure_ascii=False)
+                self.readings.set_scope(native["call_id"], details)
             self._visible_evidence[ref] = reading
         current_ids = {entry["result_ref"] for entry in frame["saved_evidence"]}
         directory.extend({"result_ref": ref, "availability": "absent_from_current_directory"}
@@ -1236,7 +1229,7 @@ class SessionPrompt:
                 ]
                 if links:
                     entry["research_record_links"] = links
-                    entry["record_relation"] = _SAME_TASK_RECORD_RELATION
+                    entry["record_relation"] = "same_task_authoring"
             history_index.append(entry)
             # Preserve both sides together: follow-ups can refer to the previous
             # explanation just as they can refer to the previous user question.
@@ -1396,7 +1389,7 @@ class SessionPrompt:
                 )
             self._batch_receipts.clear()
             self._last_frame = current
-            return [*self._opening, *self.exchanges]
+            return [*self._opening, *self.outgoing_exchanges()]
         self._last_frame = current
         # New turns share installed guidance before task-dependent context. Only
         # presentation order changes: every turn still reads its own fresh state.
@@ -1434,7 +1427,7 @@ class SessionPrompt:
                 else []
             ),
         ]
-        return [*self._opening, *self.exchanges]
+        return [*self._opening, *self.outgoing_exchanges()]
 
     def extend(self, output):
         """Preserve every native output item, including opaque reasoning, in order."""
@@ -1443,21 +1436,7 @@ class SessionPrompt:
         if not any(item.get("type") in {"function_call", "message"} for item in output):
             self.exchanges.extend(output)
             return
-        for index, retained in self._new_directories.items():
-            item = self.exchanges[index]
-            self.exchanges[index] = {**item, "output": retained}
-            self.condensed_calls.add(item["call_id"])
-        self._new_directories.clear()
-        from grammosaic.assistant.workflows.segment_supply import share_retained_fields
-
-        for index in sorted(self._pending_sharing):
-            item = self.exchanges[index]
-            receipt = json.loads(item["output"])
-            shared = share_retained_fields(receipt, self._retained_anchors)
-            if not _same_json(shared, receipt):
-                self.exchanges[index] = {**item, "output": json.dumps(shared, ensure_ascii=False)}
-                self.condensed_calls.add(item["call_id"])
-        self._pending_sharing.clear()
+        self.readings.begin_batch()
         self._search_overlap.consumed()
         self.exchanges.extend(output)
 
@@ -1531,28 +1510,30 @@ class SessionPrompt:
                 return False
             return isinstance(payload, dict) and payload.get("source") == "research_context_update"
 
-        pending = {
-            self.exchanges[i]["call_id"]: text for i, text in self._new_directories.items()
-        }
-        pending_sharing = {self.exchanges[i]["call_id"] for i in self._pending_sharing}
         self.exchanges = [item for item in tail if not is_context_update(item)]
         self.exchanges = self._search_overlap.rebuild(self.exchanges)
-        self._new_directories = {
-            i: pending[item["call_id"]] for i, item in enumerate(self.exchanges)
-            if item.get("type") == "function_call_output" and item["call_id"] in pending
-        }
-        self._pending_sharing = {
-            i for i, item in enumerate(self.exchanges)
-            if item.get("type") == "function_call_output" and item["call_id"] in pending_sharing
-        }
-        self._retained_anchors.clear()
+        surviving = {item["call_id"] for item in self.exchanges
+                     if item.get("type") == "function_call_output"}
+        self.readings.handoff(surviving)
         self._new_observations.clear()
         self._visible_evidence.clear()
-        self.condensed_calls.intersection_update(replies)
         self._batch_receipts.clear()
         self._opening = self._last_frame = None
 
-    def append_output(self, call_id, result, *, submitted=None):
+    @property
+    def condensed_calls(self):
+        return {call for call in self.readings.readings if self.readings.condensed(call)}
+
+    def outgoing_exchanges(self):
+        for event in self.exchanges:
+            if event.get("type") == "function_call_output":
+                projected = self.readings.project(event["call_id"], event["output"])
+                if projected != event["output"]:
+                    yield {**event, "output": projected}
+                    continue
+            yield event
+
+    def append_output(self, call_id, result, *, submitted=None, is_read=True):
         result = reference_code_submission(result, call_id, self.exchanges)
         # An immutable receipt records the installed resources at observation time.
         # A shared pointer identifies an identical manifest across tools; it does
@@ -1583,22 +1564,17 @@ class SessionPrompt:
                 {"role": "developer", "content": json.dumps(result, ensure_ascii=False)}
             )
         else:
-            from grammosaic.assistant.workflows.segment_supply import retained_receipt
-
-            retained = retained_receipt(result, submitted)
-            if result.get("tool") in {"data.wide_schema", "workspace.plan.read"}:
-                self._pending_sharing.add(len(self.exchanges))
             result = self._search_overlap.project(result)
+            serialized = json.dumps(result, ensure_ascii=False)
+            self.readings.observe(
+                call_id, result, submitted, is_read=is_read, serialized=serialized
+            )
             if result.get("status") == "ok" and result.get("result_ref") and "data" in result:
                 self._new_observations[result["result_ref"]] = (len(self.exchanges), result)
-            if retained is not None:
-                self._new_directories[len(self.exchanges)] = json.dumps(
-                    retained, ensure_ascii=False
-                )
             self.exchanges.append(
                 {
                     "type": "function_call_output",
                     "call_id": call_id,
-                    "output": json.dumps(result, ensure_ascii=False),
+                    "output": serialized,
                 }
             )

@@ -9,6 +9,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { components } from "../../shared/api/generated";
 import { readResearchElementsDrop } from "../../shared/ResearchElement";
+import { categoryFlowLayout } from "./categoryFlowLayout";
 import { TransformComparisonView } from "./TransformComparisonView";
 
 afterEach(cleanup);
@@ -104,16 +105,16 @@ it("selects the actual objects on a flow and target without conflating equal nam
   const objectSummary = screen.getByText("逐个对象对照");
   const objectTable = objectSummary.closest("details");
   expect(objectTable?.open).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "甲 → 乙：1 个原对象" }));
+  fireEvent.click(screen.getByRole("button", { name: "甲 → 乙：1 条社会记录" }));
   expect(select).toHaveBeenLastCalledWith(["society:one"]);
   const focused = screen.getByRole("region", { name: "原对象全部组成与结果" });
   expect(objectTable?.contains(focused)).toBe(false);
   expect(objectTable?.open).toBe(false);
   const target = within(figure).getByRole("button", {
-    name: "目标类别 乙：2 个原对象",
+    name: "目标类别 乙：2 条社会记录",
   });
   expect(within(target).getByText("乙")).toBeTruthy();
-  expect(within(target).getByText("2")).toBeTruthy();
+  expect(within(target).getByText("1 / 2")).toBeTruthy();
   fireEvent.click(target);
   expect(select).toHaveBeenLastCalledWith(["society:one", "society:two"]);
   fireEvent.click(within(figure).getByRole("button", { name: "清除选择" }));
@@ -138,6 +139,20 @@ it("keeps all input components and conflicting raw observations inspectable", ()
   expect(within(detail).getByText(/甲原值/)).toBeTruthy();
   expect(within(detail).getByText(/乙原值/)).toBeTruthy();
   expect(within(detail).getByText("加工后无法定义")).toBeTruthy();
+});
+it("distinguishes a selected flow from its partially selected destination category", () => {
+  const value = fixture();
+  value.rows[1].values.out.value = "b";
+  const select = vi.fn();
+  render(<TransformComparisonView value={value} onSelection={select} />);
+  fireEvent.click(screen.getByRole("button", { name: "甲 → 乙：1 条社会记录" }));
+  const destination = screen.getByRole("button", { name: "目标类别 乙：2 条社会记录" });
+  expect(destination.getAttribute("aria-pressed")).toBe("mixed");
+  expect(destination.getAttribute("aria-description")).toBe("已选 1 条社会记录，共 2 条社会记录");
+  expect(select).toHaveBeenLastCalledWith(["society:one"]);
+  fireEvent.click(destination);
+  expect(destination.getAttribute("aria-pressed")).toBe("true");
+  expect(select).toHaveBeenLastCalledWith(["society:one", "society:two"]);
 });
 it("pairs numeric points by original identity and omits unusable values from the numeric axes", () => {
   const value = fixture();
@@ -265,7 +280,7 @@ it("shows readable unresolved status labels in the diagram and raw observation d
   render(<TransformComparisonView value={value} />);
   expect(
     screen.getByRole("button", {
-      name: "语言身份不明确 → 尚未确定：1 个原对象",
+      name: "语言身份不明确 → 尚未确定：1 条社会记录",
     }),
   ).toBeTruthy();
   fireEvent.click(screen.getByText("逐个对象对照"));
@@ -302,24 +317,24 @@ it("keeps merged targets connected across source pages and renamed-category sear
   const select = vi.fn();
   render(<TransformComparisonView value={value} onSelection={select} />);
   expect(
-    screen.getByRole("button", { name: "来源0 → 母侧：1 个原对象" }),
+    screen.getByRole("button", { name: "来源0 → 母侧：1 条社会记录" }),
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "下一组类别" }));
   fireEvent.click(
-    screen.getByRole("button", { name: "来源14 → 母侧：1 个原对象" }),
+    screen.getByRole("button", { name: "来源14 → 母侧：1 条社会记录" }),
   );
   expect(select).toHaveBeenLastCalledWith(["original:14"]);
   fireEvent.change(screen.getByLabelText("搜索比较类别"), {
     target: { value: "来源14" },
   });
   expect(
-    screen.getByRole("button", { name: "来源14 → 母侧：1 个原对象" }),
+    screen.getByRole("button", { name: "来源14 → 母侧：1 条社会记录" }),
   ).toBeTruthy();
   fireEvent.change(screen.getByLabelText("搜索比较类别"), {
     target: { value: "母侧" },
   });
   expect(
-    screen.getByRole("button", { name: "来源0 → 母侧：1 个原对象" }),
+    screen.getByRole("button", { name: "来源0 → 母侧：1 条社会记录" }),
   ).toBeTruthy();
   const objectSummary = screen.getByText("逐个对象对照");
   fireEvent.click(objectSummary);
@@ -348,4 +363,36 @@ it("removes a missing endpoint from the flow only, and restores it on demand", (
   expect(count()).toBe(initial - 1);
   fireEvent.click(flow.getByLabelText("隐藏缺失值"));
   expect(count()).toBe(initial);
+});
+
+it("shows binary codes with their meaning and retains the full saved definition for lookup", () => {
+  const value = fixture();
+  const output = value.variables.at(-1)!;
+  output.distribution.categories = [
+    { code: "0", label: "乙 [b]", weight: 1, proportion: .5 },
+    { code: "1", label: "甲 [a]", weight: 1, proportion: .5 },
+  ];
+  value.rows[0].values.out.value = "1";
+  value.rows[1].values.out.value = "0";
+  render(<TransformComparisonView value={value} />);
+  const event = screen.getByRole("button", { name: "目标类别 1 · 甲：1 条社会记录" });
+  expect(event.title).toBe("甲 [a]");
+  const other = screen.getByRole("button", { name: "目标类别 0 · 其余有效类别：1 条社会记录" });
+  expect(other.title).toBe("乙 [b]");
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索比较类别" }), { target: { value: "[b]" } });
+  expect(screen.getByRole("button", { name: "目标类别 0 · 其余有效类别：1 条社会记录" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "目标类别 1 · 甲：1 条社会记录" })).toBeNull();
+});
+
+
+it("keeps each visible destination readable and assigns separate proportional endpoints to merging links", () => {
+  const { targetSlots, strokes } = categoryFlowLayout([
+    { a: 0, b: 0, rows: [1, 2] },
+    { a: 1, b: 0, rows: [3] },
+    { a: 3, b: 1, rows: [4] },
+  ], 4, 2, 48);
+  expect(targetSlots).toEqual([0, 3]);
+  expect(strokes[0].width).toBeCloseTo(2 * strokes[1].width);
+  expect(strokes[1].to - strokes[1].width / 2).toBeCloseTo(strokes[0].to + strokes[0].width / 2);
+  expect(strokes[2].to).toBe(strokes[2].from);
 });

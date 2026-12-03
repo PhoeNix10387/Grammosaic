@@ -414,13 +414,27 @@ def test_agent_create_read_and_attached_objects_share_original_data(saved, clien
             ),
         )
         ctx.references = discussion["references"]
-        observed = compact(read_discussion(tools, ctx)[0])["data"]["value"]
-        assert observed["request"] == request.model_dump(mode="json")
-        assert observed["members"]["observations"] == [
-            row.model_dump(mode="json") for row in data.observations if row.object_key == key
-        ]
-        assert observed["materials"] == materials
-        assert observed["sample"] == view["sample"]
+        receipt, = read_discussion(tools, ctx)
+        observed = compact(receipt)["data"]
+        assert observed["object_key"] == key and observed["selected_objects"] == 1
+        expected = [row.model_dump(mode="json") for row in data.observations if row.object_key == key]
+        assert [row.get("value") for row in observed["observations"]] == [row.get("value") for row in expected]
+        assert "raw_record" not in str(observed) and "materials" not in observed
+        args = observed["members_read"]["arguments"]
+        members = tools.call(ctx, "evidence.result", args)
+        assert members.data["value"]["observations"] == expected
+        assert receipt["data"]["value"]["materials"] == materials
+        assert observed["query_counts"]["common_units"] == view["sample"]["common_units"]
+        from grammosaic.assistant.tasks.object_readings import object_readings
+
+        screen_ctx = tools.begin(owner, research["id"])
+        pattern, = object_readings(service, screen_ctx, {
+            "kind": "visualization", "visualization_id": view["id"], "missing_pattern": {},
+        })
+        assert pattern["read"]["arguments"]["missing_pattern"] == []
+        pattern_receipt = tools.call(screen_ctx, "workspace.visualization.read", pattern["read"]["arguments"])
+        assert pattern_receipt.status == "ok", pattern_receipt
+        assert compact(pattern_receipt.model_dump(mode="json"))["data"]["selected_missing_pattern"] == pattern["selected_missing_pattern"]
         directory = tools.call(ctx, "workspace.read", {})
         assert directory.status == "ok", directory
         listed = compact(directory.model_dump(mode="json"))["data"]["visualizations"]

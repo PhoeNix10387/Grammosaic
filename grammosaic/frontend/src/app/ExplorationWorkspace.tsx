@@ -49,6 +49,10 @@ export function ExplorationWorkspace({
     sampleSources.has("grambank") &&
     sampleSources.has("wals") &&
     sampleSources.has("dplace");
+  const measurement = ids.length === 1 ? materialFor(ids[0])?.measurement : undefined;
+  const source = measurement && cards.find((item) =>
+    item.id === measurement.id && item.sha256 === measurement.sha256,
+  );
   const name = (id: string) => materialFor(id)?.name ?? id;
   const changeMaterials = (next: string[]) => {
     if (!next.length) {
@@ -115,8 +119,12 @@ export function ExplorationWorkspace({
       }}
     >
       <header className="exploration-object-bar" aria-label="当前观察材料">
-        <span className="exploration-origin">{pinned ? "固定材料版本" : "研究材料"}</span>
-        <div className="exploration-object-list">
+        <div className="exploration-origin">
+          <span>{pinned ? "固定材料版本" : "研究材料"}</span>
+          {ids.length > 1 ? <span>{ids.length} 项</span> :
+            source && <span>{source.database} · <code>{source.id.split(":").pop()}</code></span>}
+        </div>
+        <h1 className="exploration-object-list" data-count={ids.length}>
           {ids.map((id) => (
             <span
               className="exploration-material-chip"
@@ -155,7 +163,7 @@ export function ExplorationWorkspace({
               )}
             </span>
           ))}
-        </div>
+        </h1>
         <div className="exploration-object-actions">
           <div
             className="exploration-material-operations"

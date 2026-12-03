@@ -123,7 +123,7 @@ def test_saved_decomposition_read_validates_definitions_without_recalculation(
     input_dir.mkdir()
     result_dir.mkdir()
     (input_dir / "input.json").write_text(json.dumps(meta))
-    monkeypatch.setattr(probabilities, "_bindings", lambda *args: (meta, rows, {}, None))
+    monkeypatch.setattr(probabilities, "_bindings", lambda *args, for_summary=False: (meta, rows, {}, None))
     actual = probabilities.produce_category_probabilities(
         input_dir,
         result_dir,

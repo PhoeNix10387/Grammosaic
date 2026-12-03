@@ -65,12 +65,13 @@ it("requires explicit axis selection, retains noncontiguous variance and sends o
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
+  expect(screen.getByText("尚未选择成分")).toBeTruthy();
   fireEvent.click(screen.getByLabelText("取用 PC1"));
   fireEvent.click(screen.getByLabelText("取用 PC3"));
   expect(screen.getByText("已选保留 70%")).toBeTruthy();
   expect(screen.getByText("1.235e-4")).toBeTruthy();
   expect(
-    screen.getByText("此处衡量输入信息，不是结果 Y 的解释率"),
+    screen.getByText("占输入方差的比例"),
   ).toBeTruthy();
   fireEvent.click(
     screen.getByRole("button", { name: "将选中成分保存为材料 · 2" }),

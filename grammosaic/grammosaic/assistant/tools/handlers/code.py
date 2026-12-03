@@ -8,6 +8,7 @@ from pydantic import AliasChoices, Field, StrictInt, ValidationError
 
 from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.tools.types import ToolFailure
+from grammosaic.data.sources.domain_files import PublicSource
 from grammosaic.errors import GrammosaicError, InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.code import CodeCommand, CodeScienceChoices, ReplaceArtifact, SYNC_TIMEOUT_SECONDS
@@ -15,6 +16,15 @@ from grammosaic.research.code_inputs import CodeFileInput
 from grammosaic.research.objects import CodeReference
 from grammosaic.research.operation_basis import OperationBasis
 from grammosaic.research.shelf_delivery import ExistingShelfItem
+
+
+class SourceSchemaRead(Model):
+    source: PublicSource
+    table: str | None = Field(
+        default=None, min_length=1,
+        description="Exact installed table name for its original field definitions. Null lists "
+        "tables and their native export columns.",
+    )
 
 
 class InlineCodeInput(Model):
@@ -36,12 +46,18 @@ class CodeExecute(Model):
     )
     title: str = Field(min_length=1)
     language: Literal["python", "r"]
-    code: str = Field(min_length=1)
+    code: str = Field(
+        min_length=1,
+        description="The script runs in /work. Write files to keep directly under /work/outputs/ "
+        "(relative outputs/); other working files are temporary. The receipt lists saved "
+        "artifacts.",
+    )
     inputs: list[InlineCodeInput] = Field(default_factory=list)
     input_refs: list[EvidenceCodeInput] = Field(default_factory=list)
     files: list[CodeFileInput] = Field(
         default_factory=list,
-        description="Each execution has a fresh filesystem. Mount every needed file here. "
+        description="Each execution has a fresh filesystem. /work/files.json is an array of named "
+        "descriptors with path and format. "
         "Reuse an exact previous mount with kind=run_input, its run_id and original name.",
     )
     science_choices: CodeScienceChoices | None = Field(
@@ -52,6 +68,12 @@ class CodeExecute(Model):
     timeout_seconds: int = Field(default=30, ge=1, le=3600,
         description="Wall time; requests above the synchronous limit run in the background.")
     background: bool = False
+    return_stdout: bool = Field(
+        default=False,
+        description="Show the complete printed answer on return. With saved products, later "
+        "requests carry the exact stdout reader. Use code.read for a queued run "
+        "after completion.",
+    )
 
 
 class CodeList(Model):
@@ -63,6 +85,11 @@ class CodeRead(Model):
 
 
 class CodeRunRead(CodeRead):
+    return_stdout: bool = Field(
+        default=False,
+        description="Include the complete stored stdout in this read. The default overview "
+        "provides an exact reader for it.",
+    )
     matching_file: str | None = Field(
         default=None, description="Exact name of a frozen matching input. Returns record and "
         "candidate counts, assignment states, selection reasons and actual example rows."
@@ -102,9 +129,11 @@ def read_json_fields(path, names):
         raise InvalidInputError("Select fields from a JSON object.") from error
     if not isinstance(body, dict):
         raise InvalidInputError("Select fields from a JSON object.")
+    missing = [name for name in names if name not in body]
     return {
         "fields": {name: body[name] for name in names if name in body},
-        "missing_fields": [name for name in names if name not in body],
+        "missing_fields": missing,
+        **({"available_fields": list(body)} if missing else {}),
     }
 
 
@@ -114,7 +143,7 @@ class CodeTableRead(CodeArtifactRead):
     )
     mark_query: str | None = Field(
         default=None,
-        description="Native chart only. Match selectable marks by label or ID (case-insensitive substring); empty string lists all. Returns plotted values and original mark IDs.",
+        description="Native chart only. Match selectable marks by label or ID (case-insensitive substring); an empty string lists all when no other selection is supplied. Returns plotted values and original mark IDs.",
     )
     row_indices: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(default=None, min_length=1)
     selection_ids: list[Annotated[str, Field(min_length=1)]] | None = Field(
@@ -282,17 +311,23 @@ class CodeTools:
         if replacement is not None:
             value["superseded_by"] = replacement.model_dump(mode="json")
             value["adopted_read"] = replacement.read()
+        # An unrestricted mark search adds no constraint to an explicit field/row selection.
+        mark_query = args.mark_query
+        if mark_query == "" and any(
+            item is not None for item in (args.json_fields, args.row_indices, args.selection_ids)
+        ):
+            mark_query = None
         if args.json_fields is not None:
-            if any(item is not None for item in (args.mark_query, args.row_indices, args.selection_ids)):
-                raise InvalidInputError("Choose a single artifact selection.")
+            if any(item is not None for item in (mark_query, args.row_indices, args.selection_ids)):
+                raise InvalidInputError("For a JSON field read set mark_query, row_indices and selection_ids to null.")
             return {"value": {**value, **read_json_fields(path, args.json_fields)}}
-        if args.mark_query is not None:
+        if mark_query is not None:
             if reference.row_indices is not None or reference.selection_ids is not None:
                 raise InvalidInputError("Choose mark_query, selection_ids or row_indices for this read")
             from grammosaic.research.code_views import chart_mark_directory, read_view
 
             chart = read_view(self.service, ctx.owner, ctx.research_id, args.run_id, args.name)
-            return {"value": {**value, "marks": chart_mark_directory(chart, args.mark_query)}}
+            return {"value": {**value, "marks": chart_mark_directory(chart, mark_query)}}
         if reference.selection_ids is not None:
             from grammosaic.research.code_views import read_visual_selection
 

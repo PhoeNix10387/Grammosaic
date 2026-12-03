@@ -8,7 +8,11 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from pydantic import JsonValue
-from research_methods.comparison import paired_elpd_difference, same_observations
+from research_methods.comparison import (
+    PairedScoreSemantics,
+    paired_elpd_difference,
+    same_observations,
+)
 
 from grammosaic.data.samples.frozen_review import FrozenPreparationReader
 from grammosaic.data.samples.readable_utils import key
@@ -41,6 +45,7 @@ class ModelComparison(ViewModel):
     differences: list[ModelDifference]
     elpd_new_minus_old: float | None
     paired_se: float | None
+    score_semantics: PairedScoreSemantics | None = None
     pointwise: list[ELPDDifference]
     limitations: list[str]
 
@@ -388,6 +393,7 @@ def _score_members(old, new):
             old_task=tasks[0],
             new_task=tasks[1],
             key="language_object_key",
+            observation_unit=old.result.loo.observation_unit,
         ),
     }
 

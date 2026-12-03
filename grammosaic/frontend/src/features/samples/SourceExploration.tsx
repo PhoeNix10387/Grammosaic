@@ -223,23 +223,25 @@ export function SourceExploration({
       ? null
       : (study.server.measurement_readings?.[id] ?? null),
   ]);
-  const read = useRelationshipRead(
-    readingActive && !fullReading && query
-      ? JSON.stringify([study.server.id, query, adoptedReadings])
-      : null,
-    (signal) => workspaceApi.explore(study.server.id, query!, signal),
-  );
   const scopeQuery = query ? { ...query, offset: 0, limit: 1000 } : null;
   const fullMap = useRelationshipRead(
-    readingActive && fullReading && scopeQuery
-      ? JSON.stringify([study.server.id, scopeQuery, adoptedReadings])
-      : null,
+    readingActive && scopeQuery ? JSON.stringify([study.server.id, scopeQuery, adoptedReadings]) : null,
     (signal) => readExplorationMap(study.server.id, scopeQuery!, signal),
+    undefined,
+    { enabled: fullReading, reuseCompleted: true },
+  );
+  // Both endpoints return the same whole-sample description. Only their observation pages differ.
+  const useWholePopulation = fullReading || !!fullMap.value;
+  const read = useRelationshipRead(
+    readingActive && !useWholePopulation && query ? JSON.stringify([study.server.id, query, adoptedReadings]) : null,
+    (signal) => workspaceApi.explore(study.server.id, query!, signal),
+    undefined,
+    { reuseCompleted: true },
   );
   const turnPage = (offset: number) =>
     setPage({ focus: focusIdentity, offset });
   const overview = query
-    ? fullReading
+    ? useWholePopulation
       ? fullMap.value
       : read.value
     : undefined;
@@ -256,7 +258,7 @@ export function SourceExploration({
     return String(row.raw_value ?? "—");
   };
   const domainQuery: Partial<ExplorationQuery> = overview?.query ?? {};
-  const pageRead = fullReading ? fullMap : read;
+  const pageRead = useWholePopulation ? fullMap : read;
   const [collectionMenu, setCollectionMenu] = useState<{
     key: string;
     options: NonNullable<typeof pageRead.collections>;
@@ -272,25 +274,25 @@ export function SourceExploration({
       ? collectionMenu.options
       : undefined);
   const rows =
-    fullReading && query
+    useWholePopulation && query
       ? (fullMap.value?.observations.slice(
           query.offset,
           query.offset + query.limit,
         ) ?? [])
       : (read.value?.observations ?? []);
   const hasMore =
-    fullReading && query
+    useWholePopulation && query
       ? query.offset + rows.length < (fullMap.value?.total ?? 0)
       : read.value?.has_more;
-  const allMapRows = query ? (fullMap.value?.observations ?? []) : [];
-  const mapRows = [
+  const allMapRows = fullMap.value?.observations;
+  const mapRows = useMemo(() => [
     ...new Map(
-      allMapRows.map((row) => [
+      (allMapRows ?? []).map((row) => [
         `${explorationColumnId(row)}:${row.object_key}`,
         row,
       ]),
     ).values(),
-  ];
+  ], [allMapRows]);
   const groupAvailable =
     ((
       overview?.descriptive?.sample_column_ids ??
@@ -360,7 +362,7 @@ export function SourceExploration({
   );
   const coverageName = displayedVariable ? name(displayedVariable) : "";
   const coverage = useMemo(() => {
-    if (!overview) return undefined;
+    if (!map || !overview) return undefined;
     if (groupCoverage)
       return commonSpatialCoverage(
         overview.topology,
@@ -381,14 +383,14 @@ export function SourceExploration({
     variableInfo?.unit,
     coverageName,
     groupCoverage,
+    map,
   ]);
-  const objects = explorationRangeObjects(
-    overview?.observations ?? [],
-    overview?.topology,
+  const objects = useMemo(
+    () => explorationRangeObjects(overview?.observations ?? [], overview?.topology),
+    [overview],
   );
-  const chosenObjects = objects.filter((row) =>
-    selectedObjects.includes(row.object_key),
-  );
+  const selectedKeys = new Set(selectedObjects);
+  const chosenObjects = objects.filter(row => selectedKeys.has(row.object_key));
   const chosenLanguages = chosenObjects.filter(
     (row) => row.unit === "original_language_record",
   );
@@ -400,7 +402,7 @@ export function SourceExploration({
           (site) =>
             site.language_key &&
             site.society_key &&
-            selectedObjects.includes(site.society_key),
+            selectedKeys.has(site.society_key),
         )
         .map((site) => site.language_key!),
     ]),
@@ -444,9 +446,10 @@ export function SourceExploration({
       row ? `${explorationColumnId(row)}:${row.object_key}` : undefined,
     );
   };
+  const needSpatialProjection = map || (mode === "missing" && (selectedObjects.length > 0 || !!selectedCoverage || selectedPattern != null));
   const spatialProjection = useMemo(
     () =>
-      overview
+      needSpatialProjection && overview
         ? spatialOverview(
             overview,
             groupCoverage ? null : (displayedVariable ?? null),
@@ -455,7 +458,7 @@ export function SourceExploration({
             selectedCoverageSites(overview, selectedPattern, selectedCoverage),
           )
         : undefined,
-    [overview, groupCoverage, displayedVariable, colorMode, selectedObjects, usableOnly, selectedPattern, selectedCoverage],
+    [needSpatialProjection, overview, groupCoverage, displayedVariable, colorMode, selectedObjects, usableOnly, selectedPattern, selectedCoverage],
   );
   const points = spatialProjection?.points ?? [];
   const mapObjectKeys = (keys: string[]) => [
@@ -600,7 +603,7 @@ export function SourceExploration({
                 ) ??
                 "所选原对象")
           }
-          detail={selectedPattern == null ? "所选对象" : undefined}
+          detail={!map && selectedPattern == null ? "所选对象" : undefined}
           onOpen={() => setWindow("selected")}
         />
         <button
@@ -675,6 +678,10 @@ export function SourceExploration({
               "replace", undefined, undefined, undefined, "所选缺失组合", reasons,
             );
           }}
+          sourceCategory={(id, code) =>
+            overview.variables.find(item => explorationColumnId(item) === id)
+              ?.measurement?.value_domain.categories?.find(item => item.code === code || (typeof item.code === "number" && String(item.code) === code))
+          }
           observationUnit={(id) =>
             overview.variables.find((item) => explorationColumnId(item) === id)
               ?.unit

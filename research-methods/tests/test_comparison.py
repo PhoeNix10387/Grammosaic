@@ -13,6 +13,10 @@ def test_paired_scores_align_identity_and_keep_bad_diagnostics():
         dict(language_object_key="a", y=0, elpd_loo=-4.0, pareto_k=1.1),
     ]
     result = paired_elpd_difference(old, new)
+    assert result["score_semantics"] == {
+        "unit": "log_predictive_density", "aggregation": "sum", "observation_unit": "language",
+        "observations": 2, "direction": "new_minus_old", "uncertainty": "paired_standard_error_of_sum",
+    }
     assert result["elpd_new_minus_old"] == 2
     assert result["paired_se"] == pytest.approx(4)
     assert result["pointwise"][0]["new_pareto_k"] == 1.1

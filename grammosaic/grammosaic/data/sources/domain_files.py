@@ -101,6 +101,37 @@ def _table_info(db, source, table, schema, counts, domain):
     }
 
 
+def source_schema(foundation, source, table=None):
+    """Describe the exact fields exported by a raw source_table mount, without scanning rows."""
+    with foundation.open(source) as reader:
+        names = reader.metadata["tables"]
+        entries = []
+        for name in [table] if table else names:
+            schema = reader.schema(name)
+            pk = schema.get("primary_key")
+            columns = schema["columns"]
+            entry = {
+                "table": name,
+                "source_table": schema.get("source_table"),
+                "columns": [*columns, "_source_row"],
+                "record_id_column": pk if isinstance(pk, str) else "_source_row",
+            }
+            if table:
+                entry["field_definitions"] = columns
+            entries.append(entry)
+    return {
+        "source": source,
+        "tables": entries,
+        "export": {
+            "file_kind": "source_table",
+            "format": "json",
+            "rows": "rows[].values",
+            "row_identity": "rows[].source_id and the original one-based rows[].ordinal",
+            "selection": "filters use column and values. Exact values within a field are alternatives; all field conditions must hold.",
+        },
+    }
+
+
 def read_source_table(
     assets: ReadAssets,
     source: PublicSource,
@@ -108,6 +139,7 @@ def read_source_table(
     table: str | None = None,
     columns: list[str] | None = None,
     record_ids: list[str] | None = None,
+    filters: list[tuple[str, list[str]]] | None = None,
 ) -> dict:
     """Return the verified source schema directory or one original table projection.
 
@@ -116,7 +148,7 @@ def read_source_table(
     """
     if source not in get_args(PublicSource):
         raise KeyError(f"Unknown public source: {source!r}")
-    if table is None and (columns is not None or record_ids is not None):
+    if table is None and (columns is not None or record_ids is not None or filters):
         raise ValueError("Source field or record selection requires a table")
     for selection in (columns, record_ids):
         if selection is not None and (
@@ -128,8 +160,12 @@ def read_source_table(
 
     from grammosaic.data.sources.foundation import FoundationData
 
+    conditions = {}
+    for field, values in filters or ():
+        matches = set(values)
+        conditions[field] = conditions[field] & matches if field in conditions else matches
     if isinstance(assets, FoundationData):
-        return _foundation_source_table(assets, source, table, columns, record_ids)
+        return _foundation_source_table(assets, source, table, columns, record_ids, conditions)
 
     report = assets.metadata("reports").get(source)
     if report is None:
@@ -163,18 +199,17 @@ def read_source_table(
             if table not in schemas:
                 raise KeyError(f"Unknown public source table: {source}:{table}")
             info = _table_info(db, source, table, schemas[table], counts, domain)
-            result = _read_rows(db, common, info, source_identity, columns, record_ids)
+            result = _read_rows(db, common, info, source_identity, columns, record_ids, conditions)
     assets.check()
     return result
 
 
-def _read_rows(db, common, info, source_identity, columns, record_ids):
+def _read_rows(db, common, info, source_identity, columns, record_ids, conditions):
     table = info["table"]
     source = common["source"]
-    if columns is not None:
-        unknown = set(columns) - set(info["columns"])
-        if unknown:
-            raise KeyError(f"Unknown fields for {source}:{table}: {sorted(unknown)}")
+    unknown = (set(columns or []) | set(conditions)) - set(info["columns"])
+    if unknown:
+        raise KeyError(f"Unknown fields for {source}:{table}: {sorted(unknown)}. Available: {', '.join(info['columns'])}")
     if record_ids is None:
         records = db.execute(
             "SELECT ordinal,source_id,payload FROM records WHERE table_name=? ORDER BY ordinal",
@@ -191,6 +226,8 @@ def _read_rows(db, common, info, source_identity, columns, record_ids):
     keys = {}
     for ordinal, source_id, payload in records:
         record = json.loads(payload)
+        if any(str(record.get(field, "")) not in values for field, values in conditions.items()):
+            continue
         native = record.get(reference["column"]) if reference else None
         native_id = _key(native) if isinstance(native, (str, int)) else None
         if native_id is not None:
@@ -225,7 +262,7 @@ def _read_rows(db, common, info, source_identity, columns, record_ids):
             keys[native_id] = object_key(source, source_identity, object_table, native_id)
         for row in rows:
             row["object_key"] = keys.get(row["object_key"])
-    if record_ids is not None:
+    if record_ids is not None and not conditions:
         unknown = set(record_ids) - {row["source_id"] for row in rows}
         if unknown:
             raise KeyError(f"Unknown record IDs for {source}:{table}: {sorted(unknown)}")
@@ -238,7 +275,7 @@ def _read_rows(db, common, info, source_identity, columns, record_ids):
     }
 
 
-def _foundation_source_table(foundation, source, table, columns, record_ids):
+def _foundation_source_table(foundation, source, table, columns, record_ids, conditions):
     """Expose native 0.2 schemas and exact raw cells without legacy catalog metadata.
 
     Record selectors use a declared scalar primary key, otherwise the exact
@@ -268,18 +305,20 @@ def _foundation_source_table(foundation, source, table, columns, record_ids):
             return {**common, "tables": [info(name) for name in reader.metadata["tables"]]}
         details = info(table)
         available = details["columns"]
-        if columns is not None and set(columns) - set(available):
-            raise KeyError(
-                f"Unknown raw fields for {source}:{table}: {sorted(set(columns) - set(available))}"
-            )
+        unknown = (set(columns or []) | set(conditions)) - set(available)
+        if unknown:
+            raise KeyError(f"Unknown raw fields for {source}:{table}: {sorted(unknown)}. Available: {', '.join(available)}")
         identity = details["record_id_column"]
         selected = available if columns is None else columns
         # Always read identity and ordinal for stable provenance under projection.
         read_columns = list(dict.fromkeys([*selected, identity, "_source_row"]))
+        where = {field: sorted(values) for field, values in conditions.items()}
+        if record_ids is not None:
+            where[identity] = [key for key in record_ids if identity not in conditions or key in conditions[identity]]
         records = reader.table(
             table,
             columns=read_columns,
-            filters={identity: record_ids} if record_ids is not None else None,
+            filters=where,
             raw=True,
         )
         rows = []
@@ -291,7 +330,7 @@ def _foundation_source_table(foundation, source, table, columns, record_ids):
                     "values": {key: record[key] for key in selected},
                 }
             )
-        if record_ids is not None:
+        if record_ids is not None and not conditions:
             missing = set(record_ids) - {row["source_id"] for row in rows}
             if missing:
                 raise KeyError(f"Unknown record IDs for {source}:{table}: {sorted(missing)}")

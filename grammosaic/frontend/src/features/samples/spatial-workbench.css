@@ -1,4 +1,6 @@
 .spatial-workbench {
+  position: relative;
+  container: spatial-workbench / inline-size;
   display: flex;
   flex-flow: column;
   flex: 1;
@@ -12,11 +14,39 @@
 .spatial-workbench-tools {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  min-height: 46px;
   gap: 4px 12px;
   padding: 6px 10px;
-  background: var(--color-surface-soft);
+  background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
+}
+/* A selection appears without moving the geographic target under the pointer. */
+.spatial-reading-selection {
+  min-width: 0;
+  margin-inline-start: auto;
+}
+.spatial-reading-selection > .exploration-selection-bar {
+  margin: 0;
+  padding: 1px 5px;
+  min-height: 30px;
+  max-width: 100%;
+  flex-wrap: nowrap;
+}
+.spatial-reading-selection .exploration-spatial-links { flex-shrink: 0; }
+.spatial-reading-selection .research-element { min-width: 0; }
+.spatial-workbench > .spatial-reading-selection {
+  position: absolute;
+  z-index: 2;
+  inset: auto 8px 32px auto;
+  max-width: calc(100% - 16px);
+}
+@container spatial-workbench (max-width: 570px) {
+  .spatial-workbench-tools .spatial-reading-selection {
+    position: absolute;
+    z-index: 2;
+    inset: auto 8px 32px auto;
+    max-width: calc(100% - 16px);
+  }
 }
 .spatial-workbench-canvas {
   position: relative;
@@ -49,13 +79,8 @@
   content: "";
   position: absolute;
   inset: 50% 2px auto;
-  height: 36px;
+  height: 28px;
   transform: translateY(-50%);
   border-radius: 4px;
   background: var(--color-text-secondary);
-}
-.exploration-origin {
-  color: var(--color-text-secondary);
-  font-size: var(--text-small);
-  white-space: nowrap;
 }

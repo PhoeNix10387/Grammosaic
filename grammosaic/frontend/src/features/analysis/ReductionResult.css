@@ -1,4 +1,5 @@
 .reduction-result {
+  container: reduction-reading / inline-size;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -13,13 +14,12 @@
 }
 .reduction-command > strong {
   margin-right: auto;
+  font: 650 clamp(21px, 3.4cqi, 34px)/1.3 var(--research-reading-title-font);
 }
 .reduction-retained {
   padding: 10px 12px;
-  background: var(--surface-muted, #f0f5f2);
-}
-.reduction-retained small {
-  margin-left: auto;
+  border-block: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
 }
 .reduction-save {
   padding-block-start: 8px;
@@ -48,7 +48,7 @@
   padding: 5px;
 }
 .reduction-axis-list > div.is-active {
-  background: #eef4f0;
+  background: var(--color-selected-surface);
 }
 .reduction-axis-list label {
   display: flex;
@@ -102,7 +102,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-@media (max-width: 1100px) {
+@container reduction-reading (max-width: 680px) {
   .reduction-charts {
     grid-template-columns: 1fr;
   }

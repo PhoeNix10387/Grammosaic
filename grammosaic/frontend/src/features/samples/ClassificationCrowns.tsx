@@ -163,6 +163,13 @@ export function ClassificationCrowns({
     marks.every(
       ({ data }) => data.kind !== "language" || highlighted.has(data.id),
     );
+  // D3 lists parents before descendants. A complete crown can carry the outline for its whole selection.
+  const fullCrowns = new Set(groups.filter(group => group.selected > 1 && group.selected === group.ids.length).map(group => group.data));
+  const insideFullCrown = new Set<CrownMark>();
+  for (const { data, parent } of marks) {
+    if (parent && (insideFullCrown.has(parent.data) ||
+        (parent.data.kind === "group" && fullCrowns.has(parent.data)))) insideFullCrown.add(data);
+  }
   const muted = new Set<CrownMark>();
   if (!focus && groups.some(({ selected }) => selected > 0)) {
     const unselectedFamilies = new Set(
@@ -191,7 +198,7 @@ export function ClassificationCrowns({
           data-highlighted={selected > 0}
           data-muted={muted.has(data)}
           data-outline={
-            allVisibleSelected && depth !== (focus ? 0 : 1)
+            insideFullCrown.has(data) || (allVisibleSelected && depth !== (focus ? 0 : 1))
               ? undefined
               : selected === ids.length
                 ? "full"
@@ -200,7 +207,7 @@ export function ClassificationCrowns({
                   : undefined
           }
           role="button"
-          tabIndex={0}
+          tabIndex={-1}
           aria-label={`高亮分类 ${name}`}
           aria-pressed={selected === ids.length}
           aria-keyshortcuts="ArrowDown"
@@ -227,7 +234,7 @@ export function ClassificationCrowns({
         const { id } = data;
         const item = model.languages.get(id)!;
         const name = item.name ?? id;
-        const outlined = activeLanguageId === id || (!allVisibleSelected && highlighted.has(id));
+        const outlined = activeLanguageId === id || (!insideFullCrown.has(data) && !allVisibleSelected && highlighted.has(id));
         const labelLength = Math.floor(r / 3);
         const state = coverage?.byLanguage.get(id) ?? "absent";
         const custom = languageColorSegments?.get(id);
@@ -254,7 +261,7 @@ export function ClassificationCrowns({
             data-outline={outlined}
             transform={`translate(${x},${y})`}
             role="button"
-            tabIndex={0}
+            tabIndex={-1}
             aria-label={`高亮原语言 ${name}`}
             aria-pressed={highlighted.has(id) || activeLanguageId === id}
             onClick={(event) => {
@@ -298,7 +305,7 @@ export function ClassificationCrowns({
         .map(({ data, id, ids, name, selected, r, x, y }) => {
           const maxLength = Math.max(8, Math.floor(r / 4));
           const count =
-            highlighted.size && !allVisibleSelected
+            selected > 0 && selected < ids.length
               ? `${selected}/${ids.length}`
               : `${ids.length}`;
           return (

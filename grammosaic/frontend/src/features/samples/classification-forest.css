@@ -196,7 +196,7 @@
 }
 .classification-crown-group[data-outline="full"] > circle {
   stroke: var(--color-emphasis);
-  stroke-width: 1;
+  stroke-width: 1.6;
 }
 .classification-crown-language-outline {
   fill: none;

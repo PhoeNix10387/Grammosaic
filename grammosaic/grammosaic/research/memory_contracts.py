@@ -8,6 +8,7 @@ from grammosaic.data.measurements.models import ContentReference
 from grammosaic.platform.contracts import Model
 from grammosaic.research.key_comparisons import ResolvedKeyComparison
 from grammosaic.research.objects import ChoiceOrigin, Operation, RecordTarget
+from grammosaic.research.quantity_readings import CitedQuantity
 
 NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 JudgmentKind = Literal["hypothesis", "observation", "interpretation"]
@@ -32,6 +33,22 @@ def record_reading(entry):
     if status == "needs_review":
         return "pending"
     return "current" if record_type == "finding" else "context"
+
+
+def routine_operation(entry):
+    """A recorded assistant action whose original is readable and has no outstanding judgment."""
+    return (
+        entry.get("read_by_id")
+        and entry["id"].startswith("operation:")
+        and entry.get("reading_role") == "context"
+        and entry.get("status") == "active"
+        and entry.get("applicability") in (None, "not_checked")
+        and (entry.get("origin") or {}).get("actor") == "assistant"
+        and not any(entry.get(k) for k in (
+            "superseded_by", "supersedes", "pending_impacts", "judgment_review", "concern",
+            "limitations", "qualification", "review_reasons", "challenges_record_ids",
+        ))
+    )
 
 
 def study_wide_guidance(entry):
@@ -162,6 +179,7 @@ class MemoryEntry(Model):
     source_task: str | None = None
     source_revision: int | None = None
     evidence_refs: list[str] = Field(default_factory=list)
+    quantity_readings: list[CitedQuantity] = Field(default_factory=list, exclude_if=lambda v: not v)
     source_readings: list[ObservedSourceReading] = Field(
         default_factory=list, description="Saved acquisition scope at each located source reference."
     )

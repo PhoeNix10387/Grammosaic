@@ -213,3 +213,62 @@ def test_foundation_code_measurement_save_and_exploration(foundation_app):
         row["object_id"] == originals[row["object_key"]]["object_id"]
         for row in result["observations"]
     )
+
+
+def test_raw_catalog_exposes_native_fields_and_locations_before_code(foundation_app):
+    from grammosaic.data.sources.domain_files import source_schema
+
+    _, service = foundation_app
+    data = service.exploration_assets()
+    listing = source_schema(data, "grambank")
+    observation = next(t for t in listing["tables"] if t["table"] == "observations")
+    assert {"comment", "source", "variable_id", "_source_row"} <= set(observation["columns"])
+    assert listing["export"]["rows"] == "rows[].values" and "field_definitions" not in observation
+    detail, = source_schema(data, "grambank", "observations")["tables"]
+    assert detail["record_id_column"] == "observation_id"
+    assert detail["field_definitions"]["value_raw"]["null"] == ["?"]
+    assert detail["field_definitions"]["comment"]["name"] == "Comment"
+    with pytest.raises(ValueError, match="choose from"):
+        source_schema(data, "grambank", "not-a-table")
+
+
+def test_raw_field_filter_applies_before_projection_and_preserves_original_rows(foundation_app, tmp_path):
+    from grammosaic.research.code_inputs import SourceTableInput
+
+    _, service = foundation_app
+    selection = SourceTableInput(name="source", kind="source_table", source="grambank", table="observations",
+        columns=["language_id", "comment", "source"], filters=[
+            {"column": "variable_id", "values": ["GB031", "GB028"]},
+            {"column": "language_id", "values": ["udih1248"]},
+        ])
+    [mounted] = resolve_files(service, "unused", "unused", [selection], tmp_path / "files")
+    data = json.loads((tmp_path / "files" / "source").read_text())
+    rows = {r["source_id"]: r for r in data["rows"]}
+    assert rows.keys() == {"GB031-udih1248", "GB028-udih1248"}
+    assert "min-zuŋe" in rows["GB031-udih1248"]["values"]["comment"]
+    assert rows["GB031-udih1248"]["ordinal"] > 2
+    assert "variable_id" not in rows["GB031-udih1248"]["values"]
+    assert mounted.provenance["filters"] == [f.model_dump() for f in selection.filters]
+    assert mounted.format == "json" and mounted.rows == 2
+    with pytest.raises(KeyError, match="Available:.*value_raw"):
+        read_source_table(service.exploration_assets(), "grambank", table="observations", columns=["value"])
+
+
+def test_joint_coverage_identifies_repeated_observations_as_objects(foundation_app):
+    from grammosaic.research.data_connections import read_connections
+
+    _, service = foundation_app
+    summary = read_connections(service, {"kind": "coverage", "measurement_ids": [
+        "grambank:GB035", "dplace:B013"]})["summary"]
+    language, society = summary["columns"]
+    assert society["multiple_observation_objects"] >= 3
+    assert language["multiple_observation_objects"] == 0
+    assert summary["matched_sample"]["societies"] == 143
+    assert summary["matched_sample"]["languages"] == 110
+
+
+def test_native_source_filter_accepts_an_explicit_absence():
+    from grammosaic.research.code_inputs import SourceTableInput
+
+    fields = {"name": "languages", "kind": "source_table", "source": "grambank", "table": "languages"}
+    assert SourceTableInput(**fields, filters=None) == SourceTableInput(**fields)

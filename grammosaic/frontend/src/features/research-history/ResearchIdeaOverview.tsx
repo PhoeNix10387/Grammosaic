@@ -1,7 +1,7 @@
 import type { WheelEvent } from "react";
-import { activityGroups, relationLabels, type Activity } from "./researchHistoryProjection";
+import { activityGroups, activityJudgment, relationLabels, type Activity } from "./researchHistoryProjection";
 
-export function ideaGroups(activities: Activity[], methods: ReadonlyMap<string, unknown>, ungrouped: string) {
+export function ideaGroups(activities: Activity[], methods: ReadonlyMap<string, unknown>, ungrouped: string, findings?: Record<string, string> | null) {
   const scientific = activities.filter(a => a.id !== ungrouped);
   const ids = new Set(scientific.map(a => a.id));
   const compared = new Set<string>();
@@ -25,7 +25,7 @@ export function ideaGroups(activities: Activity[], methods: ReadonlyMap<string, 
       .filter(r => r.kind !== "contrast" && ids.has(r.target_id)).map(r => r.target_id)).size > 1)
       .map(({activity}) => activity.id));
     const branches = members.map(m => m.activity).filter(a => a.id !== root.id && !joins.has(a.id) && (
-      methods.has(a.id) || compared.has(a.id) || (following.get(a.id)?.size ?? 0) > 1 ||
+      activityJudgment(a, findings) || methods.has(a.id) || compared.has(a.id) || (following.get(a.id)?.size ?? 0) > 1 ||
       (children.get(a.id) ?? 0) > 1 || (!following.has(a.id) && !children.has(a.id))
     ));
     const kept = new Set([root.id, ...branches.map(a => a.id), ...joins]);
@@ -56,21 +56,20 @@ export function ResearchIdeaOverview({ groups, findings, onZoom, onReason, arriv
     const target = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-idea]") : null;
     onZoom(target?.dataset.idea ?? groups[0].root.id);
   }
-  function note(a: Activity) { return a.reviewed_change?.title || findings?.[a.id]; }
   function links(a: Activity, skip: Set<string>) {
     return (a.relations ?? []).filter(r => visible.has(r.target_id) && !skip.has(r.target_id)).map((r,i) =>
       <button className="idea-relation" key={i} onClick={() => onReason(a.id, r.record_id)}>
         {relationLabels[r.kind]} · {visible.get(r.target_id)?.title}
       </button>);
   }
-  function button(a: Activity, type: "question" | "branch" | "judgment", showNote = true) {
-    const finding = note(a);
+  function button(a: Activity, type: "question" | "branch" | "judgment") {
+    const finding = activityJudgment(a, findings);
     return <button type="button" className={'idea-node idea-'+type+(arrivalIds.has(a.id) ? ' idea-arrival' : '')}
       data-idea={a.id} onClick={() => onZoom(a.id)} aria-label={'展开'+a.title}>
       <span className="idea-label">{type === "question" ? "研究问题" : type === "judgment" ? finding ? "综合判断" : "汇合问题" : "研究分支"}</span>
       <strong>{type === "judgment" && finding ? finding : a.title}</strong>
-      {type === "question" && a.question && a.question !== a.title && <span className="idea-question-text">{a.question}</span>}
-      {showNote && type !== "judgment" && finding && <span className="idea-note">{finding}</span>}
+      {type === "question" && a.question && a.question !== a.title && a.question !== finding && <span className="idea-question-text">{a.question}</span>}
+      {type !== "judgment" && finding && finding !== a.title.trim() && <span className="idea-note">{finding}</span>}
     </button>;
   }
   return <div className="history-idea-overview" aria-label="研究思路全图" role="region" onWheel={wheel}>
@@ -81,10 +80,12 @@ export function ResearchIdeaOverview({ groups, findings, onZoom, onReason, arriv
         (joins[0].relations ?? []).some(r => r.kind === "progression" && r.target_id === a.id));
       const pairedIds = new Set(pair ? [pair.r.target_id] : []);
       const joinIds = new Set(joined ? branches.map(a => a.id) : []);
-      const bracket = branches.length === 2 && branches.every(a => a.parent_id === root.id);
+      const siblings = branches.every(a => a.parent_id === root.id);
+      const bracket = branches.length === 2 && siblings;
+      const fan = branches.length > 2 && siblings;
       return <section className="idea-group" key={root.id}>
-        {button(root, "question", !branches.length && !joins.length)}
-        {!!branches.length && <div className={'idea-branches'+(bracket?' has-bracket':'')+(joined && branches.length === 2?' has-join':'')}>
+        {button(root, "question")}
+        {!!branches.length && <div role="group" aria-label="研究分支" className={'idea-branches'+(bracket?' has-bracket':'')+(fan?' has-fan':'')+(joined && branches.length === 2?' has-join':'')}>
           {branches.map(a => <div className="idea-branch-wrap" key={a.id}>
             {parentOf.get(a.id) && parentOf.get(a.id) !== root.id && <span className="idea-parent">{visible.get(parentOf.get(a.id)!)?.title}</span>}
             {button(a,"branch")}{links(a,pair?.a.id === a.id ? pairedIds : new Set())}

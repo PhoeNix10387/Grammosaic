@@ -188,6 +188,19 @@ export function SavedPrediction({
   );
 }
 
+function PredictiveHeading({ question, controls, actions }: {
+  question: string;
+  controls: ReactNode;
+  actions: ReactNode;
+}) {
+  return (
+    <header className="predictive-reading-heading">
+      <h3>{question}</h3>
+      <div className="predictive-toolbar">{controls}{actions}</div>
+    </header>
+  );
+}
+
 function SavedReview({
   review,
   value,
@@ -392,11 +405,7 @@ function SavedReview({
   // Geometry scales saved counts only; no rebinning, averaging, quantiles or new simulation.
   return (
     <>
-      <div className="predictive-toolbar">
-        {stageControls}
-        {toolbar}
-      </div>
-      <p className="predictive-question">{stageQuestion}</p>
+      <PredictiveHeading question={stageQuestion} controls={stageControls} actions={toolbar} />
       {review.status === "probabilities_only" && (
         <p className="predictive-unavailable">
           目前仅保存概率模拟。资料复制及其检查尚未完成。
@@ -1014,11 +1023,7 @@ export function PredictiveChecks({
       )}
       {!visible?.response?.value && (
         <>
-          <div className="predictive-toolbar">
-            {stageControls}
-            {toolbar}
-          </div>
-          <p className="predictive-question">{stageQuestion}</p>
+          <PredictiveHeading question={stageQuestion} controls={stageControls} actions={toolbar} />
         </>
       )}
       {visible?.loading && <p role="status">读取已保存预测检查…</p>}

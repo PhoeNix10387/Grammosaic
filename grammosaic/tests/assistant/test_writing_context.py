@@ -286,3 +286,62 @@ def test_writing_index_only_names_the_search_passage_that_was_opened():
     assert sources[ref]["source"]["title"] == "Right"
     assert sources[ref]["read"]["arguments"] == {"result_ref": ref}
     assert "Verified passage" not in str(sources)
+
+def test_adopted_source_remains_citable_without_its_parent_in_the_turn(tools, monkeypatch):
+    from grammosaic.assistant.workflows.runner import ResearchAgent
+
+    context = begin(tools)
+    root = "result:edition-a"
+    ref = root + "#/data/items/0"
+    source = {
+        "tool": "variables.source", "status": "ok", "result_ref": root,
+        "data": {"items": [{
+            "measurement": {"id": "measure:a"},
+            "source_details": {
+                "source": {"database": "wals"},
+                "bibliography": {"title": "Source A", "url": "https://example.org/edition-a"},
+                "section": {"section_id": "para-7", "text": "Words from the selected edition."}
+            },
+        }]},
+    }
+    context.results["result:located"] = {
+        "result_ref": "result:located", "status": "ok", "tool": "evidence.result",
+        "input": {"result_ref": ref}, "data": {"value": source["data"]["items"][0]},
+    }
+    calls = []
+
+    def lookup(ctx, key):
+        assert ctx is context and key == root
+        calls.append(key)
+        return source
+
+    monkeypatch.setattr(tools, "saved_result", lookup)
+    agent = ResearchAgent(tools, context)
+    assert not agent.evidence_index()[0].get("available_for_writing") and not calls
+    first = agent.evidence_index(adopted_sources={ref})[0]
+    assert first["available_for_writing"]
+    descriptor = first["citation"]
+    assert descriptor["source_ref"] == ref and descriptor["scope"] == "published_source_text"
+    assert descriptor["location"]["section_id"] == "para-7"
+    assert descriptor["bibliography"] == ["Source A", "https://example.org/edition-a"]
+    assert "Words from the selected edition." not in json.dumps(descriptor)
+    assert agent.evidence_index(adopted_sources={ref})[0] == first
+    assert calls == [root]
+
+
+def test_report_citation_requires_actual_selected_wording_not_the_neighbour_or_title():
+    from grammosaic.assistant.tasks.writing_sources import located_writing_source
+
+    root = "result:sources"
+    docs = [{"measurement": {"id": str(i)}, "source_details": {
+        "bibliography": {"title": f"Source {i}", "url": f"https://example.org/{i}"},
+        "section": {"text": f"Words of edition {i}."},
+    }} for i in range(2)]
+    data = {"tool": "variables.source", "status": "ok", "result_ref": root, "data": {"items": docs}}
+    lookup = {root: data}.get
+    assert not located_writing_source(root, lookup)
+    title = root + "#/data/items/1/source_details/bibliography/title"
+    assert not located_writing_source(title, lookup)
+    descriptor = located_writing_source(root + "#/data/items/1", lookup)["citation"]
+    assert "https://example.org/1" in descriptor["bibliography"]
+    assert "https://example.org/0" not in descriptor["bibliography"]

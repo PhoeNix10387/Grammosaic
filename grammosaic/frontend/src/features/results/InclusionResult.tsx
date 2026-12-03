@@ -93,7 +93,7 @@ export function InclusionResult(props: InclusionResultProps) {
   if (!job.inclusion_input_id || !job.content_result_id) {
     return (
       <section className="inclusion-result">
-        <h2>语言纳入 S</h2>
+        <h2>哪些语言进入了分析样本？</h2>
         <p>
           {job.status === "failed"
             ? "纳入计算失败，尚无完整结果。"
@@ -155,8 +155,8 @@ function OwnedInclusionView({
     <section className="inclusion-result" aria-label="语言纳入结果">
       <header className="inclusion-heading">
         <div>
-          <h2>语言纳入 S</h2>
-          <p>S = 语言是否进入分析样本；总体为所选 Y 有源有效值的原语言。</p>
+          <h2>哪些语言进入了分析样本？</h2>
+          <p>以结局测量有有效来源记录的语言为总体，查看其中哪些进入了分析。</p>
         </div>
         {onBack && (
           <button type="button" onClick={onBack}>
@@ -216,13 +216,12 @@ function ResultReading({
     <>
       <div className="inclusion-totals">
         <strong>
-          {value.input.included_languages} 纳入 /{" "}
-          {value.input.language_observations} 有效 Y 语言
+          {value.input.language_observations} 种语言有结局记录，其中 {value.input.included_languages} 种进入分析
         </strong>
         <span>实际纳入率 {percent(value.inclusion_rate)}</span>
       </div>
       <p>
-        纳入与关系模型分别拟合；此结果不表示选择偏倚已经校正。临时筛选仅改变所看成员。
+        这项分析单独估计哪些语言更容易进入样本。关系模型仍使用原样本，筛选只改变下方显示的成员。
       </p>
       <nav className="inclusion-tabs" aria-label="纳入结果阅读内容">
         {(["summary", "members", "checks"] as const).map((name) => (

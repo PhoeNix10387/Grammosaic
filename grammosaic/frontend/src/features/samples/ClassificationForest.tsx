@@ -1,3 +1,4 @@
+import { navigateSpatialObjects, spatialObjectKeys } from "./spatialKeyboard";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { select } from "d3-selection";
 import {
@@ -171,7 +172,14 @@ export function ClassificationForest({
   const canvas = useRef<SVGSVGElement>(null);
   const drawing = useRef<SVGGElement>(null);
   const [size, setSize] = useState({ width: 700, height: 500 });
-  const [tree, setTree] = useState(false);
+  const singlePath =
+    value.languages.length === 1 &&
+    value.languages[0].node_id !== null &&
+    value.display_root_ids.length === 1 &&
+    model.nodes.size > 0 &&
+    [...model.children.values()].every((ids) => ids.length === 1);
+  const [preferredTree, setTree] = useState<boolean | null>(null);
+  const tree = preferredTree ?? (singlePath && !coverage && !languageColorSegments?.size && !renderNodeAnnotation);
   useEffect(() => {
     if (!canvas.current || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
@@ -312,15 +320,21 @@ export function ClassificationForest({
     let row = 0;
     const local = new Map<string, { x: number; y: number }>();
     const position = (id: string, depth: number): number => {
-      const children = expanded.has(id)
-        ? ordered(model.children.get(id) ?? [])
-        : [];
+      const children =
+        singlePath || expanded.has(id)
+          ? ordered(model.children.get(id) ?? [])
+          : [];
       const ys = children.map((child) => {
         shownEdges.push({ parent: id, child });
         return position(child, depth + 1);
       });
       const y = ys.length ? (ys[0] + ys[ys.length - 1]) / 2 : row++ * 62;
-      local.set(id, { x: 32 + depth * 230, y: treeY + y });
+      local.set(
+        id,
+        singlePath
+          ? { x: 42, y: treeY + depth * 63 }
+          : { x: 32 + depth * 230, y: treeY + y },
+      );
       return y;
     };
     position(root, 0);
@@ -334,7 +348,7 @@ export function ClassificationForest({
       const point = positions.get(id);
       if (!point) return;
       points.push(point);
-      if (expanded.has(id))
+      if (singlePath || expanded.has(id))
         for (const child of model.children.get(id) ?? []) visit(child);
     };
     if (root) visit(root);
@@ -357,7 +371,12 @@ export function ClassificationForest({
     const rootY = positions.get(root!)!.y * k + y;
     // If a very wide clade cannot fit legibly, retain its actual root on screen.
     if (rootY > bottom - 30) y -= rootY - (top + bottom) / 2;
-    return { x: 20 - minX * k, y, k };
+    return {
+      x:
+        (singlePath ? Math.max(30, (size.width - 240 * k) / 2) : 20) - minX * k,
+      y,
+      k,
+    };
   };
   const homeView = tree ? fitTree(leadingRoot) : zoomIdentity;
   useEffect(() => {
@@ -497,7 +516,7 @@ export function ClassificationForest({
     ) => (
       <g
         role="button"
-        tabIndex={0}
+        tabIndex={-1}
         aria-label={label}
         className="classification-svg-control"
         transform={`translate(${offset},20)`}
@@ -528,7 +547,7 @@ export function ClassificationForest({
         </title>
         <g
           role="button"
-          tabIndex={0}
+          tabIndex={-1}
           aria-label={`高亮分类 ${name(id)}`}
           aria-pressed={
             ids.length > 0 && ids.every((lid) => highlighted.has(lid))
@@ -554,7 +573,7 @@ export function ClassificationForest({
             }
           }}
         >
-          {hasChildren && !expanded.has(id) ? (
+          {hasChildren && !singlePath && !expanded.has(id) ? (
             <path className="classification-clade" d="M-4,-7 L12,0 L-4,7 Z" />
           ) : (
             <circle className="classification-node-dot" r="4" />
@@ -563,12 +582,14 @@ export function ClassificationForest({
             {name(id).length > 25 ? `${name(id).slice(0, 24)}…` : name(id)}
           </text>
           <text className="classification-node-count" x="10" y="13">
-            {ids.length} 原语言
+            {singlePath ? current.glottocode : `${ids.length} 原语言`}
             {current.parent_id && !model.parents.has(id) ? " · 上级缺失" : ""}
           </text>
         </g>
-        {button(`聚焦分类 ${name(id)}`, () => navigate(id), "↳", 174)}
-        {hasChildren &&
+        {!singlePath &&
+          button(`聚焦分类 ${name(id)}`, () => navigate(id), "↳", 174)}
+        {!singlePath &&
+          hasChildren &&
           button(
             `${expanded.has(id) ? "收起" : "展开"}分类 ${name(id)}`,
             () =>
@@ -604,7 +625,7 @@ export function ClassificationForest({
         {coverage && !renderNodeAnnotation && (
           <g
             role="button"
-            tabIndex={0}
+            tabIndex={-1}
             transform="translate(10,23)"
             aria-label={`${name(id)} · ${coverage.label} · ${countsLabel(ids)}`}
             onClick={() => openCoverage(id)}
@@ -874,8 +895,10 @@ export function ClassificationForest({
           viewBox={`0 0 ${size.width} ${size.height}`}
           tabIndex={0}
           role="group"
+          aria-description={spatialObjectKeys}
           aria-label={`${tree ? "分类树" : "分类冠图"}画布；方向键平移，加减键缩放，Home 复位`}
           onKeyDown={(event) => {
+            if (navigateSpatialObjects(event)) return;
             if (
               event.target !== event.currentTarget ||
               event.ctrlKey ||
@@ -933,7 +956,11 @@ export function ClassificationForest({
                     data-parent-id={parent}
                     data-child-id={child}
                     className="classification-edge"
-                    d={`M${a.x},${a.y} C${a.x + 115},${a.y} ${b.x - 115},${b.y} ${b.x},${b.y}`}
+                    d={
+                      singlePath
+                        ? `M${a.x},${a.y} V${b.y}`
+                        : `M${a.x},${a.y} C${a.x + 115},${a.y} ${b.x - 115},${b.y} ${b.x},${b.y}`
+                    }
                   />
                 );
               })}

@@ -13,8 +13,13 @@
 .research-picker-dialog .modal-heading {
   flex: 0 0 auto;
 }
-.research-picker-dialog .modal-heading h2 {
-  font-size: var(--text-title);
+.modal.research-picker-dialog .modal-heading {
+  padding: 18px 24px;
+  gap: 14px;
+  background: var(--color-surface);
+}
+.modal.research-picker-dialog .modal-heading h2 {
+  font: 550 24px/1.35 var(--research-reading-title-font);
 }
 .research-picker-dialog .research-picker,
 .research-picker-dialog .picker-confirm {
@@ -30,67 +35,52 @@
   overscroll-behavior: contain;
   padding: 12px 24px 20px;
 }
-.picker-tools {
-  flex: 0 0 auto;
-  padding: 16px 24px;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-soft);
-}
-.picker-intro {
+.picker-heading-actions, .picker-heading-actions span, .research-choice small {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
 }
-.picker-intro strong,
-.picker-intro span {
-  display: block;
+.research-picker-dialog .picker-heading-actions button.primary:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+  color: var(--color-on-primary);
 }
-.picker-intro span,
-.picker-question-field small,
-.picker-no-match,
-.picker-footer > span {
-  color: var(--color-text-secondary);
+.picker-heading-actions span, .picker-question-field small, .picker-no-match, .picker-footer > span {
   font-size: var(--text-small);
+  color: var(--color-text-secondary);
 }
-.picker-intro span {
-  margin-top: 4px;
-}
-.picker-search {
-  display: block;
-  width: 100%;
-  margin-top: 16px;
-}
+.picker-tools { padding: 12px 24px 0; }
+.picker-search { width: 100%; }
 .picker-row {
-  padding: 4px 0;
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: center;
   border-bottom: 1px solid var(--color-border);
+  gap: 0 8px;
 }
-.picker-row:last-child {
-  border-bottom: 0;
-}
+.picker-row:last-child { border-bottom: 0; }
 .research-picker-dialog .research-choice {
-  display: block;
-  width: 100%;
-  padding: 16px 12px 12px;
+  display: grid;
+  gap: 5px;
+  min-width: 0;
   margin: 0;
+  padding: 14px 10px;
   background: transparent;
   border: 0;
-  text-align: left;
+  text-align: start;
   white-space: normal;
 }
-.research-picker-dialog .research-choice:hover:not(:disabled) {
-  background: var(--color-selected-surface);
+.research-picker-dialog .research-choice:is(:hover,:focus-visible):not(:disabled) {
+  background: var(--color-surface-soft);
 }
+.research-choice .picker-current { color: var(--color-primary); font-weight: 600; }
 .picker-question {
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  font-weight: 600;
-  font-size: 14px;
-  line-height: 1.6;
+  font: 550 17px/1.5 var(--research-reading-title-font);
 }
 .picker-question.expanded {
   display: block;
@@ -107,7 +97,9 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  padding: 0 12px 12px;
+  grid-column: 2;
+  grid-row: 1;
+  padding: 0;
 }
 .picker-row-actions button {
   border-color: transparent;
@@ -117,6 +109,8 @@
 .picker-expand {
   color: var(--color-primary);
 }
+.picker-row:not(:hover):not(:focus-within) .picker-delete { opacity: 0; }
+@media (hover: none) { .picker-row:not(:hover):not(:focus-within) .picker-delete { opacity: 1; } }
 .picker-delete {
   color: var(--color-text-secondary);
 }
@@ -140,18 +134,20 @@
 .picker-create .picker-scroll {
   background: var(--color-surface-soft);
 }
-.picker-atlas {
-  width: 300px;
-  max-width: 70%;
-  margin: 0 auto 12px;
-  pointer-events: none;
+.picker-question-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
-.picker-atlas svg { display: block; width: 100%; }
+.picker-question-heading img {
+  display: block;
+  width: min(28%, 132px);
+  height: 72px;
+  object-fit: contain;
+}
 .picker-create .picker-question-field label {
-  font-family: "Noto Serif SC", "Songti SC", SimSun, serif;
-  font-size: 21px;
-  font-weight: 500;
-  letter-spacing: .04em;
+  font: 500 clamp(22px,3vw,30px)/1.35 var(--research-reading-title-font);
 }
 .picker-create .picker-question-field textarea {
   min-height: 140px;
@@ -177,7 +173,8 @@
 .picker-error {
   margin: 0 0 20px;
   padding: 12px;
-  border-left: 3px solid var(--color-danger);
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-control);
   background: #fff6f3;
   color: var(--color-danger);
   overflow-wrap: anywhere;
@@ -224,6 +221,7 @@
 }
 
 .picker-unavailable {
+  grid-column: 1 / -1;
   margin: 0 12px 12px;
   color: var(--color-text-secondary);
   font-size: var(--text-small);

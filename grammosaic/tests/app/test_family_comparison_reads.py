@@ -181,11 +181,12 @@ def test_family_discussion_and_return_keep_exact_selected_relationship(
         "analysis_contract": o.plan["specification"]["version"],
         "analysis_plan": o.plan["id"],
         "analysis_revision": o.plan["revision"],
-        "analysis_input_job": snapshot["value"]["input_job_id"],
+        "analysis_input_job": snapshot["value"]["binding"]["analysis_input_job"],
         "analysis_input_id": o.input_id,
         "analysis_result": "saved-result",
         "analysis_content_result_id": o.result_id,
     }
+    assert snapshot["value"]["scope"] == "selection" and snapshot["value"]["binding"] == focus
     position = {
         "kind": "relationship",
         "mode": "result",

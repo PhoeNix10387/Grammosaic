@@ -13,6 +13,7 @@ import {
   ReferenceReading,
   type ReferenceSnapshot,
 } from "./ReferenceReading";
+import { relationshipApi } from "../../shared/api/relationships";
 import { workspaceApi } from "../../shared/api/workspace";
 vi.mock("../samples/DomainVisualization", () => ({
   DomainVisualizationReading: ({
@@ -776,4 +777,62 @@ it("shows a saved exploration selection name while preserving its object keys", 
     screen.getByRole("heading", { name: "Austronesian · 323 种语言" }),
   ).toBeTruthy();
   expect(snapshot.request.object_keys).toEqual(["language:original"]);
+});
+
+it("opens the original fit on demand and restores the directed cell from a compact attachment", async () => {
+  const selection = {
+    variable_id: "x",
+    cells: [{ from_code_id: "c", to_code_id: "a" }],
+  };
+  const snapshot: Extract<ReferenceSnapshot, { kind: "result" }> = {
+    kind: "result",
+    changes_scope: false,
+    request: {
+      kind: "result",
+      result_handle: "saved",
+      input_id: "input",
+      content_result_id: "content",
+      category_difference_selection: selection,
+    },
+    value: {
+      scope: "selection",
+      id: "saved",
+      binding: {
+        analysis_contract: "wide-additive-binary-relationship-v3",
+        analysis_plan: "plan",
+        analysis_revision: 1,
+        analysis_input_id: "input",
+        analysis_input_job: "job",
+        analysis_result: "saved",
+        analysis_content_result_id: "content",
+      },
+      value: {},
+    },
+  };
+  const original = vi
+    .spyOn(relationshipApi, "result")
+    .mockResolvedValue({ id: "saved" } as Awaited<
+      ReturnType<typeof relationshipApi.result>
+    >);
+  try {
+    render(<ReferenceReading research="r" snapshot={snapshot} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("result-position").textContent).toContain(
+        "category_difference_selection",
+      ),
+    );
+    expect(original).toHaveBeenCalledWith(
+      "r",
+      "saved",
+      "input",
+      "content",
+      expect.any(AbortSignal),
+    );
+    expect(
+      JSON.parse(screen.getByTestId("result-position").textContent!)
+        .category_difference_selection,
+    ).toEqual(selection);
+  } finally {
+    original.mockRestore();
+  }
 });

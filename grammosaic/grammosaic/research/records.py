@@ -44,6 +44,7 @@ from grammosaic.research.memory_contracts import (
     record_reading,
 )
 from grammosaic.research.objects import ChoiceOrigin, Operation, RecordTarget
+from grammosaic.research.quantity_readings import cited_quantities
 
 _PRESERVED_SCIENTIFIC_FIELDS = (
     "judgment_kind",
@@ -143,7 +144,11 @@ class SaveResearchRecord(Operation):
         description="Historical record replaced by this correction/retirement; "
         "this is not a supporting dependency.",
     )
-    action: Literal["note", "correct", "retire"] = "note"
+    action: Literal["note", "correct", "retire"] = Field(
+        default="note",
+        description="A note keeps existing judgments current. To replace or withdraw a judgment, "
+        "use correct or retire with its record ID in supersedes.",
+    )
     concern: ScientificConcern | None = Field(
         default=None,
         description="Optional scientific concern and its actual disposition; "
@@ -737,7 +742,16 @@ def _task_records(task_id, payload, artifacts, discussion_target):
     for origin in interpretation_provenance(task_id, payload, artifacts):
         origins[origin["entry_id"]] = origin
     entries.extend(interpretation_entries(task_id, payload, discussion_target, artifacts))
+    from grammosaic.app.evidence.references import original_evidence_location
+
     for item in entries:
+        for ref in item.evidence_refs:
+            artifact = artifacts.get(ref.partition("#")[0])
+            if artifact:
+                original, location = original_evidence_location(artifact, artifacts.get, ref)
+                if original and original.get("status") == "ok":
+                    pointer = location.partition("#")[2]
+                    item.quantity_readings.extend(cited_quantities(ref, original, pointer))
         item.record_type = "finding"
         item.origin = ChoiceOrigin(
             actor="assistant",
@@ -840,6 +854,8 @@ def apply_corrections(
             for field in _PRESERVED_SCIENTIFIC_FIELDS:
                 if field not in row.payload:
                     setattr(item, field, getattr(prior, field))
+            if same_evidence and not item.quantity_readings:
+                item.quantity_readings = prior.quantity_readings
             if same_evidence and not item.source_readings:
                 item.source_readings = prior.source_readings
             if same_evidence and not item.bindings:
@@ -1184,21 +1200,28 @@ def read_records(session, research, *, discussion_target=None, extra_entries=())
     return entries
 
 
-def read(service, owner, research_id, record_id):
-    with service.database.session() as session:
-        research = service.owned(session, owner, research_id)
-        entries = read_records(session, research)
-        item = next((r for r in entries if r.id == record_id), None)
-        if item is None:
-            raise NotFoundError("研究记录不存在。")
-        project_evidence_objects(session, research_id, entries, record_ids={record_id})
+def read_selected_records(session, research, record_ids):
+    """Return the same complete reading for each selected record, resolving shared evidence once."""
+    entries = read_records(session, research)
+    selected = {item.id: item for item in entries if item.id in record_ids}
+    project_evidence_objects(session, research.id, entries, record_ids=selected.keys())
+    for item in selected.values():
         if item.operation and item.operation.get("name") == "material_adoption_changed":
             from grammosaic.research.adoption_changes import change_readings
 
             item.operation = {
                 **item.operation,
-                "readings": change_readings(session, research_id, item.operation),
+                "readings": change_readings(session, research.id, item.operation),
             }
+    return selected
+
+
+def read(service, owner, research_id, record_id):
+    with service.database.session() as session:
+        research = service.owned(session, owner, research_id)
+        item = read_selected_records(session, research, {record_id}).get(record_id)
+        if item is None:
+            raise NotFoundError("研究记录不存在。")
         return item
 
 
@@ -1785,6 +1808,10 @@ def save(
             targets=effective_targets,
             key_comparisons=key_comparisons,
             source_readings=source_readings,
+            quantity_readings=[
+                reading for ref, original, pointer in observations
+                for reading in cited_quantities(ref, original, pointer)
+            ] if command.record_type == "finding" and command.action != "retire" else [],
             **scientific_fields,
             text=command.content,
             source_task=task.id if task else None,

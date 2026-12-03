@@ -7,6 +7,30 @@ from research_literature.reading.overview import overview
 from research_literature.reading.text import budget, digest
 
 
+def located_block(block):
+    """A native HTML chapter uses chapter and block anchors, even in a page-indexed shard."""
+    chapter = block.get("chapter")
+    if not isinstance(chapter, dict) or not chapter:
+        return block
+    return {
+        **{k: v for k, v in block.items() if k not in {"page", "pages", "page_idx"}},
+        "chapter": {k: v for k, v in chapter.items() if k != "page_idx"},
+        "location_kind": "chapter",
+    }
+
+
+def located_content(content):
+    if "hit" not in content:
+        return located_block(content)
+    return {
+        **content, "hit": located_block(content["hit"]),
+        **{key: [located_block(item) for item in content[key]]
+           for key in ("adjacent_blocks", "related_units", "chunks") if key in content},
+        **({"reading_span": located_block(content["reading_span"])}
+           if content.get("reading_span") else {}),
+    }
+
+
 class ChunkReader:
     def __init__(self, path):
         self.path = path.resolve()

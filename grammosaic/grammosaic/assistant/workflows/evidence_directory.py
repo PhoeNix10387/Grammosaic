@@ -269,6 +269,8 @@ def evidence_reading(result, results, *, supplied_matching=None):
     kind, answers = _SAVED_READER_SCOPES.get(name, (None, None))
     whole_value = pointer in {"", "/data", "/data/value"}
     value = ((original or {}).get("data") or {}).get("value") or {}
+    if name == "data.source_schema" and whole_value:
+        kind, answers = "source_schema", "Literal table and field names, source definitions and file row layout."
     if name == "data.connections" and whole_value:
         scopes = {
             "profiles": "Installed language-source and society-collection pairing populations.",
@@ -290,6 +292,9 @@ def evidence_reading(result, results, *, supplied_matching=None):
         run = {k: value[k] for k in ("id", "title") if value.get(k)}
         if run:
             location["run"] = run
+        if whole_value and value.get("status") == "succeeded" and value.get("stdout") and (original.get("input") or {}).get("return_stdout"):
+            kind, answers = "execution_output", "The receipt includes the requested printed output of the successful run."
+            location["stdout_read"] = evidence_read(root + "#/data/value/stdout")
         if whole_value and value.get("id") and value.get("resolved_files"):
             from grammosaic.data.sources.connections import selection_rule
 
@@ -494,7 +499,7 @@ def evidence_reading(result, results, *, supplied_matching=None):
         location.update(literature_reading(unit or value, reference))
         if name == "literature.contents" and "units" not in value and "reading" in location:
             location["reading"]["scope"] = "source_contents"
-    if original is not None and name and (name.startswith("literature.") or name in {"research.files", "variables.source"}):
+    if original is not None and name and (name.startswith("literature.") or name in {"research.files", "variables.read", "variables.source"}):
         observation = selected_source_observation(original, pointer)
         if observation:
             reading = location.setdefault("reading", {})
@@ -508,6 +513,8 @@ def evidence_reading(result, results, *, supplied_matching=None):
                     reading["location"] = {"page": hit["page"], "passage_id": hit["passage_id"]}
             if scope in {"title_only", "citation_only"}:
                 kind, answers = "source_metadata", "Source identity or location only."
+            elif scope == "measurement_definition":
+                kind, answers = "source_definition", "The selected published measurement wording or code meaning."
             elif scope == "selected_search_passage":
                 kind, answers = "source_text", "The selected passage returned by the library search."
             elif scope == "located_quotation":

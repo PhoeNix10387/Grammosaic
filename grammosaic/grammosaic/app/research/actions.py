@@ -782,6 +782,12 @@ class ResearchActionService:
             if user_message_operation_id is not None or user_reply
             else "host_continuation",
             references=references,
+            request=(
+                {"requested_output": "report", "origin": "host_continuation", "kind": "assistant"}
+                if background_from and not (user_message_operation_id or user_reply)
+                and (source.payload.get("request") or {}).get("requested_output") == "report"
+                else None
+            ),
             extra={
                 **({"background_from": background_from} if background_from else {}),
                 "delegated_request": source.payload.get("delegated_request")

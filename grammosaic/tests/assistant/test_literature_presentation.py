@@ -328,3 +328,33 @@ def test_unit_list_retains_all_text_and_distinguishes_shared_from_mixed_metadata
     assert page["units"] == [{k: v for k, v in unit.items()
                               if k not in {"work_id", "document_id", "raw"}} for unit in units]
     assert resolve({"E7": original}, page["full_units_ref"]) == units
+
+
+@pytest.mark.parametrize("name", ["literature.hybrid", "literature.keyword"])
+def test_search_hit_reread_keeps_full_passage_and_exact_source_siblings(name):
+    text = "A complete original passage. " * 200
+    hit = {"id": "fragment", "section_path": ["Pronouns"], "page": 0, "source_text": text,
+           "text": "indexed rendering", "quote_mode": "Resolve source spans", "spans": [{"unit": 3}]}
+    item = {"source": {"work_id": "w", "title": "Original", "year": 2001}, "hit": {"text": text},
+            "context": {"hit": hit, "related_units": [{"text": "Example printed in a table"}]}}
+    original = {"status": "ok", "tool": name, "result_ref": "E12", "data": {"items": [item]}}
+    pointer = "/data/items/0"
+    view = catalogue_reread(original, pointer)
+    assert view["text"] == text and str(view).count(text) == 1
+    assert view["location"]["page"] == 0 and view["location"]["quote_mode"] == hit["quote_mode"]
+    assert view["source"] == item["source"]
+    assert view["related"] == {"related_units": 1}
+    assert catalogue_reread(original, view["context_ref"].split("#")[1]) == item["context"]
+    assert catalogue_reread(original, pointer + "/hit/text") == text
+    assert catalogue_reread(original, "/data") == compact(original)["data"]
+
+
+def test_opening_html_passage_keeps_chapter_authorship_and_true_locator():
+    from grammosaic.assistant.workflows.literature_feedback import search_passage
+
+    chapter = {"id": "2", "title": "Chapter", "authors": "Chapter author", "url": "https://example.org/2"}
+    item = {"source": {"title": "Book", "authors": ["Editor"], "chapter": chapter, "location_kind": "chapter"},
+            "context": {"hit": {"text": "Actual passage", "section": "p3:b4", "section_path": ["Book", "Chapter", "Examples"], "pages": [3]}}}
+    result = search_passage(item, "E7#/data/items/0")
+    assert result["source"]["chapter"] == chapter
+    assert result["location"] == {"section": "Examples", "section_path": ["Book", "Chapter", "Examples"]}

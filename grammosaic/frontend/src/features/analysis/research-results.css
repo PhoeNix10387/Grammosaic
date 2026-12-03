@@ -262,3 +262,8 @@
   background: var(--color-surface-soft);
 }
 .finding-locator:has([aria-pressed="true"]) > button { color: var(--color-primary); }
+
+.research-finding .finding-question .markdown-reading {
+  color: var(--color-text-secondary);
+  font-size: 0.875em;
+}

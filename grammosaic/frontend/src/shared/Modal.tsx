@@ -39,6 +39,7 @@ function tabStops(dialog: HTMLDialogElement) {
   ).filter(
     (element) =>
       element.closest("dialog") === dialog &&
+      !element.hasAttribute("data-frame-return") &&
       element.tabIndex >= 0 &&
       !element.matches(":disabled") &&
       element.getClientRects().length > 0 &&
@@ -48,6 +49,7 @@ function tabStops(dialog: HTMLDialogElement) {
 
 export function Modal({
   title,
+  headingContent,
   open = true,
   close,
   children,
@@ -60,6 +62,7 @@ export function Modal({
   open?: boolean;
   discussionReference?: ModalDiscussionReference;
   title: string;
+  headingContent?: React.ReactNode;
   close?: () => void;
   children: React.ReactNode;
   className?: string;
@@ -156,6 +159,7 @@ export function Modal({
     const entry = { dialog, heading: heading.current! };
     opened.push(entry);
     if (!dialog.open) dialog.showModal();
+    if (assistantDock) setAssistantCollapsed(assistantDock.collapsedOnOpen());
     const detachAssistant = assistantDock?.attach(
       assistantSlot.current!,
       false,
@@ -201,8 +205,9 @@ export function Modal({
           ref={heading}
           tabIndex={layout === "reading" ? -1 : undefined}
         >
-          {title}
+          <span>{title}</span>
         </h2>
+        {headingContent}
         {assistantDock && (
           <button
             type="button"
@@ -329,6 +334,19 @@ export function Modal({
       ) : (
         content
       )}
+      <span
+        className="sr-only modal-frame-return"
+        data-frame-return=""
+        tabIndex={0}
+        onFocus={() => {
+          const dialog = ref.current;
+          if (!dialog || topModal()?.dialog !== dialog) return;
+          // A Tab leaving an embedded document does not bubble through this dialog.
+          const first = tabStops(dialog)[0];
+          if (first) first.focus({ preventScroll: true });
+          else if (heading.current) focusHeading(heading.current);
+        }}
+      />
     </dialog>
   );
 }

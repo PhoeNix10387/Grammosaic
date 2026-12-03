@@ -3,7 +3,7 @@
   "skills": [
     {
       "id": "research",
-      "version": "1.2.2",
+      "version": "1.2.4",
       "summary": "Advance bounded requests and explicit investigations using domain knowledge, empirical evidence and expert guidance",
       "files": [
         "SKILL.md",
@@ -19,11 +19,11 @@
         "worker": "Perform a bounded independent reading or return its findings",
         "delegation": "Deliver an explicitly delegated study, retain requested materials, and decide whether the scientific investigation can stop"
       },
-      "sha256": "f33473f9346d3b2ec78c7115090455927e73814d52df17a137665e702ef10808"
+      "sha256": "e869546c91f1558871e5e821b7533bbe3c0e766a25f0bb4c075ee17725e5cfed"
     },
     {
       "id": "materials",
-      "version": "1.0.19",
+      "version": "1.0.20",
       "summary": "Connect constructs to interpretable materials, samples, scopes and derived measurements",
       "files": [
         "SKILL.md",
@@ -45,11 +45,11 @@
         "transforms": "Interpret recoding, derived scales, composite measures and reduction axes; reuse fitted parameters",
         "measurement-format": "Produce and save code-generated measurements using the actual file contract"
       },
-      "sha256": "d4f87691d7bb146e7ada992c8872355000d10d7006cd5215b05c8bc3ddae0ba3"
+      "sha256": "788f5b74bad753655a87aed72c759b7ee56c331c0f1c23da44c885aa098926e1"
     },
     {
       "id": "analysis",
-      "version": "1.1.18",
+      "version": "1.1.21",
       "summary": "Choose analyses from the question, substantive knowledge and actual data; use specialist tools or open code",
       "files": [
         "SKILL.md",
@@ -83,11 +83,11 @@
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "19d12150b903b66917c0d634c64177a681be6646671b902cc32a79eaf5904e5c"
+      "sha256": "a138a221c2b60eb45fcd6cb643c1960a460699fe497e99a97c0f94f21e03cc0c"
     },
     {
       "id": "workbench",
-      "version": "1.1.20",
+      "version": "1.1.22",
       "summary": "Make research visible, follow precise user selections and expert corrections, and share judgments and actual connections",
       "files": [
         "SKILL.md",
@@ -109,7 +109,7 @@
         "operations": "Explain current interface entry points and operation effects when directions are needed",
         "history": "Organize nested research questions, supported transitions, expert corrections and synthesis for readable retrospective and ongoing work"
       },
-      "sha256": "9d8f8f2b50c1199c5509acee307ae421b9eee83ef39f540aa0a1f6190b4ca9c3"
+      "sha256": "a1212fc0a635ba54f6c90970f9cb507f5ef309a43099905144614467b7432585"
     },
     {
       "id": "reporting",
@@ -126,7 +126,7 @@
         "entry": "General interpretation, uncertainty, shared findings and final numerical-result delivery",
         "report": "Write a standalone report for a typologist new to the study: read definitions and sample context, explain comparisons, and connect original figures to supported findings"
       },
-      "sha256": "43b1e5fcfdbe2eb0f2c5b9700b20755ce610a0b8fd0ca452e0ffc1c21e75d0d7"
+      "sha256": "fb604bcc1c1f12d835c49c3710509643a8754f0635b37de5fb15532b163c35c7"
     },
     {
       "id": "literature",

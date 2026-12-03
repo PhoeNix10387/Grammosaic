@@ -186,7 +186,7 @@ export function NativeCodeView({
   onReference?: (reference: ResearchObjectReference | null) => void;
 }) {
   const [distribution, setDistribution] = useState<{
-    key: string; runId: string; name: string; rows?: number[]; label?: string;
+    key: string; runId: string; name: string; glottocodeColumn?: string; rows?: number[]; label?: string;
     groups?: {label: string; rows: number[]}[]; initialGroup?: string;
   }>();
   const [editing, setEditing] = useState(false);
@@ -329,7 +329,7 @@ export function NativeCodeView({
   if (!value) return <p role="status">正在读取原生图形…</p>;
   if (!draft && distribution?.key === artifactKey) return <SavedSampleDistribution
     title={value.title} origin="图表"
-    path={tableDistributionPath(run.research_id, distribution.runId, distribution.name)}
+    path={tableDistributionPath(run.research_id, distribution.runId, distribution.name, distribution.glottocodeColumn)}
     source={{researchId: run.research_id, runId: distribution.runId, name: distribution.name}}
     rows={distribution.rows} groups={distribution.groups} initialGroup={distribution.initialGroup} scopeLabel={distribution.label}
     onReference={onReference} back={() => setDistribution(undefined)} />;
@@ -347,7 +347,6 @@ export function NativeCodeView({
   const categoryScatter = chart.kind === "scatter" && chart.x_scale === "category";
   const labels = chart.category_labels ?? {};
   const categoryLabel = (key: string) => Object.hasOwn(labels, key) ? labels[key] : key;
-  const numericColumns = new Set([yi, lo, hi, ...(!categorical && !categoryScatter ? [xi] : [])]);
   const pointKey = column(chart.point_key);
   const categories = categoryScatter
     ? (chart.category_order ?? [])
@@ -504,13 +503,8 @@ export function NativeCodeView({
   const xLabelY = categorical
     ? headingY
     : bottom + 46 + (Math.max(1, ...tickLines.map((lines) => lines.length)) - 1) * 16;
-  const intervalNote =
-    chart.kind === "point_interval"
-      ? `点为保存的估计，横线为保存的区间。${zeroReference ? "虚线为0。" : ""}`
-      : null;
-  const noteY = bottom + 22;
   const plotHeight = categorical
-    ? bottom + (intervalNote ? 38 : 16)
+    ? bottom + 16
     : xLabelY + xLabelLines.length * 18 + 12;
   const legendY = categorical ? 22 : plotHeight + 18;
   const chartHeight =
@@ -528,6 +522,7 @@ export function NativeCodeView({
   );
   const sourceRunId = chart.source.run_id ?? run.id;
   const selectionByRow = new Map<number, Set<string>>();
+  const selectionLabels = new Map((value.selections ?? []).map(s => [s.id, s.label]));
   for (const selection of value.selections ?? []) {
     for (const source of selection.sources) {
       if ((source.run_id ?? run.id) !== sourceRunId ||
@@ -552,17 +547,19 @@ export function NativeCodeView({
   ))].sort((a, b) => a - b);
   const selectionTitle = selectedItems.length === 1 ? selectedItems[0].label : undefined;
   type MemberScope = {label: string; rows: number[]};
-  const distributionTargets = new Map<string, {runId: string; name: string; rows?: number[]; scopes?: MemberScope[]}>();
+  const distributionTargets = new Map<string, {runId: string; name: string; glottocodeColumn?: string; rows?: number[]; scopes?: MemberScope[]}>();
   if (!invalid && (!selected.length || selection.origin !== "linked")) {
     // Only an explicitly declared member table common to every selected mark can
     // supply the population of an aggregate. General evidence tables can differ.
     for (const binding of selectedItems[0]?.sources ?? []) {
       if (!binding.sample_members) continue;
       const runId = binding.run_id ?? run.id, name = binding.artifact_name;
-      const tableKey = JSON.stringify([runId, name]);
+      const glottocodeColumn = binding.glottocode_column ?? "glottocode";
+      const tableKey = JSON.stringify([runId, name, glottocodeColumn]);
       if (distributionTargets.has(tableKey)) continue;
       const sourcesPerMark = selectedItems.map(item => item.sources
-        .filter(s => s.sample_members && (s.run_id ?? run.id) === runId && s.artifact_name === name));
+        .filter(s => s.sample_members && (s.run_id ?? run.id) === runId && s.artifact_name === name &&
+          (s.glottocode_column ?? "glottocode") === glottocodeColumn));
       if (sourcesPerMark.every(sources => sources.length)) {
         const sources = sourcesPerMark.flat();
         const byGroup = new Map<string, Set<number>>();
@@ -572,7 +569,7 @@ export function NativeCodeView({
           for (const i of s.row_indices) byGroup.get(s.member_group)!.add(i);
         }
         distributionTargets.set(tableKey, {
-          runId, name, rows: [...new Set(sources.flatMap(s => s.row_indices))].sort((a,b) => a-b),
+          runId, name, glottocodeColumn, rows: [...new Set(sources.flatMap(s => s.row_indices))].sort((a,b) => a-b),
           scopes: byGroup.size ? [...byGroup].map(([label, indices]) => ({label, rows: [...indices].sort((a,b)=>a-b)})) : undefined,
         });
       }
@@ -718,7 +715,7 @@ export function NativeCodeView({
               key: artifactKey, ...target, label: selectionTitle,
               groups: target.scopes ?? spatialGroups,
             })}>
-              {selected.length ? "探索选区分布" : "探索分布"}{distributionTargets.size > 1 ? ` · ${target.name}` : ""}
+              {selected.length ? "探索选区分布" : "探索分布"}{distributionTargets.size > 1 ? ` · ${target.name}${target.glottocodeColumn && target.glottocodeColumn !== "glottocode" ? ` (${target.glottocodeColumn})` : ""}` : ""}
             </button>)}
           {onSaved && !editing && (
             <button ref={editButton} type="button" className="native-code-edit" onClick={() => {
@@ -943,6 +940,16 @@ export function NativeCodeView({
               const fill = color(p.group);
               const category = categorical || categoryScatter ? categoryLabel(p.row[xi]) : p.row[xi];
               const group = gi < 0 ? "" : chart.group_labels?.[p.group] ?? p.group;
+              const subjects = [...new Set(ids.filter(id => !generatedSelectionIds.has(id)).map(id => selectionLabels.get(id)).filter(Boolean))];
+              if (pointKey >= 0 && !subjects.length) subjects.push(p.row[pointKey]);
+              const markName = `${category}${gi >= 0 ? ` · ${group}` : ""}: ${formatNumber(p.y)}`;
+              const tooltip = [
+                ...subjects,
+                `${chart.x_label || chart.x}：${categorical || categoryScatter ? category : formatNumericText(category)}`,
+                `${chart.y_label || chart.y}：${formatNumber(p.y)}`,
+                ...(group ? [group] : []),
+                ...(lo >= 0 && hi >= 0 ? [`${chart.lower}–${chart.upper}：${formatNumericText(p.row[lo])}–${formatNumericText(p.row[hi])}`] : []),
+              ].join("\n");
               const toggle = (multi: boolean) =>
                 choose(
                   multi
@@ -960,7 +967,7 @@ export function NativeCodeView({
                   data-object-key={pointKey < 0 ? undefined : p.row[pointKey]}
                   role={ids.length ? "button" : undefined}
                   tabIndex={ids.length ? 0 : undefined}
-                  aria-label={`${category}${gi >= 0 ? ` · ${group}` : ""}: ${formatNumber(p.y)}`}
+                  aria-label={categoryScatter && subjects.length ? `${subjects.join("、")} · ${markName}` : markName}
                   aria-pressed={ids.length ? active : undefined}
                   onClick={
                     ids.length
@@ -979,14 +986,7 @@ export function NativeCodeView({
                   }
                   style={{ cursor: active ? "grab" : ids.length ? "pointer" : "crosshair" }}
                 >
-                  <title>
-                    {columns
-                      .map(
-                        (c, i) =>
-                          `${c}: ${numericColumns.has(i) ? formatNumericText(p.row[i]) : p.row[i]}`,
-                      )
-                      .join("\n")}
-                  </title>
+                  <title>{tooltip}</title>
                   {emphasized && (bar ? (
                     <rect x={Math.min(x(0), cx) - 3} y={cy - 9}
                       width={Math.abs(x(0) - cx) + 6} height="18"
@@ -1089,11 +1089,6 @@ export function NativeCodeView({
                 </tspan>
               ))}
             </text>
-            {intervalNote && (
-              <text x="22" y={noteY} fill={plotColors.muted} fontSize="12">
-                {intervalNote}
-              </text>
-            )}
           </g>
           {showLegend && (
             <g className="native-code-legend" role="group" aria-label="图例">
@@ -1178,6 +1173,9 @@ export function NativeCodeView({
           runId={sourceRunId}
           name={chart.source.artifact_name}
           rowIndices={selectedSourceRowIndices}
+          members={Array.from(distributionTargets).flatMap(([key, entry]) =>
+            key !== "chart" && entry.rows?.length ? [{...entry, key, rows: entry.rows}] : []
+          )}
         />
       </footer>}
     </section>

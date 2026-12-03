@@ -45,6 +45,23 @@ def register_tools(self, *, standalone_web=False):
             "List uploads, search and read passages in private PDFs, or inspect a file preview."
         ),
     )
+    from grammosaic.assistant.tools.handlers.code import SourceSchemaRead
+    from grammosaic.data.sources.domain_files import source_schema
+
+    self.tools["data.source_schema"] = Tool(
+        "data.source_schema",
+        "Inspect the installed raw database tables and literal columns for "
+        "code.execute files of kind source_table. "
+        "With table set, read the source field definitions including declared "
+        "missing codes, types and separators. "
+        "Returns metadata without executing code or reading data rows.",
+        SourceSchemaRead, c.ObjectOutput,
+        lambda ctx, args: {
+            "value": source_schema(self.service.exploration_assets(), args.source, args.table)
+        },
+        discovery_summary="Identify native database tables, columns, missing-value declarations and "
+        "the JSON layout before reading source data.",
+    )
     from grammosaic.research.data_connections import ConnectionQuery, read_connections
 
     self.tools["data.connections"] = Tool(
@@ -81,8 +98,8 @@ def register_tools(self, *, standalone_web=False):
         c.ObjectOutput,
         lambda ctx, args: {"value": read_connections(self.service, args)},
         discovery_summary=(
-            "Trace how a society was linked to a language: matching returns the installed rule, "
-            "a named pair and the reason it was selected. Coverage counts pairs with usable values. "
+            "List available language_source and society_collection_id combinations with kind=profiles. Matching takes both selectors and returns the installed rule, "
+            "a named pair and the reason it was selected. Coverage takes measurement_ids to count jointly usable objects. "
             "Look up source objects, original observations, Glottolog classification, direct "
             "EDGE matches by Glottocode and numerical paths by reference ID."
         ),
@@ -296,7 +313,8 @@ def register_tools(self, *, standalone_web=False):
                 "Save, correct or retire evidence-linked scientific judgments, concerns and "
                 "reasons for further work."
             ),
-            "Save, correct or retire an important research judgment or reason for further work.\n\n"
+            "Save a newly adopted judgment, change its claim or scope, or preserve a reason "
+            "that affects later work. Explanations of an existing finding stay in the discussion.\n\n"
             "Use a readable "
             "title/summary, essential qualifications and original evidence/targets. Update "
             "or retire it during the task when needed. Not a transcript of every tool or "
@@ -325,7 +343,7 @@ def register_tools(self, *, standalone_web=False):
             "triggers; it does not establish that a result is wrong or needs recalculation. "
             "Update through action=correct and supersedes; an addressed concern need not "
             "support the original conclusion, and unavailable evidence is not a passed check.",
-            records.SaveResearchRecord,
+            records.SaveAssistantJudgment,
             self.research_record_save,
             "workspace_write",
         ),
@@ -408,16 +426,19 @@ def register_tools(self, *, standalone_web=False):
             "use chart.save to create a first workbench figure from a saved CSV or revise an existing figure. Missing declarations "
             "do not establish that scientific choices have been reviewed. "
             "For a reusable external pairing, materials/data describes *.pairing.csv and its saved sample counts. "
-            "Write products under outputs/. files=observations takes public measurement_ids "
+            "files=observations takes public measurement_ids "
             "with optional explicitly requested scope and society collection; "
             "adoption is not required. "
             "It uses original public source definitions and deterministic source code meanings, "
             "never shelf adoption, material scope or shared research interpretations. Use multiple "
             "named files for independently scoped data. Its JSON contains original observations "
             "with object_key, raw value, availability and source. source_table takes a public "
-            "source and table, with optional columns and record_ids; table=null gives the schema "
+            "source and table. data.source_schema lists their names and fields "
+            "directly. Use filters to export relevant rows, and columns for projection; "
+            "table=null mounts the schema "
             "directory. A table export keeps native fields under rows[].values; see its "
-            "layout.collections.rows.values_fields in /work/files.json. attributes takes source object IDs for current foundation geography and "
+            "layout.collections.rows.values_fields in /work/files.json. attributes "
+            "takes source object IDs for current foundation geography and "
             "phylogeny; retained installations use their saved object_keys. phylogeny exports "
             "the saved EDGE subtree for explicit reference_ids, "
             "including grafted terminal branches "
@@ -785,8 +806,9 @@ def register_tools(self, *, standalone_web=False):
         "complete=false saves a private draft. Use the receipt's body_read to check that edition "
         "before publishing, or verify its returned checked_caption_changes when these cover "
         "the revision. For local wording or caption "
-        "changes send report_id and text_edits instead of resending the report. Submit a new "
-        "narrative for changes to evidence or figure identities. complete=true publishes the "
+        "changes send report_id and text_edits. Use citation_edits to revise the sources of "
+        "selected claims on that draft. Submit a new narrative for other changes to evidence "
+        "or figure identities. complete=true publishes the "
         "checked report_id without report prose. To also conclude a whole-study mandate, pass "
         "its current scientific closure_record_id after pending work completes. Supported and evidence-limited "
         "answers can conclude research; interrupted or blocked work remains incomplete. "
@@ -978,7 +1000,7 @@ def register_tools(self, *, standalone_web=False):
         ),
         (
             "workspace.plan.compare_start",
-            "Fit authorized binary plans for the same Y event on one frozen common sample.",
+            "Fit a baseline and all requested alternatives together on one frozen common sample for the same binary event.",
             "Send one ordered plans list with each saved plan ID and current version. "
             "Put the baseline first, including a saved plan with no predictors if requested. "
             "Include every alternative in the same call so all use the same response, "

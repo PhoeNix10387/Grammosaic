@@ -87,7 +87,7 @@ def fit_summary(data, result_ref):
     base = result_ref + "#/data"
     summary = {
         **fields(
-            findings, "event", "complement", "sample", "dependence_components",
+            findings, "event", "complement", "sample", "comparison_design", "dependence_components",
             "family_decomposition", "family_heterogeneity", "probability", "reference",
             "aggregation", "interval", "unavailable", "continuous_contrasts", "fit_checks",
             "ordered_endpoint_or_binary_differences",

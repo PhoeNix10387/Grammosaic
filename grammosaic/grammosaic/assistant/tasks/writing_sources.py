@@ -6,6 +6,7 @@ from sqlalchemy import func, literal_column, or_, select
 
 from grammosaic.app.evidence.references import (
     has_source_wording,
+    original_evidence_location,
     resolve,
     selected_source_observation,
     selected_upload_hit,
@@ -49,6 +50,48 @@ def _uploaded_reading(value, scope, hit=None):
         "source": {"title": source.get("title") or value["file"]["filename"],
                    "upload_id": value["file"]["id"]},
         "reading": {"scope": scope, "location": location},
+    }
+
+
+def located_writing_source(reference, load):
+    """Resolve a cited observation through the same source projection used to publish it."""
+    from grammosaic.app.report_narrative import (
+        literature_sources,
+        report_evidence,
+        report_source_reading,
+    )
+
+    root = reference.partition("#")[0]
+    artifact, exact = original_evidence_location(load(root), load, reference)
+    if not artifact or artifact.get("status") != "ok":
+        return {}
+    pointer = exact.partition("#")[2]
+    observed = selected_source_observation(artifact, pointer)
+    if not observed or observed["scope"] in {"citation_only", "title_only", "catalogue"}:
+        return {}
+    selected = resolve({exact.partition("#")[0]: artifact}, exact)
+    item = report_evidence(exact, artifact, selected)
+    if not report_source_reading(item):
+        return {}
+    (_, bibliography), = literature_sources([item])
+    location = item.value.get("location") if isinstance(item.value, dict) else None
+    if artifact["tool"] == "variables.source" and isinstance(selected, dict):
+        details = selected.get("source_details") or {}
+        section = details.get("section") or details.get("document") or {}
+        location = {
+            **(location or {}),
+            **{k: section[k] for k in ("section_id", "document_id", "id") if section.get(k)},
+        }
+    return {
+        "reading_kind": "source_text",
+        "answers": (
+            "Previously read source wording. This location can be cited at the stated scope."
+        ),
+        "available_for_writing": True,
+        "citation": {
+            "source_ref": exact, "scope": observed["scope"], "bibliography": bibliography,
+            **({"location": location} if location else {}),
+        },
     }
 
 

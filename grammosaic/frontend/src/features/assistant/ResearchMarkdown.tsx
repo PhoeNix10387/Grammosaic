@@ -1,3 +1,4 @@
+import { ReadingTable } from "../../shared/ReadingTable";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { remarkFormatNumbers } from "../../shared/remarkFormatNumbers";
@@ -12,6 +13,7 @@ export function ResearchMarkdown({ text }: { text: string }) {
           /^(https?:|mailto:|#)/i.test(url) ? defaultUrlTransform(url) : ""
         }
         components={{
+          table: ReadingTable,
           a: ({ children, href }) =>
             href ? (
               <a href={href} target="_blank" rel="noopener noreferrer">

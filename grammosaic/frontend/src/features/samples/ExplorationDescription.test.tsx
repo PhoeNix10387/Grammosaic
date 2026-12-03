@@ -120,11 +120,11 @@ it("distinguishes paired weights and original distributions and renders grouped 
     target: { value: "area" },
   });
   expect(
-    screen.getByRole("img", { name: "共同样本社会区域权重" }).textContent,
+    screen.getByRole("list", { name: "共同样本社会区域权重" }).textContent,
   ).toContain("未知 Area");
   expect(screen.queryByRole("button", { name: "区域构成数值" })).toBeNull();
   expect(
-    screen.getByRole("img", { name: "共同样本社会区域权重" }).textContent,
+    screen.getByRole("list", { name: "共同样本社会区域权重" }).textContent,
   ).toContain("1 社会记录");
 });
 it("pair drilldown explicitly retains or releases the group sample", () => {
@@ -326,7 +326,7 @@ it("shows twelve categories continuously with their full-population proportions 
     variables: [{ ...summary.variables[0], categories }],
   };
   render(<ExplorationDescription value={value} name={(id) => id} />);
-  const bars = screen.getByRole("img", { name: "类别有效值比例" });
+  const bars = screen.getByRole("list", { name: "类别有效值比例" });
   expect(bars.querySelectorAll(".description-bar-row")).toHaveLength(12);
   expect(bars.textContent).toContain("1.282%");
   expect(bars.textContent).toContain("15.385%");
@@ -400,8 +400,8 @@ it("separates complete paired units, variable reasons and missing fixed pairs wi
   expect(within(rows[2]).getByLabelText("固定配对：无固定配对")).toBeTruthy();
   expect(within(rows[2]).getByText("3")).toBeTruthy();
   expect(screen.getByText("固定连接与未配对原记录")).toBeTruthy();
-  expect(screen.getByLabelText("联合样本计数").textContent).toContain(
-    "候选8共同有效2",
+  expect(screen.getByRole("region", { name: "共同样本概览" }).textContent).toContain(
+    "2 / 8 候选",
   );
   expect(table.querySelector('[data-status="no_fixed_pair"]')).toBeTruthy();
   fireEvent.change(screen.getByLabelText("完整性读法"), {
@@ -510,7 +510,8 @@ it("keeps the main graph while switching composition and retains original-record
       value={{
         ...summary,
         family_composition: [
-          { root: "f", name: "Family", units: 1, weight: 1 },
+          { root: "a", name: "First", units: 1, weight: 1 },
+          { root: "b", name: "Second", units: 3, weight: 3 },
         ],
       }}
       name={(id) => id}
@@ -521,8 +522,10 @@ it("keeps the main graph while switching composition and retains original-record
     screen.getByRole("img", { name: "有效 2 / 4；未可用 2" }),
   ).toBeTruthy();
   expect(
-    screen.getByRole("img", { name: "共同样本语系权重" }).textContent,
+    screen.getByRole("list", { name: "共同样本语系权重" }).textContent,
   ).toContain("1 种语言");
+  const composition = screen.getByRole("list", { name: "共同样本语系权重" });
+  expect(composition.querySelector(".description-bar-row")?.textContent).toContain("Second");
   fireEvent.change(screen.getByLabelText("样本构成维度"), {
     target: { value: "area" },
   });
@@ -549,7 +552,7 @@ it("selects a pair from aligned original-record small plots by distinct material
       onPair={onPair}
     />,
   );
-  expect(screen.getAllByRole("img", { name: "类别有效值比例" })).toHaveLength(
+  expect(screen.getAllByRole("list", { name: "类别有效值比例" })).toHaveLength(
     3,
   );
   fireEvent.click(screen.getAllByRole("button", { name: "选作第一轴" })[0]);
@@ -575,7 +578,7 @@ it("shows zero common units without hiding valid original distributions or inven
   expect(
     screen.getByRole("img", { name: "有效 0 / 4；未可用 4" }),
   ).toBeTruthy();
-  expect(screen.getByRole("img", { name: "类别有效值比例" })).toBeTruthy();
+  expect(screen.getByRole("list", { name: "类别有效值比例" })).toBeTruthy();
   expect(screen.getByRole("img", { name: "连续变量直方图" })).toBeTruthy();
   expect(screen.getByText("未提供样本构成汇总")).toBeTruthy();
 });
@@ -610,11 +613,11 @@ it("aggregates categorical marginal weights from the saved joint cells", () => {
   render(<ExplorationDescription value={value} name={(id) => id} />);
   const marginals = screen.getByRole("region", { name: "共同样本边际分布" });
   expect(
-    within(marginals).getByRole("img", { name: "grambank:Y边际权重" })
+    within(marginals).getByRole("list", { name: "grambank:Y边际权重" })
       .textContent,
   ).toContain("A1");
   expect(
-    within(marginals).getByRole("img", { name: "dplace:X边际权重" })
+    within(marginals).getByRole("list", { name: "dplace:X边际权重" })
       .textContent,
   ).toContain("0.75");
 });
@@ -644,13 +647,31 @@ it("retains ordinal source order and shows invalid records only in the excluded 
   expect(
     screen.getByRole("img", { name: "有效 3 / 5；未可用 2" }),
   ).toBeTruthy();
-  const bars = screen.getByRole("img", { name: "类别有效值比例" });
+  const bars = screen.getByRole("list", { name: "类别有效值比例" });
   expect(
     Array.from(bars.querySelectorAll(".description-bar-row > span")).map(
-      (node) => node.textContent,
+      (node) => node.getAttribute("title"),
     ),
   ).toEqual([`z · ${longLabel}`, "a · Second"]);
   expect(bars.textContent).not.toContain("40%");
   expect(bars.textContent).not.toContain("累计");
   expect(screen.queryByLabelText("分布读法")).toBeNull();
+});
+
+it("reads numeric source codes by their meaning and preserves already named categories and counts", () => {
+  const variable = { ...summary.variables[0], valid_units: 6, weight: 6, categories: [
+    { code: "source-0", label: "0", weight: 1, proportion: 1/6 },
+    { code: "other", label: "Patrilineal", weight: 2, proportion: 2/6 },
+    { code: "third", label: "third", weight: 3, proportion: .5 },
+  ] };
+  const value = { ...summary, variables: [variable], pair: null, sample_variables: [variable.variable_id] };
+  render(<ExplorationDescription value={value} name={id => id} sourceCategory={(_id, code) =>
+    code === "source-0" ? { label: "0", description: "absent" } :
+    code === "third" ? { label: "Bilateral", description: "Longer definition" } : { description: "Other notes" }} />);
+  const list = screen.getByRole("list", { name: "类别有效值比例" });
+  expect(within(list).getByText("absent")).toBeTruthy();
+  expect(within(list).getByText("Patrilineal")).toBeTruthy();
+  expect(within(list).getByText("Bilateral")).toBeTruthy();
+  expect(within(list).getByText("50%")).toBeTruthy();
+  expect(within(list).queryByText("Other notes")).toBeNull();
 });

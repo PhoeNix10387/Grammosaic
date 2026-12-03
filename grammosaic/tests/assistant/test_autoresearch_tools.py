@@ -43,6 +43,7 @@ def test_autoresearch_native_tools_distinguish_execution_from_report_writing(too
         "closure_record_id",
         "report_id",
         "text_edits",
+        "citation_edits",
     }
     assert set(report_schema["$defs"]["ReportTextEdit"]["required"]) == {"before", "after"}
 

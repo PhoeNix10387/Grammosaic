@@ -175,6 +175,32 @@ it("previews actual rows and follows server-provided text offsets", async () => 
     undefined,
   );
 });
+it("keeps the displayed row range and page controls bound to the last successful read", async () => {
+  setup([saved]);
+  const page = (offset: number) => content({
+    format: "csv", offset, columns: ["原编码"], rows: [["000123.4500"]], total_rows: 64,
+  });
+  let rejectPage!: (cause: Error) => void;
+  vi.mocked(filesApi.preview)
+    .mockResolvedValueOnce(page(0))
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectPage = reject; }))
+    .mockResolvedValueOnce(page(30));
+  fireEvent.click(screen.getByRole("button", { name: saved.filename }));
+  const cell = await screen.findByRole("cell", { name: "000123.4500" });
+  const next = screen.getByRole("button", { name: "下一页" });
+  next.focus();
+  fireEvent.click(next);
+  expect(cell.isConnected).toBe(true);
+  expect(screen.getByLabelText("文件行分页").textContent).toContain("1–30");
+  rejectPage(new Error("连接中断"));
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("连接中断"));
+  expect(screen.getByRole("alert").textContent).toContain("仍显示原页");
+  expect(screen.getByRole("cell", { name: "000123.4500" })).toBe(cell);
+  fireEvent.click(screen.getByRole("button", { name: "重试读取" }));
+  expect(await screen.findByText(/31–60/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "下一页" })).toBe(next);
+  expect(filesApi.preview).toHaveBeenLastCalledWith("r", "f1", 30, 1, undefined);
+});
 it("switches XLSX sheets and resets the row offset", async () => {
   setup([{ ...saved, filename: "语言.xlsx" }]);
   vi.mocked(filesApi.preview)

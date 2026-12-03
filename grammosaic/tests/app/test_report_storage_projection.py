@@ -3,6 +3,7 @@
 from copy import deepcopy
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import event
 
 from grammosaic.app.evidence.references import resolve
@@ -66,10 +67,10 @@ def test_comparison_and_literature_keep_only_report_consumed_values():
     artifact = {
         "tool": "analysis.model_comparison",
         "status": "ok",
-        "data": {},
+        "data": {"value": {"value": comparison}},
         "input": {"left": {"result_id": "old"}, "right": {"result_id": "new"}},
     }
-    item = report_evidence("result:comparison", artifact, {"data": {"value": comparison}})
+    item = report_evidence("result:comparison", artifact, artifact)
     assert item.value["old"] == {"input": {"specification": specification}}
     assert item.value["elpd_new_minus_old"] == 1.25
     literature = report_evidence(
@@ -361,11 +362,24 @@ def test_literature_preserves_actual_chapter_authorship_and_location():
     evidence = report_evidence("read#/data/value/content/text", artifact, "Long chapter body")
     assert evidence.value["source"]["chapter"] == chapter
     bibliography = literature_sources([evidence])
-    assert "Chapter author" in bibliography[0][1]
-    assert "Actual chapter" in bibliography[0][1]
-    assert "Actual citation" in bibliography[0][1]
+    assert bibliography[0][1] == ["Actual citation", "https://example.org/chapter/12"]
+    assert evidence.value["source"]["chapter"]["authors"] == ["Chapter author"]
     assert "year" not in evidence.value["source"]
     assert "authors" not in evidence.value["source"]
+
+
+def test_two_readers_of_same_public_chapter_share_one_citation():
+    from types import SimpleNamespace
+    from grammosaic.app.report_narrative import literature_sources
+
+    chapter = {"id": "39", "citation": "Chapter author. Chapter in edited volume.", "url": "https://example.org/chapter/39"}
+    common = {"value": {"source": {"work_id": "book", "authors": ["Editor"], "chapter": chapter}}}
+    library = SimpleNamespace(tool="literature.read", reference="original#passage", **common)
+    feature = SimpleNamespace(tool="variables.source", reference="original#definition",
+                              value={"source": {k: chapter[k] for k in ("url", "citation")}})
+    assert literature_sources([library, feature]) == [(
+        [library.reference, feature.reference], [chapter["citation"], chapter["url"]]
+    )]
 
 
 def test_selected_chapters_of_same_book_have_distinct_bibliography_entries():
@@ -419,6 +433,22 @@ def test_measured_chapter_citation_needs_a_read_and_points_to_the_selected_sourc
     assert "Passage" not in str(saved.value)
 
 
+def test_exact_feature_passage_resolves_its_own_parameter_page_from_the_native_id():
+    from grammosaic.app.report_narrative import literature_sources, report_source_reading
+
+    item = {"source_details": {"source": {"database": "grambank", "version": "release"},
+                              "variable": {"variable_id": "GB028", "name": "First person"},
+                              "section": {"document_id": "grambank:document:variables:GB028:description",
+                                          "heading_path": ["Examples"], "text": "Attested forms."}}}
+    receipt = {"tool": "variables.source", "data": {"items": [item]}}
+    selected = report_evidence("r#/data/items/0", receipt, item)
+    assert report_source_reading(selected)
+    assert "https://grambank.clld.org/parameters/GB028" in literature_sources([selected])[0][1]
+    assert selected.value["location"]["section"] == "Examples"
+    metadata = report_evidence("r#/data/items/0/source_details/variable/name", receipt, "First person")
+    assert not report_source_reading(metadata)
+
+
 def test_variable_document_title_and_text_have_distinct_support():
     from grammosaic.app.report_narrative import report_evidence, report_source_reading
 
@@ -434,3 +464,76 @@ def test_variable_document_title_and_text_have_distinct_support():
         item = report_evidence(root + suffix, receipt, "metadata")
         assert item.reading_scope == "citation_only" and not report_source_reading(item)
         assert item.value["source"] == details["bibliography"]
+
+
+def test_located_probability_readings_separate_mean_median_interval_and_direction():
+    from research_methods.models.binary.probabilities import posterior_summary
+    from grammosaic.app.report_quantities import quantity_text
+    from grammosaic.modeling.methods.result_semantics import result_quantity_semantics
+
+    # Unequal posterior mean and median expose any silent statistic substitution.
+    posterior = posterior_summary([-0.9, 0, 0]).model_dump()
+    row = {"variable_id": "x", "from_code_id": "r", "to_code_id": "t", "posterior": posterior}
+    scientific = {
+        "quantity_semantics": result_quantity_semantics(),
+        "input": {"sample": {"languages": 3}, "outcome": {"name": "Outcome", "event": {"label": "present"}},
+                  "terms": [{"variable_id": "x", "levels": [
+                      {"code_id": "r", "label": "Reference"}, {"code_id": "t", "label": "Target"}]}]},
+        "category_probabilities": {"result": {"input_id": "frozen", "result_id": "fit", "differences": [row]}},
+    }
+    root = "result:fit"
+    artifact = {"status": "ok", "tool": "analysis.result", "result_ref": root, "data": {"value": scientific}}
+    base = root + "#/data/value/category_probabilities/result/differences/0"
+    def quantity(suffix, value):
+        return report_evidence(base + suffix, artifact, value).quantity_readings[0]
+
+    mean = quantity("/posterior/mean", posterior["mean"])
+    assert mean.values == {"mean": posterior["mean"]}
+    assert mean.semantics["selected_statistic"] == "posterior_mean" and "point_statistic" not in mean.semantics
+    assert mean.context["content_result_id"] == "fit" and mean.context["input_id"] == "frozen"
+    assert "Target 减 Reference" in quantity_text(mean)
+    assert "后验均值为 -30 个百分点" in quantity_text(mean)
+    assert "后验中位数" not in quantity_text(mean)
+    median = quantity("/posterior/median", 0)
+    assert "后验中位数为 0 个百分点" in quantity_text(median)
+    assert "区间" not in quantity_text(median)
+    assert "后验区间下端" in quantity_text(quantity("/posterior/q025", posterior["q025"]))
+    assert "95% 等尾后验区间" in quantity_text(quantity("", row))
+    assert not report_evidence(root, artifact, artifact).quantity_readings
+
+
+@pytest.mark.parametrize("html", [True, False])
+def test_citing_a_matched_passage_retains_its_own_source_location(html):
+    from grammosaic.app.report_narrative import literature_sources
+    hit = {"pages": [35], "section_path": ["Book", "A chapter", "Examples"], "text": "Example"}
+    item = {"source": {"title": "Source", "location_kind": "chapter" if html else "page"},
+            "hit": {"pages": [35]}, "context": {"hit": hit, "adjacent_blocks": [{"pages": [99]}]}}
+    receipt = {"tool": "literature.keyword", "status": "ok", "data": {"items": [item]}}
+    ref = "E8#/data/items/0"
+    evidence = report_evidence(ref, receipt, item)
+    assert evidence.value["location"] == ({"section": "Examples"} if html else {"pages": [35]})
+    assert "99" not in str(literature_sources([evidence]))
+    if html:
+        assert "页码" not in str(literature_sources([evidence]))
+
+
+def test_public_definition_can_be_cited_without_a_second_copy_of_the_source():
+    from grammosaic.app.report_narrative import report_evidence, report_source_reading, literature_sources
+    def item(id):
+        return {"measurement":{"id":id}, "definition":{"id":id, "name":"Word order",
+            "definition":"Both orders can occur in this construction.",
+            "value_domain":{"categories":[{"code":"x", "description":"Either order."}]}},
+            "interpretations":[{"meaning":"Expert's proposed grouping"}]}
+    items=[item("grambank:GB193"),item("wals:81A")]
+    receipt={"tool":"variables.read","data":{"items":items}}
+    for suffix in ("", "/definition", "/definition/definition", "/definition/value_domain/categories/0/description"):
+        evidence=report_evidence("r#/data/items/0"+suffix, receipt, None)
+        assert evidence.reading_scope == "measurement_definition" and report_source_reading(evidence)
+        assert "https://grambank.clld.org/parameters/GB193" in literature_sources([evidence])[0][1]
+    wals=report_evidence("r#/data/items/1/definition",receipt,None)
+    assert "https://wals.info/feature/81A" in literature_sources([wals])[0][1]
+    for suffix in ("", "#/data/items", "#/data/items/0/interpretations/0",
+                   "#/data/items/0/measurement/id", "#/data/items/0/definition/value_domain/categories/0/code"):
+        assert not report_source_reading(report_evidence("r"+suffix,receipt,None))
+    items[0]["definition"]["research_id"]="r"
+    assert not report_source_reading(report_evidence("r#/data/items/0/definition",receipt,None))

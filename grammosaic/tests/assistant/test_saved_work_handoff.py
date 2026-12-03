@@ -378,7 +378,10 @@ def test_runner_keeps_chain_when_a_successful_save_cannot_close_the_batch(
     elif blocked_by == "unknown_operation":
         ctx.unknown_operations.add("unresolved-operation")
     else:
-        ctx._discovery_batches = {"original-search": {"question": "Original pending search"}}
+        ctx._discovery_batches = {"original-search": {"pending": {
+            "search_plan": {"branches": []}, "candidate_groups": [],
+            "delivery": {"status": "partial", "items": []},
+        }}}
     clean_save = save_record("clean-save", qualification="A second reason for narrowing scope.")
     answer = response({"step": {"kind": "answer", "text": "Saved."}})
 
@@ -719,3 +722,22 @@ def test_consumed_script_has_exact_source_while_scientific_output_remains_visibl
         "data": {"value": {"id": "job", "status": "failed", "stderr": "missing file"}},
     }
     assert retained_receipt(failed) is None
+
+
+def test_console_output_of_saved_products_is_consumed_once_and_explicit_read_remains():
+    from grammosaic.assistant.workflows.segment_supply import retained_receipt
+
+    text = "scientific observation\n" * 100
+    receipt = {"tool": "code.execute", "status": "ok", "result_ref": "E9", "data": {"value": {
+        "status": "succeeded", "id": "trial", "stdout": text, "artifacts": [{"name": "members.csv"}]}}}
+    kept = retained_receipt(receipt)["data"]["value"]
+    assert "stdout" not in kept and kept["previous_stdout_ref"] == "E9#/data/value/stdout"
+    assert kept["artifacts"] == [{"name": "members.csv"}]
+    assert receipt["data"]["value"]["stdout"] == text
+    receipt["data"]["value"]["artifacts"] = []
+    retained = retained_receipt(receipt) or receipt
+    assert retained["data"]["value"]["stdout"] == text
+    receipt["tool"] = "code.read"
+    receipt["data"]["value"]["artifacts"] = [{"name": "members.csv"}]
+    retained = retained_receipt(receipt) or receipt
+    assert retained["data"]["value"]["stdout"] == text

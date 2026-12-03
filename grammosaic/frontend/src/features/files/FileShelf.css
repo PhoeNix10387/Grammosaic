@@ -35,21 +35,81 @@
   overflow-wrap: anywhere;
 }
 .file-reading {
-  padding: 16px;
+  padding: 14px clamp(14px, 2.5vw, 32px) 20px;
+}
+.file-reading-source,
+.file-reading nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .5rem 1rem;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.file-reading-source {
+  margin: 0 0 1rem;
+}
+.file-reading-source a {
+  margin-inline-start: auto;
+}
+.file-preview-window .modal-body:has(.file-reading[data-tabular]) {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+}
+.file-reading[data-tabular] {
+  min-inline-size: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
 }
 .file-table-scroll {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
-  max-height: 60vh;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--color-border);
+}
+.file-table-scroll:focus-visible {
+  outline: 2px solid var(--color-emphasis);
+  outline-offset: 2px;
 }
 .file-table-scroll table {
-  border-collapse: collapse;
-  font-size: 13px;
+  border-collapse: separate;
+  border-spacing: 0;
+  width: max-content;
+  min-width: 100%;
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
 }
-.file-table-scroll td,
-.file-table-scroll th {
-  padding: 6px 10px;
-  border: 1px solid var(--color-border);
+.file-table-scroll :is(td, th) {
+  max-width: 44ch;
+  padding: .52rem .75rem;
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
+  text-align: start;
+  vertical-align: top;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.file-table-scroll th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--color-surface-soft);
+  line-height: 1.4;
+}
+.file-table-scroll tbody tr:hover { background: var(--color-surface-soft); }
+.file-table-scroll[data-pin-label] tr > :first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  background: var(--color-surface);
+  z-index: 1;
+  box-shadow: 1px 0 var(--color-border);
+}
+.file-table-scroll[data-pin-label] thead th:first-child {
+  z-index: 3;
+  background: var(--color-surface-soft);
 }
 .file-text {
   white-space: pre-wrap;
@@ -57,7 +117,18 @@
   font: inherit;
 }
 .file-reading nav {
-  margin-top: 16px;
+  flex: none;
+  justify-content: flex-end;
+  align-items: center;
+  padding-top: .65rem;
+}
+.file-reading nav[aria-busy="true"] span {
+  color: var(--color-text-secondary);
+}
+.file-read-error {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
 }
 
 .file-shelf-upload {

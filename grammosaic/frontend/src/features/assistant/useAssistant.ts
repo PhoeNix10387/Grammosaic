@@ -359,8 +359,9 @@ export function useAssistant(
       references = [],
       parentTaskId = null,
       recommendationIndex,
+      requested_output,
       viewing,
-    }: Partial<Pick<StartTask, "references" | "viewing">> & {
+    }: Partial<Pick<StartTask, "references" | "viewing" | "requested_output">> & {
       parentTaskId?: string | null;
       recommendationIndex?: number;
     } = {},
@@ -371,6 +372,7 @@ export function useAssistant(
         (pending.current.body.question !== question ||
           pending.current.body.parent_id !== parentTaskId ||
           pending.current.body.recommendation_index !== recommendationIndex ||
+          pending.current.body.requested_output !== requested_output ||
           JSON.stringify(pending.current.body.references) !==
             JSON.stringify(references))
       ) {
@@ -393,6 +395,7 @@ export function useAssistant(
             origin: "user",
             parent_id: parentTaskId,
             recommendation_index: recommendationIndex,
+            requested_output,
             viewing,
             references,
           },

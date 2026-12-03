@@ -218,7 +218,7 @@ def _target_relation(targets, identities, requested):
 
 def relevant_memory(entries, identities, record_ids, task_ids, scoped_requirements, requested):
     """Follow actual correction and dependency edges in both directions as appropriate."""
-    from grammosaic.research.memory_contracts import study_wide_guidance
+    from grammosaic.research.memory_contracts import routine_operation, study_wide_guidance
 
     anchors = set(record_ids) | set(identities)
     by_id = {row["id"]: row for row in entries}
@@ -236,7 +236,10 @@ def relevant_memory(entries, identities, record_ids, task_ids, scoped_requiremen
         )
         global_guidance = rid not in scoped_requirements and study_wide_guidance(row)
         relation = _target_relation(targets, identities, requested)
-        nearby = row.get("source_task") in task_ids and relation != "different_part"
+        # A selected object supplies its own plots and backing records. A sibling
+        # execution in the same conversation carries no additional scientific scope.
+        separate_operation = requested and targets and routine_operation(row) and relation != "matches"
+        nearby = row.get("source_task") in task_ids and relation != "different_part" and not separate_operation
         cites_focus = any(_matches_focus(obj, identities, requested, evidence=True)
                          for obj in row.get("evidence_objects", []))
         if global_guidance or relation == "matches" or cites_focus or bindings & identities or (
@@ -366,7 +369,7 @@ def followup_frame(frame, history, parent_id=None):
     if not references and frame["current_request"].get("screen_focus_at_send"):
         references = [frame["current_request"]["screen_focus_at_send"]]
     targets, explicit_records = discussion_targets(
-        references, object_readings=frame.get("object_readings", [])
+        references, object_readings=frame.get("object_readings", []), requested_reads=frame.get("requested_reads", [])
     )
     identities = object_ids(frame)
     all_requirements = (frame.get("research_state") or {}).get("requirements", [])
@@ -400,14 +403,18 @@ def followup_frame(frame, history, parent_id=None):
             {k: a[k] for k in ("id", "parent_id", "title", "question", "read") if k in a}
             for a in relevant
         ]
+    from grammosaic.research.memory_contracts import routine_operation
+
+    memory = frame.get("research_memory") or {}
+    action_ids = {r["id"] for r in memory.get("entries", []) if routine_operation(r)} if targets else set()
     records.update(explicit_records)
     records.update(
         link["id"]
         for item in dialogue
         for link in item.get("research_record_links", [])
         if link.get("id") and item.get("source") == "assistant"
+        and not (item.get("record_relation") == "same_task_authoring" and link["id"] in action_ids)
     )
-    memory = frame.get("research_memory") or {}
     cited_refs = set()
     if "entries" in memory:
         tasks = {(frame["current_request"].get("original_message") or {}).get("task_id")} - {None}
@@ -454,6 +461,15 @@ def followup_frame(frame, history, parent_id=None):
                         item[key + "_count"] = len(item.pop(key))
             projected.append(item)
         frame["research_memory"] = {**memory, "entries": projected}
+        if targets:
+            kept = {row["id"] for row in selected}
+            dialogue = [dict(entry) for entry in dialogue]
+            for entry in dialogue:
+                if entry.get("record_relation") == "same_task_authoring":
+                    entry["research_record_links"] = [
+                        link for link in entry.get("research_record_links", []) if link.get("id") in kept
+                    ]
+            frame["recent_conversation"] = dialogue
         if previous_ids:
             frame["research_memory"]["supporting_records"] = [
                 {k: record[k] for k in ("id", "title", "reading_role", "status") if k in record}
@@ -524,6 +540,7 @@ def followup_frame(frame, history, parent_id=None):
                         "reading_kind",
                         "answers",
                         "available_for_writing",
+                        "citation",
                         "artifact",
                         "supplied_in_call",
                         "current_overview",

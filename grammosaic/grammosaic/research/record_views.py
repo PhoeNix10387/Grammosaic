@@ -14,6 +14,7 @@ from grammosaic.research.memory_contracts import (
     record_reading,
 )
 from grammosaic.research.objects import ChoiceOrigin, RecordTarget
+from grammosaic.research.quantity_readings import CitedQuantity
 
 
 class ResearchFindingGuidance(Model):
@@ -45,6 +46,7 @@ class ResearchFinding(Model):
     code_targets: list[RecordTarget] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     evidence_scope: str | None = None
+    quantity_readings: list[CitedQuantity] = Field(default_factory=list, exclude_if=lambda v: not v)
     key_comparisons: list[ResolvedKeyComparison] = Field(default_factory=list)
     research_question: str | None = None
     concern: ScientificConcern | None = None
@@ -98,6 +100,7 @@ def project_findings(records, matches, target_kind):
                 id=entry.id,
                 summary=entry.summary or entry.content or entry.text,
                 evidence_scope=entry.evidence_scope,
+                quantity_readings=entry.quantity_readings,
                 key_comparisons=entry.key_comparisons,
                 source_task=entry.source_task or "",
                 created_at=entry.created_at or "",

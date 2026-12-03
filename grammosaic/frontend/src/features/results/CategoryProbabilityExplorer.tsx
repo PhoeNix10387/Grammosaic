@@ -7,6 +7,10 @@ import { useState } from "react";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import type { components } from "../../shared/api/generated";
 import { Modal } from "../../shared/Modal";
+import {
+  ResearchElement,
+  requestResearchAttachment,
+} from "../../shared/ResearchElement";
 import type { RelationshipResult } from "../../shared/api/relationships";
 import { CategoryDifferenceMatrix } from "./CategoryDifferenceMatrix";
 import {
@@ -112,10 +116,9 @@ export function CategoryProbabilityExplorer({
   const definition = value.contrasts[selected]?.definition;
   const event = value.input.outcome?.event;
   const labelText = event?.label?.trim();
-  const eventLabel =
-    labelText && labelText !== event?.code_id && !/^[01]$/.test(labelText)
-      ? labelText
-      : undefined;
+  const eventLabel = labelText && !/^[-+]?\d+(?:\.\d+)?$/.test(labelText) && labelText !== event?.code_id
+    ? labelText
+    : event?.definition?.trim() || undefined;
   const firstSelected =
     selection?.variable_id === variable ? selection.cells[0] : undefined;
   const current = firstSelected
@@ -124,7 +127,8 @@ export function CategoryProbabilityExplorer({
           item.to_code_id === firstSelected.to_code_id &&
           item.from_code_id === firstSelected.from_code_id,
       )
-    : definition?.kind === "category_comparison" && definition.variable_id === variable
+    : definition?.kind === "category_comparison" &&
+        definition.variable_id === variable
       ? differences.find(
           (item) =>
             item.to_code_id === definition.numerator_code_id &&
@@ -144,9 +148,11 @@ export function CategoryProbabilityExplorer({
     if (index >= 0) onSelect(index);
   };
   const codes = new Set(levels.map((level) => level.code_id));
-  const hasMatrix = levels.length > 2 && differences.some(
-    (item) => codes.has(item.from_code_id) && codes.has(item.to_code_id),
-  );
+  const hasMatrix =
+    levels.length > 2 &&
+    differences.some(
+      (item) => codes.has(item.from_code_id) && codes.has(item.to_code_id),
+    );
   const isBinary = levels.length === 2;
   const otherDirection = isBinary
     ? differences.find(
@@ -184,34 +190,113 @@ export function CategoryProbabilityExplorer({
         ? [{ code_id, label, support: observation_support }]
         : [],
     );
-  const Point = levels.length > 2 ? "button" : "div";
+  const quoteSelection =
+    selection?.variable_id === variable && selection.cells.length
+      ? selection
+      : current && {
+          variable_id: variable,
+          cells: [
+            {
+              from_code_id: current.from_code_id,
+              to_code_id: current.to_code_id,
+            },
+          ],
+        };
+  const quoteReference =
+    categoryDiscussionReference ??
+    (discussionReference?.kind === "result" && quoteSelection
+      ? {
+          kind: "result" as const,
+          result_handle: discussionReference.result_handle,
+          input_id: discussionReference.input_id,
+          content_result_id: discussionReference.content_result_id,
+          category_difference_selection: quoteSelection,
+        }
+      : undefined);
+  const interval = current && (
+    <ProbabilityDifference
+      posterior={current.posterior}
+      target={{ label: label(current.to_code_id) }}
+      reference={{ label: label(current.from_code_id) }}
+      extent={probabilityDifferenceExtent(
+        differences.map((item) => item.posterior),
+      )}
+      statusLabel="当前概率差"
+      chartLabel="概率差"
+      endpointAction={directionAction}
+      summary={categoryDifferenceSummary(
+        label(current.to_code_id),
+        label(current.from_code_id),
+        current.posterior.median,
+        eventLabel,
+      )}
+    />
+  );
   const comparison = levels.length > 1 && (
     <section className="category-current-comparison" aria-label="所选概率差">
-      <h3>所选概率差</h3>
+      {!hasMatrix && <h3>所选概率差</h3>}
       {current ? (
-        <ProbabilityDifference
-          posterior={current.posterior}
-          target={{ label: label(current.to_code_id) }}
-          reference={{ label: label(current.from_code_id) }}
-          extent={probabilityDifferenceExtent(
-            differences.map((item) => item.posterior),
-          )}
-          statusLabel="当前概率差"
-          chartLabel="概率差"
-          endpointAction={directionAction}
-          summary={categoryDifferenceSummary(
-            label(current.to_code_id),
-            label(current.from_code_id),
-            current.posterior.median,
-            eventLabel,
-          )}
-        />
+        hasMatrix ? (
+          <div className="category-contrast-reading">
+            <div className="category-contrast-summary" aria-live="polite">
+              <p className="category-contrast-estimate">
+                <strong>
+                  {current.posterior.median > 0 ? "+" : ""}
+                  {formatNumber(100 * current.posterior.median)}
+                </strong>
+                <span>个百分点</span>
+              </p>
+              <div className="category-contrast-endpoints">
+                {quoteSelection && quoteSelection.cells.length > 1 && (
+                  <small>所选 {quoteSelection.cells.length} 格中的第一项</small>
+                )}
+                <p className="category-contrast-direction">{eventLabel ? `“${eventLabel}”的预测概率` : "预测事件概率"} · 后验中位估计</p>
+                <h3>
+                  {current.posterior.median === 0
+                    ? `${label(current.to_code_id)} 与 ${label(current.from_code_id)} 的差值中位数为零`
+                    : `${label(current.to_code_id)} 比 ${label(current.from_code_id)} ${current.posterior.median > 0 ? "高" : "低"}`}
+                </h3>
+                <p>
+                  95% 等尾后验区间 [{formatNumber(100 * current.posterior.q025)}
+                  , {formatNumber(100 * current.posterior.q975)}] 个百分点
+                  {current.posterior.q025 <= 0 && current.posterior.q975 >= 0 && "，方向仍不确定"}
+                  {current.posterior.q025 <= 0 &&
+                    current.posterior.q975 >= 0 &&
+                    " · 包含零，方向仍不确定"}
+                </p>
+              </div>
+            </div>
+            {research && quoteReference && (
+              <ResearchElement
+                researchId={research}
+                reference={quoteReference}
+                label="引用到讨论"
+                detail={
+                  quoteSelection && quoteSelection.cells.length > 1
+                    ? `所选 ${quoteSelection.cells.length} 格`
+                    : undefined
+                }
+                onOpen={() =>
+                  requestResearchAttachment(research, quoteReference)
+                }
+              />
+            )}
+          </div>
+        ) : (
+          interval
+        )
       ) : (
         <p className="category-matrix-note" role="status">
           {differences.length
             ? "请选择已保存的对比方向。"
             : "此 X 未保存概率差。"}
         </p>
+      )}
+      {hasMatrix && interval && (
+        <details className="category-contrast-details">
+          <summary>概率差区间图</summary>
+          {interval}
+        </details>
       )}
       {!current && directionAction}
       {!isBinary && !hasMatrix && (
@@ -334,7 +419,8 @@ export function CategoryProbabilityExplorer({
       aria-label="原保存类别概率与概率差"
     >
       <p className="category-probability-condition">
-        每一行都用同一批 {value.input.sample.languages} 种语言。模型依次把它们设为该行类别，
+        每一行都用同一批 {value.input.sample.languages}{" "}
+        种语言。模型依次把它们设为该行类别，
         保留各语言的其他条件，再按语言等权平均预测概率。{" "}
         <button
           type="button"
@@ -349,32 +435,31 @@ export function CategoryProbabilityExplorer({
         className={`category-probability-reading${hasMatrix ? " has-category-matrix" : ""}`}
       >
         {hasMatrix && (
-          <div className="category-difference-reading">
-            <CategoryDifferenceMatrix
-              levels={levels.map((level) => ({
-                code_id: level.code_id,
-                label: label(level.code_id),
-              }))}
-              differences={differences}
-              current={current}
-              selectedCells={
-                selection?.variable_id === variable ? selection.cells : undefined
-              }
-              onSelectCells={(cells) => {
-                setSelection(cells.length ? { variable_id: variable, cells } : undefined);
-                const first = cells[0];
-                if (first) choose(first.to_code_id, first.from_code_id);
-              }}
-              research={research}
-              discussionReference={categoryDiscussionReference}
-            />
-            {comparison}
-          </div>
+          <CategoryDifferenceMatrix
+            levels={levels.map((level) => ({
+              code_id: level.code_id,
+              label: label(level.code_id),
+            }))}
+            differences={differences}
+            current={current}
+            selectedCells={
+              selection?.variable_id === variable ? selection.cells : undefined
+            }
+            onSelectCells={(cells) => {
+              setSelection(
+                cells.length ? { variable_id: variable, cells } : undefined,
+              );
+              const first = cells[0];
+              if (first) choose(first.to_code_id, first.from_code_id);
+            }}
+          />
         )}
         <div className="category-probability-plot">
           <div className="result-plot-heading">
             <div>
-              <h3>{eventLabel ? `“${eventLabel}”的预测概率` : "各类别的预测概率"}</h3>
+              <h3>
+                {eventLabel ? `“${eventLabel}”的预测概率` : "各类别的预测概率"}
+              </h3>
               <p>中位数 · 95% 等尾后验区间</p>
             </div>
           </div>
@@ -389,7 +474,11 @@ export function CategoryProbabilityExplorer({
           <table className="category-probability-table">
             <thead>
               <tr>
-                <th scope="col">{value.input.measurements?.find((item) => item.variable_id === variable)?.name ?? "原类别"}</th>
+                <th scope="col">
+                  {hasMatrix ? "类别" : (value.input.measurements?.find(
+                    (item) => item.variable_id === variable,
+                  )?.name ?? "原类别")}
+                </th>
                 <th scope="col">
                   <span className="probability-scale">
                     <span>0%</span>
@@ -405,109 +494,127 @@ export function CategoryProbabilityExplorer({
                 .filter((item) =>
                   item.label.toLowerCase().includes(query.toLowerCase()),
                 )
-                .map((item) => (
-                  <tr
-                    key={item.code_id}
-                    className={
-                      current?.to_code_id === item.code_id
-                        ? "probability-selected"
-                        : current?.from_code_id === item.code_id
-                          ? "probability-reference"
-                          : undefined
-                    }
-                  >
-                    <th scope="row">
-                      {item.label}
-                      {current?.to_code_id === item.code_id ? (
-                        <small className="probability-role">目标</small>
-                      ) : current?.from_code_id === item.code_id ? (
-                        <small className="probability-role">参照</small>
-                      ) : null}
-                    </th>
-                    <td>
-                      <Point
-                        className={
-                          Point === "button"
-                            ? "probability-point-button"
-                            : "probability-point"
-                        }
-                        {...(Point === "button" && {
-                          type: "button" as const,
-                          "aria-label": `选择目标类别 ${item.label}`,
-                          onClick: () => {
-                            setSelection(undefined);
-                            choose(
-                              item.code_id,
-                              item.code_id === current?.from_code_id
-                                ? current?.to_code_id
-                                : current?.from_code_id,
-                            );
-                          },
-                        })}
-                      >
-                        <svg
-                          color={categoryColor(item.code_id, variable)}
-                          role="img"
-                          aria-label={`${item.label}：${percent(item.posterior.median)}，95% 等尾区间 ${percent(item.posterior.q025)} 至 ${percent(item.posterior.q975)}`}
-                          viewBox="0 0 104 12"
-                          preserveAspectRatio="xMidYMid meet"
+                .map((item) => {
+                  const from =
+                    item.code_id === current?.from_code_id
+                      ? current?.to_code_id
+                      : current?.from_code_id;
+                  const saved = differences.find(
+                    ({ to_code_id, from_code_id }) =>
+                      to_code_id === item.code_id && from_code_id === from,
+                  );
+                  const Point = (hasMatrix ? saved : levels.length > 2)
+                    ? "button"
+                    : "div";
+                  return (
+                    <tr
+                      key={item.code_id}
+                      className={
+                        current?.to_code_id === item.code_id
+                          ? "probability-selected"
+                          : current?.from_code_id === item.code_id
+                            ? "probability-reference"
+                            : undefined
+                      }
+                    >
+                      <th scope="row">
+                        {item.label}
+                        {current?.to_code_id === item.code_id ? (
+                          <small className="probability-role">目标</small>
+                        ) : current?.from_code_id === item.code_id ? (
+                          <small className="probability-role">参照</small>
+                        ) : null}
+                      </th>
+                      <td>
+                        <Point
+                          className={
+                            Point === "button"
+                              ? "probability-point-button"
+                              : "probability-point"
+                          }
+                          {...(Point === "button" && {
+                            type: "button" as const,
+                            "aria-label": `选择目标类别 ${item.label}`,
+                            onClick: () => {
+                              if (hasMatrix && saved) {
+                                setSelection({
+                                  variable_id: variable,
+                                  cells: [
+                                    {
+                                      from_code_id: saved.from_code_id,
+                                      to_code_id: saved.to_code_id,
+                                    },
+                                  ],
+                                });
+                              }
+                              choose(item.code_id, from);
+                            },
+                          })}
                         >
-                          {[2, 52, 102].map((tick) => (
+                          <svg
+                            color={categoryColor(item.code_id, variable)}
+                            role="img"
+                            aria-label={`${item.label}：${percent(item.posterior.median)}，95% 等尾区间 ${percent(item.posterior.q025)} 至 ${percent(item.posterior.q975)}`}
+                            viewBox="0 0 104 12"
+                            preserveAspectRatio="xMidYMid meet"
+                          >
+                            {[2, 52, 102].map((tick) => (
+                              <line
+                                key={tick}
+                                x1={tick}
+                                x2={tick}
+                                y1="2"
+                                y2="10"
+                                className="probability-axis"
+                              />
+                            ))}
                             <line
-                              key={tick}
-                              x1={tick}
-                              x2={tick}
-                              y1="2"
-                              y2="10"
+                              x1="2"
+                              x2="102"
+                              y1="6"
+                              y2="6"
                               className="probability-axis"
                             />
-                          ))}
-                          <line
-                            x1="2"
-                            x2="102"
-                            y1="6"
-                            y2="6"
-                            className="probability-axis"
-                          />
-                          <line
-                            x1={2 + 100 * item.posterior.q025}
-                            x2={2 + 100 * item.posterior.q975}
-                            y1="6"
-                            y2="6"
-                            className="probability-interval"
-                          />
-                          {[item.posterior.q025, item.posterior.q975].map(
-                            (bound, index) => (
-                              <line
-                                key={index}
-                                x1={2 + 100 * bound}
-                                x2={2 + 100 * bound}
-                                y1="4"
-                                y2="8"
-                                className="probability-cap"
-                              />
-                            ),
-                          )}
-                          <circle
-                            cx={2 + 100 * item.posterior.median}
-                            cy="6"
-                            r="2"
-                          />
-                        </svg>
-                      </Point>
-                    </td>
-                    <td
-                      className="probability-value"
-                      title={`95% 等尾区间 ${percent(item.posterior.q025)} 至 ${percent(item.posterior.q975)}`}
-                    >
-                      {percent(item.posterior.median)}
-                    </td>
-                  </tr>
-                ))}
+                            <line
+                              x1={2 + 100 * item.posterior.q025}
+                              x2={2 + 100 * item.posterior.q975}
+                              y1="6"
+                              y2="6"
+                              className="probability-interval"
+                            />
+                            {[item.posterior.q025, item.posterior.q975].map(
+                              (bound, index) => (
+                                <line
+                                  key={index}
+                                  x1={2 + 100 * bound}
+                                  x2={2 + 100 * bound}
+                                  y1="4"
+                                  y2="8"
+                                  className="probability-cap"
+                                />
+                              ),
+                            )}
+                            <circle
+                              cx={2 + 100 * item.posterior.median}
+                              cy="6"
+                              r="2"
+                            />
+                          </svg>
+                        </Point>
+                      </td>
+                      <td
+                        className="probability-value"
+                        title={`95% 等尾区间 ${percent(item.posterior.q025)} 至 ${percent(item.posterior.q975)}`}
+                      >
+                        {percent(item.posterior.median)}
+                      </td>
+                    </tr>
+                  );
+                })}
             </tbody>
           </table>
         </div>
-        {!hasMatrix && comparison}
+        {comparison}
       </div>
       {details && (
         <Modal
@@ -517,12 +624,14 @@ export function CategoryProbabilityExplorer({
           close={() => setDetails(false)}
         >
           <p>
-            每一档都保留这 {value.input.sample.languages} 种语言原有的其他特征、谱系和地理背景。
+            每一档都保留这 {value.input.sample.languages}{" "}
+            种语言原有的其他特征、谱系和地理背景。
             一种语言对应多个社会时，先按原权重合并这些社会的线性预测值，再算出该语言的概率。
             最后对各语言的概率取平均，每种语言权重相同。
           </p>
           <p>
-            点是上述平均概率在各次后验抽样中的中位数。线段给出该档概率的 95% 等尾后验区间。
+            点是上述平均概率在各次后验抽样中的中位数。线段给出该档概率的 95%
+            等尾后验区间。
             {term.kind === "ordinal"
               ? "类别保持原顺序。"
               : "类别保持原标签顺序，不按概率排序。"}

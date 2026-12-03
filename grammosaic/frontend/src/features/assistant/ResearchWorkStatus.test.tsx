@@ -91,6 +91,18 @@ function openDetails() {
 }
 afterEach(cleanup);
 
+it("leaves the work surface clear before the first task and shows its first submission immediately", async () => {
+  const empty = props({ task: undefined, tasks: [] });
+  empty.study.server.delegations = [];
+  const view = render(<ResearchWorkStatus {...empty} />);
+  await act(async () => {});
+  expect(screen.queryByRole("region", { name: "当前研究工作" })).toBeNull();
+  view.rerender(<ResearchWorkStatus {...empty} submitting />);
+  expect(screen.getByRole("status").textContent).toContain("正在确认发送");
+  view.rerender(<ResearchWorkStatus {...empty} connectionError="连接中断" />);
+  expect(screen.getByRole("status").textContent).toContain("暂时无法确认工作状态");
+});
+
 it("resumes the stopped research delegation from the HUD", async () => {
   const stopped = task("current", "stopped", {
     generation: 2,
@@ -538,7 +550,7 @@ it("discards late questions from the previous research and refreshes pending que
   await act(async () => resolve([question()]));
   expect(screen.queryByText(/原缺失记录/)).toBeNull();
   expect(
-    within(screen.getByLabelText("当前研究工作")).queryByRole("button", {
+    screen.queryByRole("button", {
       name: "回答此问题",
     }),
   ).toBeNull();

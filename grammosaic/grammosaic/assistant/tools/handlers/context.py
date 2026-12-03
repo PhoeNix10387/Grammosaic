@@ -13,16 +13,19 @@ def memory_discussion_target(references):
     for reference in references:
         if reference["kind"] == "result":
             owned = reference["value"]
-            plan = owned["plan"]
-            target = {
-                "analysis_contract": plan["specification"]["version"],
-                "analysis_plan": plan["id"],
-                "analysis_revision": plan["revision"],
-                "analysis_input_job": owned["input_job_id"],
-                "analysis_input_id": owned["value"]["input"]["input_id"],
-                "analysis_result": owned["id"],
-                "analysis_content_result_id": owned["value"]["result_id"],
-            }
+            if owned.get("scope") == "selection":
+                target = owned["binding"]
+            else:
+                plan = owned["plan"]
+                target = {
+                    "analysis_contract": plan["specification"]["version"],
+                    "analysis_plan": plan["id"],
+                    "analysis_revision": plan["revision"],
+                    "analysis_input_job": owned["input_job_id"],
+                    "analysis_input_id": owned["value"]["input"]["input_id"],
+                    "analysis_result": owned["id"],
+                    "analysis_content_result_id": owned["value"]["result_id"],
+                }
         elif reference["kind"] == "predictive":
             target = reference.get("target")
             if target is None:

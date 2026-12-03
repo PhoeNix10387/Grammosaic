@@ -83,12 +83,12 @@ def test_authored_title_event_label_escaped_and_source_identity_kept(result):
 
 
 def test_display_precision_preserves_tiny_nonzero_and_full_numeric_input():
-    from grammosaic.app.report_figures import _exact, _number
+    from grammosaic.app.report_figures import _exact, format_number
 
-    assert _number(60.12345678) == "60.123"
-    assert _number(-0.00000012345) == "-1.235e-07"
-    assert _number(0) == "0"
-    assert _number(123456789.123456) == "123456789.123"
+    assert format_number(60.12345678) == "60.123"
+    assert format_number(-0.00000012345) == "-1.235e-07"
+    assert format_number(0) == "0"
+    assert format_number(123456789.123456) == "123456789.123"
     assert 'title="1.2345e-07"' in _exact(0.00000012345)
 
 

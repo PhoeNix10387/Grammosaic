@@ -14,7 +14,7 @@ import { ReadFeedback } from "../../shared/ReadFeedback";
 import { materialSelectionScope } from "../../shared/researchVariables";
 import { MaterialScopeEditor } from "./MaterialScopeEditor";
 import { ReductionResult } from "./ReductionResult";
-import { TransformComparisonView } from "./TransformComparisonView";
+import { SavedTransformComparison } from "./SavedTransformComparison";
 import {
   TransformEditor,
   type TransformEditorDraft,
@@ -246,17 +246,6 @@ export function MaterialProcessingWorkspace({
       ? JSON.stringify([research, calculationId])
       : null,
     (signal) => workspaceApi.reduction(research, calculationId!, signal),
-  );
-  const comparison = useRelationshipRead(
-    saved?.product
-      ? JSON.stringify([research, saved.product.measurement.id])
-      : null,
-    (signal) =>
-      workspaceApi.transformComparison(
-        research,
-        saved!.product!.measurement.id,
-        signal,
-      ),
   );
   const source = inputsRead.value?.[materialIds[0]];
   const sourceVariable = source?.variables[0];
@@ -515,16 +504,13 @@ export function MaterialProcessingWorkspace({
           {savedMaterials(saved)}
           {saved.product && (
             <section aria-label="加工前后变化">
-              <ReadFeedback label="加工对照" {...comparison} />
-              {comparison.value && (
-                <TransformComparisonView
-                  key={saved.product.measurement.id}
-                  value={comparison.value}
-                  researchId={research}
-                  onReferenceChange={onDiscussionReference}
-                  referenceActive={visible}
-                />
-              )}
+              <SavedTransformComparison
+                key={saved.product.measurement.id}
+                variableId={saved.product.measurement.id}
+                research={research}
+                onReferenceChange={onDiscussionReference}
+                active={visible}
+              />
             </section>
           )}
         </section>

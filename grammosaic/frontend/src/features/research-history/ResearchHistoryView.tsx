@@ -1,3 +1,4 @@
+import { progressFor, useGroupProgress } from "../analysis/groupProgress";
 import {
   useEffect,
   useId,
@@ -81,6 +82,12 @@ const sourceLabels: Partial<Record<SourceRef["kind"], string>> = {
   job: "执行详情",
   revision: "修订",
 };
+function sourceTitle(source: HistorySource) {
+  return source.title && source.title !== source.ref.kind
+    ? source.title
+    : sourceLabels[source.ref.kind] ?? "研究内容";
+}
+
 const attention: Record<string, string> = {
   running: "进行中",
   queued: "排队中",
@@ -301,12 +308,19 @@ function HistoryView({
     const byActivity = new Map<string, PathNode[]>();
     const visibleRuns = new Map((catalog?.analyses ?? [])
       .filter(item => item.target?.kind === "job").map(item => [item.target!.id, item.activity_id ?? ungroupedId]));
+    const counts = new Map<string, number>();
     for (const item of catalog?.items ?? []) {
+      if (item.method_id) counts.set(item.method_id, (counts.get(item.method_id) ?? 0) + 1);
+    }
+    for (const item of catalog?.items ?? []) {
+      const distinguishRun = item.method_id && (counts.get(item.method_id) ?? 0) > 1 && item.run_at;
       const saved = path?.nodes.find(node => node.target?.kind === item.target.kind && node.target.id === item.target.id);
       const node: PathNode = {
         id: JSON.stringify(item.target),
         kind: "work", role: saved?.role ?? "analysis", status: saved?.status ?? "saved",
-        summary: "", title: item.title,
+        summary: "", title: distinguishRun ? item.title + " · " + new Date(item.run_at!).toLocaleString("zh-CN", {
+          month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+        }) : item.title,
         target: item.target,
       };
       for (const id of item.activity_ids.length ? item.activity_ids : [ungroupedId]) {
@@ -334,6 +348,7 @@ function HistoryView({
       ),
   );
   const discussion = sources.filter(isDiscussion);
+  const currentProgress = progressFor(useGroupProgress(), selectedSource ? [selectedSource] : sources.map(source => source.ref));
   const selectedSummary = sources.find(
     (source) =>
       selectedSource && sourceKey(source.ref) === sourceKey(selectedSource),
@@ -674,6 +689,7 @@ function HistoryView({
               )}
             </header>
             <div className="history-local-context">
+              {currentProgress && (selectedSource || chosenActivity) && <small>当前进展 · {currentProgress.label}</small>}
                 {mode === "overview" && !chosenActivity?.reviewed_change && chosenActivity?.question && chosenActivity.question.trim() !== chosenActivity.title.trim() && (
                   <MarkdownReading text={chosenActivity.question} />
                 )}
@@ -713,24 +729,6 @@ function HistoryView({
                     <details><summary>查看原判断</summary><p>{chosenActivity.reviewed_change.previous}</p></details>
                   </section>
                 )}
-                {activities.some(
-                  (activity) => activity.parent_id === chosenActivity.id,
-                ) && (
-                  <div className="history-child-links">
-                    {activities
-                      .filter(
-                        (activity) => activity.parent_id === chosenActivity.id,
-                      )
-                      .map((activity) => (
-                        <button
-                          key={activity.id}
-                          onClick={() => selectActivity(activity.id)}
-                        >
-                          {activity.title} →
-                        </button>
-                      ))}
-                  </div>
-                )}
                 {judgmentSources.length > 0 && (
                   <section className="history-judgments" aria-label="当前判断">
                     <h4>判断与推进理由</h4>
@@ -740,9 +738,7 @@ function HistoryView({
                         onClick={() => selectSource(source)}
                       >
                         <strong>
-                          {source.title === source.ref.kind
-                            ? (sourceLabels[source.ref.kind] ?? "研究内容")
-                            : source.title}
+                          {sourceTitle(source)}
                         </strong>
                         {attention[source.status ?? ""] && (
                           <span>{attention[source.status!]}</span>
@@ -768,10 +764,10 @@ function HistoryView({
                             else selectSource(source);
                           }}
                         >
-                          {sourceLabels[source.ref.kind] !== source.title && (
+                          {sourceLabels[source.ref.kind] !== sourceTitle(source) && (
                             <span>{sourceLabels[source.ref.kind]}</span>
                           )}
-                          <strong>{source.title}</strong>
+                          <strong>{sourceTitle(source)}</strong>
                           {attention[source.status ?? ""] && (
                             <small>{attention[source.status!]}</small>
                           )}
@@ -779,6 +775,24 @@ function HistoryView({
                       ))}
                     </div>
                   </section>
+                )}
+                {activities.some(
+                  (activity) => activity.parent_id === chosenActivity.id,
+                ) && (
+                  <div className="history-child-links">
+                    {activities
+                      .filter(
+                        (activity) => activity.parent_id === chosenActivity.id,
+                      )
+                      .map((activity) => (
+                        <button
+                          key={activity.id}
+                          onClick={() => selectActivity(activity.id)}
+                        >
+                          {activity.title} →
+                        </button>
+                      ))}
+                  </div>
                 )}
               </>
             )}
@@ -836,9 +850,7 @@ function HistoryView({
               {selectedSource && (
                 <section className="history-original" aria-label="原内容阅读">
                   <h4 tabIndex={-1} ref={sourceHeading}>
-                    {selectedSummary?.title ||
-                      sourceLabels[selectedSource.kind] ||
-                      "原内容"}
+                    {selectedSummary ? sourceTitle(selectedSummary) : sourceLabels[selectedSource.kind] ?? "原内容"}
                   </h4>
                   {onDiscuss && (
                     <button
@@ -981,9 +993,7 @@ function SourceRow({
         )}
       </span>
       <strong>
-        {source.title === source.ref.kind
-          ? (sourceLabels[source.ref.kind] ?? "研究内容")
-          : source.title}
+        {sourceTitle(source)}
       </strong>
       {source.excerpt && source.excerpt !== source.title && (
         <p>{source.excerpt}</p>

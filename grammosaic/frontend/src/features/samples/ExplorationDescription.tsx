@@ -66,6 +66,7 @@ type Summary = NonNullable<ExplorationResult["descriptive"]>;
 type Distribution = Summary["variables"][number];
 const number = (value: number | null | undefined) =>
   value == null ? "不可计算" : formatNumber(value);
+const numericCode = /^[-+]?\d+(?:\.\d+)?$/;
 const proportion = (value: number | null | undefined) =>
   value == null ? "不可计算" : `${number(value * 100)}%`;
 const unitLabel = (unit: string) =>
@@ -112,77 +113,66 @@ function PageControls({
     </nav>
   );
 }
-export function Bars({
+function Bars({
   rows,
   percent = false,
   label,
+  quantity,
 }: {
   rows: {
     label: string;
+    id?: string;
+    code?: string;
     value: number | null;
     detail?: string;
     color?: string;
     unit?: string;
-    onSelect?: () => void;
   }[];
   percent?: boolean;
   label: string;
+  quantity?: string;
 }) {
   const [query, setQuery] = useState("");
-  const maximum = percent
-    ? 1
-    : Math.max(...rows.map((row) => row.value ?? 0), 1);
+  const searchable = rows.length > 20;
+  const term = searchable ? query.trim().toLowerCase() : "";
+  const visible = term
+    ? rows.filter(row => `${row.label} ${row.code ?? ""}`.toLowerCase().includes(term))
+    : rows;
+  const maximum = percent ? 1 : Math.max(1, ...rows.map(row => row.value ?? 0));
   return (
-    <div className="description-bars" aria-label={label}>
-      {rows.length > 20 && (
+    <div className="description-bars">
+      {searchable && (
         <input
+          type="search"
           aria-label={`查找${label}`}
-          placeholder="查找类别"
+          placeholder="筛选名称"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={event => setQuery(event.target.value)}
         />
       )}
-      <div
-        className="description-bars-scroll"
-        tabIndex={0}
-        role={rows.some((row) => row.onSelect) ? "group" : "img"}
-        aria-label={label}
-      >
-        {rows
-          .filter((row) =>
-            row.label.toLowerCase().includes(query.toLowerCase()),
-          )
-          .map((row, index) => (
-            <div
-              className="description-bar-row"
-              key={index}
-              role={row.onSelect ? "button" : undefined}
-              tabIndex={row.onSelect ? 0 : undefined}
-              onClick={row.onSelect}
-              onKeyDown={(event) => {
-                if (
-                  row.onSelect &&
-                  (event.key === "Enter" || event.key === " ")
-                ) {
-                  event.preventDefault();
-                  row.onSelect();
-                }
-              }}
-            >
-              <span title={row.label}>{row.label}</span>
-              <div className="description-bar-track">
-                <span
-                  style={{ width: `${(100 * (row.value ?? 0)) / maximum}%`, backgroundColor: row.color }}
-                />
-              </div>
-              <strong>
-                {percent ? proportion(row.value) : number(row.value)}
-                {row.unit && ` ${row.unit}`}
-              </strong>
-              {row.detail && <small>{row.detail}</small>}
+      {quantity && (
+        <div className="distribution-bar-head" aria-hidden="true">
+          <span>来源类别</span><span>有效值占比</span><span>{quantity}</span>
+        </div>
+      )}
+      <ul className="description-bars-scroll" aria-label={label}>
+        {visible.map(row => (
+          <li className="description-bar-row" key={row.id ?? row.code ?? row.label}>
+            <span className="distribution-category" title={row.code ? `${row.code} · ${row.label}` : row.label}>
+              {row.label}{row.code && row.code !== row.label && <small>{row.code}</small>}
+            </span>
+            <div className="description-bar-track" aria-hidden="true">
+              <span style={{ width: `${100 * (row.value ?? 0) / maximum}%`, backgroundColor: row.color }} />
             </div>
-          ))}
-      </div>
+            <strong>
+              {percent ? proportion(row.value) : number(row.value)}
+              {row.unit && ` ${row.unit}`}
+            </strong>
+            {row.detail && <small>{quantity && <span className="sr-only">{quantity} </span>}{row.detail}</small>}
+          </li>
+        ))}
+      </ul>
+      {term && visible.length === 0 && <p className="distribution-no-match" role="status">没有匹配的名称。</p>}
     </div>
   );
 }
@@ -227,7 +217,9 @@ function DistributionView({
   value,
   paired,
   unit,
+  categoryLabel,
 }: {
+  categoryLabel?: (id: string, code: string) => string;
   value: Distribution;
   paired: boolean;
   unit?: string;
@@ -244,11 +236,13 @@ function DistributionView({
         <Bars
           label="类别有效值比例"
           percent
+          quantity={quantity}
           rows={value.categories.map((category) => ({
-            label: `${category.code} · ${category.label}`,
+            label: categoryLabel?.(explorationColumnId(value), category.code) ?? category.label,
+            code: category.code,
             value: category.proportion,
             color: categoryColor(category.code, explorationColumnId(value)),
-            detail: `${quantity} ${number(category.weight)}${category.cumulative_proportion != null ? ` · 累计 ${proportion(category.cumulative_proportion)}` : ""}`,
+            detail: `${number(category.weight)}${category.cumulative_proportion != null ? ` · 累计 ${proportion(category.cumulative_proportion)}` : ""}`,
           }))}
         />
       )}
@@ -433,6 +427,7 @@ function DistributionView({
 export function ExplorationDescription({
   value,
   name,
+  sourceCategory,
   onPair,
   mode = "distribution",
   unit,
@@ -449,6 +444,7 @@ export function ExplorationDescription({
 }: {
   value: Summary;
   name: (id: string) => string;
+  sourceCategory?: (id: string, code: string) => { label?: string | null; description?: string | null } | undefined;
   onPair?: (ids: string[], sample: string[] | null) => void;
   variableId?: string | null;
   onVariableChange?: (variableId: string | null) => void;
@@ -522,10 +518,15 @@ export function ExplorationDescription({
     [];
   const rowVariable = pairColumns[transpose ? 1 : 0] ?? "";
   const columnVariable = pairColumns[transpose ? 0 : 1] ?? "";
-  const label = (id: string, code: string) =>
-    value.variables
-      .find((item) => explorationColumnId(item) === id)
-      ?.categories?.find((item) => item.code === code)?.label ?? code;
+  const label = (id: string, code: string) => {
+    const recorded = value.variables.find(item => explorationColumnId(item) === id)
+      ?.categories?.find(item => item.code === code)?.label ?? code;
+    if (recorded !== code && !numericCode.test(recorded.trim())) return recorded;
+    const source = sourceCategory?.(id, code);
+    const sourceName = source?.label?.trim();
+    if (sourceName && !numericCode.test(sourceName)) return sourceName;
+    return source?.description?.trim() || recorded;
+  };
   const axisLabel = (id: string) =>
     `${name(id)}${unit?.(id) ? `（${unit(id)}）` : " · 原测量值"}`;
   const points =
@@ -1173,6 +1174,7 @@ export function ExplorationDescription({
                           <Bars
                             label={`${name(id)}边际权重`}
                             rows={codes.map((code) => ({
+                              id: code,
                               label: label(id, code),
                               value: (pair.cells ?? [])
                                 .filter(
@@ -1239,6 +1241,7 @@ export function ExplorationDescription({
                   )}
                   <DistributionView
                     value={item}
+                    categoryLabel={label}
                     paired={false}
                     unit={unit?.(explorationColumnId(item))}
                   />
@@ -1287,7 +1290,8 @@ export function ExplorationDescription({
               !!value.family_composition?.length ? (
                 <Bars
                   label={`${!hasGroupSample ? "有效样本" : "共同样本"}语系权重`}
-                  rows={value.family_composition.map((group) => ({
+                  rows={[...value.family_composition].sort((a, b) => b.weight - a.weight).map((group) => ({
+                    id: group.root ?? undefined,
                     label: group.name ?? group.root ?? "未知语系",
                     value: group.weight,
                     unit: group.units === group.weight ? familyUnit : undefined,
@@ -1300,7 +1304,7 @@ export function ExplorationDescription({
               ) : !!value.area_composition?.length ? (
                 <Bars
                   label={`${!hasGroupSample ? "有效样本" : "共同样本"}社会区域权重`}
-                  rows={value.area_composition.map((group) => ({
+                  rows={[...value.area_composition].sort((a, b) => b.weight - a.weight).map((group) => ({
                     label: group.area ?? "未知 Area",
                     value: group.weight,
                     unit: group.units === group.weight ? "社会记录" : undefined,

@@ -18,7 +18,9 @@ def strict_schema(value, *, member_name=None):
     for key, item in value.items():
         if key in {"properties", "$defs", "patternProperties", "dependentSchemas"}:
             result[key] = {
-                name: strict_schema(child, member_name=name) for name, child in item.items()
+                name: strict_schema(child, member_name=name)
+                for name, child in item.items()
+                if key != "properties" or not isinstance(child, dict) or not child.get("readOnly")
             }
         elif key == "title" and member_name and item in (
             member_name, member_name.replace("_", " ").title()

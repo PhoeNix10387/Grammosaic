@@ -1,0 +1,23 @@
+.member-map:has(> svg:focus-visible)::after,
+.classification-forest:has(.classification-canvas:focus-visible)::after,
+.member-map:has(> svg [role="button"]:focus-visible)::after,
+.classification-forest:has(.classification-canvas [role="button"]:focus-visible)::after {
+  content: "Enter 浏览图中对象";
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-end: .5rem;
+  translate: -50% 0;
+  z-index: 2;
+  pointer-events: none;
+  padding: .25rem .65rem;
+  border: 1px solid var(--color-border);
+  border-radius: .4rem;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+.member-map:has(> svg [role="button"]:focus-visible)::after,
+.classification-forest:has(.classification-canvas [role="button"]:focus-visible)::after {
+  content: "← → 切换对象　Esc 返回画布";
+}

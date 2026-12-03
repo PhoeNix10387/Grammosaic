@@ -36,6 +36,7 @@ class ActivityWorkItem(Model):
     target: PathTarget
     activity_ids: list[str]
     method_id: str | None = None
+    run_at: str | None = None
 
 
 class AnalysisProgress(Model):
@@ -53,7 +54,38 @@ class ActivityWorkCatalog(Model):
     finding_titles: dict[str, str] | None = None
 
 
-def _analysis_progress(session, record, sources):
+def _method_runs(session, research_id):
+    job = s.RelationshipJobRow
+    frozen = s.RelationshipRevisionRow
+    result = s.RelationshipResultRow
+    return session.execute(
+        select(
+            job.id,
+            job.plan_id,
+            job.kind,
+            job.payload["created_at"].as_string().label("created_at"),
+            frozen.payload["workspace_plan"]["id"].as_string().label("method_id"),
+            frozen.payload["workspace_plan"]["version"].as_integer().label("method_version"),
+            frozen.payload["workspace_plan"]["title"].as_string().label("method_title"),
+            job.status,
+            result.id.label("result_id"),
+            job.payload["revision"].as_integer().label("revision"),
+        )
+        .select_from(job)
+        .outerjoin(frozen, (frozen.plan_id == job.plan_id)
+                   & (frozen.revision == job.payload["revision"].as_integer()))
+        .outerjoin(
+            result,
+            (result.run_id == job.id)
+            & (result.id == job.payload["result_handle"].as_string())
+            & (result.payload["generation"].as_integer() == job.generation),
+        )
+        .where(job.research_id == research_id)
+        .order_by(job.payload["created_at"].as_string(), job.id)
+    ).all()
+
+
+def _analysis_progress(session, record, sources, runs):
     """One visible entry per working method, following its actual frozen binding."""
     from grammosaic.app.relationships.assistance import PUBLISHED_RESULT_STATUSES
 
@@ -67,28 +99,11 @@ def _analysis_progress(session, record, sources):
         return None
 
     jobs = {}
-    job = s.RelationshipJobRow
-    result = s.RelationshipResultRow
-    for row in session.execute(
-        select(
-            job.id,
-            job.plan_id,
-            job.kind,
-            job.status,
-            result.id.label("result_id"),
-            job.payload["revision"].as_integer().label("revision"),
-        )
-        .outerjoin(
-            result,
-            (result.run_id == job.id)
-            & (result.id == job.payload["result_handle"].as_string())
-            & (result.payload["generation"].as_integer() == job.generation),
-        )
-        .where(job.research_id == record.id)
-        .order_by(job.payload["created_at"].as_string(), job.id)
-    ):
-        jobs.setdefault(row.plan_id, []).append(row)
-
+    by_method = {}
+    for row in runs:
+        jobs.setdefault((row.plan_id, row.revision), []).append(row)
+        if row.method_id and row.method_version is not None:
+            by_method.setdefault((row.method_id, row.method_version), []).append(row)
     working = {p["id"]: p for p in record.payload.get("plans", [])}
     plans = [item for item in sources if item.ref.kind == "plan"]
     specs = {item.ref.id: item for item in plans if item.details["plan_type"] == "numerical"}
@@ -107,7 +122,7 @@ def _analysis_progress(session, record, sources):
         if spec.details.get("workspace_plan_id") not in working
     )
     discussed = set()
-    if any(j.result_id for attempts in jobs.values() for j in attempts):
+    if any(j.result_id for j in runs):
         memory = s.MemoryRow.payload
         for targets, bindings in session.execute(
             select(memory["targets"], memory["bindings"]).where(
@@ -158,11 +173,14 @@ def _analysis_progress(session, record, sources):
                 "interrupted": "准备中断",
                 "stopped": "准备已停止",
             }.get(prep.status, status)
-        attempts = (
-            [j for j in jobs.get(spec.ref.id, []) if j.revision == spec.details["revision"]]
-            if spec
-            else []
-        )
+        if working_method:
+            attempts = by_method.get((identity, method.details["version"]), [])
+            # A directly bound numerical plan can also stand alone without a working snapshot.
+            if not attempts and spec:
+                attempts = [j for j in jobs.get((spec.ref.id, spec.details["revision"]), [])
+                            if j.method_version is None]
+        else:
+            attempts = jobs.get((spec.ref.id, spec.details["revision"]), [])
         published = next(
             (
                 j
@@ -191,6 +209,10 @@ def _analysis_progress(session, record, sources):
                     "interrupted": "运行中断",
                     "succeeded": "运行已结束",
                 }.get(current.status, status)
+        count = sum(bool(j.kind == "run" and j.result_id and j.status in PUBLISHED_RESULT_STATUSES)
+                    for j in attempts)
+        if count > 1:
+            status = f"{count} 份结果 · 最近一份" + ("已有解读" if published.result_id in discussed else "可读")
         entries.append(
             AnalysisProgress(
                 id=identity, title=method.title, status=status, activity_id=parent, target=target
@@ -247,15 +269,8 @@ def activity_work(service, owner, research_id):
                 if product.target.visualization_reading is not None:
                     readings.setdefault(product.target.id, []).append((task, product))
 
-        job = s.RelationshipJobRow
-        revision = s.RelationshipRevisionRow
-        originals = {job_id: (method_id, title) for job_id, method_id, title in session.execute(
-            select(job.id, revision.payload["workspace_plan"]["id"].as_string(),
-                   revision.payload["workspace_plan"]["title"].as_string())
-            .join(revision, (revision.plan_id == job.plan_id)
-                  & (revision.revision == job.payload["revision"].as_integer()))
-            .where(job.research_id == research_id, job.kind == "run")
-        )}
+        runs = _method_runs(session, research_id)
+        originals = {run.id: run for run in runs if run.kind == "run"}
         items = []
         for source in overview.sources:
             ids = (
@@ -278,9 +293,22 @@ def activity_work(service, owner, research_id):
                     items.append(ActivityWorkItem(title=product.label, activity_ids=owners, target=product.target))
             elif kind == "result":
                 run_id = source.details["job_id"]
-                method_id, title = originals.get(run_id, (None, None))
-                items.append(ActivityWorkItem(title=title or source.title, activity_ids=ids,
-                    target=PathTarget(kind="job", id=run_id, result_id=identity), method_id=method_id))
+                run = originals.get(run_id)
+                method_id = run.method_id if run else None
+                if run and not ids:
+                    # An explicit assignment on the result wins. Otherwise follow the
+                    # original run and its frozen numerical/working plan, in that order.
+                    for key in (("job", run.id), ("plan", run.plan_id), ("plan", method_id)):
+                        origin = sources.get(key)
+                        if origin and origin.activity_ids:
+                            ids = ([origin.primary_activity_id] if origin.primary_activity_id
+                                   else origin.activity_ids)
+                            break
+                items.append(ActivityWorkItem(
+                    title=(run.method_title if run else None) or source.title, activity_ids=ids,
+                    target=PathTarget(kind="job", id=run_id, result_id=identity), method_id=method_id,
+                    run_at=run.created_at if run else None,
+                ))
             elif kind in {"analysis", "report", "visualization"}:
                 items.append(ActivityWorkItem(title=source.title, activity_ids=ids, target=PathTarget(kind=kind, id=identity)))
         # Promote explicitly cited data tables alongside figures. Intermediate files stay in the run.
@@ -305,7 +333,7 @@ def activity_work(service, owner, research_id):
             activities=overview.activities,
             finding_titles=_activity_finding_titles(session, research_id),
             items=items,
-            analyses=_analysis_progress(session, record, overview.sources),
+            analyses=_analysis_progress(session, record, overview.sources, runs),
         )
 
 

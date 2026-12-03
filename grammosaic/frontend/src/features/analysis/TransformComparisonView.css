@@ -1,5 +1,5 @@
 .saved-transform-comparison {
-  --comparison-columns: minmax(0, 36fr) minmax(0, 28fr) minmax(0, 36fr);
+  --comparison-columns: minmax(0, 29fr) minmax(0, 42fr) minmax(0, 29fr);
   --comparison-inset: clamp(12px, 2vw, 24px);
   min-width: 0;
   border: 1px solid var(--color-border);
@@ -38,8 +38,7 @@
 }
 
 .comparison-material strong {
-  font-size: var(--text-title);
-  line-height: 1.35;
+  font: 650 clamp(17px, 2cqi, 23px)/1.35 var(--research-reading-title-font);
 }
 
 .comparison-material label {
@@ -104,15 +103,16 @@
   gap: 8px 10px;
 }
 
-.comparison-figure figcaption,
-.comparison-selection {
-  justify-content: space-between;
-}
+.comparison-figure figcaption { justify-content: space-between; }
+.comparison-selection > span { margin-inline-end: auto; }
 
 .comparison-figure figcaption {
   padding: 14px var(--comparison-inset);
 }
 
+.comparison-figure figcaption h4 {
+  font: 650 clamp(19px, 2.5cqi, 27px)/1.35 var(--research-reading-title-font);
+}
 .comparison-caption {
   min-width: 0;
 }
@@ -233,6 +233,10 @@
   color: var(--color-plot-ink);
 }
 
+.comparison-flow-labels button[aria-pressed="mixed"] {
+  border-color: var(--color-emphasis);
+  border-style: dashed;
+}
 .comparison-flow-labels button:focus-visible,
 .comparison-main-chart [role="button"]:focus-visible {
   outline: 2px solid var(--color-emphasis);
@@ -248,18 +252,32 @@
   max-height: none;
 }
 
-.comparison-main-chart path {
-  stroke: #85b2a4;
+.comparison-flow-chart path {
   fill: none;
-  opacity: 0.5;
+  pointer-events: none;
+}
+.comparison-flow-chart .flow-hit {
+  stroke: transparent;
+  pointer-events: stroke;
   cursor: pointer;
 }
-
-.comparison-main-chart path:is(:hover, :focus-visible) {
-  opacity: 0.95;
-  stroke: #397d6c;
+.comparison-flow-chart g[role="button"]:focus { outline: none; }
+.comparison-flow-chart .flow-mark { opacity: .53; }
+.comparison-flow-chart .flow-focus { stroke: none; }
+.comparison-flow-chart g:is(:hover, :focus-visible, [aria-pressed="true"]) .flow-focus {
+  stroke: var(--color-emphasis);
 }
-
+.comparison-flow-chart g:is(:hover, :focus-visible, [aria-pressed="true"]) .flow-mark {
+  opacity: 1;
+}
+.comparison-flow-chart g[aria-pressed="mixed"] .flow-focus {
+  stroke: var(--color-emphasis);
+  stroke-dasharray: 3 4;
+}
+.comparison-flow-labels button[data-unavailable] {
+  color: var(--color-plot-muted);
+  background: var(--color-plot-surface);
+}
 .comparison-main-chart text {
   font-size: 15px;
   fill: var(--color-plot-ink);
@@ -276,7 +294,7 @@
   stroke: var(--color-plot-reference);
 }
 
-.comparison-main-chart :is(path, circle).is-selected {
+.comparison-main-chart circle.is-selected {
   stroke: var(--color-emphasis);
   opacity: 1;
 }
@@ -335,7 +353,7 @@
 
 .comparison-object-reading,
 .comparison-unavailable,
-.comparison-conditions,
+.saved-transform-comparison .comparison-conditions,
 .comparison-selection {
   padding: 10px var(--comparison-inset);
   border-block-start: 1px solid var(--color-border);
@@ -343,14 +361,14 @@
 
 .comparison-object-reading summary,
 .comparison-unavailable summary,
-.comparison-conditions summary {
+.saved-transform-comparison .comparison-conditions summary {
   align-content: center;
   font-weight: 600;
 }
 
 .comparison-object-reading summary:hover,
 .comparison-unavailable summary:hover,
-.comparison-conditions summary:hover {
+.saved-transform-comparison .comparison-conditions summary:hover {
   color: var(--color-primary-hover);
 }
 

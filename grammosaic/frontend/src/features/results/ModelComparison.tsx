@@ -569,7 +569,7 @@ function PredictionComparison({
           aria-label="预测分数差、不确定性与可靠性"
         >
           <div>
-            <dt>预测分数差（B − A，ΔELPD）</dt>
+            <dt>预测总分差（B − A，ΔELPD）</dt>
             <dd>{formatNumber(value.elpd_new_minus_old)}</dd>
           </div>
           <div>
@@ -670,7 +670,7 @@ function PredictionComparison({
       )}
       <details>
         <summary>评估任务与解释限制</summary>
-        <p>PSIS-LOO 每次留出一种语言，评估模型在其余语言可用时的预测分数。</p>
+        <p>PSIS-LOO 每次留出一种语言。{value.score_semantics ? `此处合计 ${value.score_semantics.observations} 种语言的预测评分差。` : "逐语言的预测评分差相加得到总分差。"}</p>
         <p>配对标准误（SE）衡量按同一语言配对后，预测分数差的抽样不确定性。</p>
         <ul>
           {value.limitations.map((text) => (

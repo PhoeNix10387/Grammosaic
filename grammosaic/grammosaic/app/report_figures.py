@@ -18,7 +18,7 @@ def _text(value):
     return escape(str(value), quote=True)
 
 
-def _number(value, *, exact=False):
+def format_number(value, *, exact=False):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError("Figure requires finite saved numeric values")
     if exact:
@@ -32,7 +32,7 @@ def _number(value, *, exact=False):
 def _posterior(value, scale=1, positive=False):
     values = [value[key] for key in ("q025", "median", "q975")]
     for number in values:
-        _number(number)
+        format_number(number)
     if not values[0] <= values[1] <= values[2] or (positive and values[0] <= 0):
         raise ValueError("Invalid saved posterior interval")
     return [v * scale for v in values]
@@ -137,7 +137,7 @@ def _prepare_figure(result, selection):
                     f"{category(definition['denominator_code_id'])} → "
                     f"{category(definition['numerator_code_id'])}"
                     if definition["kind"] == "category_comparison"
-                    else f"+{_number(definition['original_delta'])} {definition['unit']}"
+                    else f"+{format_number(definition['original_delta'])} {definition['unit']}"
                 )
                 estimate = _posterior(item["odds_ratio"], positive=True)
                 rows.append((label, estimate))
@@ -157,7 +157,7 @@ def _prepare_figure(result, selection):
                 label = (
                     f"{category(item['from_code_id'])} → {category(item['to_code_id'])}"
                     if item["from_code_id"] is not None
-                    else f"+{_number(item['original_delta'])} {item['unit']}"
+                    else f"+{format_number(item['original_delta'])} {item['unit']}"
                 )
                 estimate = _posterior(item["odds_ratio"], positive=True)
                 rows.append((label, estimate))
@@ -207,7 +207,7 @@ def _prepare_figure(result, selection):
             observed_high = support.get("observed_max", saved["observed_max"])
             if support.get("joint_support_warning"):
                 notes.append(support["joint_support_warning"])
-            notes.append(f"观察范围 [{_number(observed_low)}, {_number(observed_high)}] {unit}。")
+            notes.append(f"观察范围 [{format_number(observed_low)}, {format_number(observed_high)}] {unit}。")
             details.append(saved["fixed_conditions"] or "保留原模型中其他变量与背景条件。")
             if kind == "probability":
                 curve = saved["points"]
@@ -218,16 +218,16 @@ def _prepare_figure(result, selection):
                 if any(a >= b for a, b in zip(xs, xs[1:], strict=False)):
                     raise ValueError("Saved curve positions must increase")
                 rows = [
-                    (f"{_number(p['value'])} {unit}", _posterior(p["posterior"], 100))
+                    (f"{format_number(p['value'])} {unit}", _posterior(p["posterior"], 100))
                     for p in curve
                 ]
-                details.append(f"显示范围 [{_number(xs[0])}, {_number(xs[-1])}] {unit}。")
+                details.append(f"显示范围 [{format_number(xs[0])}, {format_number(xs[-1])}] {unit}。")
             else:
                 if saved["difference"] is None:
                     raise ValueError(saved["difference_reason"] or "No saved continuous difference")
                 rows = [
                     (
-                        f"Q25 → Q75：{_number(saved['q25'])} → {_number(saved['q75'])} {unit}",
+                        f"Q25 → Q75：{format_number(saved['q25'])} → {format_number(saved['q75'])} {unit}",
                         _posterior(saved["difference"], 100),
                     )
                 ]
@@ -475,7 +475,7 @@ def _render(result, selection):
         for n in ticks:
             svg.append(
                 f'<text x="{x(n):.2f}" y="{height - 25}" text-anchor="middle"'
-                f' font-size="12">{_number(n)}</text>'
+                f' font-size="12">{format_number(n)}</text>'
             )
     svg.append(
         f'<text x="400" y="{height - 5}" text-anchor="middle"'
@@ -523,7 +523,7 @@ def _render(result, selection):
 
 def _exact(value):
     raw = str(int(value)) if value == int(value) else repr(value)
-    display = _number(value)
+    display = format_number(value)
     if raw == display:
         return _text(display)
     return f'<span title="{_text(raw)}">{_text(display)}</span>'
@@ -621,7 +621,7 @@ def _matrix(labels, cells, title, axis, logarithmic):
                 f' fill-opacity="{opacity:.3f}" stroke="{PLOT["surface"]}"/>'
                 f'<text x="{x + size / 2}" y="{y + row_height / 2 + 4}" text-anchor="middle"'
                 f' font-size="12">'
-                f"{_number(median)}</text>"
+                f"{format_number(median)}</text>"
                 + (
                     f'<circle cx="{x + size - 8}" cy="{y + row_height - 8}"'
                     f' r="2.5" fill="{PLOT["text"]}"/>'
@@ -654,7 +654,7 @@ def _diverging_legend(x, y, ticks):
     for index, (anchor, value) in enumerate(zip(("start", "middle", "end"), ticks, strict=True)):
         yield (
             f'<text x="{x + index * 10.5 * width}" y="{y + 24}"'
-            f' text-anchor="{anchor}" font-size="11">{_number(value)}</text>'
+            f' text-anchor="{anchor}" font-size="11">{format_number(value)}</text>'
         )
 
 
@@ -751,7 +751,7 @@ def render_predictive_figure(
 def _ppc_label(item):
     support = item["support"]
     if item["kind"] in _PPC_CURVE_KINDS and "lower" in support:
-        return f"{_number(support['lower'], exact=True)}–{_number(support['upper'], exact=True)}"
+        return f"{format_number(support['lower'], exact=True)}–{format_number(support['upper'], exact=True)}"
     if item["kind"] == "group_dispersion":
         return (
             "语系组率离散程度"
@@ -787,7 +787,7 @@ def _ppc_panel(items, review, *, series=False):
     scale = 1 if unit == "weighted_rate_variance" else 100
 
     def fmt(value):
-        return _number(value * scale)
+        return format_number(value * scale)
 
     rows = []
     supports = []
@@ -860,7 +860,7 @@ def _ppc_panel(items, review, *, series=False):
 
 def _ppc_support_value(value, *, exact=False):
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return _number(value, exact=exact)
+        return format_number(value, exact=exact)
     return str(value)
 
 
@@ -907,7 +907,7 @@ def _ppc_intervals(items, title):
         if v is not None
     ]
     for value in positions:
-        _number(value)
+        format_number(value)
     low, high = min(positions), max(positions)
     if low == high:
         low, high = low - 0.01, high + 0.01
@@ -954,10 +954,10 @@ def _ppc_intervals(items, title):
     scale = 1 if items[0]["unit"] == "weighted_rate_variance" else 100
     svg.append(
         f'<text x="310" y="{axis_bottom - 25}" '
-        f'font-size="11">{_number(low * scale)}</text>'
+        f'font-size="11">{format_number(low * scale)}</text>'
         f'<text x="730" y="{axis_bottom - 25}" '
         f'font-size="11" text-anchor="end">'
-        f"{_number(high * scale)}</text>"
+        f"{format_number(high * scale)}</text>"
         f'<text x="420" y="{axis_bottom - 5}" '
         f'font-size="12" text-anchor="middle">'
         f"{_text(_PPC_UNITS[items[0]['unit']])}</text>"
@@ -1045,7 +1045,7 @@ def _ppc_curve(items, title):
             f'<text x="{px:.3f}" y="292" text-anchor="middle" font-size="12">{i + 1}</text></g>'
         )
     for value in (0, 0.5, 1):
-        svg.append(f'<text x="55" y="{y(value)}" font-size="11">{_number(value * 100)}%</text>')
+        svg.append(f'<text x="55" y="{y(value)}" font-size="11">{format_number(value * 100)}%</text>')
     kind = items[0]["kind"]
     axis = (
         "社会位置球面距离（km）"
@@ -1136,7 +1136,7 @@ def _ppc_matrix(items, title):
                 color = effect_color(deviation)
                 alpha = min(abs(deviation / 100) / color_extent, 1) if deviation else 1
                 tooltip = (
-                    f"{labels[other]} − {labels[key]}：观察减复制中位数 {_number(deviation)} 百分点"
+                    f"{labels[other]} − {labels[key]}：观察减复制中位数 {format_number(deviation)} 百分点"
                 )
                 svg.append(
                     f"<g><title>{_text(tooltip)}</title>"
@@ -1145,7 +1145,7 @@ def _ppc_matrix(items, title):
                     f'fill-opacity="{alpha:.3f}"/><text '
                     f'x="{x + size / 2}" y="{y + row_height / 2}" '
                     f'text-anchor="middle" font-size="12">'
-                    f"{_number(deviation)}</text></g>"
+                    f"{format_number(deviation)}</text></g>"
                 )
             else:
                 svg.append(

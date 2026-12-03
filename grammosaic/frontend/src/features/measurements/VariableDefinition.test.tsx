@@ -398,7 +398,7 @@ it("keeps the definition focused while retaining source coding semantics and exp
   expect(screen.queryByText(/deterministic-source-reader/)).toBeNull();
   expect(screen.queryByText("Shared reading of source category declarations")).toBeNull();
   expect(screen.queryByText("原定义未提供覆盖计数。")).toBeNull();
-  expect(screen.getByText("original_language_record")).toBeTruthy();
+  expect(screen.getByText("来源语言记录")).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "编码（1）" }));
   expect(screen.getByRole("table")).toBeTruthy();
   expect(screen.getByText("Missing /p/")).toBeTruthy();

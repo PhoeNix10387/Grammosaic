@@ -535,3 +535,18 @@ def test_decomposition_readout_preserves_estimands_and_actual_joint_evidence():
         assert reference == "saved#/data/value" + pointer
         assert isinstance(resolve({"saved": artifact}, reference), list)
     assert value == original
+
+
+def test_interval_counts_distinguish_directions_from_pairs_and_missing_intervals():
+    from grammosaic.assistant.workflows.model_feedback import pairwise_interval_counts
+    def row(a, b, lo, hi, variable="x"):
+        return {"variable_id": variable, "from_code_id": a, "to_code_id": b,
+                "posterior": {"q025": lo, "q975": hi}}
+    rows = [row("one","two",-.4,-.1),row("two","one",.1,.4),row("one","three",0,.2),
+            row("one","four",None,None),row("one","two",-.3,.2,variable="z")]
+    assert pairwise_interval_counts(rows) == [
+        {"variable_id":"x","pairs_with_interval":2,"pairs_excluding_zero":1,
+         "directions_with_interval":3,"directions_excluding_zero":2},
+        {"variable_id":"z","pairs_with_interval":1,"pairs_excluding_zero":0,
+         "directions_with_interval":1,"directions_excluding_zero":0},
+    ]

@@ -1,10 +1,12 @@
 """Loss-explicit model-facing views; full authoritative results stay addressable by result_ref."""
 
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
+from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
 from grammosaic.assistant.workflows.literature_feedback import (
     literature_catalogue_view,
     literature_reading,
     literature_search_view,
+    search_passage,
     literature_units_view,
     source_block,
     source_context,
@@ -393,6 +395,13 @@ def _evidence_parent(reference, raw_value, result_lookup):
         return None
     original = result_lookup(root)
     name = original["tool"]
+    if name in {"analysis.result", "analysis.model_comparison", "workspace.reference"}:
+        from grammosaic.research.quantity_readings import cited_quantities
+
+        readings = cited_quantities(reference, original, pointer)
+        if readings and (not isinstance(raw_value, dict) or "posterior" in raw_value
+                         or raw_value.keys() <= {"mean", "median", "q025", "q975", "sd"}):
+            return raw_value, {"quantity_readings": [q.model_dump(mode="json") for q in readings]}
     if name in BULK_READS:
         return bulk_parent(name, original, pointer, raw_value, reference), {}
     if name in {"code.read", "code.execute"} and pointer.startswith("/data/value/"):
@@ -434,6 +443,13 @@ def _evidence_parent(reference, raw_value, result_lookup):
         index = _saved_passage_index(original)
         if index is not None:
             return ({"value": index} if pointer == "/data" else index), {}
+
+    if name in {"literature.keyword", "literature.hybrid"}:
+        if pointer in {"/data", "/data/items"}:
+            return literature_search_view(original), {}
+        parts = pointer.split("/")
+        if len(parts) == 4 and parts[1:3] == ["data", "items"] and parts[3].isdecimal():
+            return search_passage(raw_value, reference), {}
 
     if name == "literature.catalogue" and pointer in {"/data", "/data/items"}:
         # Collection reads retain their semantic view; selected item paths stay exact.
@@ -656,35 +672,6 @@ def compact_workspace(data, result_ref):
     }
 
 
-def _chart_member_overview(selection, root):
-    if not selection:
-        return selection
-    items = []
-    for i, item in enumerate(selection["items"]):
-        sources = []
-        for j, source in enumerate(item["sources"]):
-            if not source.get("sample_members"):
-                sources.append(source)
-                continue
-            pointer = f"{root}/items/{i}/sources/{j}"
-            table = source["selection"]
-            columns = table["columns"]
-            language = columns.index("glottocode")
-            codes = {row[language].strip() for row in table["rows"]}
-            sources.append({
-                "sample_members": True,
-                **fields(source, "member_group"),
-                **fields(source["reference"], "run_id", "artifact_name"),
-                "records": len(table["rows"]),
-                "distinct_identified_languages": len(codes - {""}),
-                "columns": columns,
-                "exact_reference": evidence_read(pointer + "/reference"),
-                "records_read": evidence_read(pointer + "/selection"),
-            })
-        items.append({**item, "sources": sources})
-    return {**selection, "items": items}
-
-
 def compact(result, *, candidate_read=False, result_lookup=None):
     name, data = result["tool"], result["data"]
     # Rejected reads carry public issues rather than the successful reader shape.
@@ -743,7 +730,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     if name == "code.artifact" and (data.get("value") or {}).get("visual_selection"):
         value = data["value"]
         return {**result, "data": {**data, "value": {**value, "visual_selection":
-            _chart_member_overview(value["visual_selection"], result["result_ref"] + "#/data/value/visual_selection")
+            chart_selection_reading(value["visual_selection"], result["result_ref"] + "#/data/value/visual_selection")
         }}}
     if name == "analysis.measurement":
         return {
@@ -1024,27 +1011,15 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 },
             },
         }
-    if name == "workspace.reference" and value.get("kind") in {"exploration", "visualization"}:
-        members = value.get("members") or {}
-        pattern = members.get("missing_pattern")
-        if pattern:
-            sample = members.get("sample") or value.get("sample") or {}
+    if name in {"workspace.reference", "workspace.visualization.read"} and value.get("kind") in {"exploration", "visualization"}:
+        if value.get("members") is not None:
+            from .sample_feedback import selected_exploration_reading
+
             return {
-                **result,
-                "data": {
-                    "kind": value["kind"],
-                    "selected_missing_pattern": pattern,
-                    "unit": sample.get("missing_pattern_unit"),
-                    "query_counts": {
-                        k: sample[k] for k in ("candidate_units", "common_units") if k in sample
-                    },
-                    "columns": {
-                        v.get("column_id") or v["variable_id"]: v.get("column_name")
-                        or v.get("name")
-                        for v in members["variables"]
-                    },
-                    "members_read": evidence_read(result["result_ref"] + "#/data/value/members"),
-                },
+                **{key: item for key, item in result.items() if key != "input"},
+                "data": {"kind": value["kind"], **fields(value, "analysis", "deliver"),
+                         **selected_exploration_reading(value),
+                         "members_read": evidence_read(result["result_ref"] + "#/data/value/members")},
             }
     if name == "workspace.reference" and value.get("kind") == "predictive":
         base = result["result_ref"] + "#/data/value/value"
@@ -1110,6 +1085,13 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     if name == "workspace.reference" and value.get("kind") == "result":
         owned = value["value"]
         root = result["result_ref"] + "#/data/value"
+        if owned.get("scope") == "selection":
+            from grammosaic.assistant.workflows.result_reading import selected_result_reading
+
+            return {**{k: v for k, v in result.items() if k != "input"}, "data": {"value": {
+                "kind": "result", "request": value["request"],
+                "selection": selected_result_reading(value, root),
+            }}}
         selection = {}
         index = value["request"].get("contrast_index")
         if index is not None:
@@ -1150,11 +1132,17 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 term for term in scientific["input"]["terms"] if term["variable_id"] == variable_id
             )
             labels = {level["code_id"]: level.get("label") or level["code_id"] for level in term["levels"]}
+            from grammosaic.assistant.workflows.result_reading import saved_quantity_semantics
+
+            meaning = saved_quantity_semantics(scientific, (scientific.get("category_probabilities") or {}).get("result") or {})
             selection["category_differences"] = {
                 "variable_id": variable_id,
                 "direction": "target (column) minus reference (row)",
-                "unit": "probability difference (multiply by 100 for percentage points)",
-                "interval": "pointwise 95% equal-tail posterior interval",
+                "standardization": {
+                    key: meaning.get("category_probability_difference", {}).get(key)
+                    for key in ("aggregation", "reference_population", "direction", "display_unit", "display_multiplier")
+                },
+                "posterior_summary": meaning.get("posterior_summary"),
                 "cells": [
                     {
                         "value": difference,
@@ -1196,7 +1184,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                     "kind": "code",
                     "request": value["request"],
                     "selection": value.get("selection"),
-                    "visual_selection": _chart_member_overview(
+                    "visual_selection": chart_selection_reading(
                         value.get("visual_selection"),
                         result["result_ref"] + "#/data/value/visual_selection",
                     ),

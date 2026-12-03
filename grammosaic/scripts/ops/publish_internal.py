@@ -51,6 +51,28 @@ def require_idle(path, uploads):
         raise SystemExit("Release deferred: active " + ", ".join(busy))
 
 
+def retain_frontend_assets(release, directory):
+    """Keep immutable browser URLs available across releases, including the first upgrade."""
+    from grammosaic.app.http import FINGERPRINTED_ASSET
+
+    assets = release / "frontend/dist/assets"
+    if not assets.is_dir():
+        return
+    directory.mkdir(parents=True, exist_ok=True)
+    for original in assets.iterdir():
+        if not FINGERPRINTED_ASSET.fullmatch(original.name) or not original.is_file() or original.is_symlink():
+            continue
+        target = directory / original.name
+        try:
+            # Both locations are in the runtime filesystem. Linking publishes complete bytes atomically.
+            target.hardlink_to(original)
+        except FileExistsError:
+            if not target.samefile(original):
+                with original.open("rb") as a, target.open("rb") as b:
+                    if hashlib.file_digest(a, "sha256").digest() != hashlib.file_digest(b, "sha256").digest():
+                        raise RuntimeError(f"Conflicting content for immutable browser asset {target.name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex-sol", action="store_true", help="Use the local GPT-6.2 Sol substitute")
@@ -215,12 +237,22 @@ def publish(config, args, scratch, destination):
     exists = manage("describe", NAME, check=False).returncode == 0
     if args.if_idle:
         require_idle(path, config.runtime_root / "uploads")
+    retained = config.runtime_root / "web-assets"
+    if previous:
+        retain_frontend_assets(previous, retained)
+    retain_frontend_assets(release, retained)
+    # SQLite online backup captures one consistent snapshot while the current
+    # process continues serving tabs. The live database is shared through handover.
+    prepared = scratch / "verified"
+    save_release(release, prepared, path, hashes)
+    if args.if_idle:
+        require_idle(path, config.runtime_root / "uploads")
+    prepared.rename(destination)
     switched = False
     definition_changed = False
     try:
         if exists:
             manage("stop", NAME)
-        save_release(release, destination, path, hashes)
         staged.unlink(missing_ok=True)
         staged.symlink_to(destination.resolve(), target_is_directory=True)
         staged.replace(current)

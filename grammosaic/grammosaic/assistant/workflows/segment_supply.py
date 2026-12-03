@@ -314,6 +314,12 @@ def retained_receipt(receipt, submitted=None):
             }
             for a in value.get("artifacts", [])
         ]
+        if name == "code.execute" and kept.get("stdout") and kept["artifacts"]:
+            # The first provider decision saw the complete console output. The
+            # saved products are now addressable; a deliberate later read of
+            # stdout remains primary evidence in its own right.
+            kept.pop("stdout")
+            kept["previous_stdout_ref"] = original + "#/data/value/stdout"
         if value.get("resolved_files"):
             kept["files"] = [
                 {k: item[k] for k in ("name", "kind", "source_table", "mount_again") if k in item}

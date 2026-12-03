@@ -216,9 +216,44 @@ def _document_observation(artifact, pointer):
     return {"scope": scope if present else "citation_only"}
 
 
+def selected_public_definition(artifact, pointer):
+    """Resolve wording in a single source measurement, separately from its interpretation."""
+    from grammosaic.data.sources.foundation import parameter_bibliography
+
+    items = (artifact.get("data") or {}).get("items") or []
+    match = re.match(r"^/data/items/(0|[1-9][0-9]*)(?:/|$)", pointer)
+    if match and int(match[1]) < len(items):
+        index = int(match[1])
+    elif len(items) == 1 and pointer in {"", "/data", "/data/items"}:
+        index = 0
+    else:
+        return None
+    item = items[index]
+    definition = item.get("definition") or {}
+    identity = (item.get("measurement") or {}).get("id") or ""
+    if definition.get("id") != identity or definition.get("derivation") or definition.get("research_id"):
+        return None
+    database, _, identifier = identity.partition(":")
+    source = parameter_bibliography(database, {"variable_id": identifier, "name": definition.get("name")})
+    if not source:
+        return None
+    base = f"/data/items/{index}/definition"
+    wording = {base + "/definition": definition.get("definition")}
+    for n, category in enumerate((definition.get("value_domain") or {}).get("categories") or []):
+        field = "description" if category.get("description") else "label"
+        wording[f"{base}/value_domain/categories/{n}/{field}"] = category.get(field)
+    if any(_encloses(pointer, location) and has_source_wording(text) for location, text in wording.items()):
+        return source
+    return None
+
+
 def selected_source_observation(artifact, pointer):
     """Describe the text actually selected from a saved source, independent of its author."""
     tool = artifact["tool"]
+    if tool == "variables.read":
+        if selected_public_definition(artifact, pointer):
+            return {"scope": "measurement_definition"}
+        return None
     if tool in {"research.files", "variables.source"}:
         return _document_observation(artifact, pointer)
     if tool in {"web.search", "web.fetch"}:

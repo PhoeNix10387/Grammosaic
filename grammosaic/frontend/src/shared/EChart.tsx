@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { readingModule } from "./readingModule";
 import type { EChartsType } from "echarts/core";
 import type { EChartsOption } from "echarts";
 
@@ -14,7 +15,8 @@ export function EChart({
   height?: number;
   className?: string;
 }) {
-  const [loadError, setLoadError] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const element = useRef<HTMLDivElement>(null);
   const instance = useRef<EChartsType | undefined>(undefined);
   const current = useRef({ option, label });
@@ -43,7 +45,7 @@ export function EChart({
       if (!instance.current) {
         if (loading) return;
         loading = true;
-        void import("./echartsRuntime")
+        void readingModule("echartsRuntime", () => import("./echartsRuntime"), attempt)
           .then(({ init }) => {
             if (disposed) return;
             loading = false;
@@ -51,12 +53,9 @@ export function EChart({
             instance.current = init(node, undefined, { renderer: "svg" });
             apply(instance.current);
           })
-          .catch((error: unknown) => {
+          .catch(() => {
             if (disposed) return;
-            loading = false;
-            setLoadError(
-              error instanceof Error ? error.message : String(error),
-            );
+            setFailed(true);
           });
       } else instance.current.resize();
     };
@@ -74,11 +73,14 @@ export function EChart({
       instance.current?.dispose();
       instance.current = undefined;
     };
-  }, []);
+  }, [attempt]);
   useEffect(() => {
     if (instance.current) apply(instance.current);
   }, [option, label]);
-  if (loadError) throw new Error(`图表加载失败：${loadError}`);
+  if (failed) return <div role="alert">图表暂时无法打开。 <button type="button" onClick={() => {
+    setFailed(false);
+    setAttempt(n => n + 1);
+  }}>重试</button></div>;
   return (
     <div
       ref={element}

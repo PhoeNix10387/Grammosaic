@@ -81,8 +81,8 @@ def install_routes(app, research, user):
         return code_measurements.save(research, current.id, research_id, run_id, body.name)
 
     @app.get(base + "/{run_id}/distribution/{name:path}", response_model=SampleDistribution)
-    def distribution(research_id: str, run_id: str, name: str, current: CurrentUser):
-        return table_distribution(research, current.id, research_id, run_id, name)
+    def distribution(research_id: str, run_id: str, name: str, current: CurrentUser, glottocode_column: str = "glottocode"):
+        return table_distribution(research, current.id, research_id, run_id, name, glottocode_column=glottocode_column)
 
     @app.post(base + "/{run_id}/distribution/{name:path}", response_model=SampleDistribution)
     def selected_distribution(
@@ -91,8 +91,9 @@ def install_routes(app, research, user):
         name: str,
         row_indices: list[NonNegativeInt],
         current: CurrentUser,
+        glottocode_column: str = "glottocode",
     ):
-        return table_distribution(research, current.id, research_id, run_id, name, row_indices)
+        return table_distribution(research, current.id, research_id, run_id, name, row_indices, glottocode_column=glottocode_column)
 
     @app.get(base + "/{run_id}/files/{name:path}")
     def artifact(research_id: str, run_id: str, name: str, current: CurrentUser):

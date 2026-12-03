@@ -14,8 +14,10 @@ export function tableDistributionPath(
   research: string,
   run: string,
   name: string,
+  glottocodeColumn = "glottocode",
 ) {
-  return `/researches/${encodeURIComponent(research)}/code-runs/${encodeURIComponent(run)}/distribution/${name.split("/").map(encodeURIComponent).join("/")}`;
+  const column = glottocodeColumn === "glottocode" ? "" : `?glottocode_column=${encodeURIComponent(glottocodeColumn)}`;
+  return `/researches/${encodeURIComponent(research)}/code-runs/${encodeURIComponent(run)}/distribution/${name.split("/").map(encodeURIComponent).join("/")}${column}`;
 }
 
 export function SavedSampleDistribution({
@@ -57,6 +59,10 @@ export function SavedSampleDistribution({
   const [view, setView] = useState<SpatialLayout>("split");
   const [mode, setMode] = useState<"dim" | "isolate">("dim");
   const sample = read.value;
+  const selectedTitle = rows ? scope?.label ?? scopeLabel : undefined;
+  const sourceLabel = selectedTitle ? title : rows ? "选中的记录" : {
+    结果: "冻结模型输入", 数表: "保存的数表", 图表: "图表原表",
+  }[origin];
   const memberRows = selected.length
     ? selected.flatMap(id => sample?.source_rows_by_language?.[id] ?? []).sort((a,b) => a-b)
     : rows;
@@ -96,16 +102,8 @@ export function SavedSampleDistribution({
       <header>
         <button onClick={back}>← 返回{origin}</button>
         <div className="saved-sample-heading">
-          <span className="exploration-origin">
-            {rows
-              ? (scope?.label ?? scopeLabel ?? "选中的记录")
-              : origin === "结果"
-                ? "冻结模型输入"
-                : origin === "数表"
-                  ? "保存的数表"
-                  : "图表原表"}
-          </span>
-          <h3>{title}</h3>
+          <h3>{selectedTitle || title}</h3>
+          {sourceLabel !== (selectedTitle || title) && <span>{sourceLabel}</span>}
         </div>
       {groups && <select aria-label="分布范围" value={group} onChange={event => {
         setSelected([]); setMode("dim"); setGroup(event.target.value);

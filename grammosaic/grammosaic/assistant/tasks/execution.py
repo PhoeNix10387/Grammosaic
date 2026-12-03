@@ -219,6 +219,9 @@ class DurableTools(ResearchTools):
                 "status": result.status,
                 "result_ref": result.result_ref,
                 "error": result.error.model_dump() if result.error else None,
+                **({"workspace_changed": True} if result.status == "ok"
+                   and self.tools[name].effect in {"workspace_write", "research_action"}
+                   and name != "research.ask" else {}),
                 **(
                     {"operation_id": arguments["operation_id"]}
                     if self.tools.get(name)

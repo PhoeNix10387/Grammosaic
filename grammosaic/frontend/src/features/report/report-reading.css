@@ -1,0 +1,97 @@
+/* The sandboxed report has its own document and reading width. */
+html {
+  scroll-padding-block-start: 4.1rem;
+}
+body {
+  box-sizing: border-box;
+  max-inline-size: 58rem;
+  padding: clamp(24px, 4vw, 54px) clamp(20px, 5vw, 64px);
+  color: #342f2a;
+  font-size: clamp(15px, 1.7vw, 17px);
+  line-height: 1.85;
+}
+header h1, section h2, .finding h3 {
+  font-family: "Noto Serif CJK SC", "Songti SC", SimSun, Georgia, serif;
+  text-wrap: balance;
+}
+header h1 { font-size: clamp(27px, 3.5vw, 42px); line-height: 1.4; margin-block: .3em; }
+.report-eyebrow, .report-meta { margin-block: .4em; color: #776b60; }
+nav {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  white-space: nowrap;
+  align-items: center;
+  gap: clamp(14px, 2.3vw, 26px);
+  margin: 1.5rem 0 .4rem;
+  padding: .7rem 0;
+  background: white;
+  border-color: #ddd5ca;
+}
+nav a {
+  color: #614b36;
+  font-size: .9rem;
+  text-decoration: none;
+}
+nav a:is(:hover, :focus-visible) { text-decoration: underline; }
+nav a:focus-visible { outline: 2px solid #ae6e35; outline-offset: 3px; }
+@media (min-width: 72rem) {
+  html:has(body > nav[aria-label="报告目录"]) { scroll-padding-block-start: 2rem; }
+  body:has(> nav[aria-label="报告目录"]) {
+    --report-gutter: clamp(2rem, 4.5vw, 4.5rem);
+    --report-index: 10rem;
+    --report-gap: clamp(2rem, 4vw, 4.5rem);
+    --report-width: 74rem;
+    max-inline-size: var(--report-width);
+    padding-inline: calc(var(--report-gutter) + var(--report-index) + var(--report-gap)) var(--report-gutter);
+  }
+  body > nav[aria-label="报告目录"] {
+    position: fixed;
+    inset-block-start: clamp(24px, 4vw, 54px);
+    inset-inline-start: calc(max(0px, (100% - var(--report-width)) / 2) + var(--report-gutter));
+    inline-size: var(--report-index);
+    max-block-size: calc(100vh - 6rem);
+    box-sizing: border-box;
+    overflow: auto;
+    display: grid;
+    justify-items: start;
+    gap: .15rem;
+    margin: 0;
+    padding: .25rem .65rem .4rem 0;
+    border: 0;
+    border-inline-end: 1px solid #e1dacf;
+    white-space: normal;
+    background: transparent;
+  }
+  body > nav[aria-label="报告目录"]::before {
+    content: "目录";
+    color: #74695e;
+    font-size: .8rem;
+    letter-spacing: .08em;
+    margin: 0 0 .65rem;
+  }
+  body > nav[aria-label="报告目录"] a {
+    max-inline-size: 100%;
+    padding: .15rem .3rem;
+    margin-inline-start: -.3rem;
+    border-radius: 3px;
+  }
+  body > nav[aria-label="报告目录"] a:is(:hover, :focus-visible) {
+    background: #f6f2eb;
+  }
+}
+
+body [id], body section[id] { scroll-margin-block-start: 0; }
+section[id] { padding-block: 1.35rem; }
+section h2 { margin-bottom: .65rem; font-size: clamp(21px, 2.2vw, 28px); }
+section p { margin-block: .65em; }
+figure { background: white; }
+body > section[id]:target {
+  outline: none;
+  background: transparent;
+}
+body > section:target > h2 {
+  text-decoration: underline;
+  text-decoration-color: #be965d;
+  text-underline-offset: .22em;
+}

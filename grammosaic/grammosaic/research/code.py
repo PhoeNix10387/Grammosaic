@@ -12,6 +12,7 @@ import sys
 import time
 from collections import Counter
 from contextlib import nullcontext, suppress
+from itertools import islice
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -1003,7 +1004,20 @@ def _bound_assignment_summary(payload, run_id, name):
     )
     no_distance = reason_counts.get("selected_unique_eligible", 0)
     unmatched_languages = payload.get("unmatched_languages")
+    repeated = next((key for key, count in languages.items() if count > 1), None)
+    shared_example = None
+    if repeated:
+        shared_example = {
+            "language": endpoint(language_objects, repeated),
+            "linked_society_count": languages[repeated],
+            "example_societies": [
+                endpoint(societies, row["society_object_id"])
+                for row in islice((r for r in matched if r.get("language_object_id") == repeated), 2)
+            ],
+        }
     return {
+        "shared_language_example": shared_example,
+        "count_scope": "A match connects a source society record to a language record. Several societies can select the same language. Availability of specific measurements is assessed separately.",
         "society_records": len(payload["societies"]),
         "language_records": len(payload["languages"]),
         "assignment_records": len(matches),
@@ -1053,7 +1067,11 @@ def read_bound_assignment(service, run, name, society_id=None):
 
     item = next((f for f in run.resolved_files if f.name == name and f.kind == "matching"), None)
     if item is None:
-        raise InvalidInputError("Choose a matching_file from this run's resolved_files")
+        if any(artifact.name == name for artifact in run.artifacts):
+            raise InvalidInputError(
+                f"{name!r} is a saved output. Read it with code.artifact(run_id={run.id!r}, name={name!r})."
+            )
+        raise InvalidInputError("Choose a matching input from this run's resolved_files with kind=matching")
     data = _safe_file(_root(service, run.id) / "files", item.name).read_bytes()
     if hashlib.sha256(data).hexdigest() != item.sha256:
         raise ConflictError("Saved matching input changed")

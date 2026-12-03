@@ -307,16 +307,8 @@ it("filters sources and processed materials while keeping names separate from co
   expect(within(variable).queryByText("来自 社会现象")).toBeNull();
   expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
   fireEvent.click(variable);
-  fireEvent.click(
-    screen.getByRole("button", { name: "查看 生计合并 的加工依据" }),
-  );
-  const provenance = within(
-    screen.getByRole("dialog", { name: "生计合并 · 加工依据" }),
-  );
-  expect(provenance.getByText("社会现象")).toBeTruthy();
-  fireEvent.click(provenance.getByRole("button", { name: "关闭窗口" }));
-  expect(openCard).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "查看 生计合并 的定义" }));
+  expect(screen.queryByRole("button", { name: "查看 生计合并 的加工依据" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看 生计合并 的定义与加工前后" }));
   expect(openCard).toHaveBeenCalledWith(cards[2], study.server.materials[2].id);
   expect(study.context.active_plan_id).toBe("plan");
 });
@@ -540,11 +532,27 @@ it("explores scoped material IDs and leaves selection and definition opening ind
   expect(study.flush).not.toHaveBeenCalled();
 });
 
+it("finds a renamed material by either its adopted name or its source name", () => {
+  const { study, props, view, openCard } = setup();
+  const adopted = { ...study.server.materials[0], id: "adoption", name: "本研究的读法" };
+  study.server.materials = [adopted];
+  study.server.bag = [adopted.id];
+  view.rerender(<VariableBag {...props} />);
+  for (const value of ["本研究", "语言现象"]) {
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+    expect(screen.getByRole("checkbox", { name: "选择 本研究的读法" })).toBeTruthy();
+  }
+  fireEvent.click(screen.getByRole("button", { name: "查看 本研究的读法 的定义" }));
+  expect(openCard).toHaveBeenCalledWith(props.cards[0], adopted.id);
+});
+
 it("adds shelf items without notices or changing the current search and selection", () => {
   const { study, props, view, discover } = setup();
-  fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言现象" }));
+  study.server.materials = [{ ...study.server.materials[0], name: "当前采用" }];
+  view.rerender(<VariableBag {...props} />);
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 当前采用" }));
   fireEvent.change(screen.getByRole("searchbox", { name: "查找材料架变量" }), {
-    target: { value: "语言" },
+    target: { value: "当前采用" },
   });
   const original = study.server.materials[0];
   const added: Material = {
@@ -558,9 +566,8 @@ it("adds shelf items without notices or changing the current search and selectio
   view.rerender(<VariableBag {...props} />);
   expect(screen.queryByText("新增到材料架")).toBeNull();
   expect(screen.queryByRole("button", { name: "清除新增提示" })).toBeNull();
-  expect(
-    screen.queryByRole("checkbox", { name: `选择 ${added.name}` }),
-  ).toBeNull();
+  expect(screen.getByRole("searchbox")).toHaveProperty("value", "当前采用");
+  expect(screen.queryByRole("checkbox", { name: `选择 ${added.name}` })).toBeNull();
   fireEvent.change(screen.getByRole("searchbox", { name: "查找材料架变量" }), {
     target: { value: "" },
   });

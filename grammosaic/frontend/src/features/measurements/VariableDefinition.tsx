@@ -34,7 +34,14 @@ const asText = (value: unknown): string =>
             .map(([key, item]) => `${key}: ${asText(item)}`)
             .join("; ")
         : String(value);
-type Reading = "definition" | "codes" | "sources" | "assessment";
+const recordUnitNames: Record<string, string> = {
+  language: "语言",
+  original_language_record: "来源语言记录",
+  society: "社会",
+  original_society_record: "来源社会记录",
+  external_record: "外部资料记录",
+};
+type Reading = "definition" | "codes" | "sources" | "assessment" | "comparison";
 const sourceRoleLabels: Record<string, string> = {
   definition: "定义",
   coding: "编码判据",
@@ -160,6 +167,8 @@ export function Card({
   sourcePreview,
   closeSource,
   relatedContent,
+  sourceContent,
+  comparisonContent,
   heading,
   assessmentAction,
   assessmentContent,
@@ -174,6 +183,8 @@ export function Card({
   sourcePreview?: ReactNode;
   closeSource?: () => void;
   relatedContent?: ReactNode;
+  sourceContent?: ReactNode;
+  comparisonContent?: (active: boolean) => ReactNode;
   heading?: ReactNode;
   assessmentAction?: ReactNode;
   assessmentContent?: ReactNode;
@@ -194,6 +205,11 @@ export function Card({
   const readingRequest = useRef(false);
   const requestIdentity = useRef("");
   const [tab, setTab] = useState<Reading>("definition");
+  const [visitedComparison, setVisitedComparison] = useState(false);
+  const showTab = (next: Reading) => {
+    if (next === "comparison") setVisitedComparison(true);
+    setTab(next);
+  };
   const tabsId = useId();
   const positions = useRef(new Map<string, number>());
   const [sourceValue, setSourceValue] = useState<{
@@ -343,7 +359,6 @@ export function Card({
     !!unit.trim();
   const hasProperties =
     recordUnit != null || valueUnit != null || sourceScale != null;
-  const hasDefinitionFacts = hasProperties || hasCoverage;
   const codeTable = (
     <table className="variable-codes">
       <thead>
@@ -370,15 +385,19 @@ export function Card({
     </table>
   );
   const expertInterpretations = (value.interpretations ?? []).filter(
-    (item) => item.author !== "deterministic-source-reader",
+    (item) => item.author !== "deterministic-source-reader" && item.author !== "explicit-measurement-derivation",
   );
   const sourceInterpretations = (value.interpretations ?? []).filter(
     (item) => item.author === "deterministic-source-reader",
   );
+  const derivedRules = (value.interpretations ?? [])
+    .filter(item => item.author === "explicit-measurement-derivation")
+    .flatMap(item => item.category_rules ?? []);
   const tabs: [Reading, string][] = [
     ["definition", "定义"],
     ["codes", "编码"],
     ["sources", "来源"],
+    ...(comparisonContent ? [["comparison", "加工前后"] as [Reading, string]] : []),
     ...(assessmentContent !== undefined
       ? [["assessment", "概念评估"] as [Reading, string]]
       : []),
@@ -394,12 +413,12 @@ export function Card({
             <div className="variable-reading-identity">{heading}</div>
           ) : (
             <div>
-              <h1>{reference.name}</h1>
               <p className="variable-reading-identity">
                 <span>{reference.database}</span>
                 {" · "}
                 <code>{reference.id.split(":").pop()}</code>
               </p>
+              <h1>{reference.name}</h1>
             </div>
           )}
           {assessmentAction}
@@ -418,7 +437,8 @@ export function Card({
               aria-selected={tab === key}
               aria-controls={`${tabsId}-body`}
               tabIndex={tab === key ? 0 : -1}
-              onClick={() => setTab(key)}
+              data-reading={key}
+              onClick={() => showTab(key)}
               onKeyDown={(event) => {
                 const step =
                   event.key === "ArrowRight"
@@ -435,7 +455,7 @@ export function Card({
                     : event.key === "End"
                       ? tabs.length - 1
                       : (index + step + tabs.length) % tabs.length;
-                setTab(tabs[next][0]);
+                showTab(tabs[next][0]);
                 document.getElementById(`${tabsId}-${tabs[next][0]}`)?.focus();
               }}
             >
@@ -463,8 +483,30 @@ export function Card({
           {tab === "definition" && (
             <>
               <div
-                className={`variable-definition-layout${hasDefinitionFacts ? " has-facts" : ""}`}
+                className="variable-definition-layout"
               >
+                    {hasProperties && (
+                      <dl className="variable-definition-facts">
+                        {recordUnit != null && (
+                          <div>
+                            <dt>记录单位</dt>
+                            <dd>{recordUnitNames[asText(recordUnit)] ?? asText(recordUnit)}</dd>
+                          </div>
+                        )}
+                        {valueUnit != null && (
+                          <div>
+                            <dt>取值单位</dt>
+                            <dd>{asText(valueUnit)}</dd>
+                          </div>
+                        )}
+                        {sourceScale != null && (
+                          <div>
+                            <dt>来源尺度</dt>
+                            <dd>{asText(sourceScale)}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    )}
                 <article className="variable-definition-text">
                   {definitionText ? <MarkdownReading text={definitionText} /> :
                     definitionSection ? <ChapterDefinition key={String(definitionSection.section_id)} id={reference.id} section={definitionSection}
@@ -493,77 +535,29 @@ export function Card({
                     </section>
                   ))}
                 </article>
-                {hasDefinitionFacts && (
-                  <aside
-                    className="variable-definition-details"
-                    aria-label="原定义资料"
-                  >
-                    {hasProperties && (
-                      <dl className="variable-reading-facts">
-                        {recordUnit != null && (
-                          <div>
-                            <dt>记录单位</dt>
-                            <dd>{asText(recordUnit)}</dd>
-                          </div>
-                        )}
-                        {valueUnit != null && (
-                          <div>
-                            <dt>取值单位</dt>
-                            <dd>{asText(valueUnit)}</dd>
-                          </div>
-                        )}
-                        {sourceScale != null && (
-                          <div>
-                            <dt>来源尺度</dt>
-                            <dd>{asText(sourceScale)}</dd>
-                          </div>
-                        )}
-                      </dl>
+                {hasCoverage && (
+                  <section className="variable-definition-details" aria-label="原定义资料">
+                    <h3>来源覆盖</h3>
+                    <dl className="variable-source-counts">
+                      <div><dt>原表</dt><dd>{rows.toLocaleString()} 行</dd></div>
+                      <div><dt>字段出现</dt><dd>{present.toLocaleString()} 行</dd></div>
+                      <div><dt>非空</dt><dd>{nonnull.toLocaleString()} 行</dd></div>
+                    </dl>
+                    {rows > 0 && (
+                      <div className="variable-source-coverage" aria-hidden="true">
+                        <span style={{ width: `${(present / rows) * 100}%` }} />
+                        <span style={{ width: `${(nonnull / rows) * 100}%` }} />
+                      </div>
                     )}
-                    {hasCoverage && (
-                      <section>
-                        <h3>来源覆盖</h3>
-                        <>
-                          <dl className="variable-source-counts">
-                            <div>
-                              <dt>原表</dt>
-                              <dd>{rows.toLocaleString()} 行</dd>
-                            </div>
-                            <div>
-                              <dt>字段出现</dt>
-                              <dd>{present.toLocaleString()} 行</dd>
-                            </div>
-                            <div>
-                              <dt>非空</dt>
-                              <dd>{nonnull.toLocaleString()} 行</dd>
-                            </div>
-                          </dl>
-                          {rows > 0 && (
-                            <div
-                              className="variable-source-coverage"
-                              aria-hidden="true"
-                            >
-                              <span
-                                style={{
-                                  width: `${(present / rows) * 100}%`,
-                                }}
-                              />
-                              <span
-                                style={{
-                                  width: `${(nonnull / rows) * 100}%`,
-                                }}
-                              />
-                            </div>
-                          )}
-                          <small>{unit}</small>
-                        </>
-                      </section>
-                    )}
-                  </aside>
+                    <small>{unit}</small>
+                  </section>
                 )}
               </div>
               {relatedContent}
             </>
+          )}
+          {visitedComparison && comparisonContent && (
+            <div className="variable-comparison-reading" hidden={tab !== "comparison"}>{comparisonContent(tab === "comparison")}</div>
           )}
           {tab === "assessment" && assessmentContent}
           {tab === "codes" && (
@@ -588,6 +582,14 @@ export function Card({
                 </dl>
               )}
               {codes.length ? codeTable : <p>来源未声明类别编码。</p>}
+              {derivedRules.length > 0 && (
+                <section className="variable-source-interpretation">
+                  <h3>加工编码解释</h3>
+                  {derivedRules.map((rule, index) => (
+                    <p key={index}><code>{asText(rule.code)}</code> · {interpretationMeaningLabels[rule.semantic]}</p>
+                  ))}
+                </section>
+              )}
               {sourceInterpretations.some(
                 (item) => item.category_rules?.length,
               ) && (
@@ -609,6 +611,7 @@ export function Card({
           {tab === "sources" && (
             <>
               {error && <p role="alert">{error}</p>}
+              {sourceContent}
               {definitionValue.derivation && (
                 <section>
                   <h3>加工来源</h3>

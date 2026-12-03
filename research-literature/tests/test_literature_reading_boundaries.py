@@ -168,7 +168,9 @@ def test_native_book_uses_same_reader_with_chapter_source(installed):
         assert read["source"]["location_kind"] == "chapter"
         assert read["source"]["source_path"] == str(original)
         assert "pdf_path" not in read["source"]
-        assert library.contents("document")["units"] == [unit]
+        listed = library.contents("document")["units"]
+        assert listed == [read["content"]]
+        assert "page" not in listed[0] and listed[0]["text"] == unit["text"]
         quote = library.quote("document", unit["id"], 0, 7, unit["text_sha256"])
         assert quote["text"] == "Kinship"
         assert quote["chapter"] == chapter

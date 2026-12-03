@@ -172,6 +172,13 @@ def test_enumeration_omits_derived_fields_and_exact_read_queries_one_entry(tools
     correction = records.read(tools.service, ctx.owner, ctx.research_id, "correction")
     assert not correction.evidence_objects
     assert requested == [("first-turn", "shared-alias")]
+    requested.clear()
+    with tools.service.database.session() as session:
+        cited = records.read_selected_records(
+            session, session.get(ResearchRecord, ctx.research_id), {"original", "correction"}
+        )
+    assert cited == {"original": item, "correction": correction}
+    assert requested == [("first-turn", "shared-alias")]
 
 
 def test_discovery_rejects_other_studies_failed_or_inconsistent_receipts_and_cycles(tools):

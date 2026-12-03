@@ -49,6 +49,8 @@ export function ReductionResult({
     .filter((item) => selected.includes(item.index))
     .reduce((sum, item) => sum + item.explained_ratio, 0);
   const isPca = summary.method.algorithm === "pca";
+  const ratio = take ? (selected.length ? retained : undefined) : component?.explained_ratio;
+  const summaryLabel = take ? "已选保留" : component?.name;
   return (
     <section className="reduction-result" aria-label="降维计算结果">
       <div className="reduction-command">
@@ -67,12 +69,13 @@ export function ReductionResult({
       </div>
       <div className="reduction-retained">
         <strong>
-          {take
-            ? `已选保留 ${percent(retained)}`
-            : `${component?.name ?? "原计算"} · ${percent(component?.explained_ratio ?? 0)}`}
+          {ratio === undefined
+            ? (take ? "尚未选择成分" : "暂无成分结果")
+            : `${summaryLabel} ${percent(ratio)}`}
         </strong>
-        <span>输入{isPca ? "方差" : "惯量"}占比</span>
-        <small>此处衡量输入信息，不是结果 Y 的解释率</small>
+        {ratio !== undefined && (
+          <span>占输入{isPca ? "方差" : "惯量"}的比例</span>
+        )}
       </div>
       {!details ? (
         <div className="reduction-charts">

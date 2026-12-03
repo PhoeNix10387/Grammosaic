@@ -38,6 +38,10 @@ def test_summary_keeps_delivery_and_reference_identity_without_execution_snapsho
                 "review": {"retry_of": "prior-review", "subject": "report", "facts": large},
             },
             "reviewer_initial": {"summary": "A concern remains", "facts": large},
+            "preparation_delivery_group": {"branches": [
+                {"preparation_job_id": "ready", "generation": 2, "status": "ready"},
+                {"preparation_job_id": "failed", "generation": 1, "status": "failed", "error": large},
+            ]},
             "session_context": large,
             "result": {"text": "Original answer", "gaps": ["Unresolved source definition"]},
             "partial_sources": [],
@@ -45,6 +49,8 @@ def test_summary_keeps_delivery_and_reference_identity_without_execution_snapsho
         session.commit()
     summary = TaskSummary.model_validate(store.list("alice", study["id"])[0])
     detail = TaskOut.model_validate(store.get("alice", study["id"], task["id"]))
+    assert summary.preparation_members == detail.preparation_members
+    assert [item.status for item in summary.preparation_members] == ["ready", "failed"]
     assert summary.result == detail.result
     assert summary.references[0].request == detail.references[0].request
     assert summary.references[0].label == "Original plan"
@@ -160,3 +166,33 @@ def test_deliveries_follow_the_actual_background_turn_and_latest_activity(tools)
     assert store.get("alice", research_id, resumed_id, include_products=True)["products"] == (
         summaries[resumed_id]["products"]
     )
+
+
+@pytest.mark.parametrize(("updates", "discussion_only"), [
+    ([("analysis.model_comparison", "ok", False)], True),
+    ([("research.record.save", "error", False)], True),
+    ([("research.record.save", "ok", True), ("analysis.result", "ok", False)], False),
+    ([("workspace.requirement.save", "ok", True)], False),
+])
+def test_delivery_reflects_committed_changes_in_this_generation(tools, updates, discussion_only):
+    from grammosaic.assistant.tasks.session import new_turn
+    from grammosaic.app.storage import ResearchRecord
+
+    store = TaskStore(tools.service, tools.config)
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=uuid4().hex))
+    with store.database.session() as session:
+        task = new_turn(session, session.get(ResearchRecord, study["id"]), owner="alice",
+                        question="Explain this original comparison", resources={})
+        task.generation = 2
+        task.payload = {**task.payload, "history_change_generation": 1}
+        session.commit()
+        identity = task.id
+    for i, (name, status, changed) in enumerate(updates):
+        ref = f"result:{i}"
+        data = {"tool": name, "status": status, "result_ref": ref}
+        assert store.write(identity, 2, "tool_completed", {**data, "workspace_changed": changed},
+                           artifact={**data, "data": {}})
+    assert store.write(identity, 2, "result", {"text": "The local contrast is different.",
+                       "disposition": "answer"}, status="succeeded")
+    returned = store.summaries("alice", study["id"], workbench=True)[0].result
+    assert returned.discussion_only is discussion_only

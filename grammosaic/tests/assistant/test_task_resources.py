@@ -2,9 +2,11 @@
 
 import json
 
+import pytest
 from sqlalchemy import text
 
 from grammosaic.assistant.tasks.store import StartTask
+from grammosaic.errors import ConflictError
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -47,3 +49,6 @@ def test_task_resources_read_without_write_lock_and_keep_current_identities(
 
     monkeypatch.setattr(store, "resources", no_reread)
     assert store.command(owner, research["id"], "start", command) == first
+    with pytest.raises(ConflictError, match="Operation ID reused"):
+        changed = command.model_copy(update={"requested_output": "report"})
+        store.command(owner, research["id"], "start", changed)

@@ -18,12 +18,13 @@ class FamilyComparisonSelectionError(ValueError):
     """Requested identities or eligibility do not define a readable comparison."""
 
 
-def _codes(family, contrast_id):
-    if family.kind == "continuous":
+def contrast_codes(kind, codes, contrast_id):
+    """Resolve the ordered pair identified by a saved family comparison."""
+    if kind == "continuous":
         if contrast_id != "increment":
             raise FamilyComparisonSelectionError("Continuous family contrast must be increment")
         return None
-    pairs = {(a + "→" + b): (a, b) for a in family.codes for b in family.codes if a != b}
+    pairs = {(a + "→" + b): (a, b) for a in codes for b in codes if a != b}
     if contrast_id not in pairs:
         raise FamilyComparisonSelectionError("Unknown or identical category contrast codes")
     return pairs[contrast_id]
@@ -31,7 +32,7 @@ def _codes(family, contrast_id):
 
 def comparison_options(family, *, input_id, result_id, contrast_id=None, decomposition=None):
     """The single categorical 10+3 eligibility rule, independent of posterior values."""
-    codes = _codes(family, contrast_id) if contrast_id is not None else None
+    codes = contrast_codes(family.kind, family.codes, contrast_id) if contrast_id is not None else None
     eligible = []
     if family.kind == "categorical" and codes:
         eligible = [
@@ -97,7 +98,7 @@ def derive_comparison(family, term, joint, request, *, input_id, result_id, deco
                 "Family pair does not meet categorical 10+3 support"
                 + (" and identifiable within-family composition direction" if decomposition else "")
             )
-    codes = _codes(family, request.contrast_id)
+    codes = contrast_codes(family.kind, family.codes, request.contrast_id)
     if joint.get("input_id") != input_id:
         raise ValueError("Joint posterior input identity differs")
     draws = joint["draws"]

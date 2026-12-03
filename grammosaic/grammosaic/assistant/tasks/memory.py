@@ -171,6 +171,7 @@ def directory(entries, *, include_superseded_content=False):
         "superseded_by",
         "basis",
         "evidence_refs",
+        "quantity_readings",
         "source_readings",
         "evidence_objects",
         "key_comparisons",
@@ -218,6 +219,7 @@ def directory(entries, *, include_superseded_content=False):
                 "key_comparisons",
                 "qualification",
                 "evidence_scope",
+                "quantity_readings",
                 "source_readings",
                 "limitations",
                 "applicability",
@@ -253,7 +255,7 @@ def directory(entries, *, include_superseded_content=False):
     return values
 
 
-def discussion_targets(references, *, object_readings=()):
+def discussion_targets(references, *, object_readings=(), requested_reads=()):
     """Use send-time objects, never the current browser position."""
     targets, record_ids = [], set()
     for reference in references:
@@ -270,6 +272,19 @@ def discussion_targets(references, *, object_readings=()):
             "predictive": "result_handle",
         }.get(kind)
         identity = request.get(field) if field else None
+        if kind == "code" and request.get("selection_ids"):
+            selected = reference.get("visual_selection")
+            if selected is None:
+                selected = next((
+                    value.get("visual_selection") for read in requested_reads
+                    if read.get("tool") == "workspace.reference" and read.get("status") == "ok"
+                    and (value := (read.get("data") or {}).get("value") or {}).get("request") == request
+                ), None)
+            for mark in (selected or {}).get("items", []):
+                for binding in mark.get("sources", []):
+                    origin = binding.get("reference", binding)
+                    if origin.get("run_id") and origin.get("artifact_name"):
+                        targets.append(RecordTarget(kind="code", id=origin["run_id"], artifact_name=origin["artifact_name"]))
         if kind == "comparison":
             for side in ("left", "right"):
                 original = request[side]

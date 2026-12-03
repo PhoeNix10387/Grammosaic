@@ -22,8 +22,7 @@ export function currentReportWork(
   const reports = relevant.filter((task) =>
     task.id === activeReportTaskId ||
     task.result?.report_review_wait ||
-    (task.origin === "user" &&
-      [selectedPlanRequest, researchRequest].includes(task.question)),
+    task.requested_output === "report",
   );
   const progress = [...reports].reverse().map((root) => {
     let task = root;

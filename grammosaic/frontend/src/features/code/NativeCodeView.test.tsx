@@ -777,9 +777,9 @@ it("uses original category order, stable intra-category offsets and exact point 
   vi.mocked(codeApi.view).mockResolvedValue(scatter);
   const onReference = vi.fn();
   render(<NativeCodeView run={run} artifact={artifact} onReference={onReference}/>);
-  const first = await screen.findByRole("button", {name: "6–7 格: 1"});
-  const second = screen.getByRole("button", {name: "6–7 格: 2"});
-  const other = screen.getByRole("button", {name: "仅边缘格标记: 3"});
+  const first = await screen.findByRole("button", {name: "wals:a · 6–7 格: 1"});
+  const second = screen.getByRole("button", {name: "wals:b · 6–7 格: 2"});
+  const other = screen.getByRole("button", {name: "wals:c · 仅边缘格标记: 3"});
   const x = (point: HTMLElement) => Number(point.querySelector("circle")?.getAttribute("cx"));
   expect(x(other)).toBeLessThan(x(first));
   expect(x(first)).toBeLessThan(x(second));
@@ -797,8 +797,8 @@ it("opens an aggregate's saved population and carries only the requested subset 
   const original = value.selections![0];
   vi.mocked(codeApi.view).mockResolvedValue({
     ...value, selections: [{ ...original, sources: [...original.sources,
-      { run_id: "upstream", artifact_name: "members.csv", sample_members: true, member_group: "同侧", row_indices: [3] },
-      { run_id: "upstream", artifact_name: "members.csv", sample_members: true, member_group: "异侧", row_indices: [1, 5] },
+      { run_id: "upstream", artifact_name: "members.csv", sample_members: true, glottocode_column: "member_code", member_group: "同侧", row_indices: [3] },
+      { run_id: "upstream", artifact_name: "members.csv", sample_members: true, glottocode_column: "member_code", member_group: "异侧", row_indices: [1, 5] },
     ] }],
   });
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
@@ -814,7 +814,7 @@ it("opens an aggregate's saved population and carries only the requested subset 
     await screen.findByText("3 种语言 · 3 条选中记录");
     fireEvent.change(screen.getByRole("combobox", {name: "分布范围"}), {target: {value: "1"}});
     await screen.findByText("2 种语言 · 2 条选中记录");
-    expect(fetch.mock.lastCall?.[0]).toContain("/upstream/distribution/members.csv");
+    expect(fetch.mock.lastCall?.[0]).toContain("/upstream/distribution/members.csv?glottocode_column=member_code");
     expect(JSON.parse(String(fetch.mock.lastCall?.[1]?.body))).toEqual([1, 5]);
     expect(onReference).toHaveBeenLastCalledWith({kind:"code", run_id:"upstream", artifact_name:"members.csv", row_indices:[1,5]});
     fireEvent.click(screen.getByRole("button", {name:"← 返回图表"}));

@@ -57,13 +57,15 @@ it("compares the recorded candidate and common counts and shows the exact joint 
     />,
   );
   const overview = screen.getByRole("region", { name: "共同样本概览" });
-  expect(barWidths(overview)[0]).toBe(100);
-  expect(barWidths(overview)[1]).toBeCloseTo((4 / 12) * 100);
+  expect(within(overview).getByText("未纳入 8")).toBeTruthy();
+  expect(barWidths(overview)[0]).toBeCloseTo((4 / 12) * 100);
   expect(screen.queryByText(/查看完整变量名称/)).toBeNull();
   const matrix = screen.getByRole("table", { name: "联合完整性组合" });
   expect(barWidths(matrix)[0]).toBeCloseTo((5 / 12) * 100);
   expect(barWidths(matrix)[1]).toBe(25);
   fireEvent.click(within(matrix).getByRole("button", { name: "组合 2" }));
+  expect(screen.getByLabelText("所选组合详情").closest("tr")?.previousElementSibling)
+    .toBe(within(matrix).getByRole("button", { name: "组合 2" }).closest("tr"));
   expect(onPatternSelection).toHaveBeenCalledWith({
     X1: "unknown",
     X2: "missing",
@@ -123,6 +125,7 @@ it("reopens a selected combination beyond the first page and keeps its detail wh
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "缺失组合分页上一页" }));
   expect(screen.getByRole("button", { name: "组合 1" })).toBeTruthy();
+  expect(screen.getByLabelText("所选组合详情").closest("tr")).toBeNull();
   expect(screen.getByLabelText("所选组合详情").textContent).toContain(
     "X1：reason-6",
   );

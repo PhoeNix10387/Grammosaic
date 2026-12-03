@@ -52,3 +52,29 @@ it("copies on an HTTP origin and restores the draft focus and selection", async 
   expect([draft.selectionStart, draft.selectionEnd, draft.selectionDirection]).toEqual([1, 4, "backward"]);
   expect(document.querySelectorAll("textarea")).toHaveLength(1);
 });
+
+it("continues from selected words in this message and ignores selections in other messages", () => {
+  const discuss = vi.fn();
+  render(<>
+    <div className="assistant-message">
+      <p>Some findings have wide intervals.</p>
+      <AssistantMessageActions text="Some findings have wide intervals." onDiscuss={discuss} />
+    </div>
+    <p>Another finding</p>
+  </>);
+  const button = screen.getByRole("button", { name: "从这里继续讨论" });
+  const select = (node: Node, start: number, end: number) => {
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+  select(screen.getByText("Some findings have wide intervals.").firstChild!, 19, 33);
+  fireEvent.click(button);
+  expect(discuss).toHaveBeenLastCalledWith("wide intervals");
+  select(screen.getByText("Another finding").firstChild!, 0, 7);
+  fireEvent.click(button);
+  expect(discuss).toHaveBeenLastCalledWith("Some findings have wide intervals.");
+});

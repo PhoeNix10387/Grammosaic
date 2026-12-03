@@ -1,7 +1,7 @@
 import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import { formatNumericText } from "../../shared/formatNumber";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ResearchElement,
   requestResearchAttachment,
@@ -47,6 +47,8 @@ export function CodeArtifactPreview({
   rowIndices,
   onReference,
   locateSelection = false,
+  visibleRowIndices,
+  glottocodeColumn = "glottocode",
   pairingCounts,
 }: {
   pairingCounts?: Record<string, number> | null;
@@ -58,14 +60,16 @@ export function CodeArtifactPreview({
   runId?: string;
   rowIndices?: number[] | null;
   locateSelection?: boolean;
+  visibleRowIndices?: number[];
+  glottocodeColumn?: string;
   onReference?: (reference: ResearchObjectReference | null) => void;
 }) {
   const [selected, setSelected] = useState<number[]>(rowIndices ?? []);
   const [distribution, setDistribution] = useState<{path: string; rows?: number[]}>();
   const [filter, setFilter] = useState("");
   const table = useRef<HTMLDivElement>(null);
-  useEffect(() => setFilter(""), [url, name, runId]);
-  const selectionKey = JSON.stringify(rowIndices ?? []);
+  useLayoutEffect(() => setFilter(""), [researchId, runId, name, url]);
+  const selectionKey = JSON.stringify([rowIndices, visibleRowIndices]);
   useEffect(
     () => setSelected(rowIndices ?? []),
     [name, url, text, researchId, runId, selectionKey],
@@ -80,8 +84,8 @@ export function CodeArtifactPreview({
   }, [locateSelection, selectionKey]);
   useEffect(() => {
     if (researchId && runId && mediaType === "text/csv" && !distribution && text != null)
-      onReference?.({kind: "code", run_id: runId, artifact_name: name, row_indices: selected.length ? selected : null});
-  }, [researchId, runId, name, text, mediaType, distribution, JSON.stringify(selected)]);
+      onReference?.({kind: "code", run_id: runId, artifact_name: name, row_indices: selected.length ? selected : (visibleRowIndices ?? null)});
+  }, [researchId, runId, name, text, mediaType, distribution, selectionKey, JSON.stringify(selected)]);
   if (mediaType === "text/html") return <p>HTML 文件可从原文件入口下载。</p>;
   if (mediaType.startsWith("image/"))
     return <img className="code-artifact-image" src={url} alt={name} />;
@@ -89,15 +93,16 @@ export function CodeArtifactPreview({
     try {
       const [columns = [], ...rows] = csvRows(text);
       const selectable = !!researchId && !!runId;
-      const path = researchId && runId && columns.includes("glottocode")
-        ? tableDistributionPath(researchId, runId, name) : null;
+      const path = researchId && runId && columns.includes(glottocodeColumn)
+        ? tableDistributionPath(researchId, runId, name, glottocodeColumn) : null;
       if (path && distribution?.path === path) return <SavedSampleDistribution
         origin="数表" title={name} path={path} source={{researchId: researchId!, runId: runId!, name}} onReference={onReference} rows={distribution.rows} back={() => setDistribution(undefined)} />;
       const chosen = selected;
       const chosenRows = new Set(chosen);
       const wholeTable = { kind: "code", run_id: runId!, artifact_name: name } as const;
       const selectedRows = { ...wholeTable, row_indices: chosen };
-      const invalidSelection = chosen.some(
+      const visibleRows = visibleRowIndices && new Set(visibleRowIndices);
+      const invalidSelection = [...chosen, ...(visibleRows ?? [])].some(
         (index) =>
           !Number.isInteger(index) || index < 0 || index >= rows.length,
       );
@@ -112,7 +117,7 @@ export function CodeArtifactPreview({
           </div>}
           {selectable && (
             <div className="code-table-selection" aria-label="数表对象选择">
-              {path && !invalidSelection && (!filter || chosen.length > 0) && <button onClick={() => setDistribution({path, rows: chosen.length ? [...chosen] : undefined})}>{chosen.length ? "探索选区分布" : "探索整表分布"}</button>}
+              {path && !invalidSelection && (!filter || chosen.length > 0) && <button onClick={() => setDistribution({path, rows: chosen.length ? [...chosen] : visibleRowIndices})}>{chosen.length ? "探索选区分布" : visibleRows ? "探索成员分布" : "探索整表分布"}</button>}
               {!locateSelection && (
                 <ResearchElement
                   researchId={researchId!}
@@ -165,7 +170,8 @@ export function CodeArtifactPreview({
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row, index) => pairingCounts && filter && row[columns.indexOf("pairing_status")] !== filter ? null : (
+                {rows.map((row, index) => (visibleRows && !visibleRows.has(index)) ||
+                    (pairingCounts && filter && row[columns.indexOf("pairing_status")] !== filter) ? null : (
                   <tr
                     key={index}
                     data-row-index={index}

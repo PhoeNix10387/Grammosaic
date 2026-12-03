@@ -1110,8 +1110,11 @@ def result_view(
             )
     from .result_semantics import result_quantity_semantics
 
+    category_semantics = (
+        probabilities.result.provenance.get("quantity_semantics") if probabilities.result else None
+    )
     return c.ResultView(
-        quantity_semantics=result_quantity_semantics(),
+        quantity_semantics=result_quantity_semantics(category_semantics),
         family_decomposition=decomposition,
         result_id=expected_result_id,
         input=view,

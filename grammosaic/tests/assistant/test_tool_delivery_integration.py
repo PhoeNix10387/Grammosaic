@@ -1,7 +1,5 @@
 """A saved delivery and current authorization carry into the same native loop."""
 
-from types import SimpleNamespace
-
 import pytest
 
 from grammosaic.assistant.tools.registry import tool_catalogue
@@ -38,6 +36,7 @@ def saved_report(agent, results):
         "data": {
             "value": {
                 "report_id": "report",
+                "publication": "published",
                 "complete": True,
                 "fulfilled_result_ids": results,
             }

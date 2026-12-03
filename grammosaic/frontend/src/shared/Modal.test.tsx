@@ -80,6 +80,16 @@ it("wraps Tab at the visible control boundaries and retains focus when all contr
   fireEvent.keyDown(dialog, { key: "Tab" });
   expect(document.activeElement).toBe(screen.getByRole("heading"));
 });
+it("returns a Tab leaving the final frame to a real control in the same dialog", () => {
+  vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+  render(<Modal title="Report" layout="reading" close={() => {}}>
+    <iframe title="Sandboxed report" sandbox="" />
+  </Modal>);
+  const dialog = screen.getByRole("dialog");
+  dialog.querySelector<HTMLElement>("[data-frame-return]")!.focus();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "关闭窗口" }));
+});
+
 function pressCancel(dialog: HTMLElement) {
   const event = new Event("cancel", { bubbles: true, cancelable: true });
   fireEvent(dialog, event);
@@ -119,6 +129,33 @@ it("restores each real opener across StrictMode close and reopen", () => {
     pressCancel(screen.getByRole("dialog", { name: "Reading" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
+  }
+});
+
+it("opens a reading with the home preference and keeps the draft when the reader chooses to discuss", () => {
+  function Harness() {
+    const [open, setOpen] = useState(false);
+    return (
+      <ModalAssistantProvider assistant={<textarea aria-label="Draft" />} homeCollapsed>
+        <AssistantHome />
+        <button onClick={() => setOpen(true)}>Read definition</button>
+        <Modal open={open} title="Definition" close={() => setOpen(false)}>
+          Source definition
+        </Modal>
+      </ModalAssistantProvider>
+    );
+  }
+  render(<Harness />);
+  const launch = screen.getByText("Read definition");
+  for (const draft of ["", "保留原定义的这个区别"]) {
+    fireEvent.click(launch);
+    const dialog = within(screen.getByRole("dialog", { name: "Definition" }));
+    expect(dialog.queryByRole("textbox")).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "展开助手" }));
+    const input = dialog.getByRole("textbox") as HTMLTextAreaElement;
+    expect(input.value).toBe(draft);
+    fireEvent.change(input, { target: { value: "保留原定义的这个区别" } });
+    fireEvent.click(dialog.getByRole("button", { name: "关闭窗口" }));
   }
 });
 
@@ -524,6 +561,9 @@ it("keeps the visible paragraph across nested modal geometry and a hidden assist
   // Simulate the paragraph reflowing lower in the narrower nested assistant.
   const nestedTitle = screen.getByText("Nested reading");
   fireEvent.click(nestedTitle);
+  const nested = within(screen.getByRole("dialog", { name: "Nested" }));
+  expect(nested.getByRole("button", { name: "展开助手" })).toBeTruthy();
+  fireEvent.click(nested.getByRole("button", { name: "展开助手" }));
   expect(output.scrollTop).toBe(680);
   fireEvent.click(
     within(screen.getByRole("dialog", { name: "Nested" })).getByRole("button", {

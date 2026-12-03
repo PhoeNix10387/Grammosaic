@@ -131,3 +131,63 @@ class DecompositionResult(ScientificModel):
     )
     reference_language_keys: list[str]
     method: Literal["same_joint_posterior_draws"] = "same_joint_posterior_draws"
+
+
+def category_quantity_semantics():
+    """Estimands and posterior summaries produced by the category standardization."""
+    reference = "included_languages_equal_weight"
+    conditioning = (
+        "Preserve other predictors and the saved dependence background; average the "
+        "complete linear predictor within each language using original contribution "
+        "weights, apply logistic, then average languages equally. These are conditional "
+        "associations on the included sample, not causal effects."
+    )
+    return {
+        "posterior_summary": {
+            "point_statistic": "median",
+            "point_field": "median",
+            "other_statistics": {"mean": "posterior_mean", "sd": "posterior_standard_deviation"},
+            "interval": {
+                "mass": 0.95,
+                "construction": "equal_tailed",
+                "lower_field": "q025",
+                "upper_field": "q975",
+                "scope": "pointwise_not_simultaneous",
+                "calibration": "not_established",
+                "interpretation": (
+                    "Quantiles of joint posterior draws for one estimate. Distance from zero "
+                    "at an interval endpoint does not measure a chance probability."
+                ),
+            },
+            "reading": "The plotted center is median. A saved mean is a different statistic.",
+        },
+        "category_probability": {
+            "posterior_field": "posterior",
+            "unit": "probability",
+            "reference_population": reference,
+            "aggregation": "equal_weight_mean_over_languages_within_each_draw",
+            "setting": "set_target_X_to_code_id_in_all_society_contributions",
+            "conditioning": conditioning,
+            "reading": (
+                "Every category uses the same included languages. This is a standardized "
+                "common-reference probability, not the observed or fitted fraction among "
+                "languages originally belonging to that category."
+            ),
+        },
+        "category_probability_difference": {
+            "posterior_field": "posterior",
+            "unit": "probability_difference",
+            "direction": "to_minus_from",
+            "display_unit": "percentage_points",
+            "display_multiplier": 100,
+            "identity_fields": {"from": "from_code_id", "to": "to_code_id"},
+            "reference_population": reference,
+            "aggregation": "equal_weight_mean_over_languages_within_each_draw",
+            "conditioning": conditioning,
+            "reading": (
+                "P(to_code_id) minus P(from_code_id), computed in the same joint draw; "
+                "positive means the to category is higher. Do not subtract marginal "
+                "medians or intervals."
+            ),
+        },
+    }

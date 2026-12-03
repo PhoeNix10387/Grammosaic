@@ -18,11 +18,13 @@ type Discuss = (task: Task, text: string, references: ResearchObjectReference[])
 export function AssistantHistoryRound({
   round: { request, answer },
   onDiscuss,
+  onReturn,
   onOpenDelivery,
   ...context
 }: {
   round: DiscussionRound;
   onDiscuss: Discuss;
+  onReturn: () => void;
   onOpenDelivery?: (target: PathTarget) => void;
 } & Omit<ComponentProps<typeof DiscussionContext>, "task">) {
   const activity = useAssistantEvents(answer.research_id, answer);
@@ -36,12 +38,19 @@ export function AssistantHistoryRound({
   const result = answer.result;
   const interim = interimActivityEvents(answer, activity.events);
   return (
-    <section className="assistant-history-round" aria-label="此前讨论">
+    <section className="assistant-history-round" tabIndex={-1} aria-label="此前讨论">
+      <header className="assistant-history-heading">
+        <strong>此前讨论</strong>
+        {request.created_at && <time dateTime={request.created_at}>{new Date(request.created_at).toLocaleString("zh-CN", {
+          month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+        })}</time>}
+        <button type="button" onClick={onReturn}>回到本轮</button>
+      </header>
       <div className="assistant-message">
         <div className="user-question">{message.text}</div>
         <AssistantMessageActions
           text={message.text}
-          onDiscuss={() => onDiscuss(request, message.text, message.references)}
+          onDiscuss={(excerpt) => onDiscuss(request, excerpt, message.references)}
         />
       </div>
       {interim.length > 0 && (
@@ -56,7 +65,7 @@ export function AssistantHistoryRound({
           <ResearchMarkdown text={result.text} />
           <AssistantMessageActions
             text={result.text}
-            onDiscuss={() => onDiscuss(answer, result.text!, assistantDiscussionReferences(answer))}
+            onDiscuss={(excerpt) => onDiscuss(answer, excerpt, assistantDiscussionReferences(answer))}
           />
         </div>
       )}
@@ -66,7 +75,7 @@ export function AssistantHistoryRound({
           {result.reason && <p>{result.reason}</p>}
           <AssistantMessageActions
             text={result.question}
-            onDiscuss={() => onDiscuss(answer, result.question!, taskMessageReferences(answer))}
+            onDiscuss={(excerpt) => onDiscuss(answer, excerpt, taskMessageReferences(answer))}
           />
         </div>
       )}

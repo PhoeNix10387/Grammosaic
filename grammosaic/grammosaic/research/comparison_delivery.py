@@ -3,6 +3,8 @@
 from collections import Counter
 from typing import Literal
 
+from research_methods.comparison import PairedScoreSemantics
+
 from grammosaic.app.relationships.comparison import ModelResultReference
 from grammosaic.app.storage import PreparationRow, RelationshipJobRow, RelationshipResultRow
 from grammosaic.errors import AssetUnavailableError, ConflictError, NotFoundError
@@ -26,6 +28,7 @@ class PairedComparisonReading(Model):
     reasons: list[str]
     elpd_new_minus_old: float | None
     paired_se: float | None
+    score_semantics: PairedScoreSemantics | None = None
     limitations: list[str]
     old_loo: ComparisonLOO
     new_loo: ComparisonLOO
@@ -43,6 +46,8 @@ class CommonSampleBranch(Model):
 
 
 class CommonSampleReading(Model):
+    outcome_name: str | None = None
+    baseline_description: str | None = None
     preparation_job_id: str
     sample_id: str | None
     contributions: int | None
@@ -93,6 +98,7 @@ def _read_branches(session, prepared, plans, *, include_published=False):
         ):
             run = None
         branch = {
+            "plan_id": plan["id"],
             "plan": plan["title"],
             "role": "alternative" if index else "baseline",
             "status": "failed",
@@ -137,6 +143,7 @@ def _read_branches(session, prepared, plans, *, include_published=False):
                 or "没有可读取的保存结果。"
             )
     return {
+        "preparation_job_id": prepared.id,
         "sample_id": sample_id,
         "contributions": payload.get("comparison_contribution_count"),
         "languages": payload.get("comparison_language_count"),
@@ -151,8 +158,27 @@ def _label(plan, baseline):
         identity = next(iter(added))
         for material in plan["variables"]:
             if material["measurement"]["id"] == identity:
-                return f"{identity.rsplit(':', 1)[-1]} · {material['name']}"
+                return f"{material['name']}（{identity.rsplit(':', 1)[-1]}）"
     return plan["title"]
+
+
+def _baseline_reading(plan):
+    definition = plan["definition"]
+    names = {item["measurement"]["id"]: item["name"] for item in plan["variables"]}
+    conditions = [names.get(term["variable_id"], term["variable_id"]) for term in definition["terms"]]
+    parameters = definition.get("parameters") or {}
+    family = definition.get("family_heterogeneity") or {}
+    if parameters.get("phylogeny") is not None:
+        conditions.append("语言的亲缘关系")
+    if parameters.get("spatial") is not None:
+        conditions.append("社会地点之间的距离")
+    if family.get("intercept_prior") is not None:
+        conditions.append("语系间的基准差异")
+    # More elaborate designs retain their authored name as the fullest short description.
+    description = plan["title"] if family.get("coefficient") or definition.get("family_decomposition") else (
+        "考虑" + "、".join(conditions) if conditions else "仅估计共同的基准水平"
+    )
+    return {"outcome_name": names.get(definition.get("y_id")), "baseline_description": description}
 
 
 def _result_reference(branch):
@@ -186,9 +212,8 @@ def read_common_sample(research, owner, research_id, preparation_job_id):
     baseline_member = None
     labels = [_label(plan, plans[0]) for plan in plans]
     label_counts = Counter(labels)
-    for plan, branch, label in zip(plans, reading["branches"], labels, strict=True):
-        branch["plan_id"] = plan["id"]
-        branch["label"] = label if label_counts[label] == 1 else plan["title"]
+    for branch, label in zip(reading["branches"], labels, strict=True):
+        branch["label"] = label if label_counts[label] == 1 else branch["plan"]
         branch.pop("plan")
         reference = _result_reference(branch)
         if reference is None or branch["status"] == "pending":
@@ -220,7 +245,7 @@ def read_common_sample(research, owner, research_id, preparation_job_id):
             sample = effective_sample(baseline_member.meta, baseline_member.rows)
             reading["languages"] = len({row["language_object_key"] for row in sample})
             reading["contributions"] = len(sample)
-    return {"preparation_job_id": preparation_job_id, **reading}
+    return {**reading, **_baseline_reading(plans[0])}
 
 
 def comparison_reading(value):
@@ -229,6 +254,8 @@ def comparison_reading(value):
         key: value[key]
         for key in ("comparable", "reasons", "elpd_new_minus_old", "paired_se", "limitations")
     }
+    if value.get("score_semantics"):
+        reading["score_semantics"] = value["score_semantics"]
     for side in ("old", "new"):
         reading[side + "_loo"] = _loo_reading(value[side]["loo"])
     return reading

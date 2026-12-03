@@ -206,7 +206,14 @@ def edit_report_text(document, edits):
     return draft, caption_change
 
 
+class ReportCitationEdit(Model):
+    claim_path: str = Field(min_length=1, description="Claim path supplied by the saved document or citation issue.")
+    source_refs: list[str] = Field(description="The complete set of exact source readings for this claim after revision.")
+
+
 class ReportGenerate(Model):
+    citation_edits: list[ReportCitationEdit] | None = Field(default=None, min_length=1,
+        description="With report_id and complete=false, replace the cited sources of selected claims. Can accompany text_edits.")
     report: ReportDraft | None = None
     text_edits: list[ReportTextEdit] | None = Field(default=None, min_length=1,
         description="With report_id and complete=false, revise only these passages of the saved "
@@ -214,7 +221,7 @@ class ReportGenerate(Model):
     report_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Saved draft to revise with text_edits, or the exact checked report "
+        description="Saved draft to revise with text_edits or citation_edits, or the exact checked report "
         "to publish with complete=true.",
     )
     closure_record_id: str | None = Field(
@@ -275,6 +282,11 @@ class ExplorationCompare(Model):
     detail: Literal["overview", "shared", "left_only", "right_only"] = "overview"
 
 
+class MissingColumnReason(Model):
+    column_id: str
+    reason: str
+
+
 class VisualizationRead(Model):
     coverage: CoverageSelection | None = Field(
         default=None,
@@ -282,6 +294,10 @@ class VisualizationRead(Model):
         "to read the overall view; group_key=null selects the unknown group, not all groups.",
     )
     visualization_id: str = Field(min_length=1)
+    missing_pattern: list[MissingColumnReason] | None = Field(default=None,
+        description="Read the selected saved missingness pattern by column and reason. An empty list denotes the common sample.")
+    observation_material_id: str | None = Field(default=None,
+        description="Saved material supplying the observed column, or __common__ for common availability.")
     object_keys: list[str] | None = Field(default=None, min_length=1)
     reading: VisualizationView | None = None
     deliver: bool = Field(
@@ -340,11 +356,17 @@ class WorkspaceTools:
         from grammosaic.app.research.discussions import freeze_reference
         from grammosaic.research.analyses import analysis_for_object
 
+        reference = args.model_dump(exclude={"deliver", "missing_pattern"})
+        if args.missing_pattern is not None:
+            reasons = {item.column_id: item.reason for item in args.missing_pattern}
+            if len(reasons) != len(args.missing_pattern):
+                raise ToolFailure("invalid_input", "Select one reason per original column.")
+            reference["missing_pattern"] = reasons
         value = freeze_reference(
             self.service,
             ctx.owner,
             ctx.research_id,
-            VisualizationReference(**args.model_dump(exclude={"deliver"})),
+            VisualizationReference(**reference),
         )
         return {
             "value": {
@@ -703,7 +725,8 @@ class WorkspaceTools:
             )
             artifact = self.saved_result(ctx, selected_root)
         if artifact["tool"].startswith("literature.") or artifact["tool"] in {
-            "code.artifact", "variables.source", "research.files", "web.search", "web.fetch",
+            "code.artifact", "variables.read", "variables.source", "research.files", "web.search", "web.fetch",
+            "analysis.model_comparison", "analysis.result", "workspace.reference", "research.record.read",
         }:
             projected = report_evidence(
                 source_reference,
@@ -746,9 +769,8 @@ class WorkspaceTools:
         cited_bindings = []
         cited_record_ids = set()
         evidence = {}
-        shared_records = None
         if args.complete:
-            if args.report is not None or args.text_edits is not None or args.report_id is None:
+            if args.report is not None or args.text_edits or args.citation_edits or args.report_id is None:
                 raise ToolFailure(
                     "invalid_input",
                     "Save with complete=false, review the saved body, "
@@ -775,12 +797,12 @@ class WorkspaceTools:
                 }
             }
         caption_revision = None
-        if args.text_edits is not None:
+        if args.text_edits or args.citation_edits:
             from grammosaic.app.reports import read_report_preview
 
             if args.report_id is None or args.report is not None:
                 raise ToolFailure(
-                    "invalid_input", "Supply report_id and text_edits without report prose."
+                    "invalid_input", "Revise a saved report with its report_id and edits. Leave report prose unset."
                 )
             base = read_report_preview(
                 self.service, ctx.owner, ctx.research_id, args.report_id,
@@ -788,8 +810,14 @@ class WorkspaceTools:
             )
             if base.narrative is None:
                 raise ToolFailure("invalid_input", "The selected report has no authored narrative.")
-            draft, caption_change = edit_report_text(base.narrative, args.text_edits)
-            if caption_change is not None:
+            draft, caption_change = edit_report_text(base.narrative, args.text_edits or [])
+            claims_by_path = dict(draft.located_claims())
+            for edit in args.citation_edits or []:
+                claim = claims_by_path.get(edit.claim_path)
+                if claim is None:
+                    raise ToolFailure("invalid_input", f"Unknown claim_path {edit.claim_path!r}. Available: {', '.join(claims_by_path)}")
+                claim.source_refs = list(dict.fromkeys(edit.source_refs))
+            if caption_change is not None and not args.citation_edits:
                 caption_revision = (base.id, *caption_change)
             args = args.model_copy(update={"report": draft, "report_id": None})
         if args.report is None or args.report_id is not None:
@@ -802,13 +830,25 @@ class WorkspaceTools:
             from grammosaic.app.storage import RelationshipJobRow, RelationshipResultRow
             from grammosaic.research.memory_contracts import MemoryBinding
 
+            from grammosaic.research.records import read_selected_records
+
+            all_refs = list(dict.fromkeys(
+                ref for claim in claims for ref in (*claim.evidence_refs, *claim.analysis_fact_refs, *claim.source_refs)
+            ))
+            if all_refs:
+                self.references(ctx, all_refs)
+            record_ids = {
+                read["input"]["record_id"] for ref in all_refs
+                if (read := ctx.results[ref.partition("#")[0]]).get("tool") == "research.record.read"
+            }
+            shared_records = {}
+            if record_ids:
+                with self.service.database.session() as session:
+                    research = self.service.owned(session, ctx.owner, ctx.research_id)
+                    shared_records = read_selected_records(session, research, record_ids)
             seen_claims = set()
             for claim in claims:
                 references = list(dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs]))
-                if references:
-                    self.references(ctx, references)
-                if claim.source_refs:
-                    self.references(ctx, claim.source_refs)
                 self.validate_claim(ctx, claim)
                 identity = claim.model_dump_json()
                 if identity in seen_claims:
@@ -828,16 +868,6 @@ class WorkspaceTools:
                     if binding and binding not in bindings:
                         bindings.append(binding)
                     if artifact["tool"] == "research.record.read":
-                        from grammosaic.research.records import read_records
-
-                        # A shared finding can bind several original inputs/results.
-                        # Verify their saved authority once for the whole report.
-                        if shared_records is None:
-                            with self.service.database.session() as session:
-                                research = self.service.owned(session, ctx.owner, ctx.research_id)
-                                shared_records = {
-                                    item.id: item for item in read_records(session, research)
-                                }
                         value = artifact.get("data", {}).get("value")
                         record = shared_records.get(artifact.get("input", {}).get("record_id"))
                         if (

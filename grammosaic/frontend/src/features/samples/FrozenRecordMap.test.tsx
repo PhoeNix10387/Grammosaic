@@ -177,8 +177,9 @@ it("selects actual Area point identities, zooms to their original sites and retu
     screen.queryByRole("button", { name: "社会 · 未分区社会 · 未知" }),
   ).toBeNull();
   expect(screen.queryByText(/另有 2 个未入环点位/)).toBeNull();
-  const marker = root.container.querySelector('[data-object-key="pair-b"]')!;
-  expect(marker.getAttribute("aria-hidden")).toBe("true");
+  expect(root.container.querySelector('[data-object-key="pair-b"]')).toBeNull();
+  expect(area.getAttribute("tabindex")).toBe("-1");
+  expect(area.closest("svg")?.getAttribute("tabindex")).toBe("0");
   fireEvent.click(area);
   expect(onSelection).toHaveBeenLastCalledWith(
     ["pair-a", "pair-b", "pair-c"],
@@ -222,6 +223,7 @@ it("selects actual Area point identities, zooms to their original sites and retu
   expect(
     screen.queryByRole("button", { name: /Maritime Southeast Asia/ }),
   ).toBeNull();
+  const marker = root.container.querySelector('[data-object-key="pair-b"]')!;
   expect(marker.hasAttribute("aria-hidden")).toBe(false);
   expect(
     screen.getByRole("button", { name: "语言 · 未分区语言 · 未知" }),
@@ -236,7 +238,7 @@ it("selects actual Area point identities, zooms to their original sites and retu
   expect(
     screen.getByRole("button", { name: /Maritime Southeast Asia/ }),
   ).toBeTruthy();
-  expect(marker.getAttribute("aria-hidden")).toBe("true");
+  expect(marker.isConnected).toBe(false);
 });
 it("shows supplied joint availability through opacity without inventing sectors for original objects", () => {
   const root = render(
@@ -440,9 +442,7 @@ it("keeps observation points usable through a failed basemap read and manual ret
     ).toContain("M"),
   );
   expect(fetcher.mock.calls[0][0]).toBe("/world-reference.topo.json");
-  const small = Array.from(
-    root.container.querySelectorAll<SVGTextElement>(".basemap-label"),
-  ).find((label) => label.textContent === "局部地名")!;
+  const small = await screen.findByText("局部地名", { selector: ".basemap-label" });
   expect(small.style.display).toBe("none");
   for (let n = 0; n < 4; n++)
     fireEvent.click(screen.getByRole("button", { name: "地图放大" }));

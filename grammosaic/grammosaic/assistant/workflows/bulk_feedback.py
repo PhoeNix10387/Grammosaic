@@ -9,7 +9,6 @@ _INLINE_ROWS = 5
 _PREVIEW_ROWS = 3
 _TREE_COLLECTIONS = ("nodes", "edges", "leaves", "group_references", "independent_references")
 _IDENTITIES = {
-    "profiles": ("profile_id", "language_source", "collection_id", "state_counts"),
     "matching": ("society_object_id", "language_object_id", "state", "qualification"),
     "candidates": (
         "candidate_id",
@@ -48,6 +47,19 @@ _IDENTITIES = {
 def _rows_view(rows, reference, kind, *, offset=0):
     if len(rows) <= _INLINE_ROWS:
         return rows
+    if kind == "profiles":
+        # These rows form the menu for the next read. Sampling that menu can hide
+        # an entire language source even when its profile is installed.
+        fields = ("language_source", "collection_id", "matched_language_count", "matched_society_count")
+        return {
+            "count": len(rows), "offset": offset,
+            "columns": ["language_source", "society_collection_id", *fields[2:]],
+            "rows": [[row[key] for key in fields] for row in rows],
+            "row_ref_template": reference + "/INDEX",
+            "reading_note": "Each row names an installed matching profile. Counts cover the profile. "
+                            "For joint coverage of particular measurements, read kind=coverage with "
+                            "measurement_ids. INDEX is the zero-based row on this page.",
+        }
     identities = _IDENTITIES.get(kind, ())
     return {
         "count": len(rows),

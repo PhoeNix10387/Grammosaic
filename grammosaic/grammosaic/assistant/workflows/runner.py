@@ -19,7 +19,6 @@ from grammosaic.assistant.workflows.delivery import (
     Report,
     ResearchDelivery,
     TaskRequirements,
-    delivery_text,
 )
 from grammosaic.assistant.workflows.research_guidance import research_instructions
 from grammosaic.assistant.workflows.sample_coverage import CoverageChoice, coverage_figure
@@ -63,7 +62,12 @@ class CallStep(Model):
 
 class ToolsStep(Model):
     kind: Literal["tools"]
-    names: list[str] = Field(min_length=1)
+    names: list[str]
+    keep_readings: list[str] | None = Field(default=None, description=(
+        "Optional complete set of issued reading handles to keep open for extended comparison "
+        "in this segment. May accompany other calls in one decision. Null leaves the selection "
+        "unchanged; [] releases it."
+    ))
 
 
 class SkillStep(Model):
@@ -77,7 +81,7 @@ class FinishStep(Model):
     disposition: Literal[
         "continue", "answer", "wait_background", "wait_researcher", "blocked", "deliver"
     ]
-    text: DeliveryText = None
+    text: DeliveryText = Field(default=None, description="Chat reply, shown verbatim. Answer a question here. When handing over a published report, give its main answer and point to the report for the supporting detail.")
     report: Report | None = None
     sample_coverage: CoverageChoice | None = Field(default=None, description="For a request to show joint language–society coverage, publish the selected exploration reads as one workbench comparison. The host draws the figure. Use null for unrelated work.")
     explained_pending_fit: bool = False
@@ -92,7 +96,7 @@ class FinishStep(Model):
             "Offer the most useful next research choice first, with alternatives only when "
             "they pursue different research goals. Honor the researcher's "
             "scope. "
-            "Use a researcher question for a judgment the researcher needs to supply. "
+            "If only the researcher can supply missing material or a judgment, ask in the reply. "
             "Use [] if no useful follow-up applies, work continues under its existing mandate, "
             "or this turn is yielding for background work or "
             "researcher input. These suggestions do not execute or authorize work."
@@ -102,6 +106,11 @@ class FinishStep(Model):
 
 class SearchStep(Model):
     kind: Literal["search"]
+    purpose: Literal["support_answer", "candidate_list"] = Field(
+        default="support_answer",
+        description="Use candidate_list when delivering a list for the researcher to review. "
+        "Use support_answer when checking definitions or data availability for another question.",
+    )
     question: str = Field(
         min_length=1,
         description=(
@@ -170,6 +179,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         self.records = []
         self.loaded_parts = set()
         self._discovered_actions = {}
+        self._writing_links = {}
         self.requirements = requirements or TaskRequirements()
         if getattr(invocation, "worker_scope", None) is not None:
             from grammosaic.assistant.tools.worker_scope import allowed_worker_tools, stage_tools
@@ -276,7 +286,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             parameters = control_parameters(ToolsStep)
             parameters["properties"]["names"]["description"] = (
                 "Names of additional functions from the catalogue whose contracts you need. "
-                "An already exposed function can be called directly. Task permissions still apply."
+                "Use [] when only setting keep_readings. Exposed functions can be called directly."
             )
             add("tools", parameters, {"kind": "tools"})
         for skill in self.skills.catalogue():
@@ -371,13 +381,12 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             {"kind": "finish"},
             "Return the internal assignment to the coordinator in report.worker_output."
             if self.ctx.worker_scope is not None else
-            "Put the researcher-facing answer in text. It is delivered as written even if an "
-            "assistant message also appears. With a single answer/deliver call, leave text null "
-            "if the accompanying public message contains the answer. For a saved deliverable "
-            "identify its outcome and use report=null. "
-            "An authorized research.record.save can precede finish in the same response when the answer is already "
-            "settled; failure is returned before delivery. Await a receipt if the answer depends on a "
-            "new ID, result or verification. Organizing an activity alone does not create a finding.",
+            "Write the researcher-facing answer once, in finish.text. Chat and discussion history show this field. "
+            "For a requested shareable report, publish the document through workspace.report.generate, "
+            "then use finish.text for a brief handoff and report=null. "
+            "An explanation of saved evidence is complete in finish.text. When a consequential "
+            "judgment has changed, its authorized save and finish can share a response if the "
+            "answer is settled. Await a receipt when delivery depends on the saved outcome.",
         )
         if not self.requirements.background_delivery and getattr(self.ctx, "_discovery_batches", None):
             from grammosaic.assistant.variables.batch import screening_schema
@@ -445,7 +454,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             },
         }
 
-    def evidence_index(self):
+    def evidence_index(self, *, adopted_sources=()):
         index = []
         supplied_matching = set()
         for ref, result in self.ctx.results.items():
@@ -498,13 +507,36 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 }
             )
         if self.ctx.worker_scope is None:
-            from grammosaic.assistant.tasks.writing_sources import mark_retained_sources, source_entries
+            from grammosaic.assistant.tasks.writing_sources import (
+                located_writing_source,
+                mark_retained_sources,
+                source_entries,
+            )
+            from grammosaic.errors import NotFoundError
 
             entries = source_entries(self.ctx.results)
+            parents = {}
+
+            def load_parent(root):
+                if root not in parents:
+                    parents[root] = self.tools.saved_result(self.ctx, root)
+                return parents[root]
+
             for entry in index:
                 exact_read = entries.pop(entry["result_ref"], None)
                 if exact_read is not None:
                     entry.update(exact_read)
+                # A later turn can inherit the selected receipt without its parent
+                # envelope. Resolve only an actual source bound to a current record.
+                # Keep the compact citation, not the chapter, across model decisions.
+                ref = entry.get("original_ref") or entry["result_ref"]
+                if ref in adopted_sources and not entry.get("available_for_writing"):
+                    if ref not in self._writing_links:
+                        try:
+                            self._writing_links[ref] = located_writing_source(ref, load_parent)
+                        except NotFoundError:
+                            continue
+                    entry.update(self._writing_links[ref])
             index.extend(entries.values())
             mark_retained_sources(index, self.ctx.research.get("literature", []))
         return index
@@ -515,6 +547,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             self.tools.check(self.ctx)
         if isinstance(step, AnswerStep) and (
             getattr(self, "review_delivery_id", None) or getattr(self, "draft_delivery", None)
+            or self.requirements.requested_output == "report"
         ):
             step = FinishStep(kind="finish", disposition="answer", text=step.text)
         if isinstance(step, AnswerStep):
@@ -546,9 +579,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     )
                 except ValidationError as exc:
                     if all(error["type"] == "value_error" for error in exc.errors()):
-                        # Shared business validators (e.g. exact target for an adopt option)
-                        # are repairable before dispatch. Shape/type/schema failures remain
-                        # fatal native violations; no JSON mode or inferred target fallback.
+                        # Give the model the condition it needs to resolve with evidence.
                         raise ValueError(
                             "Invalid action semantics: "
                             + "; ".join(error["msg"] for error in exc.errors(include_input=False))
@@ -559,7 +590,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 and args.get("complete") is True
                 and args.get("report") is not None
                 and args.get("report_id") is None
-                and args.get("text_edits") is None
+                and not args.get("text_edits") and not args.get("citation_edits")
             )
             if draft_fallback:
                 # An inline document has no exact edition to publish. Save it privately
@@ -606,7 +637,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             receipt.pop("available_tools")
             return receipt
         report = step.report or Report()
-        if step.text is not None:
+        if self.ctx.worker_scope is None or step.text is not None:
             report.text = step.text
         review_id = getattr(self, "review_delivery_id", None)
         if review_id and step.disposition in {"answer", "deliver"}:
@@ -704,6 +735,12 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 "closure_record_id": args.get("closure_record_id"),
             },
         }
+        if saved_draft and value.get("source_citation_issues"):
+            return {
+                **receipt, "body_read": body_read,
+                "next_action": "Resolve the indicated claim paths before checking the edition for publication. "
+                "Use this report_id and citation_edits with the exact source readings; add text_edits if the claim also changes.",
+            }
         if saved_draft:
             receipt = {**receipt, "publish_after_check": publish}
             if draft_fallback:
@@ -761,7 +798,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         if names & {"web.fetch", "literature.contents"}:
             names.update({"evidence.find_passages"} & permitted)
         if "code.execute" in names:
-            names.update(CODE_READERS & permitted)
+            names.update((CODE_READERS | {"data.source_schema"}) & permitted)
         receipt = {"requested_tools": requested}
         if rejected:
             message = "Tool outside host task scope: " + ", ".join(sorted(rejected))
@@ -838,7 +875,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             self.on_skill_load(entry)
         return {"skill": name, "part": part, "available_tools": self.requirements.allowed_tools}
 
-    def independent_read_end(self, decisions, position, error_code):
+    def independent_read_end(self, decisions, position, status, error_code):
         """Keep independent reads in a declared batch when one read is unavailable."""
         current = decisions[position][0]
         if not isinstance(current, Decision):
@@ -846,9 +883,12 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         failed = current.step
         if not isinstance(failed, CallStep) or self.tools.tools[failed.name].effect != "read":
             return position + 1
-        unavailable = error_code in {"not_found", "page_unavailable", "service_unavailable"}
-        bad_pointer = failed.name == "evidence.result" and error_code == "invalid_reference"
-        if not (unavailable or bad_pointer):
+        # A rejected read has no side effects. Other fully specified reads in
+        # the same model response are still usable. A write needs a new decision.
+        recoverable = status == "invalid_parameters" or error_code in {
+            "not_found", "page_unavailable", "service_unavailable", "invalid_reference", "invalid_input",
+        }
+        if not recoverable:
             return position + 1
         for index in range(position + 1, len(decisions)):
             other = decisions[index][0]
@@ -932,6 +972,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             current = self.tools.read_current(self.ctx)
             self.ctx.research = backend_research(current)
 
+        requested_single_body = False
         while True:
             if self.before_reading_step is not None:
                 await self.before_reading_step()
@@ -1159,11 +1200,19 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 | set(self.requirements.allowed_tools or []),
                 native_tools,
             )
+            adopted_sources = {
+                self.handles.decode(source["reference"])
+                for record in (surface.frame.get("research_memory") or {}).get("entries", [])
+                if record.get("status") != "superseded"
+                for source in record.get("source_readings", [])
+                if source.get("reference")
+            }
             messages = surface.messages(
                 research_instructions(worker=self.ctx.worker_scope is not None),
                 self.active_skills,
                 segment_evidence_index(
-                    self.handles.encode(self.evidence_index()), supplied_content
+                    self.handles.encode(self.evidence_index(adopted_sources=adopted_sources)),
+                    supplied_content
                 ),
             )
             if replay is not None:
@@ -1250,17 +1299,23 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                                 else {**arguments, **template}
                             )
                             decision = Decision.model_validate(self.handles.decode({"step": data}))
-                            step = decision.step
-                            # A lone terminal call can use an accompanying public answer when text is absent.
                             if (
-                                isinstance(step, FinishStep)
-                                and step.disposition in {"answer", "deliver"}
+                                len(calls) == 1
+                                and isinstance(decision.step, FinishStep)
                                 and self.ctx.worker_scope is None
-                                and len(calls) == 1
-                                and step.text is None
-                                and delivery_text(text) is not None
+                                and decision.step.disposition in {"answer", "deliver"}
+                                and text.strip()
                             ):
-                                step.text = text
+                                body = decision.step.text
+                                if body and body.strip() != text.strip() and not requested_single_body:
+                                    requested_single_body = True
+                                    raise ValueError(
+                                        "Two different public reply bodies were returned. Submit finish alone "
+                                        "with the complete answer to the researcher's question in text. "
+                                        "Reuse the existing evidence and attachments; no new research is needed."
+                                    )
+                                if not body:
+                                    decision.step.text = text
                         except (ValidationError, ValueError, KeyError, TypeError) as exc:
                             decision = ValueError(str(exc)) if isinstance(exc, TypeError) else exc
                         decisions.append((decision, call["call_id"]))
@@ -1379,6 +1434,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             step.question,
                             step.queries,
                             self.emit,
+                            for_delivery=step.purpose == "candidate_list",
                         )
                     elif isinstance(step, ScreeningStep):
                         if self.requirements.background_delivery:
@@ -1391,6 +1447,12 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         )
                     else:
                         result = self.apply(decision)
+                        if isinstance(step, ToolsStep) and step.keep_readings is not None:
+                            requested = self.handles.encode(step.keep_readings)
+                            unavailable = surface.readings.select(requested)
+                            result["kept_readings"] = [r for r in requested if r not in unavailable]
+                            if unavailable:
+                                result["not_in_segment"] = unavailable
                 except ActionHandoff:
                     raise
                 except (ValidationError, ValueError, KeyError, ToolFailure) as exc:
@@ -1405,7 +1467,10 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         "status": "unknown_tool"
                         if str(exc).startswith("Unknown native tool:")
                         else "invalid_parameters",
-                        "diagnostic": str(exc),
+                        "diagnostic": "; ".join(
+                            f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}"
+                            for issue in exc.errors(include_url=False, include_input=False)
+                        ) if isinstance(exc, ValidationError) else str(exc),
                         "instruction": (
                             "Correct the invocation using actual evidence, or explain the missing "
                             "information. Do not repeat or invent an operation."
@@ -1451,7 +1516,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         )
                     failures.add(signature)
                     boundary = self.independent_read_end(
-                        decisions, position, (result.get("error") or {}).get("code")
+                        decisions, position, result["status"], (result.get("error") or {}).get("code")
                     )
                     if boundary < stop_at:
                         stop_at, blocking_call = boundary, call_id
@@ -1537,7 +1602,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     and step.kind == "tool"
                     and self.tools.tools[step.name].effect == "read"
                 ):
-                    if ref in supplied_reads and supplied_reads[ref] not in surface.condensed_calls:
+                    if ref in supplied_reads and surface.readings.body_visible(supplied_reads[ref]):
+                        surface.readings.touch(supplied_reads[ref])
                         links_to_earlier_batch |= ref not in batch_reads
                         surface.append_output(
                             call_id,
@@ -1547,8 +1613,10 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                                     "tool": step.name,
                                     "result_ref": ref,
                                     "earlier_call_id": supplied_reads[ref],
-                                    "reading_note": "This exact reading is already present "
-                                    "in the earlier tool response in this context.",
+                                    "original_read": {
+                                        "tool": "evidence.result", "arguments": {"result_ref": ref}
+                                    },
+                                    "reading_note": "The earlier call supplied this reading.",
                                 }
                             ),
                         )
@@ -1569,7 +1637,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     feedback = segment_feedback(
                         feedback,
                         context=surface._last_frame,
-                        supplied=supplied_content,
+                        supplied={ref: body for ref, body in supplied_content.items()
+                                  if not surface.readings.condensed(body["call_id"])},
                     )
                     # Retained feedback must not refer to a context or reading
                     # removed by the same batch's stage handoff.
@@ -1588,7 +1657,9 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             if "meaning_from" in column
                         )
                 surface.append_output(
-                    call_id, feedback, submitted=attempts[call_id]["arguments"] if step.kind == "tool" else None
+                    call_id, feedback,
+                    submitted=attempts[call_id]["arguments"] if step.kind == "tool" else None,
+                    is_read=step.kind == "tool" and self.tools.tools[step.name].effect == "read",
                 )
                 if (
                     self.ctx.worker_scope is None
@@ -1685,7 +1756,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     and not links_to_earlier_batch
                     and not self.ctx.unknown_operations
                     and not any(
-                        "published" not in batch
+                        "pending" in batch and "published" not in batch
                         for batch in getattr(self.ctx, "_discovery_batches", {}).values()
                     )
                 ):

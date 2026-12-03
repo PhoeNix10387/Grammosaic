@@ -468,10 +468,38 @@ export function Candidates({
       description: current.definition,
       path: "",
     });
+  function openConcept(groupId: string) {
+    setConcept(groupId);
+    setPage(0);
+    setActive("");
+    setDetail(false);
+    patch({
+      group_id: groupId,
+      page: 0,
+      active: null,
+      detail: false,
+      reading_scroll: 0,
+      scroll: listPosition(`${groupId}::0`),
+    });
+    closeSource?.();
+  }
+
   return (
     <section className="candidate-workspace">
       <header className="candidate-toolbar">
-        {groups.length > 0 && (
+        {groups.length > 3 ? (
+          <label className="candidate-concept-picker">
+            <span>研究概念</span>
+            <select title={group?.branch.concept} value={group?.branch.id ?? ""} onChange={(event) => openConcept(event.target.value)}>
+              {!group && <option value="">请选择研究概念</option>}
+              {groups.map((value) => (
+                <option key={value.branch.id} value={value.branch.id}>
+                  {value.branch.concept} · {groupCandidates(value).length} 项
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : groups.length > 1 ? (
           <nav className="candidate-concepts" aria-label="研究概念">
             {groups.map((value) => (
               <button
@@ -479,29 +507,14 @@ export function Candidates({
                 key={value.branch.id}
                 title={value.branch.concept}
                 aria-pressed={group?.branch.id === value.branch.id}
-                onClick={() => {
-                  const groupId = value.branch.id;
-                  setConcept(groupId);
-                  setPage(0);
-                  setActive("");
-                  setDetail(false);
-                  patch({
-                    group_id: groupId,
-                    page: 0,
-                    active: null,
-                    detail: false,
-                    reading_scroll: 0,
-                    scroll: listPosition(`${groupId}::0`),
-                  });
-                  closeSource?.();
-                }}
+                onClick={() => openConcept(value.branch.id)}
               >
                 <strong>{value.branch.concept}</strong>
                 <small>{groupCandidates(value).length} 项</small>
               </button>
             ))}
           </nav>
-        )}
+        ) : null}
         {(status || error) && (
           <span
             className="candidate-status"
@@ -579,7 +592,7 @@ export function Candidates({
       >
         <section className="candidate-list-panel" aria-label="候选列表">
           <div className="candidate-list-heading">
-            <strong>{group?.branch.concept || "候选变量"}</strong>
+            <strong>{groups.length > 3 ? "候选测量" : group?.branch.concept || "候选变量"}</strong>
             <span>{unique.length} 项</span>
           </div>
           <div
@@ -905,9 +918,8 @@ export function Candidates({
           )}
         </section>
       </div>
-      <footer className="candidate-decision">
+      <footer className="candidate-decision" hidden={!pending.length}>
         <div className="candidate-submit">
-          <span className="candidate-count">已勾选 {pending.length} 项</span>
           <button
             className="primary"
             disabled={!save || !pending.length || !!busy}

@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, StrictInt, ValidationError, model_validator
+from pydantic import Field, JsonValue, StrictInt, ValidationError, model_validator
 
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
@@ -95,6 +95,7 @@ class ViewMembers(Model):
 
 
 class ViewSource(Model):
+    glottocode_column: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="CSV column containing the member language Glottocode. Defaults to glottocode for sample_members.")
     member_group: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="Optional label for this subset of sample_members, e.g. the outcome category within a denominator.")
     sample_members: bool = Field(default_factory=bool, exclude_if=lambda value: not value, description="True when these exact CSV records identify the subjects represented by this mark, using a glottocode column. Supporting evidence alone does not establish membership.")
     run_id: str | None = None
@@ -103,8 +104,8 @@ class ViewSource(Model):
 
     @model_validator(mode="after")
     def records(self):
-        if self.member_group and not self.sample_members:
-            raise ValueError("member_group labels require sample_members=true")
+        if (self.member_group or self.glottocode_column) and not self.sample_members:
+            raise ValueError("Member groups and language columns require sample_members=true")
         if not self.artifact_name.lower().endswith(".csv"):
             raise ValueError("View sources must name original CSV records")
         if len(set(self.row_indices)) != len(self.row_indices):
@@ -152,6 +153,21 @@ class SaveChart(CodeView):
     operation_id: str = Field(min_length=1, max_length=80)
 
 
+def _check_replacement(service, owner, research_id, analysis_id, target):
+    """A revised chart may also repair an original declaration that failed to render."""
+    from grammosaic.research.code import read_artifact, read_run
+
+    previous = read_run(service, owner, research_id, target.run_id)
+    if previous.analysis_id != analysis_id:
+        raise InvalidInputError("Replacement must belong to the same analysis")
+    if not any(
+        item.name == target.artifact_name and (item.view or item.view_error)
+        for item in previous.artifacts
+    ):
+        raise InvalidInputError("Replacement must identify a saved chart declaration")
+    read_artifact(service, owner, research_id, previous.id, target.artifact_name)
+
+
 def save_chart(service, owner, research_id, run_id, command, *, task_context=None):
     """Author an immutable view revision over saved data, without executing code."""
     import hashlib
@@ -172,10 +188,7 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
     saved = resolved.original_manifest()
     view = CodeView.model_validate(saved)
     if view.replaces:
-        previous = read_run(service, owner, research_id, view.replaces.run_id)
-        if previous.analysis_id != run.analysis_id:
-            raise InvalidInputError("Replacement must belong to the same analysis")
-        read_view(service, owner, research_id, previous.id, view.replaces.artifact_name)
+        _check_replacement(service, owner, research_id, run.analysis_id, view.replaces)
     encoded = view.model_dump_json().encode()
     request = command.model_dump(mode="json")
     # A retry of a previously saved numeric chart retains its operation identity.
@@ -237,6 +250,7 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
 
 
 class VisualSourceSnapshot(Model):
+    glottocode_column: str | None = Field(default=None, exclude_if=lambda value: value is None)
     member_group: str | None = Field(default=None, exclude_if=lambda value: value is None)
     sample_members: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
     reference: CodeReference
@@ -253,6 +267,7 @@ class VisualObjectSnapshot(Model):
 
 class CodeVisualSelection(Model):
     title: str
+    encoding: dict[str, JsonValue] = Field(default_factory=dict, exclude_if=lambda v: not v)
     items: list[VisualObjectSnapshot]
 
 
@@ -312,13 +327,13 @@ def _read_sources(service, owner, research_id, run, objects, *, collecting=False
     from grammosaic.research.code import read_artifact, read_table_selection
 
     requests = {}
-    member_tables = set()
+    member_columns = {}
     for item in objects:
         for source in item.sources:
             key = (source.run_id or run.id, source.artifact_name)
             requests.setdefault(key, set()).update(source.row_indices)
             if source.sample_members:
-                member_tables.add(key)
+                member_columns.setdefault(key, set()).add(source.glottocode_column or "glottocode")
     tables = {}
     for (run_id, name), indices in requests.items():
         if collecting and run_id == run.id:
@@ -326,8 +341,12 @@ def _read_sources(service, owner, research_id, run, objects, *, collecting=False
         else:
             path, _ = read_artifact(service, owner, research_id, run_id, name)
         selection = read_table_selection(path, sorted(indices))
-        if (run_id, name) in member_tables and "glottocode" not in selection.columns:
-            raise InvalidInputError(f"Member table {name} requires a glottocode column. Use ordinary source records for other evidence.")
+        missing = member_columns.get((run_id, name), set()).difference(selection.columns)
+        if missing:
+            raise InvalidInputError(
+                f"Member table {name} has no column {sorted(missing)}. Set glottocode_column to the "
+                f"field containing the member language ID. Available columns: {selection.columns}."
+            )
         tables[(run_id, name)] = (
             selection.columns,
             dict(zip(selection.row_indices, selection.rows, strict=True)),
@@ -601,7 +620,7 @@ def read_view(service, owner, research_id, run_id, name):
     return _resolve_chart(service, owner, research_id, run, view)
 
 
-def chart_mark_directory(view, query, *, selection_ids=None):
+def chart_mark_directory(view, query):
     """Identify selectable chart marks using the same resolved rows as the workbench."""
     chart = view.chart
     fields = list(dict.fromkeys(
@@ -611,8 +630,6 @@ def chart_mark_directory(view, query, *, selection_ids=None):
     query = query.strip().casefold()
     items = []
     for item in view.selections:
-        if selection_ids is not None and item.id not in selection_ids:
-            continue
         if query and not any(query in text.casefold() for text in (item.id, item.label)):
             continue
         indices = dict.fromkeys(
@@ -634,7 +651,7 @@ def chart_mark_directory(view, query, *, selection_ids=None):
 
 def attach_views(service, owner, research_id, run):
     """Validate external generated declarations; invalid output stays inspectable."""
-    from grammosaic.research.code import read_artifact, read_run
+    from grammosaic.research.code import read_run
 
     # Artifacts are ordered by name. Use the first validated requested primary
     # without rewriting its original declaration.
@@ -656,16 +673,8 @@ def attach_views(service, owner, research_id, run):
             _resolve_chart(service, owner, research_id, run, view, collecting=True)
             _read_sources(service, owner, research_id, run, view.selections, collecting=True)
             if view.replaces:
-                previous = read_run(service, owner, research_id, view.replaces.run_id)
                 current = read_run(service, owner, research_id, run.id)
-                if previous.analysis_id != current.analysis_id:
-                    raise InvalidInputError("Replacement must belong to the same analysis")
-                if not any(
-                    item.name == view.replaces.artifact_name and item.view
-                    for item in previous.artifacts
-                ):
-                    raise InvalidInputError("Replacement must identify an existing research view")
-                read_artifact(service, owner, research_id, previous.id, view.replaces.artifact_name)
+                _check_replacement(service, owner, research_id, current.analysis_id, view.replaces)
         except (InvalidInputError, NotFoundError, ConflictError) as error:
             artifact.view_error = str(error) or error.user_message
             continue
@@ -701,6 +710,7 @@ def read_visual_selection(service, owner, research_id, run_id, name, selection_i
             columns, rows = tables[(reference.run_id, reference.artifact_name)]
             sources.append(
                 VisualSourceSnapshot(
+                    glottocode_column=source.glottocode_column,
                     member_group=source.member_group,
                     sample_members=source.sample_members,
                     reference=reference,
@@ -716,7 +726,34 @@ def read_visual_selection(service, owner, research_id, run_id, name, selection_i
                 id=item.id, label=item.label, unit=item.unit, sources=sources, members=item.members
             )
         )
-    return CodeVisualSelection(title=view.title, items=items)
+    encoding = view.chart.model_dump(
+        mode="json",
+        exclude_none=True,
+        include={
+            "kind",
+            "source",
+            "x",
+            "y",
+            "x_label",
+            "y_label",
+            "x_scale",
+            "group",
+            "lower",
+            "upper",
+        },
+    )
+    encoding["source"]["run_id"] = encoding["source"].get("run_id") or run.id
+    for column, labels in ((view.chart.x, "category_labels"), (view.chart.group, "group_labels")):
+        originals = getattr(view.chart, labels)
+        table = tables.get((encoding["source"]["run_id"], view.chart.source.artifact_name))
+        if originals and table and column in table[0]:
+            index = table[0].index(column)
+            encoding[labels] = {
+                row[index]: originals[row[index]]
+                for row in table[1].values()
+                if row[index] in originals
+            }
+    return CodeVisualSelection(title=view.title, encoding=encoding, items=items)
 
 
 CodeViewSummary.model_rebuild()

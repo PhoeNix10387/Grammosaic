@@ -200,3 +200,39 @@ def test_selected_sites_language_alone_expands_but_society_restricts_links():
         third,
     ]
     assert selected_sample_sites(sites, []) == []
+
+
+def test_multiple_selected_objects_supply_counts_and_located_original_rows():
+    from grammosaic.app.evidence.references import resolve
+    from grammosaic.assistant.workflows.tool_feedback import compact
+
+    original = [
+        {
+            "object_key": key,
+            "variable_id": "X",
+            "column_id": "adopted-X",
+            "status": status,
+            "raw_record": {"source_comment": "preserve the original row"},
+        }
+        for key, status in [("one", "available"), ("two", "unresolved")]
+    ]
+    members = {
+        "object_keys": ["one", "two"],
+        "variables": [{"variable_id": "X", "column_id": "adopted-X"}],
+        "observations": original,
+    }
+    for kind in ("visualization", "exploration"):
+        receipt = {
+            "tool": "workspace.reference",
+            "status": "ok",
+            "result_ref": "s",
+            "data": {"value": {"kind": kind, "members": members}},
+        }
+        summary = compact(receipt)["data"]
+        assert summary["selected_objects"] == 2
+        assert summary["observation_counts_by_column_and_status"] == {
+            "adopted-X": {"available": 1, "unresolved": 1}
+        }
+        assert "raw_record" not in str(summary)
+        pointer = summary["members_read"]["arguments"]["result_ref"]
+        assert resolve({"s": receipt}, pointer)["observations"] == original

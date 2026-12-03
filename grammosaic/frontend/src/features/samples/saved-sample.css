@@ -12,8 +12,16 @@
   gap: 2px;
   min-width: 0;
 }
-.saved-sample-heading h3 {
+.saved-sample > header .saved-sample-heading h3 {
   margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-heading-small, 1rem);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.saved-sample-heading > span {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
   overflow-wrap: anywhere;
 }
 .saved-sample-count {

@@ -38,7 +38,7 @@ class NextStepText(Model):
     message: str = Field(
         min_length=1,
         max_length=20000,
-        description="The exact editable request shown to the researcher. Express the immediate research choice in their language. Carry existing settings through saved context and references. Include a technical choice here only when it is the decision being offered.",
+        description="A short editable message the researcher can send to the assistant. Write from the researcher’s perspective and ask for one immediate action the assistant can take with the available materials. Keep rationale in reason and carry settings through saved context and references.",
     )
 
     @field_validator("title", "reason", "message")

@@ -80,7 +80,7 @@ def measurement_item(item):
                     label="Two or more sources",
                     description="Two or more sources contribute equally",
                 )
-            ]
+            ] if item.get("has_source_categories", True) else []
         ),
         bindings=[
             SourceBinding(
@@ -512,6 +512,20 @@ def test_unscreened_read_cards_remain_partial_in_final_delivery():
     assert pending["delivery"]["status"] == "partial"
 
 
+def test_supporting_definition_search_creates_a_candidate_deliverable_only_on_publication():
+    replay = Replay()
+    observed = recall_candidates(replay, replay.ctx, "A question about a paradigm", QUERIES,
+                                 replay.emit, for_delivery=False)
+    assert observed["candidates"] and not replay.events
+    agent = SimpleNamespace(ctx=replay.ctx)
+    answer = {"text": "Answer", "delivery": {"status": "complete", "items": []}}
+    assert ResearchAgent.with_discovery(agent, answer) == answer
+    read_selected(replay, observed)
+    publish_screening(replay, replay.ctx, selection(observed["batch"]), replay.emit)
+    assert [kind for kind, _ in replay.events].count("search_plan") == 1
+    assert ResearchAgent.with_discovery(agent, answer)["candidate_groups"]
+
+
 def test_direct_publication_requires_explicit_selected_definition_read():
     replay = Replay()
     observed = recall(replay)
@@ -541,6 +555,7 @@ def test_publication_uses_bound_definition_body_reads(
 ):
     replay = Replay()
     replay.cards[0]["source_definition"] = ""
+    replay.cards[0]["has_source_categories"] = False
     observed = recall(replay)
     read_selected(replay, observed)
     measurement = deepcopy(replay.cards[0]["measurement"])

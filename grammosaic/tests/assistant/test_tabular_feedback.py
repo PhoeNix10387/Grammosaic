@@ -42,6 +42,18 @@ def test_uploaded_page_keeps_identity_and_every_row_and_cell_addressable():
     assert compact(pdf)["data"] == pdf["data"]
 
 
+def test_upload_overview_shows_observed_flag_encodings_without_reinterpreting_values():
+    table = {
+        "file": {"id": "u"}, "columns": ["id", "sample", "native", "mixed", "empty"],
+        "rows": [["a", "false", False, "true", None], ["b", "true", True, "unknown", ""]],
+    }
+    r = saved("research.files", table)
+    assert compact(r)["data"]["value"]["page_boolean_literals"] == {
+        "sample": ["false", "true"], "native": [False, True],
+    }
+    assert reread(r, "/data/value/rows") == table["rows"]
+
+
 def test_large_csv_reopens_as_table_and_explicit_original_remains_exact():
     content = "id,value\r\n" + "".join(f'{i},"two\nlines"\r\n' for i in range(1000))
     r = saved("code.artifact", {"run_id": "run-a", "name": "result.csv", "content": content})

@@ -356,6 +356,14 @@ export function ResearchResults({
       .filter(text => text && text !== qualification && text !== takeaway.trim());
     return (
       <article key={item.id} className="research-finding">
+        {item.research_question && item.research_question !== question && (
+          <section className="finding-question" aria-label="所回答的研究问题">
+            <MarkdownReading text={item.research_question} />
+          </section>
+        )}
+          {item.status === "needs_review" ? (
+            <span className="research-finding-pending">待核实</span>
+          ) : null}
         {selected === "code" && figureFindings.includes(item) && markIds(item).length > 0 ? (
           <div className="finding-locator" onClick={event => {
             if (!(event.target as Element).closest("a, button") && !window.getSelection()?.toString())
@@ -372,50 +380,6 @@ export function ResearchResults({
         {item.key_comparisons?.map((comparison, index) => (
           <p key={index}>{comparison.caption}</p>
         ))}
-        <div className="research-finding-meta">
-          {item.status === "needs_review" ? (
-            <span className="research-finding-pending">待核实</span>
-          ) : null}
-          {item.corrected && (
-            <span>
-              {item.origin?.actor === "user"
-                ? "研究者已修订"
-                : item.linked_guidance?.length
-                  ? "已依据专业意见修订"
-                  : programFact
-                    ? "记录已修订"
-                    : "解释已修订"}
-            </span>
-          )}
-          <span>
-            {
-              {
-                source: "来源判断",
-                program_fact: "资料与计算结果",
-                researcher_decision: "研究者判断",
-                inference: "研究解释",
-                unknown: "依据未指明",
-              }[item.claim.basis]
-            }
-          </span>
-          {item.supersedes && !item.corrected && <span>已修订</span>}
-          {item.source_task && (
-            <button
-              className="icon-button"
-              title="打开对应讨论"
-              aria-label="打开对应讨论"
-              onClick={() => onDiscussion(item.source_task)}
-            >
-              <Icon name="chat" />
-            </button>
-          )}
-        </div>
-        {item.research_question && item.research_question !== question && (
-          <section aria-label="所回答的研究问题">
-            <h4>研究问题</h4>
-            <MarkdownReading text={item.research_question} />
-          </section>
-        )}
         {!!item.pending_impacts?.length && <p>{pendingImpactText}</p>}
         {item.status === "needs_review" &&
           !!item.pending_impacts?.length &&
@@ -461,6 +425,41 @@ export function ResearchResults({
           mode="summary"
           reconsiderWhen={item.reconsider_when}
         />
+        <div className="research-finding-meta">
+          {item.corrected && (
+            <span>
+              {item.origin?.actor === "user"
+                ? "研究者已修订"
+                : item.linked_guidance?.length
+                  ? "已依据专业意见修订"
+                  : programFact
+                    ? "记录已修订"
+                    : "解释已修订"}
+            </span>
+          )}
+          <span>
+            {
+              {
+                source: "来源判断",
+                program_fact: "资料与计算结果",
+                researcher_decision: "研究者判断",
+                inference: "研究解释",
+                unknown: "依据未指明",
+              }[item.claim.basis]
+            }
+          </span>
+          {item.supersedes && !item.corrected && <span>已修订</span>}
+          {item.source_task && (
+            <button
+              className="icon-button"
+              title="打开对应讨论"
+              aria-label="打开对应讨论"
+              onClick={() => onDiscussion(item.source_task)}
+            >
+              <Icon name="chat" />
+            </button>
+          )}
+        </div>
       </article>
     );
   }

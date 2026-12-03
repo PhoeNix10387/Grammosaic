@@ -2900,6 +2900,8 @@ export interface components {
             activity_ids: string[];
             /** Method Id */
             method_id?: string | null;
+            /** Run At */
+            run_at?: string | null;
         };
         /** AddBagVariables */
         AddBagVariables: {
@@ -3688,6 +3690,28 @@ export interface components {
             /** Continuation Task Id */
             continuation_task_id?: string | null;
         };
+        /** CitedQuantity */
+        CitedQuantity: {
+            /** Reference */
+            reference: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "paired_elpd_difference" | "held_out_score_difference" | "category_probability" | "category_probability_difference";
+            /** Values */
+            values: {
+                [key: string]: number | null;
+            };
+            /** Semantics */
+            semantics: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Context */
+            context: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
         /** Claim */
         Claim: {
             /**
@@ -3695,9 +3719,9 @@ export interface components {
              * @default not_applicable
              * @enum {string}
              */
-            citation_status: "resolved" | "unresolved" | "not_applicable";
+            readonly citation_status: "resolved" | "unresolved" | "not_applicable";
             /** Citation Issues */
-            citation_issues?: string[];
+            readonly citation_issues?: string[];
             /** Analysis Fact Refs */
             analysis_fact_refs?: string[];
             /** Text */
@@ -4250,7 +4274,8 @@ export interface components {
              */
             kind: "code";
             request: components["schemas"]["CodeReference"];
-            value: components["schemas"]["CodeRun"];
+            /** Value */
+            value: components["schemas"]["SelectedCodeRun"] | components["schemas"]["CodeRun"];
             selection?: components["schemas"]["CodeTableSelection"] | null;
             visual_selection?: components["schemas"]["CodeVisualSelection"] | null;
         };
@@ -4311,6 +4336,10 @@ export interface components {
         CodeVisualSelection: {
             /** Title */
             title: string;
+            /** Encoding */
+            encoding?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
             /** Items */
             items: components["schemas"]["VisualObjectSnapshot"][];
         };
@@ -4389,6 +4418,10 @@ export interface components {
         };
         /** CommonSampleReading */
         CommonSampleReading: {
+            /** Outcome Name */
+            outcome_name?: string | null;
+            /** Baseline Description */
+            baseline_description?: string | null;
             /** Preparation Job Id */
             preparation_job_id: string;
             /** Sample Id */
@@ -4675,9 +4708,15 @@ export interface components {
              * @enum {string}
              */
             kind: "profiles" | "matching" | "candidates" | "objects" | "object_features" | "classification" | "edge_matches" | "phylogeny" | "coverage";
-            /** Language Source */
+            /**
+             * Language Source
+             * @description For matching or candidates, choose a language_source and society_collection_id listed by profiles. Coverage derives the language source from measurement_ids.
+             */
             language_source?: ("grambank" | "wals") | null;
-            /** Society Collection Id */
+            /**
+             * Society Collection Id
+             * @description D-PLACE society collection. Required for matching and candidates, optional for measurement coverage.
+             */
             society_collection_id?: string | null;
             /** Object Ids */
             object_ids?: string[] | null;
@@ -6817,7 +6856,7 @@ export interface components {
         };
         /**
          * FrozenRunInput
-         * @description Mount an exact previously resolved input under its original logical name.
+         * @description Mount an existing input by its original name. Its original JSON, CSV or other format is retained.
          */
         FrozenRunInput: {
             /** Name */
@@ -8464,6 +8503,8 @@ export interface components {
             source_revision?: number | null;
             /** Evidence Refs */
             evidence_refs?: string[];
+            /** Quantity Readings */
+            quantity_readings?: components["schemas"]["CitedQuantity"][];
             /**
              * Source Readings
              * @description Saved acquisition scope at each located source reference.
@@ -8592,6 +8633,7 @@ export interface components {
             elpd_new_minus_old: number | null;
             /** Paired Se */
             paired_se: number | null;
+            score_semantics?: components["schemas"]["PairedScoreSemantics"] | null;
             /** Pointwise */
             pointwise: components["schemas"]["ELPDDifference"][];
             /** Limitations */
@@ -8701,7 +8743,7 @@ export interface components {
             reason: string;
             /**
              * Message
-             * @description The exact editable request shown to the researcher. Express the immediate research choice in their language. Carry existing settings through saved context and references. Include a technical choice here only when it is the decision being offered.
+             * @description A short editable message the researcher can send to the assistant. Write from the researcher’s perspective and ask for one immediate action the assistant can take with the available materials. Keep rationale in reason and carry settings through saved context and references.
              */
             message: string;
             /** References */
@@ -9228,6 +9270,7 @@ export interface components {
             elpd_new_minus_old: number | null;
             /** Paired Se */
             paired_se: number | null;
+            score_semantics?: components["schemas"]["PairedScoreSemantics"] | null;
             /** Limitations */
             limitations: string[];
             old_loo: components["schemas"]["ComparisonLOO"];
@@ -9248,6 +9291,33 @@ export interface components {
             /** Contributions */
             contributions: number;
             query: components["schemas"]["ResearchExplorationQuery"] | null;
+        };
+        /** PairedScoreSemantics */
+        PairedScoreSemantics: {
+            /**
+             * Unit
+             * @constant
+             */
+            unit: "log_predictive_density";
+            /**
+             * Aggregation
+             * @constant
+             */
+            aggregation: "sum";
+            /** Observation Unit */
+            observation_unit: string;
+            /** Observations */
+            observations: number;
+            /**
+             * Direction
+             * @constant
+             */
+            direction: "new_minus_old";
+            /**
+             * Uncertainty
+             * @constant
+             */
+            uncertainty: "paired_standard_error_of_sum";
         };
         /** ParameterESS */
         ParameterESS: {
@@ -10008,6 +10078,15 @@ export interface components {
             /** @description Omit or use null for the complete original frozen rows. */
             query?: components["schemas"]["WideQuery-Input"] | null;
         };
+        /** PreparationMember */
+        PreparationMember: {
+            /** Preparation Job Id */
+            preparation_job_id?: string | null;
+            /** Generation */
+            generation?: number | null;
+            /** Status */
+            status: string;
+        };
         /** PreparationOptions */
         PreparationOptions: {
             binding: components["schemas"]["FrozenBinding"];
@@ -10433,6 +10512,16 @@ export interface components {
             allow_defer: true;
             /** Created At */
             created_at: string;
+        };
+        /** RawFieldFilter */
+        RawFieldFilter: {
+            /** Column */
+            column: string;
+            /**
+             * Values
+             * @description Match one of these exact source cell values.
+             */
+            values: string[];
         };
         /** ReaderState */
         ReaderState: {
@@ -11212,6 +11301,8 @@ export interface components {
             limitations?: string[];
             /** Evidence Scope */
             evidence_scope?: string | null;
+            /** Quantity Readings */
+            quantity_readings?: components["schemas"]["CitedQuantity"][];
             /** Key Comparisons */
             key_comparisons?: components["schemas"]["ResolvedKeyComparison"][];
             /** Research Question */
@@ -11627,7 +11718,8 @@ export interface components {
              */
             kind: "result";
             request: components["schemas"]["ResultDiscussion"];
-            value: components["schemas"]["OwnedResult"];
+            /** Value */
+            value: components["schemas"]["SelectedResult"] | components["schemas"]["OwnedResult"];
             family_comparison?: components["schemas"]["FamilyComparisonRead"] | null;
             /** Category Differences */
             category_differences?: components["schemas"]["CategoryProbabilityDifference"][] | null;
@@ -12132,6 +12224,7 @@ export interface components {
             supersedes?: string | null;
             /**
              * Action
+             * @description A note keeps existing judgments current. To replace or withdraw a judgment, use correct or retire with its record ID in supersedes.
              * @default note
              * @enum {string}
              */
@@ -12300,6 +12393,49 @@ export interface components {
             operation_basis?: components["schemas"]["OperationBasis"] | null;
             /** Components */
             components: number[];
+        };
+        /** SelectedCodeRun */
+        SelectedCodeRun: {
+            /**
+             * Scope
+             * @default selection
+             * @constant
+             */
+            scope: "selection";
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Status */
+            status: string;
+            /** Artifacts */
+            artifacts: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
+        };
+        /** SelectedResult */
+        SelectedResult: {
+            /**
+             * Scope
+             * @default selection
+             * @constant
+             */
+            scope: "selection";
+            /** Id */
+            id: string;
+            binding: components["schemas"]["RelationshipFocus"];
+            /** Value */
+            value: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Contrast */
+            contrast?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Outcome Reading */
+            outcome_reading?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
         };
         /** ShelfDeliveryItem */
         ShelfDeliveryItem: {
@@ -12534,7 +12670,10 @@ export interface components {
              */
             page: number;
         };
-        /** SourceTableInput */
+        /**
+         * SourceTableInput
+         * @description JSON object. Native fields are under rows[].values. Omit table for the database's table and column directory.
+         */
         SourceTableInput: {
             /** Name */
             name: string;
@@ -12554,6 +12693,11 @@ export interface components {
             columns?: string[] | null;
             /** Record Ids */
             record_ids?: string[] | null;
+            /**
+             * Filters
+             * @description Select raw rows before writing the file. All field conditions must hold; column projection is independent.
+             */
+            filters?: components["schemas"]["RawFieldFilter"][] | null;
         };
         /** SpatialParameters */
         SpatialParameters: {
@@ -12693,6 +12837,8 @@ export interface components {
         StartTask: {
             /** Operation Id */
             operation_id: string;
+            /** Requested Output */
+            requested_output?: "report" | null;
             /** Viewing */
             viewing?: (components["schemas"]["ActivityReference"] | components["schemas"]["ResearchPathReference"] | components["schemas"]["VisualizationReference"] | components["schemas"]["CodeReference"] | components["schemas"]["ReportReference"] | components["schemas"]["ComparisonReference"] | components["schemas"]["ReductionReference"] | components["schemas"]["TransformReference"] | components["schemas"]["LiteratureReference"] | components["schemas"]["InputReference"] | components["schemas"]["VariableReference"] | components["schemas"]["MaterialReference"] | components["schemas"]["PlanReference"] | components["schemas"]["TrialReference-Input"] | components["schemas"]["ExplorationReference"] | components["schemas"]["ResultDiscussion"] | components["schemas"]["PredictiveDiscussion"] | components["schemas"]["WideDiscussion-Input"] | components["schemas"]["InclusionDiscussion"]) | null;
             /** References */
@@ -12860,6 +13006,10 @@ export interface components {
         };
         /** TaskOut */
         TaskOut: {
+            /** Requested Output */
+            requested_output?: "report" | null;
+            /** Preparation Members */
+            preparation_members?: components["schemas"]["PreparationMember"][];
             /** Activity Ids */
             activity_ids?: string[];
             /** Primary Activity Id */
@@ -12955,6 +13105,8 @@ export interface components {
         };
         /** TaskResult */
         TaskResult: {
+            /** Discussion Only */
+            discussion_only?: boolean | null;
             report_review_wait?: components["schemas"]["ReportReviewWait"] | null;
             sample_coverage?: components["schemas"]["CoverageFigure"] | null;
             /** Worker Output */
@@ -13007,6 +13159,10 @@ export interface components {
         };
         /** TaskSummary */
         TaskSummary: {
+            /** Requested Output */
+            requested_output?: "report" | null;
+            /** Preparation Members */
+            preparation_members?: components["schemas"]["PreparationMember"][];
             /** Activity Ids */
             activity_ids?: string[];
             /** Primary Activity Id */
@@ -13853,6 +14009,11 @@ export interface components {
         /** ViewSource */
         ViewSource: {
             /**
+             * Glottocode Column
+             * @description CSV column containing the member language Glottocode. Defaults to glottocode for sample_members.
+             */
+            glottocode_column?: string | null;
+            /**
              * Member Group
              * @description Optional label for this subset of sample_members, e.g. the outcome category within a denominator.
              */
@@ -14028,6 +14189,8 @@ export interface components {
         };
         /** VisualSourceSnapshot */
         VisualSourceSnapshot: {
+            /** Glottocode Column */
+            glottocode_column?: string | null;
             /** Member Group */
             member_group?: string | null;
             /** Sample Members */
@@ -18126,7 +18289,9 @@ export interface operations {
     };
     distribution_api_researches__research_id__code_runs__run_id__distribution__name__get: {
         parameters: {
-            query?: never;
+            query?: {
+                glottocode_column?: string;
+            };
             header?: never;
             path: {
                 research_id: string;
@@ -18159,7 +18324,9 @@ export interface operations {
     };
     selected_distribution_api_researches__research_id__code_runs__run_id__distribution__name__post: {
         parameters: {
-            query?: never;
+            query?: {
+                glottocode_column?: string;
+            };
             header?: never;
             path: {
                 research_id: string;

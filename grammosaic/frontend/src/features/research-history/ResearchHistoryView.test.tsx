@@ -627,7 +627,7 @@ it("retains the viewport scale and expansion anchor as branches and refreshed ac
   expect(camera().scale).toBeLessThan(before.scale);
 });
 
-it("pans just enough to keep the selected branch visible when its reader narrows the canvas", async () => {
+it("centers the selected branch between its connections when the reader narrows the canvas", async () => {
   let width = 1200;
   let resize = () => {};
   vi.stubGlobal(
@@ -693,7 +693,8 @@ it("pans just enough to keep the selected branch visible when its reader narrows
     act(resize);
     expect(before.right).toBeGreaterThan(width);
     const after = camera();
-    expect(after.right).toBeCloseTo(width - 16);
+    const nodeWidth = Number(selected.getAttribute("width")) * after.scale;
+    expect(after.right - nodeWidth / 2).toBeCloseTo(width / 2);
     expect(after.scale).toBe(before.scale);
     expect(after.y).toBe(before.y);
   } finally {

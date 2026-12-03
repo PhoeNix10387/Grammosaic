@@ -1,7 +1,16 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./spatial-workbench.css";
 
 export type SpatialLayout = "map" | "tree" | "split";
+
+// Building a large hidden forest delays the first map. Once opened, keep its reading position.
+function SpatialPane({ visible, children }: { visible: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(visible);
+  useEffect(() => {
+    if (visible) setVisited(true);
+  }, [visible]);
+  return <div className="spatial-pane" hidden={!visible}>{(visited || visible) && children}</div>;
+}
 
 export function SpatialWorkbench({
   view,
@@ -24,9 +33,11 @@ export function SpatialWorkbench({
   const [share, setShare] = useState(50);
   const resize = (value: number) => setShare(Math.max(20, Math.min(80, value)));
   const layout = !tree ? "map" : !map ? "tree" : view;
+  const hasTools = !!controls || !!(tree && map);
+  const selected = selection && <div className="spatial-reading-selection">{selection}</div>;
   return (
     <section className="spatial-workbench" aria-label="地理与谱系分布">
-      {(controls || (tree && map)) && (
+      {hasTools && (
         <div className="spatial-workbench-tools">
           {tree && map && (
             <div className="view-segment" role="group" aria-label="空间布局">
@@ -42,9 +53,10 @@ export function SpatialWorkbench({
             </div>
           )}
           {controls}
+          {selected}
         </div>
       )}
-      {selection}
+      {!hasTools && selected}
       <div
         className="spatial-workbench-canvas"
         ref={canvas}
@@ -56,9 +68,7 @@ export function SpatialWorkbench({
         }}
       >
         {map && (
-          <div className="spatial-pane" hidden={layout === "tree"}>
-            {map}
-          </div>
+          <SpatialPane visible={layout !== "tree"}>{map}</SpatialPane>
         )}
         {layout === "split" && (
           <div
@@ -91,9 +101,7 @@ export function SpatialWorkbench({
           />
         )}
         {tree && (
-          <div className="spatial-pane" hidden={layout === "map"}>
-            {tree}
-          </div>
+          <SpatialPane visible={layout !== "map"}>{tree}</SpatialPane>
         )}
         {!map && !tree && <p>这批记录没有可展示的坐标或谱系位置。</p>}
       </div>

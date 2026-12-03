@@ -2,11 +2,14 @@ import { formatNumber } from "../../shared/formatNumber";
 import { DomainVisualizationReading } from "../samples/DomainVisualization";
 import { CodeRunReading, CodeSelectionSource } from "../code/CodeRunsPanel";
 import { SavedReportPreview } from "../report/SavedReportPreview";
+import { codeApi } from "../../shared/api/code";
+import { relationshipApi, type RelationshipResult as OwnedResult } from "../../shared/api/relationships";
+import { resultDiscussionPosition } from "./discussionPosition";
 import { reportApi } from "../../shared/api/report";
 import { ModelComparisonValue } from "../results/ModelComparison";
 import { operationLabel } from "../analysis/TransformEditor";
 import { ReductionResult } from "../analysis/ReductionResult";
-import { TransformComparisonView } from "../analysis/TransformComparisonView";
+import { SavedTransformComparison } from "../analysis/SavedTransformComparison";
 import { useRelationshipRead } from "../analysis/useRelationships";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { useEffect, useState } from "react";
@@ -84,6 +87,96 @@ export function PendingReferenceReading({
   );
 }
 
+type ResultSnapshot = Extract<ReferenceSnapshot, { kind: "result" }>;
+
+function FrozenResultReading({
+  research,
+  snapshot,
+  result,
+}: {
+  research: string;
+  snapshot: ResultSnapshot;
+  result: OwnedResult;
+}) {
+  const selected =
+    snapshot.request.contrast_index != null ||
+    snapshot.request.family_comparison != null ||
+    snapshot.request.category_difference_selection != null;
+  return (
+    <RelationshipResult
+      research={research}
+      result={result}
+      requestedPosition={
+        selected ? resultDiscussionPosition(snapshot) : undefined
+      }
+    />
+  );
+}
+
+function OriginalSelectionResult({
+  research,
+  snapshot,
+}: {
+  research: string;
+  snapshot: ResultSnapshot;
+}) {
+  const { result_handle, input_id, content_result_id } = snapshot.request;
+  const read = useRelationshipRead(
+    JSON.stringify([research, result_handle, input_id, content_result_id]),
+    (signal) =>
+      relationshipApi.result(
+        research,
+        result_handle,
+        input_id,
+        content_result_id,
+        signal,
+      ),
+  );
+  return (
+    <>
+      <ReadFeedback label="原拟合结果" {...read} />
+      {read.value && (
+        <FrozenResultReading
+          research={research}
+          snapshot={snapshot}
+          result={read.value}
+        />
+      )}
+    </>
+  );
+}
+
+function OriginalSelectionRun({
+  research,
+  snapshot,
+  onResearchChanged,
+  measurementVersion,
+}: Props & {
+  snapshot: Extract<ReferenceSnapshot, { kind: "code" }>;
+}) {
+  const { run_id, artifact_name, row_indices, selection_ids } =
+    snapshot.request;
+  const read = useRelationshipRead(
+    JSON.stringify([research, run_id]),
+    (signal) => codeApi.read(research, run_id, signal),
+  );
+  return (
+    <>
+      <ReadFeedback label="所选图表与数表" {...read} />
+      {read.value && (
+        <CodeRunReading
+          run={read.value}
+          onSaved={onResearchChanged}
+          measurementVersion={measurementVersion}
+          artifactName={artifact_name}
+          rowIndices={row_indices}
+          selectionIds={selection_ids}
+        />
+      )}
+    </>
+  );
+}
+
 function SavedReportReading({
   research,
   snapshot,
@@ -112,45 +205,6 @@ function SavedReportReading({
       <h3 className="sr-only">{snapshot.value.title}</h3>
       <ReadFeedback label="原研究报告" {...read} />
       {read.value && <SavedReportPreview report={read.value} />}
-    </>
-  );
-}
-
-function SavedTransformReading({
-  research,
-  snapshot,
-}: {
-  research: string;
-  snapshot: Extract<ReferenceSnapshot, { kind: "transform" }>;
-}) {
-  const [selection, setSelection] = useState(
-    snapshot.request.object_keys ?? [],
-  );
-  const [input, setInput] = useState(
-    snapshot.request.input_variable_id ?? undefined,
-  );
-  const read = useRelationshipRead(
-    JSON.stringify([research, snapshot.request.variable_id]),
-    (signal) =>
-      workspaceApi.transformComparison(
-        research,
-        snapshot.request.variable_id,
-        signal,
-      ),
-  );
-  return (
-    <>
-      <ReadFeedback label="加工前后" {...read} />
-      {read.value && (
-        <TransformComparisonView
-          key={JSON.stringify(snapshot.request)}
-          value={read.value}
-          selectedObjects={selection}
-          onSelection={setSelection}
-          inputVariableId={input}
-          onInputChange={setInput}
-        />
-      )}
     </>
   );
 }
@@ -647,14 +701,12 @@ export function ReferenceReading({
         </>
       )}
       {snapshot.kind === "code" && (
-        <CodeRunReading
-          run={snapshot.value}
-          onSaved={onResearchChanged}
-          measurementVersion={measurementVersion}
-          artifactName={snapshot.request.artifact_name}
-          rowIndices={snapshot.request.row_indices}
-          selectionIds={snapshot.request.selection_ids}
-        />
+        "scope" in snapshot.value
+          ? <OriginalSelectionRun research={research} snapshot={snapshot}
+              onResearchChanged={onResearchChanged} measurementVersion={measurementVersion} />
+          : <CodeRunReading run={snapshot.value} onSaved={onResearchChanged}
+              measurementVersion={measurementVersion} artifactName={snapshot.request.artifact_name}
+              rowIndices={snapshot.request.row_indices} selectionIds={snapshot.request.selection_ids} />
       )}
       {snapshot.kind === "code" && snapshot.visual_selection && (
         <details aria-label="讨论时所选图形对象">
@@ -671,7 +723,7 @@ export function ReferenceReading({
                     原始记录 · {source.selection.row_indices.length} 条
                   </summary>
                   <CodeSelectionSource
-                    researchId={snapshot.value.research_id}
+                    researchId={research}
                     reference={source.reference}
                   />
                   <div className="code-artifact-table">
@@ -761,10 +813,12 @@ export function ReferenceReading({
         <ModelComparisonValue value={snapshot.value} />
       )}
       {snapshot.kind === "transform" && (
-        <SavedTransformReading
+        <SavedTransformComparison
           key={JSON.stringify(snapshot.request)}
           research={research}
-          snapshot={snapshot}
+          variableId={snapshot.request.variable_id}
+          initialInput={snapshot.request.input_variable_id}
+          initialSelection={snapshot.request.object_keys}
         />
       )}
       {snapshot.kind === "reduction" &&
@@ -993,35 +1047,9 @@ export function ReferenceReading({
         </>
       )}
       {snapshot.kind === "result" && (
-        <RelationshipResult
-          research={research}
-          result={snapshot.value}
-          requestedPosition={
-            snapshot.request.contrast_index != null ||
-            snapshot.request.family_comparison != null ||
-            snapshot.request.category_difference_selection != null
-              ? {
-                  kind: "relationship",
-                  mode: "result",
-                  contrast_index: snapshot.request.contrast_index,
-                  family_comparison: snapshot.request.family_comparison,
-                  category_difference_selection: snapshot.request.category_difference_selection,
-                  offset: 0,
-                  limit: 20,
-                  scroll: 0,
-                  focus: {
-                    analysis_contract: snapshot.value.value.input.contract,
-                    analysis_plan: snapshot.value.plan.id,
-                    analysis_revision: snapshot.value.plan.revision,
-                    analysis_input_job: snapshot.value.input_job_id,
-                    analysis_input_id: snapshot.value.value.input.input_id,
-                    analysis_result: snapshot.value.id,
-                    analysis_content_result_id: snapshot.value.value.result_id,
-                  },
-                }
-              : undefined
-          }
-        />
+        "plan" in snapshot.value
+          ? <FrozenResultReading research={research} snapshot={snapshot} result={snapshot.value} />
+          : <OriginalSelectionResult research={research} snapshot={snapshot} />
       )}
       {snapshot.kind === "input" && (
         <RelationshipInputSummary input={snapshot.value.value} />

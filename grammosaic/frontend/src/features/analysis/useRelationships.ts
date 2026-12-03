@@ -26,6 +26,7 @@ export function useRelationshipRead<T>(
   identity: string | null,
   read: (signal: AbortSignal) => Promise<T>,
   refreshKey?: string,
+  { enabled = true, reuseCompleted = false }: { enabled?: boolean; reuseCompleted?: boolean } = {},
 ) {
   const reader = useRef(read);
   reader.current = read;
@@ -38,8 +39,12 @@ export function useRelationshipRead<T>(
     collections?: ApiError["collections"];
   }>({ identity: null, pending: false });
   const inFlight = useRef(false);
+  const lastSuccess = useRef<{ identity: string; refreshKey?: string; attempt: number } | undefined>(undefined);
   useEffect(() => {
-    if (identity === null) return;
+    if (identity === null || !enabled) return;
+    const last = lastSuccess.current;
+    if (reuseCompleted && last?.identity === identity && last.refreshKey === refreshKey && last.attempt === attempt) return;
+    lastSuccess.current = undefined;
     const controller = new AbortController();
     inFlight.current = true;
     setState((previous) => ({
@@ -51,8 +56,10 @@ export function useRelationshipRead<T>(
       .current(readSignal(controller))
       .then(
         (value) => {
-          if (!controller.signal.aborted)
+          if (!controller.signal.aborted) {
+            lastSuccess.current = { identity, refreshKey, attempt };
             setState({ identity, value, pending: false });
+          }
         },
         (error: Error) => {
           if (!controller.signal.aborted)
@@ -78,9 +85,9 @@ export function useRelationshipRead<T>(
       controller.abort();
       inFlight.current = false;
     };
-  }, [identity, attempt, refreshKey]);
+  }, [identity, attempt, refreshKey, enabled, reuseCompleted]);
   const visible: typeof state =
-    state.identity === identity ? state : { identity, pending: !!identity };
+    state.identity === identity ? state : { identity, pending: !!identity && enabled };
   return {
     ...visible,
     retry: () => {

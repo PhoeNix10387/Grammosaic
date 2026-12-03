@@ -123,6 +123,35 @@ def test_independent_chart_immutable_revision_identity_and_http(saved_csv):
     ]
 
 
+def test_chart_revision_can_repair_an_invalid_declaration_without_touching_source(saved_csv):
+    _, service, owner, research, run, raw = saved_csv
+    name = "original.view.json"
+    original = b'{"title":"Original","chart":{"kind":"bar"}}'
+    folder = _root(service, run.id) / "work" / "outputs"
+    (folder / name).write_bytes(original)
+    artifact = CodeArtifact(
+        name=name, media_type="application/json", size=len(original),
+        sha256=hashlib.sha256(original).hexdigest(), url="/fixture",
+        view_error="The member table has no column glottocode",
+    )
+    with service.database.session() as session:
+        row = session.get(CodeRunRow, run.id)
+        row.payload = {**row.payload, "artifacts": [*row.payload["artifacts"], artifact.model_dump(mode="json")]}
+        session.commit()
+
+    replacement = save_chart(service, owner, research, run.id, command(
+        replaces={"run_id": run.id, "artifact_name": name},
+    ))
+    assert replacement.view.replaces.artifact_name == name
+    assert read_view(service, owner, research, run.id, replacement.name).rows == [["B", "2", "g1"], ["A", "3", "g2"]]
+    assert (folder / name).read_bytes() == original
+    assert (folder / "data.csv").read_bytes() == raw
+    with pytest.raises(InvalidInputError, match="chart"):
+        save_chart(service, owner, research, run.id, command(
+            operation_id="replace-a-table", replaces={"run_id": run.id, "artifact_name": "data.csv"},
+        ))
+
+
 def test_invalid_chart_values_and_conflicting_operation(saved_csv):
     _, service, owner, research, run, _ = saved_csv
     save_chart(service, owner, research, run.id, command())
@@ -734,12 +763,13 @@ def test_static_chart_colors_follow_raw_identity_across_order_and_filter(kind, m
         assert legend[(order or ["one", "two"]).index("two")].get("fill") == expected
 
 
-def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv):
+@pytest.mark.parametrize("column", ["glottocode", "language_glottocode"])
+def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column):
     from grammosaic.research.code_views import read_visual_selection
     from grammosaic.assistant.workflows.tool_feedback import compact
 
     _, service, owner, research, run, _ = saved_csv
-    raw = b"glottocode,trait\naaaa1234,x\nbbbb1234,y\naaaa1234,x\n"
+    raw = column.encode() + b",trait\naaaa1234,x\nbbbb1234,y\naaaa1234,x\n"
     name = "subjects.csv"
     (_root(service, run.id) / "work" / "outputs" / name).write_bytes(raw)
     artifact = CodeArtifact(name=name, media_type="text/csv", size=len(raw),
@@ -751,12 +781,14 @@ def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv):
     spec = command()
     spec.selections[0].sources.append(type(spec.selections[0].sources[0])(
         artifact_name=name, row_indices=[0, 2], sample_members=True, member_group="trait x",
+        glottocode_column=None if column == "glottocode" else column,
     ))
     saved = save_chart(service, owner, research, run.id, spec)
     raw = read_visual_selection(service, owner, research, run.id, saved.name, ["row-0"]).model_dump(mode="json")
     receipt = {"tool": "code.artifact", "result_ref": "result:original", "data": {"value": {"visual_selection": raw}}}
     plotted, members = compact(receipt)["data"]["value"]["visual_selection"]["items"][0]["sources"]
-    assert plotted["selection"]["rows"] == [["B", "2", "g1"]]
+    assert plotted["plotted_values"] == [["B", "2", "g1"]]
+    assert "selection" not in plotted
     assert (members["member_group"], members["records"], members["distinct_identified_languages"]) == ("trait x", 2, 1)
     assert "rows" not in members
     assert members["records_read"]["arguments"]["result_ref"].endswith("/visual_selection/items/0/sources/1/selection")

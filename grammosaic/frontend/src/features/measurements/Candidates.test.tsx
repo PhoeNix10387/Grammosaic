@@ -241,7 +241,7 @@ it("previews independently of selection, switches concepts, and adds only once w
       language.measurement,
     ]),
   );
-  await screen.findByRole("button", { name: "加入材料架（0）" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: /加入材料架（/ })).toBeNull());
   expect(screen.getAllByText(/已加入/)).toHaveLength(2);
   expect(body.scrollTop).toBe(93);
   expect(list.scrollTop).toBe(120);
@@ -307,11 +307,9 @@ it("opens an adjacent candidate from the concept overview and reads its domain d
   fireEvent.click(screen.getByRole("button", { name: "预览 Alienability" }));
   await screen.findByRole("tablist", { name: "原定义读法" });
   expect(screen.queryByText("Original category")).toBeNull();
-  expect(screen.getByText("language")).toBeTruthy();
-  const properties = within(
-    screen.getByRole("complementary", { name: "原定义资料" }),
-  );
-  expect(properties.queryByText("原表")).toBeNull();
+  expect(reading().getByText("语言")).toBeTruthy();
+  expect(reading().queryByRole("region", { name: "原定义资料" })).toBeNull();
+  expect(reading().queryByText("原表")).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: /^编码/ }));
   expect(screen.getByText("Original category")).toBeTruthy();
 });
@@ -891,13 +889,7 @@ it("shows removable selection tags across concepts without explanatory footer te
     within(tags).getByRole("button", { name: "取消选择 Alienability" }),
   );
   expect(within(tags).queryByRole("listitem")).toBeNull();
-  expect(
-    (
-      screen.getByRole("button", {
-        name: "加入材料架（0）",
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(true);
+  expect(screen.queryByRole("button", { name: /加入材料架（/ })).toBeNull();
 });
 
 it("restores a saved batch, checked choices and both reading positions after remount", async () => {
@@ -1107,7 +1099,7 @@ it.each(["succeeded", "stopped", "failed"] as const)(
         .getByRole("checkbox", { name: "选择 Alienability" })
         .getAttribute("checked"),
     ).toBeNull();
-    expect(screen.getByText("已勾选 0 项")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /加入材料架（/ })).toBeNull();
     if (status === "succeeded")
       expect(screen.getByRole("status").textContent).toBe("部分候选已返回");
   },
@@ -1131,4 +1123,21 @@ it("keeps an explicit final no-match decision authoritative over earlier discove
   render(<Candidates study={makeStudy()} task={final} />);
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.getByText("暂无可审阅的候选。")).toBeTruthy();
+});
+
+it("switches between many concept groups by their complete name and retains the selected candidates", () => {
+  const base = task.result!.candidate_groups![0];
+  const names = ["亲属称谓", "亲属称谓的区别", "亲属称谓的地区分布", "亲属称谓中母系与父系的区别"];
+  const groups = names.map((concept, index) => ({
+    ...base,
+    branch: { ...base.branch, id: `group-${index}`, concept },
+    candidates: index === 3 ? [social] : [language],
+  }));
+  render(<Candidates study={makeStudy()} task={{ ...task, result: { ...task.result, candidate_groups: groups } } as Task} />);
+  const picker = screen.getByRole("combobox", { name: "研究概念" });
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择 Alienability" }));
+  fireEvent.change(picker, { target: { value: "group-3" } });
+  expect(screen.getByRole("button", { name: "预览 Class differentiation" })).toBeTruthy();
+  fireEvent.change(picker, { target: { value: "group-0" } });
+  expect(screen.getByRole("checkbox", { name: "选择 Alienability" })).toHaveProperty("checked", true);
 });

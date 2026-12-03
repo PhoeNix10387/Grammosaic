@@ -4,8 +4,16 @@
 
 原代码引用保留运行标识、具体产物及已保存的选区。原关系结果按保存的输入作业、输入标识、结果句柄和结果内容标识读取。历史记录和结果接口的身份须一致，才能切换到对应结果。工作台优先定位到持有产物的分析。刷新后仍查不到分析归属时，工作台提供独立阅读页。[原引用阅读](../../../frontend/src/features/sources/evidenceNavigation.ts)
 
-从历程打开成果、讨论或原引用后，可以回到刚才的活动和关系选区。新的助手交付会开启新一轮历程定位。自动跟随使用交付时序决定显示哪一项，全程沿用相同的工作页和阅读上下文。[历程窗口状态](../../../frontend/src/features/research-history/useHistoryWindow.ts) · [交付与跟随](../../../frontend/src/app/researchFollowing.ts)
+历程打开活动阅读栏时，画布依据实际可用宽度将所选节点移到可读区域。从历程讨论原话会展开助手，并把对应事件加入当前消息。从历程打开成果、讨论或原引用后，可以回到刚才的活动和关系选区。新的助手交付会开启新一轮历程定位。自动跟随使用交付时序决定显示哪一项，全程沿用相同的工作页和阅读上下文。[历程窗口状态](../../../frontend/src/features/research-history/useHistoryWindow.ts) · [交付与跟随](../../../frontend/src/app/researchFollowing.ts)
 
 历程目录从保存的工作和判断生成活动摘要。打开时间线或搜索时，历史接口一次读取可见的讨论事件，并复用同一批结果构建活动来源和文字摘录。原消息仍按事件标识读取其正文和附件。[活动目录](../../../grammosaic/research/activities.py) · [历史读取](../../../grammosaic/research/history_reading.py)
 
 工作台通过任务摘要显示进度和定位交付。材料概览保留准备标识和摘要，原始科学收据仍可在原任务详情完整读取。条件请求标签区分工作台投影与完整清单。[任务清单接口](../../../grammosaic/assistant/tasks/http.py)
+
+资料与报告窗口沿用进入时的助手开合状态。明确讨论某个对象时，窗口展开同一个输入框并带入引用，原有草稿继续保留。报告侧栏与顶部目录根据报告的实际阅读宽度切换，内容与导出的 HTML 共用已保存的段落和锚点。[窗口与助手](../../../frontend/src/shared/ModalAssistant.tsx) · [报告阅读](../../../frontend/src/features/report/report-reading.css)
+
+探索页在同一组材料、版本与筛选范围内复用已取得的完整描述。条件变化会读取新的结果，尚未取得的原观察按页读取。文件资料的表头随表格滚动保持可见。翻页依据实际返回的行号显示位置，继续查看同一工作表时保留横向位置。文件预览展示来源值，原件可下载核对。[变量探索](../../../frontend/src/features/samples/SourceExploration.tsx) · [文件预览](../../../frontend/src/features/files/FileShelf.tsx)
+
+概率差矩阵用行表示参照类别、列表示目标类别。Tab 进入矩阵，方向键移动至有保存结果的单元格，Enter 选择。科学选区与键盘焦点分别维护，引用携带所选的原比较方向。地理和谱系分别在首次展示时绘制，各自保留当前视野供并列比较。地图在概览倍率绘制 Area 聚合标记，放大后绘制原记录。概览中选到缺少 Area 的点时，也会单独显示该点。空间选区操作使用原有工具区域，选中对象时保持画布位置，连续两次点击可落在同一图元。地理与谱系图中，Tab 聚焦画布，Enter 进入可见对象，左右键浏览，Esc 返回画布。图中对象沿用点选和框选的原成员标识。[概率差矩阵](../../../frontend/src/features/results/CategoryDifferenceMatrix.tsx) · [图上键盘导航](../../../frontend/src/features/samples/spatialKeyboard.ts)
+
+对话中的“从这里继续讨论”保留原消息所属轮次、可引用的研究对象和已有草稿。若研究者选中了这条消息内的一段文字，将选段作为引文填入草稿。直接点击时引用整条原话。

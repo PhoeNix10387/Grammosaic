@@ -276,6 +276,7 @@ export function App() {
       {picker && user && !auth && (
         <Picker
           items={items}
+          currentId={research?.id}
           select={select}
           create={create}
           remove={remove}

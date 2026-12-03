@@ -9,9 +9,13 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { RelationshipResult } from "../../shared/api/relationships";
+import { CategoryDifferenceMatrix } from "./CategoryDifferenceMatrix";
 import { CategoryProbabilityExplorer } from "./CategoryProbabilityExplorer";
 import { categoryColor, effectColors } from "../../shared/scientificVisuals";
-import { RESEARCH_ATTACHMENT_EVENT } from "../../shared/ResearchElement";
+import {
+  RESEARCH_ATTACHMENT_EVENT,
+  RESEARCH_ELEMENT_MIME,
+} from "../../shared/ResearchElement";
 import { useState } from "react";
 import type { components } from "../../shared/api/generated";
 
@@ -95,6 +99,12 @@ beforeAll(() => {
   };
 });
 afterEach(cleanup);
+
+function openDifferenceChart() {
+  const details = screen.getByText("概率差区间图").closest("details")!;
+  details.open = true;
+  return screen.getByRole("status", { name: "当前概率差" });
+}
 it("shows saved probabilities as percent, differences as percentage points, preserves ordinal order and maps direction to original contrast", () => {
   const onSelect = vi.fn();
   render(
@@ -133,7 +143,9 @@ it("shows saved probabilities as percent, differences as percentage points, pres
   fireEvent.click(reverse);
   expect(onSelect).toHaveBeenCalledWith(1);
   const readAll = screen.getByRole("button", { name: "参照与数值" });
-  expect(readAll.closest("p")?.textContent).toContain("每一行都用同一批 5 种语言");
+  expect(readAll.closest("p")?.textContent).toContain(
+    "每一行都用同一批 5 种语言",
+  );
   readAll.focus();
   fireEvent.click(readAll);
   const dialog = screen.getByRole("dialog", { name: "概率条件与保存数值" });
@@ -244,16 +256,53 @@ it("keeps nominal source order instead of sorting by probability", () => {
       .map((item) => item.textContent),
   ).toEqual(["甲", "乙", "丙"]);
 });
+it("navigates saved matrix cells in two dimensions without changing the selected comparison", () => {
+  const levels = ["a", "b", "c", "d"].map(code => ({ code_id: code, label: code }));
+  const pairs = [["a", "b"], ["a", "d"], ["d", "b"]];
+  const differences = pairs.map(([from, to]) => ({
+    ...value.category_probabilities!.result!.differences[0],
+    from_code_id: from, to_code_id: to, posterior: posterior(.12),
+  }));
+  const select = vi.fn();
+  render(<CategoryDifferenceMatrix levels={levels} differences={differences}
+    selectedCells={[{ from_code_id: "a", to_code_id: "b" }]} current={differences[0]} onSelectCells={select} />);
+  const [ab, ad, db] = within(screen.getByRole("table")).getAllByRole("button");
+  expect([ab.tabIndex, ad.tabIndex, db.tabIndex]).toEqual([0, -1, -1]);
+  ab.focus();
+  fireEvent.keyDown(ab, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(ad);
+  fireEvent.keyDown(ad, { key: "Home" });
+  fireEvent.keyDown(ab, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(db);
+  expect(select).not.toHaveBeenCalled();
+  fireEvent.keyDown(db, { key: "Enter", shiftKey: true });
+  expect(select).toHaveBeenCalledWith([{ from_code_id: "a", to_code_id: "b" }, { from_code_id: "d", to_code_id: "b" }]);
+});
+
 it("orders both matrix axes by the frozen ordinal scale", () => {
   const saved = nominalWithThreeLevels();
   const term = saved.input.terms[0];
   if (term.kind === "continuous") throw new Error("category fixture required");
   term.kind = "ordinal";
   term.ordered_code_ids = ["c", "b", "a"];
-  render(<CategoryProbabilityExplorer value={saved} variable="x" selected={0} onSelect={vi.fn()} />);
+  render(
+    <CategoryProbabilityExplorer
+      value={saved}
+      variable="x"
+      selected={0}
+      onSelect={vi.fn()}
+    />,
+  );
   const matrix = within(screen.getByRole("region", { name: "类别概率差比较" }));
-  expect(matrix.getAllByRole("rowheader").map((cell) => cell.textContent)).toEqual(["丙", "乙", "甲"]);
-  expect(matrix.getAllByRole("columnheader").slice(1).map((cell) => cell.textContent)).toEqual(["丙", "乙", "甲"]);
+  expect(
+    matrix.getAllByRole("rowheader").map((cell) => cell.textContent),
+  ).toEqual(["丙", "乙", "甲"]);
+  expect(
+    matrix
+      .getAllByRole("columnheader")
+      .slice(1)
+      .map((cell) => cell.textContent),
+  ).toEqual(["丙", "乙", "甲"]);
 });
 
 it("maps matrix column-minus-row to the original saved directed contrast without subtracting category medians", () => {
@@ -297,6 +346,16 @@ it("maps matrix column-minus-row to the original saved directed contrast without
     screen.getByRole("img", { name: /^乙：35%/ }).getAttribute("color"),
   ).toBe(categoryColor("b", "x"));
   expect(forward.getAttribute("aria-pressed")).toBe("true");
+  const reading = screen.getByRole("region", { name: "所选概率差" });
+  expect(reading.previousElementSibling?.querySelector("table")).toBeTruthy();
+  expect(
+    within(reading).getByRole("heading", { name: "乙 比 甲 高" }),
+  ).toBeTruthy();
+  expect(within(reading).getByText("+17")).toBeTruthy();
+  expect(
+    within(reading).getByText("95% 等尾后验区间 [15, 19] 个百分点"),
+  ).toBeTruthy();
+  openDifferenceChart();
   expect(
     screen.getByRole("status", { name: "当前概率差" }).textContent,
   ).toContain("模型估计，“乙”类别下事件概率比“甲”类别下高约 17 个百分点。");
@@ -365,37 +424,115 @@ it("maps matrix column-minus-row to the original saved directed contrast without
   ).toBeTruthy();
 });
 
+it("quotes the initial directed cell and keeps probability choices linked to the matrix", () => {
+  const nominal = nominalWithThreeLevels();
+  const identity = {
+    kind: "result",
+    result_handle: "result-handle",
+    input_id: "input",
+    content_result_id: "result",
+  } as const;
+  render(
+    <CategoryProbabilityExplorer
+      value={nominal}
+      variable="x"
+      selected={0}
+      onSelect={vi.fn()}
+      research="study"
+      discussionReference={{ ...identity, contrast_index: 0 }}
+    />,
+  );
+  const quote = screen.getByRole("button", { name: "引用到讨论" });
+  const attach = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach, { once: true });
+  fireEvent.click(quote);
+  expect(attach.mock.calls[0][0].detail).toEqual({
+    researchId: "study",
+    references: [
+      {
+        ...identity,
+        category_difference_selection: {
+          variable_id: "x",
+          cells: [{ from_code_id: "a", to_code_id: "b" }],
+        },
+      },
+    ],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "选择目标类别 甲" }));
+  expect(
+    screen.getByRole("button", { name: /甲 − 乙：-15/, pressed: true }),
+  ).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "甲 比 乙 低" })).toBeTruthy();
+  expect(screen.getByRole("rowheader", { name: "乙 参照" })).toBeTruthy();
+});
+
 it("box-selects saved directed cells, toggles and adds cells, and attaches the exact selection", () => {
   const saved = nominalWithThreeLevels();
   type Selection = components["schemas"]["CategoryDifferenceSelection"];
   function Reader({ restored }: { restored?: Selection }) {
     const [selection, setSelection] = useState(restored);
-    return <CategoryProbabilityExplorer
-      value={saved} variable="x" selected={0} onSelect={vi.fn()} research="study"
-      categorySelection={selection} onCategorySelection={setSelection}
-      categoryDiscussionReference={selection && {
-        kind: "result", result_handle: "result", input_id: "input", content_result_id: "result",
-        category_difference_selection: selection,
-      }}
-    />;
+    return (
+      <CategoryProbabilityExplorer
+        value={saved}
+        variable="x"
+        selected={0}
+        onSelect={vi.fn()}
+        research="study"
+        categorySelection={selection}
+        onCategorySelection={setSelection}
+        categoryDiscussionReference={
+          selection && {
+            kind: "result",
+            result_handle: "result",
+            input_id: "input",
+            content_result_id: "result",
+            category_difference_selection: selection,
+          }
+        }
+      />
+    );
   }
   const view = render(<Reader />);
   const matrix = screen.getByRole("region", { name: "类别概率差比较" });
   const viewport = within(matrix).getByLabelText("浏览完整概率差矩阵");
   const forward = within(matrix).getByRole("button", { name: /乙 − 甲：17/ });
   const reverse = within(matrix).getByRole("button", { name: /甲 − 乙：-15/ });
-  const bounds = (element: Element, x: number, y: number, width: number, height: number) => {
+  const bounds = (
+    element: Element,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ) => {
     vi.spyOn(element, "getBoundingClientRect").mockReturnValue({
-      x, y, width, height, left: x, top: y, right: x + width, bottom: y + height,
+      x,
+      y,
+      width,
+      height,
+      left: x,
+      top: y,
+      right: x + width,
+      bottom: y + height,
       toJSON: () => ({}),
     });
   };
   bounds(viewport, 0, 0, 300, 200);
   bounds(forward, 100, 30, 30, 30);
   bounds(reverse, 60, 65, 30, 30);
-  function dragEvent(kind: "pointerDown" | "pointerMove" | "pointerUp", target: Element, x: number, y: number) {
+  function dragEvent(
+    kind: "pointerDown" | "pointerMove" | "pointerUp",
+    target: Element,
+    x: number,
+    y: number,
+  ) {
     const event = createEvent[kind](target);
-    Object.assign(event, { button: 0, pointerId: 1, pointerType: "mouse", clientX: x, clientY: y });
+    Object.assign(event, {
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: x,
+      clientY: y,
+    });
     fireEvent(target, event);
   }
   dragEvent("pointerDown", forward, 123, 40);
@@ -404,23 +541,61 @@ it("box-selects saved directed cells, toggles and adds cells, and attaches the e
   dragEvent("pointerUp", viewport, 65, 84);
   fireEvent.click(forward, { detail: 1 });
   expect(forward.getAttribute("aria-pressed")).toBe("true");
+  const reading = screen.getByRole("region", { name: "所选概率差" });
+  expect(reading.previousElementSibling?.querySelector("table")).toBeTruthy();
+  expect(
+    within(reading).getByRole("heading", { name: "乙 比 甲 高" }),
+  ).toBeTruthy();
+  expect(within(reading).getByText("+17")).toBeTruthy();
+  expect(
+    within(reading).getByText("95% 等尾后验区间 [15, 19] 个百分点"),
+  ).toBeTruthy();
+  openDifferenceChart();
   expect(reverse.getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(forward, { ctrlKey: true });
   expect(forward.getAttribute("aria-pressed")).toBe("false");
   fireEvent.click(forward, { shiftKey: true });
   const attach = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach, { once: true });
-  fireEvent.click(within(matrix).getByRole("button", { name: /讨论所选 2 格/ }));
-  const selected = { variable_id: "x", cells: [
-    { from_code_id: "b", to_code_id: "a" }, { from_code_id: "a", to_code_id: "b" },
-  ] };
-  expect(attach.mock.calls[0][0].detail).toMatchObject({
-    researchId: "study", references: [{ category_difference_selection: selected }],
+  const quote = within(
+    screen.getByRole("region", { name: "所选概率差" }),
+  ).getByRole("button", { name: "引用到讨论 所选 2 格" });
+  const setData = vi.fn();
+  fireEvent.dragStart(quote, { dataTransfer: { setData } });
+  fireEvent.click(quote);
+  const selected = {
+    variable_id: "x",
+    cells: [
+      { from_code_id: "b", to_code_id: "a" },
+      { from_code_id: "a", to_code_id: "b" },
+    ],
+  };
+  const reference = {
+    kind: "result",
+    result_handle: "result",
+    input_id: "input",
+    content_result_id: "result",
+    category_difference_selection: selected,
+  };
+  expect(attach.mock.calls[0][0].detail).toEqual({
+    researchId: "study",
+    references: [reference],
+  });
+  const drag = setData.mock.calls.find(
+    ([mime]) => mime === RESEARCH_ELEMENT_MIME,
+  )!;
+  expect(JSON.parse(drag[1])).toEqual({
+    researchId: "study",
+    references: [reference],
   });
   view.unmount();
   render(<Reader restored={selected} />);
-  expect(screen.getByRole("button", { name: /乙 − 甲：17/, pressed: true })).toBeTruthy();
-  expect(screen.getByRole("button", { name: /甲 − 乙：-15/, pressed: true })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: /乙 − 甲：17/, pressed: true }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: /甲 − 乙：-15/, pressed: true }),
+  ).toBeTruthy();
 });
 it("uses the intervals of every saved direction of this X to keep one readable axis", () => {
   const nominal = nominalWithThreeLevels();
@@ -439,6 +614,7 @@ it("uses the intervals of every saved direction of this X to keep one readable a
       onSelect={vi.fn()}
     />,
   );
+  openDifferenceChart();
   const status = () =>
     within(screen.getByRole("status", { name: "当前概率差" }));
   const chart = () => status().getByRole("img");
@@ -488,7 +664,9 @@ it.each([0, 0.02, -0.02])(
       />,
     );
     const cell = screen.getByRole("button", { name: /乙 − 甲：.*区间包含0/ });
+    expect(screen.getByText(/95% 等尾后验区间.*包含零/)).toBeTruthy();
     if (median === 0) {
+      openDifferenceChart();
       expect(
         screen.getByRole("status", { name: "当前概率差" }).textContent,
       ).toContain("模型估计，“乙”与“甲”两类的事件概率相差 0 个百分点。");
@@ -559,7 +737,7 @@ it.each([
         onSelect={vi.fn()}
       />,
     );
-    const difference = screen.getByRole("status", { name: "当前概率差" });
+    const difference = openDifferenceChart();
     const lead = within(difference).getByText(
       `模型估计，“乙”类别下“有声调”的概率比“甲”类别下${rounded} 个百分点。`,
     );

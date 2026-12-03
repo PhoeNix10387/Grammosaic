@@ -14,7 +14,7 @@ from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
 
-def writing_task(client, config, research, question="Write a brief report."):
+def writing_task(client, config, research, question="Write a brief report.", **options):
     actions = client.app.state.actions
     tools = ResearchTools(actions.research, config)
     owner = client.get("/api/auth/me").json()["id"]
@@ -24,7 +24,7 @@ def writing_task(client, config, research, question="Write a brief report."):
         owner,
         ctx.research_id,
         "start",
-        StartTask(**op(expected_version=research["version"], question=question)),
+        StartTask(**op(expected_version=research["version"], question=question, **options)),
     )
     assert store.write(task["id"], task["generation"], "started", {}, status="running")
     ctx.task_id, ctx.task_generation = task["id"], task["generation"]
@@ -99,6 +99,18 @@ def test_reports_require_the_exact_source_and_preserve_the_reviewed_edition(clie
     exact = "search#/data/items/0/context"
     reread = tools.call(ctx, "evidence.result", {"result_ref": exact})
     assert reread.status == "ok", reread.error
+    correction = tools.call(ctx, "workspace.report.generate", {
+        "report_id": blocked_id, "citation_edits": [
+            {"claim_path": "answer", "source_refs": [reread.result_ref]},
+            {"claim_path": "introduction[0]", "source_refs": ["chapter#/data/items/0/source_details/section"]},
+        ],
+    })
+    assert correction.status == "ok", correction.error
+    assert "source_citation_issues" not in correction.data["value"]
+    corrected = reports.read_report(tools.service, ctx.owner, ctx.research_id, correction.data["value"]["report_id"])
+    assert corrected.materials.narrative["answer"]["text"] == report["answer"]["text"]
+    assert corrected.materials.narrative["introduction"][1] == blocked.materials.narrative["introduction"][1]
+    assert corrected.publication == "draft"
     report["answer"]["source_refs"] = [reread.result_ref]
     report["answer"]["evidence_refs"].append("search")
     report["introduction"][0]["source_refs"] = ["chapter#/data/items/0/source_details/section"]
@@ -417,6 +429,31 @@ def test_inline_final_is_saved_privately_and_offers_exact_review_read(clients):
     early = invoke(publish)
     assert early["error"]["code"] == "review_pending"
     assert early["body_read"] == written["body_read"]
+
+
+def test_report_action_requires_its_own_published_document_and_chat_does_not(clients):
+    from grammosaic.assistant.workflows.delivery import Report, TaskRequirements
+    from grammosaic.assistant.workflows.runner import ResearchAgent
+
+    client, _, config = clients
+    tools, ctx, store = writing_task(client, config, create(client), requested_output="report")
+    assert store.get(ctx.owner, ctx.research_id, ctx.task_id)["requested_output"] == "report"
+    assert store.summaries(ctx.owner, ctx.research_id, workbench=True)[0].requested_output == "report"
+    chat = ResearchAgent(tools, ctx, TaskRequirements())
+    reply = Report(text="The two cases have different readings.")
+    assert chat.finish_turn(reply, "answer")["delivery"] == {"status": "complete", "items": []}
+    report = ResearchAgent(tools, ctx, TaskRequirements(requested_output="report"))
+    for ref, state in (("prior-turn", "published"), ("this-draft", "draft")):
+        ctx.results[ref] = {"tool": "workspace.report.generate", "status": "ok",
+                            "data": {"value": {"publication": state, "report_id": ref}}}
+    ctx.loaded_evidence_refs.add("prior-turn")
+    with pytest.raises(ValueError, match="published workbench document"):
+        report.finish_turn(reply, "deliver")
+    assert report.finish_turn(Report(text="Source unavailable."), "blocked")["delivery"]["status"] == "blocked"
+    ctx.results["current"] = {"tool": "workspace.report.generate", "status": "ok",
+        "data": {"value": {"publication": "published", "report_id": "current-report"}}}
+    delivered = report.finish_turn(reply, "deliver")["delivery"]
+    assert [(i["id"], i["evidence_refs"]) for i in delivered["items"]] == [("report:current-report", ["current"])]
 
 
 def test_caption_only_patch_requires_previous_verifiable_body_read(clients, monkeypatch):

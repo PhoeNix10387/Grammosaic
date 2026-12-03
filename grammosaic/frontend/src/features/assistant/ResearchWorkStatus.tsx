@@ -1,3 +1,4 @@
+import { taskProgress, useGroupProgress } from "../analysis/groupProgress";
 import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import type { components } from "../../shared/api/generated";
@@ -399,6 +400,7 @@ export function ResearchWorkStatus({
   const stopped =
     task?.status === "stopped" ||
     (!foreground && currentDelegation?.status === "stopped");
+  const sharedProgress = taskProgress(useGroupProgress(), task);
   const groupSummary = comparisonDeliveryLabel(task);
   const waitingForExpert =
     task?.status === "waiting_for_input" ||
@@ -476,7 +478,8 @@ export function ResearchWorkStatus({
   ];
   const backgroundCount = backgroundWork.length;
   const backgroundStopped = background?.status === "stopped";
-  const summary = groupSummary ?? taskSummary(
+  const summary = groupSummary ?? (task?.status === "succeeded" && ["answer", "deliver"].includes(task.result?.disposition ?? "")
+    ? sharedProgress?.label : undefined) ?? taskSummary(
     task,
     currentDelegation,
     background?.status === "queued" || background?.status === "running",
@@ -499,7 +502,7 @@ export function ResearchWorkStatus({
   const activeBackground =
     boundWork ??
     backgroundWork.find((item) => item.status === "running") ??
-    backgroundWork[0];
+    backgroundWork.at(0);
   const taskWarning =
     task?.status === "interrupted" ||
     (delegationProblem && currentDelegation?.status === "interrupted")
@@ -945,6 +948,10 @@ export function ResearchWorkStatus({
       )}
     </div>
   );
+  if (state === "idle" && !task && !currentDelegation && !background &&
+      !workerTasks.length && !knownQuestions.length && !questionError && !usagePaused && !groupSummary) {
+    return null;
+  }
   return (
     <FloatingWorkHud
       state={state}

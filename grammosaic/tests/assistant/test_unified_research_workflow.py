@@ -166,7 +166,7 @@ def test_discovery_publication_can_continue_to_save_and_read_a_plan(action_lab, 
     assert final["result"]["search_plan"]["branches"][0]["concept"] == "Clusivity"
     events = o.runtime.store.events(o.owner, o.research["id"], row["id"])
     candidates = [event["data"] for event in events if event["kind"] == "candidate_group"]
-    assert candidates[0]["status"] == "partial"
+    assert candidates[0]["status"] == "available"
     assert candidates[-1]["candidates"][0]["measurement"] == published_measurement
     assert candidates[-1]["candidates"][0]["measurement_definition"] == definition
     current = o.service.research.get(o.owner, o.research["id"])

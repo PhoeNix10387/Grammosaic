@@ -102,25 +102,24 @@ def test_visual_objects_groups_and_original_csv_order(visual):
 
     context = SimpleNamespace(owner=owner, research_id=research["id"], references=[])
     (passive,) = object_readings(service, context, ref)
-    assert {m["id"]: m["values"] for m in passive["selected_marks"]["items"]} == {
+    assert {m["id"]: m["sources"][0]["plotted_values"] for m in passive["selected_marks"]["items"]} == {
         "b": [["Same", "2"]],
         "a": [["Same", "1"]],
     }
     context.references = [frozen]
-    (attached,) = object_readings(service, context, None)
-    assert attached["source"] == "attachment" and attached["y_range"] == [1, 3]
+    assert object_readings(service, context, None) == []
+    assert "y_range" not in passive and "extremes" not in passive
+    assert "code" not in frozen["value"] and len(frozen["value"]["artifacts"]) == 1
     receipt = compact(
         {"tool": "workspace.reference", "result_ref": "E1", "data": {"value": frozen}}
     )
     assert [a["name"] for a in receipt["data"]["value"]["execution"]["artifacts"]] == [
         ref["artifact_name"]
     ]
-    assert (
-        receipt["data"]["value"]["visual_selection"]["items"][0]["sources"][0]["selection"]["rows"][
-            0
-        ][-1]
-        == "2"
-    )
+    source = receipt["data"]["value"]["visual_selection"]["items"][0]["sources"][0]
+    assert source["plotted_values"] == [["Same", "2"]]
+    from grammosaic.app.evidence.references import resolve
+    assert resolve({"E1": {"status": "ok", "data": {"value": frozen}}}, source["records_read"]["arguments"]["result_ref"])["rows"][0][-1] == "2"
     selected = frozen["visual_selection"]
     assert selected["title"] == "Synthetic records"
     assert [item["id"] for item in selected["items"]] == ["b", "a"]
@@ -789,6 +788,14 @@ def test_mark_directory_binds_only_explicit_objects_to_the_original_figure(visua
     assert [(item["id"], item["values"]) for item in marks["items"]] == [
         ("b", [["Same", "2"]]), ("a", [["Same", "1"]])
     ]
+    named = tools.call(ctx, "code.artifact", dict(**args, mark_query="", json_fields=["title", "unknown"]))
+    assert named.status == "ok"
+    assert named.data["value"]["fields"]["title"]
+    assert named.data["value"]["missing_fields"] == ["unknown"]
+    assert "chart" in named.data["value"]["available_fields"]
+    assert "marks" not in named.data["value"]
+    conflict = tools.call(ctx, "code.artifact", dict(**args, mark_query="SaMe", json_fields=["title"]))
+    assert conflict.status == "error" and "null" in conflict.error.message
     full = tools.call(ctx, "code.artifact", dict(**args, mark_query=""))
     assert {m["id"] for m in full.data["value"]["marks"]["items"]} == {"a", "b", "group", "row:2"}
     target = dict(kind="code", id=run["id"], artifact_name=args["name"])

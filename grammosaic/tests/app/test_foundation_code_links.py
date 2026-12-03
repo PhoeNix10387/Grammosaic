@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from grammosaic.data.sources.connections import FoundationConnections
-from grammosaic.errors import ConflictError
+from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.research.code_inputs import (
     AttributesInput,
     MatchingInput,
@@ -216,6 +216,11 @@ def test_frozen_matching_summary_preserves_record_units_and_exact_examples(tmp_p
     assert overview["matched_society_records"] == 4
     assert overview["distinct_selected_language_objects"] == 2
     assert overview["language_objects_selected_by_multiple_societies"] == 2
+    example = overview["shared_language_example"]
+    assert len({society["object_id"] for society in example["example_societies"]}) == 2
+    for society in example["example_societies"]:
+        selected = read_bound_assignment(service, run, path.name, society["object_id"])
+        assert selected["decision_example"]["selected_language"] == example["language"]
     assert overview["unmatched_language_records"] is None
     assert overview["assignment_states"]["counts"] == {
         "matched": 4, "no_eligible_candidate": 1, "coordinate_unresolved": 1,
@@ -254,3 +259,16 @@ def test_frozen_matching_summary_preserves_record_units_and_exact_examples(tmp_p
     assert missing["selected_candidate_reasons"]["unknown_records"] == 4
     assert missing["distance_in_matched_selection"] == {"used": 0, "not_used": 0, "unknown": 4}
     assert read_bound_assignment(service, run, path.name, "absent")["candidates"] is None
+
+
+def test_assignment_reader_distinguishes_an_existing_output_from_an_unknown_input():
+    from grammosaic.research.code import read_bound_assignment
+
+    run = SimpleNamespace(
+        id="trial", resolved_files=[], artifacts=[SimpleNamespace(name="comments.txt")]
+    )
+    expected_reader = r"code\.artifact\(run_id='trial', name='comments\.txt'\)"
+    with pytest.raises(InvalidInputError, match=expected_reader):
+        read_bound_assignment(None, run, "comments.txt")
+    with pytest.raises(InvalidInputError, match="kind=matching"):
+        read_bound_assignment(None, run, "unknown")

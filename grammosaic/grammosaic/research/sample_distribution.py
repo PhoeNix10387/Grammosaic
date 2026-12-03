@@ -69,7 +69,7 @@ def project_members(data_root, members):
     )
 
 
-def table_distribution(service, owner, research_id, run_id, name, row_indices=None):
+def table_distribution(service, owner, research_id, run_id, name, row_indices=None, *, glottocode_column="glottocode"):
     from grammosaic.research.code import read_artifact
 
     path, _ = read_artifact(service, owner, research_id, run_id, name)
@@ -77,8 +77,8 @@ def table_distribution(service, owner, research_id, run_id, name, row_indices=No
         raise InvalidInputError("Choose a saved CSV with a language Glottocode column")
     with path.open(encoding="utf-8-sig", newline="") as stream:
         rows = csv.DictReader(stream)
-        if "glottocode" not in (rows.fieldnames or []):
-            raise InvalidInputError("This table does not identify languages by Glottocode")
+        if glottocode_column not in (rows.fieldnames or []):
+            raise InvalidInputError(f"Glottocode column {glottocode_column!r} is missing. Available columns: {rows.fieldnames}")
 
         wanted = None if row_indices is None else set(row_indices)
 
@@ -90,7 +90,7 @@ def table_distribution(service, owner, research_id, run_id, name, row_indices=No
                     if index not in wanted:
                         continue
                     wanted.remove(index)
-                code = (row["glottocode"] or "").strip()
+                code = (row[glottocode_column] or "").strip()
                 if code:
                     source_rows.setdefault(code, []).append(index)
                 # Only a complete, valid pair locates a row at its own coordinates.

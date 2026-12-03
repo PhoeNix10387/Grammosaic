@@ -43,6 +43,46 @@ it("uses only original edges, preserving internal-node languages, duplicate nati
   expect(value).toEqual(original);
 });
 
+it("opens one language at its original lineage and preserves the user's view choice", () => {
+  const source = classificationFixture();
+  const language = source.languages.find((item) => item.node_id === "dialect")!;
+  const value = {
+    ...source,
+    language_count: 1,
+    unknown_language_count: 0,
+    languages: [language],
+    display_root_ids: ["root"],
+    nodes: source.nodes.filter((node) =>
+      ["root", "branch", "internal", "dialect"].includes(node.id),
+    ),
+    missing_node_ids: [],
+  };
+  const selectBranch = vi.fn();
+  const view = render(
+    <ClassificationForest
+      value={value}
+      model={classificationForest(value)}
+      highlightedIds={null}
+      selectBranch={selectBranch}
+      chooseLanguage={vi.fn()}
+    />,
+  );
+  expect(view.container.querySelectorAll(".classification-edge")).toHaveLength(
+    3,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "高亮分类 Original dialect" }),
+  );
+  expect(selectBranch).toHaveBeenCalledWith([language.language_id]);
+  fireEvent.click(screen.getByLabelText("其他分类操作"));
+  fireEvent.click(screen.getByRole("button", { name: "冠图概览" }));
+  expect(
+    view.container
+      .querySelector(".classification-forest")
+      ?.getAttribute("data-view"),
+  ).toBe("crowns");
+});
+
 it("packs equal marks for original records, keeps fragments separate and focuses actual subgroups", () => {
   const value = classificationFixture();
   const onSelectNode = vi.fn();
@@ -81,6 +121,13 @@ it("packs equal marks for original records, keeps fragments separate and focuses
     }),
   ).toBeTruthy();
   const family = screen.getByRole("button", { name: "高亮分类 Source family" });
+  expect(family.getAttribute("tabindex")).toBe("-1");
+  const mainIds = props.model.descendants.get("root")!;
+  view.rerender(<ClassificationForest {...props} highlightedIds={mainIds} />);
+  expect(family.getAttribute("data-outline")).toBe("full");
+  expect(view.container.querySelectorAll('.classification-crown-group[data-outline="full"]')).toHaveLength(1);
+  expect(view.container.querySelectorAll('.classification-crown-language[data-outline="true"]')).toHaveLength(0);
+  view.rerender(<ClassificationForest {...props} highlightedIds={["L2"]} />);
   expect(family.getAttribute("data-muted")).toBe("false");
   expect(
     screen

@@ -1,3 +1,4 @@
+import fieldNotes from "../assets/field-notes.webp";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiError, request } from "../shared/api/client";
@@ -17,9 +18,7 @@ export function AuthLoading() {
   return (
     <AuthPage>
       <div className="auth-loading" role="status" aria-live="polite">
-        <div className="brand auth-brand">
-          <span className="logo">◈</span> Grammosaic
-        </div>
+        <span className="auth-wordmark" lang="en">Grammosaic</span>
         <p>正在连接…</p>
       </div>
     </AuthPage>
@@ -225,14 +224,14 @@ export function Auth({
   return (
     <AuthPage>
       <section className="auth-card" aria-labelledby={id + "-heading"}>
-        <header className="auth-heading">
-          <div className="brand auth-brand">
-            <span className="logo">◈</span> Grammosaic
-          </div>
+        <div className="auth-imprint">
+          <span className="auth-wordmark" lang="en">Grammosaic</span>
+          <img src={fieldNotes} alt="" />
+        </div>
+        <div className="auth-account">
           <h1 id={id + "-heading"}>{creating ? "创建账户" : "登录账户"}</h1>
-          <p>围绕研究问题，连接测量与证据。</p>
-        </header>
-        {form}
+          {form}
+        </div>
       </section>
     </AuthPage>
   );

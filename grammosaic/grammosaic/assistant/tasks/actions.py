@@ -277,6 +277,9 @@ def read_discussion(tools, ctx):
 
             reference = {**reference, "value": reader_report(reference["value"])}
         data = {"value": reference}
+        selected_result = reference["kind"] == "result" and reference["value"].get("scope") == "selection"
+        if selected_result:
+            data["binding"] = reference["value"]["binding"]
         result = ToolResult(
             input={"reference": reference["request"]},
             tool="workspace.reference",
@@ -288,7 +291,7 @@ def read_discussion(tools, ctx):
         ).model_dump(mode="json")
         ctx.results[result["result_ref"]] = result
         results.append(result)
-        if reference["kind"] not in {"report", "comparison", "reduction", "result"}:
+        if selected_result or reference["kind"] not in {"report", "comparison", "reduction", "result"}:
             continue
         # Reader-shaped artifacts expose the captured original through existing evidence
         # and schema consumers. No live read or calculation replaces the attachment.

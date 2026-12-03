@@ -42,6 +42,7 @@ from grammosaic.modeling.methods.additive_contracts import (
 )
 from grammosaic.modeling.methods.model_comparison import ModelComparison
 from grammosaic.platform.contracts import Model
+from grammosaic.app.research.contracts.analysis import RelationshipFocus
 from grammosaic.research.activities import Activity, ActivitySourceRef
 from grammosaic.research.code import CodeRun
 from grammosaic.research.code_views import CodeVisualSelection
@@ -69,10 +70,19 @@ DiscussionRequest = Annotated[
 ]
 
 
+class SelectedResult(Model):
+    scope: Literal["selection"] = "selection"
+    id: str
+    binding: RelationshipFocus
+    value: dict[str, JsonValue]
+    contrast: dict[str, JsonValue] | None = None
+    outcome_reading: dict[str, JsonValue] | None = None
+
+
 class ResultDiscussionSnapshot(Model):
     kind: Literal["result"] = "result"
     request: ResultDiscussion
-    value: OwnedResult
+    value: SelectedResult | OwnedResult
     family_comparison: FamilyComparisonRead | None = None
     category_differences: list[CategoryProbabilityDifference] | None = None
     changes_scope: Literal[False] = False
@@ -203,10 +213,18 @@ class LiteratureSnapshot(Model):
     value: LiteratureMaterial
 
 
+class SelectedCodeRun(Model):
+    scope: Literal["selection"] = "selection"
+    id: str
+    title: str
+    status: str
+    artifacts: list[dict[str, JsonValue]]
+
+
 class CodeSnapshot(Model):
     kind: Literal["code"] = "code"
     request: CodeReference
-    value: CodeRun
+    value: SelectedCodeRun | CodeRun
     selection: CodeTableSelection | None = None
     visual_selection: CodeVisualSelection | None = None
 

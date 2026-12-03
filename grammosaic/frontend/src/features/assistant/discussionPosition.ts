@@ -20,32 +20,8 @@ export function discussionPosition(
   ),
 ): ReadingPosition | undefined {
   if (!snapshot) return;
-  if (snapshot.kind === "visualization")
-    return {
-      kind: "visualization",
-      visualization_id: snapshot.request.visualization_id,
-      reading: snapshot.request.reading ?? null,
-      object_keys: snapshot.request.object_keys ?? null,
-      ...(snapshot.request.coverage
-        ? { coverage: snapshot.request.coverage }
-        : {}),
-      ...(snapshot.request.missing_pattern
-        ? { missing_pattern: snapshot.request.missing_pattern }
-        : {}),
-      ...(snapshot.request.observation_material_id
-        ? { observation_material_id: snapshot.request.observation_material_id }
-        : {}),
-      scroll: 0,
-    };
-  if (snapshot.kind === "code")
-    return {
-      kind: "code",
-      run_id: snapshot.request.run_id,
-      artifact_name: snapshot.request.artifact_name ?? null,
-      row_indices: snapshot.request.row_indices ?? null,
-      selection_ids: snapshot.request.selection_ids ?? null,
-      scroll: 0,
-    };
+  const chart = originalChartPosition(snapshot);
+  if (chart) return chart;
   const view = task.input.view;
   const saved = view.continuity?.reading;
   if (snapshot.kind === "wide" || snapshot.kind === "inclusion")
@@ -79,38 +55,6 @@ export function discussionPosition(
         analysis_input_id: value.value.input_id,
         analysis_result: null,
         analysis_content_result_id: null,
-      },
-    };
-  }
-  if (snapshot.kind === "result") {
-    const { request, value } = snapshot;
-    if (
-      value.id !== request.result_handle ||
-      value.value.input.input_id !== request.input_id ||
-      value.value.result_id !== request.content_result_id ||
-      (request.contrast_index != null &&
-        !value.value.contrasts[request.contrast_index])
-    )
-      return;
-    return {
-      kind: "relationship",
-      mode: "result",
-      offset: 0,
-      limit: 20,
-      scroll: 0,
-      contrast_index: request.contrast_index ?? undefined,
-      family_comparison: request.family_comparison ?? undefined,
-      ...(request.category_difference_selection
-        ? { category_difference_selection: request.category_difference_selection }
-        : {}),
-      focus: {
-        analysis_contract: value.value.input.contract,
-        analysis_plan: value.plan.id,
-        analysis_revision: value.plan.revision,
-        analysis_input_job: value.input_job_id,
-        analysis_input_id: request.input_id,
-        analysis_result: request.result_handle,
-        analysis_content_result_id: request.content_result_id,
       },
     };
   }
@@ -153,4 +97,80 @@ export function discussionPosition(
         ? saved.scroll
         : 0,
   };
+}
+
+export function resultDiscussionPosition(
+  snapshot: Extract<TaskDetail["references"][number], { kind: "result" }>,
+): Extract<ReadingPosition, { kind: "relationship" }> | undefined {
+  const { request, value } = snapshot;
+  const focus: Focus =
+    "binding" in value
+      ? value.binding
+      : {
+          analysis_contract: value.value.input.contract,
+          analysis_plan: value.plan.id,
+          analysis_revision: value.plan.revision,
+          analysis_input_job: value.input_job_id,
+          analysis_input_id: value.value.input.input_id,
+          analysis_result: value.id,
+          analysis_content_result_id: value.value.result_id,
+        };
+  if (
+    focus.analysis_result !== request.result_handle ||
+    focus.analysis_input_id !== request.input_id ||
+    focus.analysis_content_result_id !== request.content_result_id
+  )
+    return;
+  if (
+    request.contrast_index != null &&
+    ("binding" in value
+      ? !value.contrast
+      : !value.value.contrasts[request.contrast_index])
+  )
+    return;
+  return {
+    kind: "relationship",
+    mode: "result",
+    offset: 0,
+    limit: 20,
+    scroll: 0,
+    focus,
+    contrast_index: request.contrast_index ?? undefined,
+    family_comparison: request.family_comparison ?? undefined,
+    ...(request.category_difference_selection && {
+      category_difference_selection: request.category_difference_selection,
+    }),
+  };
+}
+
+/** Resolve an immutable figure and selection without reading an entire conversation. */
+export function originalChartPosition(snapshot: TaskDetail["references"][number]): ReadingPosition | undefined {
+  if (snapshot.kind === "result") return resultDiscussionPosition(snapshot);
+  const { request } = snapshot;
+  if (request.kind === "visualization")
+    return {
+      kind: "visualization",
+      visualization_id: request.visualization_id,
+      reading: request.reading ?? null,
+      object_keys: request.object_keys ?? null,
+      ...(request.coverage
+        ? { coverage: request.coverage }
+        : {}),
+      ...(request.missing_pattern
+        ? { missing_pattern: request.missing_pattern }
+        : {}),
+      ...(request.observation_material_id
+        ? { observation_material_id: request.observation_material_id }
+        : {}),
+      scroll: 0,
+    };
+  if (request.kind === "code")
+    return {
+      kind: "code",
+      run_id: request.run_id,
+      artifact_name: request.artifact_name ?? null,
+      row_indices: request.row_indices ?? null,
+      selection_ids: request.selection_ids ?? null,
+      scroll: 0,
+    };
 }

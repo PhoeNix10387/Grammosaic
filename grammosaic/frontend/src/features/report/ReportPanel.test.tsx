@@ -77,8 +77,19 @@ it("opens a cited private PDF page outside the sandboxed report document", () =>
   const original = preview.querySelector<HTMLAnchorElement>("#report-source-1");
   expect(original?.href).toBe(window.location.origin + path);
   expect(original?.target).toBe("_blank");
-  expect(original?.rel).toBe("noopener");
+  expect(original?.rel).toContain("noopener");
   expect(frame.getAttribute("sandbox")).toContain("allow-popups-to-escape-sandbox");
+});
+it("opens public source pages separately and keeps in-report citations in place", () => {
+  const html = '<html><head></head><body><a href="#source">文献 1</a>' +
+    '<a id="source" href="https://example.org/reading">原文</a></body></html>';
+  render(<SavedReportPreview report={{...saved("public"), html}} />);
+  const frame = screen.getByTitle("研究报告预览");
+  const preview = new DOMParser().parseFromString(frame.getAttribute("srcdoc")!, "text/html");
+  expect(preview.querySelector("a[href^='#']")?.getAttribute("target")).toBeNull();
+  expect(preview.querySelector("a#source")?.getAttribute("target")).toBe("_blank");
+  expect(frame.getAttribute("sandbox")).toContain("allow-popups");
+  expect(frame.getAttribute("sandbox")).not.toContain("allow-scripts");
 });
 it("keeps report evidence links inside the preview and exports the saved HTML", async () => {
   const html =
@@ -126,6 +137,7 @@ it("keeps report evidence links inside the preview and exports the saved HTML", 
       frame.getAttribute("srcdoc") ?? "",
       "text/html",
     );
+    expect(preview.querySelector('head > style[media="screen"]')).toBeTruthy();
     expect(preview.querySelector("base")?.getAttribute("href")).toBe(
       "about:srcdoc",
     );
@@ -188,6 +200,7 @@ it("keeps the report button disabled through writing, independent review and rev
     id: "writing",
     research_id: "r",
     question: reportRequest(),
+    requested_output: "report",
     origin: "user",
     status: "running",
   } as Task;
@@ -227,7 +240,7 @@ it("keeps the report button disabled through writing, independent review and rev
   expect(screen.getByText("报告交付已中断，请查看助手中的进展。")).toBeTruthy();
   expect(button).toHaveProperty("disabled", false);
   expect(screen.queryByTitle("研究报告预览")).toBeNull();
-  const discussion = { ...writing, question: "Write a brief account of these results." };
+  const discussion = { ...writing, requested_output: null, question: "Write a brief account of these results." };
   expect(currentReportWork("r", [discussion], discussion.id)?.pending).toBe(true);
 });
 
@@ -571,6 +584,12 @@ it("keeps unresolved review qualifications in preview and export without alterin
     "独立审阅尚未完成。",
   );
   expect(parsed.querySelector("script")).toBeNull();
+  const withIntro = reportDeliveryHtml({
+    ...report,
+    html: original.replace("<p>原结论", '<section id="research-introduction">研究背景</section><p>原结论'),
+  });
+  expect(new DOMParser().parseFromString(withIntro, "text/html")
+    .querySelector("#research-introduction + #delivery-review-limitations")).toBeTruthy();
   expect(report.html).toBe(original);
   expect(reportDeliveryHtml({ ...report, final_review_limitations: [] })).toBe(
     original,

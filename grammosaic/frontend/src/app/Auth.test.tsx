@@ -124,7 +124,7 @@ it("focuses an inline credential error, retains inputs and permits retry", async
 
 it("shows a login-specific network failure without promising saved research state", async () => {
   call.mockRejectedValue(
-    new ApiError(0, "网络连接中断，请重试；当前编辑仍保留在窗口中。"),
+    new ApiError(0, "网络连接中断，尚未确认请求结果。"),
   );
   render(<Auth complete={vi.fn()} />);
   fillCredentials();

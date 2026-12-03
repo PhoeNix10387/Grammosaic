@@ -90,8 +90,8 @@ def test_published_question_allows_reads_then_preserves_delivery_and_original_co
                 "step": {
                     "kind": "finish",
                     "disposition": "wait_researcher",
+                    "text": "已读取研究历史；概念范围仍待研究者回答。",
                     "report": Report(
-                        text="已读取研究历史；概念范围仍待研究者回答。",
                         gaps=["独立代词的范围待专家回答"],
                     ).model_dump(),
                 }
@@ -279,8 +279,8 @@ def test_preparation_delivery_can_publish_question_without_scientific_write_acce
                 "step": {
                     "kind": "finish",
                     "disposition": "wait_researcher",
+                    "text": "原准备资料仍保留；解释缺口尚待回答。",
                     "report": Report(
-                        text="原准备资料仍保留；解释缺口尚待回答。",
                         gaps=["原测量定义仍需研究者解释"],
                     ).model_dump(),
                 }
@@ -636,7 +636,7 @@ def test_followup_receives_the_actual_previous_explanation_without_protocol_repl
         runtime.close()
 
 
-def test_summary_pages_and_expansion_remain_visible_at_final_decision(tools):
+def test_later_page_and_explicit_expansion_preserve_order_and_source_identity(tools):
     surface = SessionPrompt({}, [], SkillRegistry())
     summary = {
         "tool": "data.wide_summary",
@@ -687,9 +687,12 @@ def test_summary_pages_and_expansion_remain_visible_at_final_decision(tools):
         for message in messages
         if message.get("type") == "function_call_output"
     ]
-    assert feedback == observed
+    assert feedback[1]["original_read"] == {
+        "tool": "evidence.result", "arguments": {"result_ref": "E2#/data/value"}
+    }
     assert feedback[2]["data"]["value"]["next_offset"] == 4
-    assert feedback[3]["data"]["value"] == feedback[1]  # Re-reading is not another page.
+    assert feedback[3]["data"]["value"] == pages[0]  # Re-reading is not another page.
+    assert [json.loads(m["output"]) for m in surface.exchanges if "output" in m] == original
     assert observed == original
 
 

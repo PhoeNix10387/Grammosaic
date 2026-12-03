@@ -66,6 +66,8 @@ def current_requirements(requirements):
 
 def plan_overview(plan, reading):
     """What is adopted and ready, without expanding the editable scientific definition."""
+    from grammosaic.modeling.methods.method_reading import comparison_design
+
     materials = {item["id"]: item for item in plan["variables"]}
     return {
         **{key: plan[key] for key in ("id", "title", "question", "version")},
@@ -85,6 +87,7 @@ def plan_overview(plan, reading):
             for variable in reading["variables"]
         ],
         "objective": reading["objective"],
+        "comparison_design": comparison_design(plan["definition"]),
         "model": {
             key: plan["definition"].get(key)
             for key in (

@@ -269,28 +269,30 @@ export function WorkspacePanel({
           {!pinned && floatingHeaderActions && (
             <div className="workspace-panel-actions">{floatingHeaderActions}</div>
           )}
-          <button
-            type="button"
-            title="固定到左侧"
-            aria-label={`左侧固定${title}`}
-            aria-pressed={pinned && layout.placement === "left"}
-            onClick={() => place("left")}
-          >
-            <Icon name="panel-left" size={15} />
-          </button>
-          <button
-            type="button"
-            title="固定到右侧"
-            aria-label={`右侧固定${title}`}
-            aria-pressed={pinned && layout.placement === "right"}
-            onClick={() => place("right")}
-          >
-            <Icon
-              name="panel-left"
-              size={15}
-              className="panel-dock-right-icon"
-            />
-          </button>
+          <div className="workspace-panel-placement" role="group" aria-label="停靠位置">
+            <button
+              type="button"
+              title="固定到左侧"
+              aria-label={`左侧固定${title}`}
+              aria-pressed={pinned && layout.placement === "left"}
+              onClick={() => place("left")}
+            >
+              <Icon name="panel-left" size={15} />
+            </button>
+            <button
+              type="button"
+              title="固定到右侧"
+              aria-label={`右侧固定${title}`}
+              aria-pressed={pinned && layout.placement === "right"}
+              onClick={() => place("right")}
+            >
+              <Icon
+                name="panel-left"
+                size={15}
+                className="panel-dock-right-icon"
+              />
+            </button>
+          </div>
           {pinned && (
             <button
               type="button"

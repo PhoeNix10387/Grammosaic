@@ -4,6 +4,27 @@ import csv
 import io
 
 
+def page_boolean_literals(columns, rows):
+    """Expose literal flag encodings on this page without assigning a scientific meaning."""
+    flags = {}
+    for index, column in enumerate(columns):
+        observed = {}
+        for row in rows:
+            if not isinstance(row, list) or index >= len(row):
+                continue
+            cell = row[index]
+            if cell is None or cell == "":
+                continue
+            if isinstance(cell, bool) or (isinstance(cell, str) and cell.lower() in {"true", "false"}):
+                observed[cell] = None
+            else:
+                break
+        else:
+            if observed:
+                flags[column] = list(observed)
+    return flags
+
+
 def tabular_overview(receipt):
     """Return a table's reading directory; leave small saved results and exact selections intact."""
     value = (receipt.get("data") or {}).get("value")
@@ -14,8 +35,10 @@ def tabular_overview(receipt):
         rows = value["rows"]
         if len(rows) <= 1:
             return None
+        flags = page_boolean_literals(value.get("columns") or [], rows)
         return {
             **{k: v for k, v in value.items() if k != "rows"},
+            **({"page_boolean_literals": flags} if flags else {}),
             "page_rows": len(rows),
             "first_row_ref": base + "/rows/0",
             "row_ref_template": base + "/rows/INDEX",

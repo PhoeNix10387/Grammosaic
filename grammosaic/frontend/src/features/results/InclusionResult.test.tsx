@@ -241,7 +241,7 @@ it("reads the independent original identities and preserves zero/empty Area valu
     },
     expect.any(AbortSignal),
   );
-  expect(screen.getByText("1 纳入 / 2 有效 Y 语言")).toBeTruthy();
+  expect(screen.getByText("2 种语言有结局记录，其中 1 种进入分析")).toBeTruthy();
   const empty = screen.getByRole("row", { name: /Empty/ });
   expect(within(empty).getAllByText("0")).toHaveLength(3);
   expect(within(empty).getAllByText("无语言分母，未定义")).toHaveLength(2);

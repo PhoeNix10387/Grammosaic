@@ -23,6 +23,27 @@ it("describes a read timeout without suggesting the saved fit is uncertain", asy
   expect(result.current.error).toBe("读取超时，请重新读取已保存资料。");
 });
 
+it("can reuse a completed scoped reading on return while retry and identity changes read fresh data", async () => {
+  const reader = vi.fn(async () => ({ count: 42 }));
+  const { result, rerender } = renderHook(
+    ({ id, enabled }) => useRelationshipRead(id, reader, undefined, { enabled, reuseCompleted: true }),
+    { initialProps: { id: "original", enabled: false } },
+  );
+  expect(reader).not.toHaveBeenCalled();
+  rerender({ id: "original", enabled: true });
+  await waitFor(() => expect(result.current.value?.count).toBe(42));
+  rerender({ id: "original", enabled: false });
+  expect(result.current.value?.count).toBe(42);
+  rerender({ id: "original", enabled: true });
+  expect(reader).toHaveBeenCalledTimes(1);
+  rerender({ id: "changed", enabled: false });
+  expect(result.current.value).toBeUndefined();
+  rerender({ id: "changed", enabled: true });
+  await waitFor(() => expect(result.current.value?.count).toBe(42));
+  act(() => result.current.retry());
+  await waitFor(() => expect(reader).toHaveBeenCalledTimes(3));
+});
+
 it("backs off completed model catalogs and refreshes on task feedback", async () => {
   vi.useFakeTimers();
   const plans = vi.spyOn(relationshipApi, "plans").mockResolvedValue([]);

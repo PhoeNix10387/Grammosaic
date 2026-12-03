@@ -61,7 +61,7 @@ it("keeps comparison selection and ESS without duplicate value or definition ent
 });
 it("preserves draggable identities and technical interpretation for the selected contrast", () => {
   render(<Harness />);
-  fireEvent.change(screen.getByLabelText("查看的 X"), {
+  fireEvent.change(screen.getByLabelText("比较的特征"), {
     target: { value: "z" },
   });
   expect(drag("当前原结果与对比").contrast_index).toBe(2);
@@ -73,7 +73,7 @@ it("preserves draggable identities and technical interpretation for the selected
 });
 it("does not borrow a saved contrast for an unestimated X", () => {
   render(<Harness />);
-  fireEvent.change(screen.getByLabelText("查看的 X"), {
+  fireEvent.change(screen.getByLabelText("比较的特征"), {
     target: { value: "empty" },
   });
   expect(screen.queryByText("当前原结果与对比")).toBeNull();
@@ -82,12 +82,12 @@ it("does not borrow a saved contrast for an unestimated X", () => {
 });
 it("switches result readings exclusively while retaining original event and selected reference", () => {
   render(<RelationshipResult result={owned()} research="research" />);
-  expect(screen.getByText(/事件：出现（Y=1） · 对照：未出现（Y=0）/)).toBeTruthy();
+  expect(screen.getByText(/预测的情况：出现 · 对照情况：未出现/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "方法与诊断" }));
   fireEvent.click(screen.getByText("原方法、输入与来源"));
   expect(screen.getByText(/事件：出现（1）；补集：未出现（0）/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
-  fireEvent.change(screen.getByLabelText("查看的 X"), {
+  fireEvent.change(screen.getByLabelText("比较的特征"), {
     target: { value: "z" },
   });
   expect(drag("当前原结果与对比")).toEqual({
@@ -98,17 +98,17 @@ it("switches result readings exclusively while retaining original event and sele
     contrast_index: 2,
   });
   fireEvent.click(screen.getByRole("button", { name: "方法与诊断" }));
-  expect(screen.getByRole("combobox", { name: "查看的 X" })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "比较的特征" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "参数后验与依赖" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
   expect(drag("当前原结果与对比").contrast_index).toBe(2);
-  expect((screen.getByLabelText("查看的 X") as HTMLSelectElement).value).toBe(
+  expect((screen.getByLabelText("比较的特征") as HTMLSelectElement).value).toBe(
     "z",
   );
-  fireEvent.change(screen.getByLabelText("查看的 X"), {
+  fireEvent.change(screen.getByLabelText("比较的特征"), {
     target: { value: "empty" },
   });
-  expect((screen.getByLabelText("查看的 X") as HTMLSelectElement).value).toBe(
+  expect((screen.getByLabelText("比较的特征") as HTMLSelectElement).value).toBe(
     "empty",
   );
   expect(screen.queryByText("当前原结果与对比")).toBeNull();
@@ -159,7 +159,7 @@ it("keeps LOO risk visible beside the graph and opens the original diagnostics",
     },
   };
   render(<RelationshipResult result={result} research="research" />);
-  expect(screen.getByRole("alert").textContent).toBe("预测比较需核查");
+  expect(screen.getByRole("alert").textContent).toBe("个别语言的预测评分可能不稳定");
   fireEvent.click(screen.getByRole("button", { name: /反向查看/ }));
   const selected = drag("类别乙 相对于 类别甲");
   expect(selected.contrast_index).toBe(1);
@@ -171,7 +171,7 @@ it("keeps LOO risk visible beside the graph and opens the original diagnostics",
   fireEvent.click(
     within(diagnostics).getByRole("button", { name: "关闭窗口" }),
   );
-  expect(screen.getByRole("combobox", { name: "查看的 X" })).toHaveProperty(
+  expect(screen.getByRole("combobox", { name: "比较的特征" })).toHaveProperty(
     "value",
     "x",
   );
@@ -199,7 +199,7 @@ it("opens a requested contrast and its X together within an already displayed re
       onResultReference={onResultReference}
     />,
   );
-  expect(screen.getByLabelText("查看的 X")).toHaveProperty("value", "x");
+  expect(screen.getByLabelText("比较的特征")).toHaveProperty("value", "x");
   rerender(
     <RelationshipResult
       result={saved}
@@ -224,7 +224,7 @@ it("opens a requested contrast and its X together within an already displayed re
       }}
     />,
   );
-  expect(screen.getByLabelText("查看的 X")).toHaveProperty("value", "z");
+  expect(screen.getByLabelText("比较的特征")).toHaveProperty("value", "z");
   expect(drag("当前原结果与对比").contrast_index).toBe(2);
   expect(onResultReference).toHaveBeenLastCalledWith({
     kind: "result",

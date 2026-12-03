@@ -106,7 +106,51 @@ def source_description(identity, items, correspondence="direct"):
     )
 
 
-def recall_candidates(tools, ctx, question, queries, emit, *, limit=10):
+def pending_candidates(tools, ctx, emit, state, items):
+    branches, paths, plan = state["branches"], state["paths"], state["plan"]
+    # Preserve actual completed reading if screening is stopped or its response is rejected.
+    pending = []
+    for group, concept in enumerate(branches, 1):
+        group_ids = dict.fromkeys(
+            hit["id"] for path in paths if path["group"] == group for hit in path["ranking"]
+        )
+        pending.append(
+            CandidateReview(
+                concept=concept,
+                candidates=[source_description(identity, items) for identity in group_ids],
+            )
+        )
+    snapshots = review_groups(pending, state["results"])
+    for snapshot in snapshots:
+        snapshot.branch = branches[snapshot.branch.concept]
+        snapshot.status = "partial"
+        snapshot.gaps.extend(state["gaps"][snapshot.branch.concept])
+        snapshot.gaps.append(PENDING_SCREENING_GAP)
+        for candidate in snapshot.candidates:
+            candidate.data_gaps.append("Screening pending; not yet a pushed candidate")
+        publish_candidate_group(tools, ctx, emit, snapshot)
+    return {
+        "search_plan": plan.model_dump(),
+        "candidate_groups": [snapshot.model_dump() for snapshot in snapshots],
+        "text": "Candidate screening not completed; these are recalled source cards.",
+        "delivery": Delivery(
+            status="partial",
+            items=[
+                DeliveryItem(
+                    id=snapshot.branch.id,
+                    description=snapshot.branch.concept,
+                    state="missing",
+                    evidence_refs=[
+                        ref for candidate in snapshot.candidates for ref in candidate.evidence_refs
+                    ],
+                )
+                for snapshot in snapshots
+            ],
+        ).model_dump(),
+    }
+
+
+def recall_candidates(tools, ctx, question, queries, emit, *, limit=10, for_delivery=True):
     """Recall original cards and show summaries for native candidate triage."""
     tools.check(ctx)
     if not queries:
@@ -148,7 +192,8 @@ def recall_candidates(tools, ctx, question, queries, emit, *, limit=10):
             dict.fromkeys([*branch.queries, query.natural_language, query.keywords])
         )
     plan = SearchPlan(branches=list(branches.values()))
-    persist(tools, ctx, emit, "search_plan", plan.model_dump())
+    if for_delivery:
+        persist(tools, ctx, emit, "search_plan", plan.model_dump())
     for query in queries:
         args = {
             "query": query.natural_language,
@@ -190,7 +235,8 @@ def recall_candidates(tools, ctx, question, queries, emit, *, limit=10):
                 ],
             }
         )
-        persist(tools, ctx, emit, "search_branch", paths[-1])
+        if for_delivery:
+            persist(tools, ctx, emit, "search_branch", paths[-1])
 
     identities = list(dict.fromkeys(hit["id"] for path in paths for hit in path["ranking"]))
     state = {
@@ -220,7 +266,8 @@ def recall_candidates(tools, ctx, question, queries, emit, *, limit=10):
             group = CandidateGroup(
                 branch=branch, candidates=[], status="partial" if gaps else "no_matches", gaps=gaps
             )
-            publish_candidate_group(tools, ctx, emit, group)
+            if for_delivery:
+                publish_candidate_group(tools, ctx, emit, group)
             groups.append(group)
         result = {
             "search_plan": plan.model_dump(),
@@ -234,7 +281,8 @@ def recall_candidates(tools, ctx, question, queries, emit, *, limit=10):
             },
         }
 
-        state["published"] = result
+        if for_delivery:
+            state["published"] = result
         return {"batch": batch, "retrieval_question": question, "candidates": [], **result}
 
     # Search evidence remains unread until the agent explicitly checks a selected definition.
@@ -248,46 +296,8 @@ def recall_candidates(tools, ctx, question, queries, emit, *, limit=10):
         for item in result.data["items"]
         if item["measurement"]["id"] in identities
     }
-    # Preserve actual completed reading if screening is stopped or its response is rejected.
-    pending = []
-    for group, concept in enumerate(branches, 1):
-        group_ids = dict.fromkeys(
-            hit["id"] for path in paths if path["group"] == group for hit in path["ranking"]
-        )
-        pending.append(
-            CandidateReview(
-                concept=concept,
-                candidates=[source_description(identity, items) for identity in group_ids],
-            )
-        )
-    snapshots = review_groups(pending, state["results"])
-    for snapshot in snapshots:
-        snapshot.branch = branches[snapshot.branch.concept]
-        snapshot.status = "partial"
-        snapshot.gaps.extend(state["gaps"][snapshot.branch.concept])
-        snapshot.gaps.append(PENDING_SCREENING_GAP)
-        for candidate in snapshot.candidates:
-            candidate.data_gaps.append("Screening pending; not yet a pushed candidate")
-        publish_candidate_group(tools, ctx, emit, snapshot)
-    state["pending"] = {
-        "search_plan": plan.model_dump(),
-        "candidate_groups": [snapshot.model_dump() for snapshot in snapshots],
-        "text": "Candidate screening not completed; these are recalled source cards.",
-        "delivery": Delivery(
-            status="partial",
-            items=[
-                DeliveryItem(
-                    id=snapshot.branch.id,
-                    description=snapshot.branch.concept,
-                    state="missing",
-                    evidence_refs=[
-                        ref for candidate in snapshot.candidates for ref in candidate.evidence_refs
-                    ],
-                )
-                for snapshot in snapshots
-            ],
-        ).model_dump(),
-    }
+    if for_delivery:
+        state["pending"] = pending_candidates(tools, ctx, emit, state, items)
     numbers = {identity: index + 1 for index, identity in enumerate(identities)}
     candidates = [
         {
@@ -403,6 +413,10 @@ def publish_screening(tools, ctx, screening, emit):
         state["results"],
         measurement_references={identity: item["measurement"] for identity, item in items.items()},
     )
+    if "pending" not in state and "published" not in state:
+        persist(tools, ctx, emit, "search_plan", plan.model_dump())
+        for path in paths:
+            persist(tools, ctx, emit, "search_branch", path)
     for group in groups:
         group.branch = branches[group.branch.concept]
         group.gaps.extend(state["gaps"][group.branch.concept])

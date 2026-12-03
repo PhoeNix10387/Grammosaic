@@ -1210,6 +1210,29 @@ it("reads a final continuation by default and keeps explicit history pinned", as
   view.unmount();
 });
 
+it("shows the committed answer when events arrive before the task list and never duplicates it", () => {
+  mock.mockResolvedValue([]);
+  const task = { id: "turn", generation: 2, status: "running", origin: "user",
+    question: "注释写了什么？", references: [] } as unknown as Task;
+  const text = "两种语序可以见于不同的词。";
+  const shared = { researchId: "r", taskId: "turn", generation: 2, retry: vi.fn(), error: false };
+  function panel(current: Task, generation: number, disposition: string) {
+    return <Assistant study={study} assistance={{ tasks: [current], busy: false } as ReturnType<typeof useAssistant>}
+      sharedActivity={{ ...shared, events: [{ id: 10, generation, kind: "result", at: "2026-12-02T00:01:00Z",
+        data: { disposition, text } }] }} openCard={vi.fn()} prompt="" setPrompt={vi.fn()} />;
+  }
+  const view = render(panel(task, 1, "answer"));
+  expect(screen.queryByText(text)).toBeNull();
+  view.rerender(panel(task, 2, "continue"));
+  expect(screen.queryByText(text)).toBeNull();
+  view.rerender(panel(task, 2, "answer"));
+  expect(screen.getAllByText(text)).toHaveLength(1);
+  expect(screen.queryByLabelText("助手工作进展")).toBeNull();
+  view.rerender(panel({ ...task, status: "succeeded", result: { text } } as Task, 2, "answer"));
+  expect(screen.getAllByText(text)).toHaveLength(1);
+  view.unmount();
+});
+
 it("offers saved partial candidates after an empty final answer", () => {
   mock.mockResolvedValue([]);
   const task = {

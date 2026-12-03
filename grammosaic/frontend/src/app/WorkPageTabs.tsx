@@ -137,12 +137,14 @@ export function WorkPageTabs({
                 }
                 size={16}
               />
-              <span>{items.length > 1 && group.title ? group.title + " · " : ""}{page.title.replace(/^(分析|资料|加工|结果) · /u, "")}</span>
+              {items.length > 1 && <small className="work-page-group">{group.title}</small>}
+              <span>{page.title.replace(/^(分析|资料|加工|结果) · /u, "")}</span>
             </button>
             {items.length > 1 && (
               <button
                 className="work-page-menu-trigger"
                 data-menu={group.id}
+                title={`切换${group.title}页面（已打开 ${items.length} 页）`}
                 aria-label={`切换${group.title}页面`}
                 aria-haspopup="menu"
                 aria-expanded={menu === group.id}
@@ -156,6 +158,7 @@ export function WorkPageTabs({
                   }
                 }}
               >
+                <span aria-hidden="true">{items.length}</span>
                 <Icon name="chevron-down" size={12} />
               </button>
             )}

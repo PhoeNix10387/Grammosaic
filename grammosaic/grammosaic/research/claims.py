@@ -8,8 +8,10 @@ from grammosaic.platform.contracts import Model
 
 
 class Claim(Model):
-    citation_status: Literal["resolved", "unresolved", "not_applicable"] = "not_applicable"
-    citation_issues: list[str] = Field(default_factory=list)
+    citation_status: Literal["resolved", "unresolved", "not_applicable"] = Field(
+        default="not_applicable", json_schema_extra={"readOnly": True},
+    )
+    citation_issues: list[str] = Field(default_factory=list, json_schema_extra={"readOnly": True})
     analysis_fact_refs: list[str] = Field(default_factory=list)
     text: str = Field(min_length=1)
     basis: Literal["source", "program_fact", "researcher_decision", "inference", "unknown"]

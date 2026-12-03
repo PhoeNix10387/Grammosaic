@@ -34,7 +34,8 @@ def test_real_directory_and_exact_sections(monkeypatch):
     monkeypatch.setattr(DiscoveryReader, "document", original)
     procedure = next(s for s in details["sections"] if s["heading_path"][-1:] == ["Procedure"])
     read = data.source_details("grambank:GB059", section_id=procedure["section_id"])
-    assert set(read) == {"source", "variable", "section", "links"}
+    assert set(read) == {"source", "variable", "section", "links", "bibliography"}
+    assert read["bibliography"]["url"] == "https://grambank.clld.org/parameters/GB059"
     assert read["section"]["content_role"] == "coding"
     assert all(link["scope"] == "measurement" for link in read["links"])
     assert read["section"]["text"]

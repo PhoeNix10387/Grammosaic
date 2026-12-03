@@ -22,6 +22,8 @@ def code_run_feedback(result, name, data, value):
     for field in deferred_fields:
         if field not in view:
             continue
+        if field == "stdout" and (result.get("input") or {}).get("return_stdout"):
+            continue
         original = view.pop(field)
         if not original:
             view[field] = original
@@ -123,3 +125,78 @@ def code_run_feedback(result, name, data, value):
             + (" " + _FILE_READ_NOTE if view.get("resolved_files") else "")
         ),
     }
+
+
+def chart_selection_reading(selection, root=None):
+    """The same plotted values for a selected screen object and its saved citation."""
+    from grammosaic.modeling.methods.result_semantics import fields
+
+    if not selection:
+        return selection
+    items = []
+    for i, item in enumerate(selection["items"]):
+        sources = []
+        for j, source in enumerate(item["sources"]):
+            pointer = f"{root}/items/{i}/sources/{j}"
+            if not source.get("sample_members"):
+                encoding = selection.get("encoding") or {}
+                table = source["selection"]
+                ref = source["reference"]
+                on_chart = all(
+                    ref.get(k) == (encoding.get("source") or {}).get(k)
+                    for k in ("run_id", "artifact_name")
+                )
+                axes = list(
+                    dict.fromkeys(
+                        encoding[k]
+                        for k in ("x", "y", "group", "lower", "upper")
+                        if encoding.get(k) in table["columns"]
+                    )
+                )
+                positions = [table["columns"].index(k) for k in axes]
+                sources.append(
+                    {
+                        **fields(ref, "run_id", "artifact_name"),
+                        "records": len(table["rows"]),
+                        **({"records_read": evidence_read(pointer + "/selection")} if root else {}),
+                        **(
+                            {
+                                "columns": axes,
+                                "plotted_values": [
+                                    [row[k] for k in positions] for row in table["rows"]
+                                ],
+                            }
+                            if on_chart and axes
+                            else {"columns": table["columns"]}
+                        ),
+                    }
+                )
+                continue
+            table = source["selection"]
+            columns = table["columns"]
+            language = columns.index(source.get("glottocode_column") or "glottocode")
+            codes = {row[language].strip() for row in table["rows"]}
+            sources.append(
+                {
+                    "sample_members": True,
+                    **fields(source, "member_group", "glottocode_column"),
+                    **fields(source["reference"], "run_id", "artifact_name"),
+                    "records": len(table["rows"]),
+                    "distinct_identified_languages": len(codes - {""}),
+                    "columns": columns,
+                    **({"exact_reference": evidence_read(pointer + "/reference")} if root else {}),
+                    **({"records_read": evidence_read(pointer + "/selection")} if root else {}),
+                }
+            )
+        members = [
+            {
+                "visualization_id": group["visualization_id"],
+                "objects": len(group["keys"]),
+                **(
+                    {"members_read": evidence_read(f"{root}/items/{i}/members/{j}")} if root else {}
+                ),
+            }
+            for j, group in enumerate(item.get("members", []))
+        ]
+        items.append({**item, "members": members, "sources": sources})
+    return {**selection, "items": items}

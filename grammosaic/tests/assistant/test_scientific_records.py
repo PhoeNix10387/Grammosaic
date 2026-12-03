@@ -767,3 +767,67 @@ def test_source_acquisition_survives_writing_a_judgment_and_receipt_rereads(tool
     current = next(r for r in memory if r["id"] == result["id"])
     assert current["source_readings"] == observed
     assert current["evidence_scope"] == result["evidence_scope"]
+
+
+def test_scientific_quantity_survives_fragment_reread_memory_correction_and_report(tools, active):
+    from types import SimpleNamespace
+
+    from research_methods.comparison import paired_elpd_difference
+
+    from grammosaic.app.report_narrative import ReportDraft, render_narrative
+    from grammosaic.research.claims import Claim
+
+    ctx, store = active
+    before = [{"observation_key": k, "y": 0, "elpd_loo": -4} for k in ("one", "two")]
+    after = [dict(row, elpd_loo=v) for row, v in zip(before, [-2, -3], strict=True)]
+    paired = paired_elpd_difference(before, after, old_task="x", new_task="x", observation_unit="language")
+    root = "result:saved-pair"
+    ref = root + "#/data/value/value/elpd_new_minus_old"
+    wrapper = "result:fragment-copy"
+    owned = {"left": {"result_id": "old"}, "right": {"result_id": "new"},
+             "value": {**paired, "comparable": True, "reasons": [], "limitations": []}}
+    for receipt in [
+        {"tool": "analysis.model_comparison", "result_ref": root, "data": {"value": owned}},
+        {"tool": "evidence.result", "result_ref": wrapper, "input": {"result_ref": ref}, "data": {"value": 3}},
+    ]:
+        receipt.update(status="ok", research_id=ctx.research_id)
+        ctx.results[receipt["result_ref"]] = receipt
+        assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=receipt)
+
+    returned = compact(ctx.results[wrapper], result_lookup=ctx.results.get)
+    assert returned["data"]["value"] == 3
+    assert returned["quantity_readings"][0]["semantics"]["observations"] == 2
+
+    args = command(record_type="finding", evidence_refs=[wrapper])
+    saved = call(tools, ctx, "research.record.save", **args).data["value"]
+    expected = saved["quantity_readings"]
+    assert expected[0]["values"] == {"elpd_new_minus_old": 3.0}
+    assert expected[0]["semantics"]["aggregation"] == "sum"
+    assert expected[0]["context"] == {"left": owned["left"], "right": owned["right"]}
+    memory = call(tools, ctx, "research.memory").data["value"]["entries"]
+    assert next(r for r in memory if r["id"] == saved["id"])["quantity_readings"] == expected
+
+    read = call(tools, ctx, "research.record.read", record_id=saved["id"])
+    ref = read.result_ref + "#/data/value/content"
+    evidence = tools._report_evidence(ctx, ref)
+    exact = tools._report_evidence(ctx, read.result_ref + "#/data/value/quantity_readings/0/values/elpd_new_minus_old")
+    assert exact.quantity_readings == evidence.quantity_readings
+    draft = ReportDraft(title="预测比较", answer=Claim(
+        text="加入预测项后，总分比基线高。", basis="inference", evidence_refs=[ref], qualification="同一批留出对象。"))
+    materials = SimpleNamespace(narrative=draft, evidence=[evidence], analyses=[], code_artifacts=[],
+                                records=[], research=SimpleNamespace(question="预测是否改善？"))
+    html = render_narrative(materials, {}, "today", "")
+    assert 'data-report-target="report-quantity-1"' in html and 'id="report-quantity-1"' in html
+    assert "2 种语言" in html and "预测总分差为 3" in html
+    assert "配对标准误为" not in html
+
+    point = root + "#/data/value/value/pointwise/0/elpd_new_minus_old"
+    updated = call(tools, ctx, "research.record.save", **command(
+        record_type="finding", action="correct", supersedes=saved["id"], evidence_refs=[point]
+    )).data["value"]
+    local = updated["quantity_readings"][0]
+    assert local["kind"] == "held_out_score_difference"
+    assert local["context"]["object_key"] == "one"
+    assert local["values"] == {"elpd_new_minus_old": 2}
+    assert "aggregation" not in local["semantics"]
+    assert call(tools, ctx, "research.record.read", record_id=saved["id"]).data["value"]["quantity_readings"] == expected

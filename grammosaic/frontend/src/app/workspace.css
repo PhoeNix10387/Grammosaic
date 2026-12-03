@@ -14,9 +14,9 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 10px 6px;
-  background: var(--color-rail);
+  gap: 4px;
+  padding: 5px 3px 8px;
+  background: linear-gradient(to right, var(--color-surface-soft), var(--color-page));
   border-right: 1px solid var(--color-border);
   color: var(--color-rail-text);
   z-index: 24;
@@ -35,6 +35,15 @@
   color: var(--color-rail-text);
   cursor: pointer;
 }
+.workspace-sidebar > .sidebar-button {
+  width: 40px;
+  height: 43px;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.15;
+  font-weight: 500;
+}
 .sidebar-button:hover:not(:disabled) {
   background: var(--color-surface);
   color: var(--color-primary);
@@ -43,7 +52,7 @@
 .sidebar-button[aria-expanded="true"] {
   background: var(--color-selected-surface);
   color: var(--color-primary);
-  box-shadow: inset 0 0 0 1px var(--color-decoration-line);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 28%, transparent);
 }
 .sidebar-button:focus-visible {
   outline: 2px solid var(--color-focus);
@@ -146,31 +155,30 @@
   align-items: center;
   gap: 6px;
   min-height: var(--workbench-toolbar-height);
-  padding: 4px var(--workbench-panel-padding) 0;
-  background: var(--color-page);
+  padding: 4px var(--workbench-panel-padding);
+  background: var(--color-surface-soft);
   border-bottom: 1px solid var(--color-border);
 }
 .research-page-tabs {
   display: flex;
   min-width: 0;
-  overflow-x: auto;
+  flex: 1;
   gap: 4px;
 }
 .research-page-tab {
   position: relative;
   display: flex;
   align-items: center;
-  flex-shrink: 0;
   border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 7px 7px 0 0;
+  border-radius: var(--radius-control);
 }
 .research-page-tab > [role="tab"] {
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: 300px;
-  min-height: 35px;
+  min-width: 0;
+  max-width: 240px;
+  min-height: 32px;
   padding: 6px 10px;
   background: transparent;
   border: 0;
@@ -188,9 +196,18 @@
 .research-page-tab > [role="tab"]:focus-visible {
   outline-offset: -2px;
 }
-.research-page-tab:has(.close-analysis) > [role="tab"] {
-  padding-right: 30px;
+.research-page-tab:has(.close-analysis, .work-page-menu-trigger) > [role="tab"] {
+  padding-right: 4px;
 }
+.research-page-tab > [role="tab"] > svg, .work-page-group {
+  flex: none;
+}
+.work-page-group {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  font-weight: 400;
+}
+
 .research-page-tab > [role="tab"] span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -199,7 +216,7 @@
 .research-page-tab:has(> [aria-selected="true"]) {
   border-color: var(--color-border);
   background: var(--color-surface);
-  box-shadow: 0 1px var(--color-surface);
+  box-shadow: 0 1px 2px rgba(var(--color-shadow-rgb), .04);
 }
 .research-page-tab > [aria-selected="true"] {
   color: var(--color-text);
@@ -209,10 +226,8 @@
   color: var(--color-primary);
 }
 .research-page-tab .close-analysis {
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
+  flex: none;
+  margin-right: 3px;
   width: 22px;
   height: 22px;
   border: 0;
@@ -570,33 +585,27 @@
 }
 
 /* One navigation row; menus float without extending the stage. */
-.research-page-tabs {
-  overflow: visible;
-  flex-wrap: nowrap;
-  flex: 1;
-}
 .research-page-tab {
   flex-shrink: 1;
   min-width: 0;
 }
-.research-page-tab > [role="tab"] {
-  min-width: 0;
-  max-width: 240px;
-}
-.research-page-tab:has(.work-page-menu-trigger) {
-  padding-right: 0;
-}
 .work-page-menu-trigger {
-  display: grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 26px;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
   padding: 5px;
   border: 0;
   background: transparent;
   color: var(--color-text-secondary);
 }
-.research-page-tab:has(.close-analysis) .work-page-menu-trigger {
-  margin-right: 27px;
+.work-page-menu-trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--color-selected-surface);
+  color: var(--color-primary);
 }
 .work-page-menu {
   position: absolute;
@@ -716,7 +725,7 @@
 }
 .frontispiece-label::before { content: ""; width: 2rem; height: 2px; background: #ab7958; }
 .frontispiece-copy h1, .frontispiece-prompt, .history-origin blockquote {
-  font-family: "Songti SC","Noto Serif CJK SC","Source Han Serif SC",SimSun,serif;
+  font-family: var(--research-reading-title-font);
   overflow-wrap: anywhere; text-wrap: balance; color: #352e26;
 }
 .frontispiece-copy h1, .frontispiece-prompt {

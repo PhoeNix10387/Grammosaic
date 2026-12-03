@@ -75,6 +75,7 @@ def test_native_strict_surface_exposes_shared_operations_and_saved_science(synth
         "materials.reduction.select",
         "chart.save",
         "code.execute",
+        "research.record.save",
         "analysis.result",
     ]
     driver = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=names))
@@ -85,7 +86,11 @@ def test_native_strict_surface_exposes_shared_operations_and_saved_science(synth
         assert function["strict"] is True
         assert function["parameters"]["additionalProperties"] is False
         assert dispatch[function["name"]] == {"kind": "tool", "name": name}
+    record = native["research__record__save"]["parameters"]["properties"]
+    assert set(record["basis"]["enum"]) == {"source", "program_fact", "inference", "unknown"}
+    assert "supersedes" in record["action"]["description"]
     code = native["code__execute"]["parameters"]
+    assert "/work/outputs/" in code["properties"]["code"]["description"]
     assert code["properties"]["background"]["type"] == "boolean"
     encoded = json.dumps(code)
     assert '"const": "model_input"' in encoded and '"const": "posterior"' in encoded

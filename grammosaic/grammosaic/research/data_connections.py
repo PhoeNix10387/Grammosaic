@@ -21,8 +21,15 @@ class ConnectionQuery(Model):
         "phylogeny",
         "coverage",
     ]
-    language_source: Literal["grambank", "wals"] | None = None
-    society_collection_id: str | None = None
+    language_source: Literal["grambank", "wals"] | None = Field(
+        default=None,
+        description="For matching or candidates, choose a language_source and society_collection_id "
+                    "listed by profiles. Coverage derives the language source from measurement_ids.",
+    )
+    society_collection_id: str | None = Field(
+        default=None, description="D-PLACE society collection. Required for matching and candidates, "
+                                  "optional for measurement coverage.",
+    )
     object_ids: list[str] | None = None
     source: Literal["grambank", "wals", "dplace", "autotyp"] | None = None
     source_id: str | None = None
@@ -62,10 +69,16 @@ class ConnectionQuery(Model):
             raise ValueError("Use kind=objects to look up canonical object_ids")
         if self.source is not None and self.kind not in object_queries:
             raise ValueError("Use kind=objects to look up records by source")
+        if self.kind == "coverage" and self.language_source and self.measurement_ids:
+            language_sources = {identity.partition(":")[0] for identity in self.measurement_ids} & {"grambank", "wals"}
+            if language_sources != {self.language_source}:
+                raise ValueError("Coverage uses the languages of measurement_ids. Omit language_source "
+                                 "to evaluate those measurements, or include a measurement from the intended language source.")
         if self.language_source is not None and self.kind not in object_queries | {
             "profiles",
             "matching",
             "candidates",
+            "coverage",
         }:
             raise ValueError("Use source for object lookup; language_source selects a profile")
         if self.society_collection_id is not None and self.kind in {

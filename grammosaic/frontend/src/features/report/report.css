@@ -101,3 +101,10 @@
 .report-reading > .modal-main {
   flex: 1;
 }
+.report-toolbar:has(.report-current) {
+  column-gap: 12px;
+  background: var(--color-surface);
+}
+.report-current ~ .report-generate {
+  margin-inline-start: 0;
+}

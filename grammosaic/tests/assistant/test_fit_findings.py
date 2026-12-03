@@ -41,3 +41,19 @@ def test_frozen_reading_uses_joint_contrast_in_declared_order_and_names_unavaila
         reading["measurements"][0]["adopted_interpretations"][0]["statement"]
         == "Expert clarification"
     )
+
+
+def test_family_adjustment_and_focal_within_between_comparison_are_distinct():
+    from grammosaic.modeling.methods.method_reading import comparison_design
+
+    plan = {
+        "parameters": {"phylogeny": None, "spatial": None},
+        "family_heterogeneity": {"intercept_prior": {}},
+        "family_decomposition": None,
+    }
+    adjusted = comparison_design(plan)
+    assert set(adjusted) == {"family_intercept", "predictor_scope"}
+    plan["family_decomposition"] = {"focal_variable_id": "x1"}
+    split = comparison_design(plan)
+    assert split["separate_within_between"]["predictor"] == "x1"
+    assert "predictor_scope" not in split

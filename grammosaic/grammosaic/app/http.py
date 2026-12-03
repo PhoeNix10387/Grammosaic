@@ -15,6 +15,7 @@ from grammosaic.platform.database import Database
 from grammosaic.research.workspace import ResearchService
 
 COOKIE = "grammosaic_session"
+FINGERPRINTED_ASSET = re.compile(r"[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9.]+")
 
 
 def create_app(
@@ -127,9 +128,8 @@ def create_app(
         ):
             return JSONResponse({"detail": "Untrusted request origin"}, status_code=403)
         response = await call_next(request)
-        fingerprinted_asset = re.fullmatch(
-            r"/assets/[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9.]+", request.url.path
-        )
+        path = request.url.path
+        fingerprinted_asset = path.startswith("/assets/") and FINGERPRINTED_ASSET.fullmatch(path[8:])
         response.headers["Cache-Control"] = (
             "public, max-age=31536000, immutable"
             if fingerprinted_asset and response.status_code in {200, 206, 304}

@@ -334,8 +334,10 @@ def test_missing_definition_gap_requires_an_actual_source_read(tools):
             ]
         },
     }
-    inspected = review_groups([review], {"result:search": search, "result:read": read})[
-        0
-    ].candidates[0]
+    group = review_groups([review], {"result:search": search, "result:read": read})[0]
+    inspected = group.candidates[0]
+    assert inspected.measurement_definition.value_domain.categories
+    assert group.status == "available"
+    assert group.gaps == []
     assert inspected.data_gaps == ["Source definition not provided"]
     assert inspected.read_status == "read"
