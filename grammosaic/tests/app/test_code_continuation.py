@@ -18,6 +18,7 @@ from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.research.code import CodeRun, read_run
 from grammosaic.research.delegations import ResearchDelegation
 from grammosaic.research.workspace import now
+from tests.fixtures.assistant.native import current_frame, response
 from tests.fixtures.workspace import clients, create
 
 
@@ -64,10 +65,23 @@ def continuation(clients, monkeypatch):
     context = {"task_id": source["id"], "generation": source["generation"]}
     install(runtime)
 
+    runs = []
+
     def status(value):
         with service.database.session() as session:
             row = session.get(TaskRow, source["id"])
             row.status = value
+            if value == "succeeded":
+                row.payload = {
+                    **row.payload,
+                    "result": {
+                        "disposition": "wait_background",
+                        "delivery": {
+                            "status": "partial",
+                            "items": [{"id": "pending:" + i, "state": "blocked"} for i in runs],
+                        },
+                    },
+                }
             session.commit()
 
     def run(value="succeeded"):
@@ -94,49 +108,63 @@ def continuation(clients, monkeypatch):
                 )
             )
             session.commit()
+        runs.append(identity)
         return identity
 
     return runtime, service, owner, research, source, context, pool, submitted, status, run
 
 
 @pytest.mark.parametrize("waiting", [False, True])
-def test_only_unanswered_terminal_reads_wake_origin_again(continuation, waiting):
-    from grammosaic.app.storage import ArtifactRow, EventRow
-
+def test_only_runs_in_saved_delivery_can_wake_origin(continuation, waiting):
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
-    observed, pending, other_generation = run("failed"), run(), run()
+    intermediate, scan = run(), run()
     with service.database.session() as session:
         task = session.get(TaskRow, source["id"])
         task.status = "succeeded"
         task.payload = {**task.payload, "result": {
             "disposition": "wait_background" if waiting else "deliver",
-            "delivery": {"status": "partial" if waiting else "complete"},
+            "delivery": {"status": "partial" if waiting else "complete", "items":
+                [{"id": "pending:" + scan, "state": "blocked"}] if waiting else []},
         }}
-        for identity, observed_status, generation in [
-            (observed, "failed", source["generation"]),
-            (pending, "running", source["generation"]),
-            (other_generation, "succeeded", source["generation"] - 1),
-        ]:
-            reference = "result:" + identity
-            session.add(ArtifactRow(task_id=task.id, ref=reference, payload={
-                "tool": "code.read", "status": "ok", "data": {"value": {"id": identity, "status": observed_status}},
-            }))
-            session.add(EventRow(task_id=task.id, generation=generation, payload={
-                "kind": "tool_completed", "data": {"tool": "code.read", "status": "ok", "result_ref": reference},
-            }))
         session.commit()
-    after_turn(runtime, owner, research["id"], source["id"], source["generation"])
-    pool.drain()
-    assert len(submitted) == 1
-    child = submitted[0][-1]
+    for _ in range(2):
+        for identity in (intermediate, scan):
+            service.code_completed(owner, research["id"], identity, context)
+        after_turn(runtime, owner, research["id"], source["id"], source["generation"])
+        pool.drain()
+    assert len(submitted) == int(waiting)
     with service.database.session() as session:
         assert not completed_run_reads(session, research["id"], source["id"])
-        actual = {r["run_id"] for r in completed_run_reads(session, research["id"], child["id"])}
-        assert actual == ({observed, pending, other_generation} if waiting else {pending, other_generation})
-        assert session.get(CodeRunRow, observed).payload["continuation_task_id"] == (child["id"] if waiting else source["id"])
-    after_turn(runtime, owner, research["id"], source["id"], source["generation"])
+        assert session.get(CodeRunRow, intermediate).payload["continuation_task_id"] == source["id"]
+        if waiting:
+            reads = completed_run_reads(session, research["id"], submitted[0][-1]["id"])
+            assert [r["run_id"] for r in reads] == [scan]
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+def test_multiple_ready_runs_share_one_notice_with_only_outstanding_ids(continuation, delegated):
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    if delegated:
+        research_scope(continuation)
+    discarded, first, second = run(), run(), run("failed")
+    status("succeeded")
+    with service.database.session() as session:
+        task = session.get(TaskRow, source["id"])
+        task.payload = {**task.payload, "result": {
+            "disposition": "wait_background",
+            "delivery": {"status": "partial", "items": [
+                {"id": "pending:" + i, "state": "blocked"} for i in (first, second)
+            ]},
+        }}
+        session.commit()
+    for identity in (second, discarded, first, second):
+        service.code_completed(owner, research["id"], identity, context)
     pool.drain()
     assert len(submitted) == 1
+    with service.database.session() as session:
+        reads = completed_run_reads(session, research["id"], submitted[0][-1]["id"])
+        assert {r["run_id"] for r in reads} == {first, second}
+        assert session.get(CodeRunRow, discarded).payload["continuation_task_id"] == source["id"]
 
 
 def test_fast_completion_and_after_turn_deduplicate_and_keep_actual_request(continuation):
@@ -177,6 +205,101 @@ def test_fast_completion_and_after_turn_deduplicate_and_keep_actual_request(cont
         {"code.read", "code.execute", "evidence.result"},
     )
     assert opened == [{"code.read"}]
+
+
+@pytest.mark.parametrize("has_running_sibling", [False, True])
+def test_run_completed_during_finish_decision_still_wakes_waiting_turn(
+    continuation, has_running_sibling
+):
+    runtime, service, owner, research, source, context, pool, submitted, _, run = continuation
+    first = run("running")
+    sibling = run("running") if has_running_sibling else None
+
+    def complete(identity):
+        with service.database.session() as session:
+            row = session.get(CodeRunRow, identity)
+            row.payload = {**row.payload, "status": "succeeded"}
+            session.commit()
+        service.code_completed(owner, research["id"], identity, context)
+
+    class Reply:
+        client = None
+
+        async def respond(self, **kwargs):
+            active = current_frame(kwargs["input"])["current_work"]["background_status"]
+            assert any(item["status"] == "running" and item["id"] == first for item in active)
+            complete(first)
+            return response({"step": {
+                "kind": "finish",
+                "disposition": "wait_background",
+                "text": "Waiting for the saved calculations.",
+            }}), {}
+
+        async def close(self):
+            pass
+
+    runtime.client_factory = Reply
+    runtime._execute(owner, research["id"], source)
+    pool.drain()
+    assert len(submitted) == 1
+    first_child = submitted[0][-1]
+    with service.database.session() as session:
+        receipt = session.get(TaskRow, source["id"]).payload["result"]
+        assert receipt["disposition"] == "wait_background"
+        assert {item["id"] for item in receipt["delivery"]["items"]} == {
+            "pending:" + identity for identity in (first, sibling) if identity
+        }
+        assert [item["run_id"] for item in completed_run_reads(
+            session, research["id"], first_child["id"]
+        )] == [first]
+        child = session.get(TaskRow, first_child["id"])
+        child.status = "succeeded"
+        child.payload = {**child.payload, "result": {"disposition": "answer"}}
+        session.commit()
+
+    complete(first)
+    if sibling:
+        complete(sibling)
+    pool.drain()
+    assert len(submitted) == (2 if sibling else 1)
+    if sibling:
+        with service.database.session() as session:
+            assert [item["run_id"] for item in completed_run_reads(
+                session, research["id"], submitted[1][-1]["id"]
+            )] == [sibling]
+
+
+@pytest.mark.parametrize("outcome", ["deliver", "wait_background", "answer"])
+def test_late_sibling_follows_the_delivery_on_its_own_line(continuation, outcome):
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    first, second = run(), run("running")
+    status("succeeded")
+    service.code_completed(owner, research["id"], first, context)
+    pool.drain()
+    child = submitted[0][-1]
+    waiting = outcome == "wait_background"
+    with service.database.session() as session:
+        task = session.get(TaskRow, child["id"])
+        task.status = "succeeded"
+        task.payload = {**task.payload, "result": {
+            "disposition": outcome,
+            "delivery": {"status": "partial" if waiting else "complete", "items":
+                [{"id": "pending:" + second, "state": "blocked"}] if waiting else []},
+        }}
+        row = session.get(CodeRunRow, second)
+        row.payload = {**row.payload, "status": "succeeded"}
+        session.commit()
+    for _ in range(2):
+        service.code_completed(owner, research["id"], second, context)
+        after_turn(runtime, owner, research["id"], child["id"], child["generation"])
+        pool.drain()
+    assert len(submitted) == (1 if outcome == "deliver" else 2)
+    if outcome != "deliver":
+        assert submitted[1][-1]["parent_id"] == child["id"]
+        with service.database.session() as session:
+            assert [r["run_id"] for r in completed_run_reads(
+                session, research["id"], submitted[1][-1]["id"]
+            )] == [second]
 
 
 def test_each_ready_run_resumes_research_while_other_work_remains_pending(continuation):
@@ -335,7 +458,19 @@ def test_chained_background_completion_keeps_current_delivering_delegation(conti
             )
         )
         session.commit()
-    assert runtime.store.write(child["id"], child["generation"], "progress", {}, status="succeeded")
+    assert runtime.store.write(
+        child["id"],
+        child["generation"],
+        "result",
+        {
+            "disposition": "wait_background",
+            "delivery": {
+                "status": "partial",
+                "items": [{"id": "pending:" + second, "state": "blocked"}],
+            },
+        },
+        status="succeeded",
+    )
     # A research delegation can still be delivering when the result is observed;
     # its authoritative task binding identifies the current source in either state.
     with service.database.session() as session:

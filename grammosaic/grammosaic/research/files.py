@@ -29,6 +29,15 @@ MEDIA_TYPES = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
+PREVIEW_ERRORS = (
+    ValueError,
+    OSError,
+    KeyError,
+    FileDataError,
+    zipfile.BadZipFile,
+    ElementTree.ParseError,
+    csv.Error,
+)
 
 
 class ResearchFile(Model):
@@ -96,8 +105,19 @@ def original_file(service, owner, research_id, file_id):
     return item, path
 
 
-def _decode(path):
-    data = path.read_bytes()
+def verified_original(service, owner, research_id, file_id):
+    item, path = original_file(service, owner, research_id, file_id)
+    try:
+        with path.open("rb") as original:
+            data = original.read(item["size"] + 1)
+    except OSError as error:
+        raise ConflictError("原上传文件暂时无法读取。") from error
+    if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+        raise ConflictError("原上传文件与登记内容不一致，无法确认来源。")
+    return item, data
+
+
+def _decode(data):
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         return data.decode("utf-16")
     return data.decode("utf-8-sig")
@@ -112,16 +132,16 @@ def _cell(value):
     return str(value)
 
 
-def _content(path, filename, offset, limit, page, sheet=None):
+def _content(data, filename, offset, limit, page, sheet=None):
     suffix = Path(filename).suffix.lower()
     if suffix in {".xlsx", ".docx"}:
-        with zipfile.ZipFile(path) as archive:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(entry.file_size for entry in archive.infolist()) > 200 * 1024 * 1024:
                 raise ValueError("展开后的文档过大，无法自动预览；可交给代码按需读取。")
     if suffix == ".pdf":
         import pymupdf
 
-        with pymupdf.open(path) as doc:
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
             if doc.needs_pass:
                 raise ValueError("PDF需要密码，请上传可直接阅读的版本。")
             if page < 1 or page > len(doc):
@@ -136,39 +156,34 @@ def _content(path, filename, offset, limit, page, sheet=None):
     if suffix == ".xlsx":
         import openpyxl
 
-        handle = path.open("rb")
-        try:
+        with io.BytesIO(data) as handle:
             book = openpyxl.load_workbook(handle, read_only=True, data_only=True)
-        except BaseException:
-            handle.close()
-            raise
-        try:
-            if sheet is not None and sheet not in book.sheetnames:
-                raise ValueError("工作表不存在，请从返回的工作表名称中选择。")
-            selected = book[sheet] if sheet else book.worksheets[0]
-            iterator = selected.iter_rows(values_only=True)
-            columns = [_cell(v) for v in next(iterator, ())]
-            rows = []
-            count = 0
-            for index, row in enumerate(iterator):
-                count = index + 1
-                if offset <= index < offset + limit:
-                    rows.append([_cell(v) for v in row])
-            return {
-                "format": "xlsx",
-                "offset": offset,
-                "columns": columns,
-                "rows": rows,
-                "total_rows": count,
-                "next_offset": offset + len(rows) if offset + len(rows) < count else None,
-                "sheets": book.sheetnames,
-                "sheet": selected.title,
-            }
-        finally:
-            book.close()
-            handle.close()
+            try:
+                if sheet is not None and sheet not in book.sheetnames:
+                    raise ValueError("工作表不存在，请从返回的工作表名称中选择。")
+                selected = book[sheet] if sheet else book.worksheets[0]
+                iterator = selected.iter_rows(values_only=True)
+                columns = [_cell(v) for v in next(iterator, ())]
+                rows = []
+                count = 0
+                for index, row in enumerate(iterator):
+                    count = index + 1
+                    if offset <= index < offset + limit:
+                        rows.append([_cell(v) for v in row])
+                return {
+                    "format": "xlsx",
+                    "offset": offset,
+                    "columns": columns,
+                    "rows": rows,
+                    "total_rows": count,
+                    "next_offset": offset + len(rows) if offset + len(rows) < count else None,
+                    "sheets": book.sheetnames,
+                    "sheet": selected.title,
+                }
+            finally:
+                book.close()
     if suffix in {".csv", ".tsv"}:
-        content = _decode(path)
+        content = _decode(data)
         iterator = csv.reader(
             io.StringIO(content, newline=""), delimiter="\t" if suffix == ".tsv" else ","
         )
@@ -188,7 +203,7 @@ def _content(path, filename, offset, limit, page, sheet=None):
             "next_offset": offset + len(rows) if offset + len(rows) < count else None,
         }
     if suffix == ".json":
-        value = json.loads(_decode(path))
+        value = json.loads(_decode(data))
         if isinstance(value, list):
             columns = list(dict.fromkeys(k for row in value if isinstance(row, dict) for k in row))
             if not columns:
@@ -213,7 +228,7 @@ def _content(path, filename, offset, limit, page, sheet=None):
             "next_offset": offset + len(rows) if offset + len(rows) < total else None,
         }
     if suffix == ".docx":
-        with zipfile.ZipFile(path) as doc:
+        with zipfile.ZipFile(io.BytesIO(data)) as doc:
             entry = doc.getinfo("word/document.xml")
             if entry.file_size > MAX_FILE_SIZE:
                 raise ValueError("DOCX展开内容过大，请导出为PDF或文本。")
@@ -222,7 +237,7 @@ def _content(path, filename, offset, limit, page, sheet=None):
         lines = ["".join(p.itertext()) for p in xml.findall(".//w:p", ns)]
         fmt = "docx"
     else:
-        lines, fmt = _decode(path).splitlines(), "text"
+        lines, fmt = _decode(data).splitlines(), "text"
     selected = lines[offset : offset + limit]
     return {
         "format": fmt,
@@ -236,17 +251,10 @@ def _content(path, filename, offset, limit, page, sheet=None):
 def read_content(service, owner, research_id, file_id, offset=0, limit=30, page=1, sheet=None):
     if offset < 0 or not 1 <= limit <= 200 or page < 1:
         raise InvalidInputError("读取位置或分页大小无效。")
-    item, path = original_file(service, owner, research_id, file_id)
+    item, data = verified_original(service, owner, research_id, file_id)
     try:
-        value = _content(path, item["filename"], offset, limit, page, sheet)
-    except (
-        ValueError,
-        OSError,
-        KeyError,
-        FileDataError,
-        zipfile.BadZipFile,
-        ElementTree.ParseError,
-    ) as error:
+        value = _content(data, item["filename"], offset, limit, page, sheet)
+    except PREVIEW_ERRORS as error:
         raise InvalidInputError(
             "文件预览无法读取；原文件仍已保存，可下载或交给代码读取。" + str(error)
         ) from error
@@ -282,7 +290,8 @@ def save_upload(service, owner, research_id, staged, filename, purpose, operatio
     size = staged.stat().st_size
     if size == 0 or size > MAX_FILE_SIZE:
         raise InvalidInputError("文件不能为空，且不能超过50 MiB。")
-    digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+    data = staged.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
     request_hash = request_digest(
         "upload_file",
         research_id,
@@ -296,15 +305,8 @@ def save_upload(service, owner, research_id, staged, filename, purpose, operatio
             return previous["file"]
     error = None
     try:
-        _content(staged, filename, 0, 1, 1)
-    except (
-        ValueError,
-        OSError,
-        KeyError,
-        FileDataError,
-        zipfile.BadZipFile,
-        ElementTree.ParseError,
-    ) as exc:
+        _content(data, filename, 0, 1, 1)
+    except PREVIEW_ERRORS as exc:
         error = "无法自动预览；原文件已保存，可下载或交给代码读取。" + str(exc)
     item = ResearchFile(
         id=uuid4().hex,
@@ -321,7 +323,7 @@ def save_upload(service, owner, research_id, staged, filename, purpose, operatio
     committed = False
     try:
         target.mkdir(parents=True)
-        shutil.copyfile(staged, target / "original")
+        (target / "original").write_bytes(data)
         (target / "original").chmod(0o444)
         prepare = item.purpose == "literature" and item.media_type == "application/pdf"
         if prepare:

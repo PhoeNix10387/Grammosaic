@@ -34,6 +34,13 @@ def test_originals_retry_scope_and_research_catalog(clients):
     root = f"/api/researches/{rid}/files/{item['id']}"
     assert a.get(root + "/download").content == original
     assert "attachment" in a.get(root + "/download").headers["content-disposition"]
+    partial = a.get(
+        root + "/download",
+        headers={"Range": "bytes=0-7", "If-Range": f'"{item["sha256"]}"'},
+    )
+    assert partial.status_code == 206
+    assert partial.headers["content-range"] == f"bytes 0-7/{len(original)}"
+    assert partial.content == original[:8]
     value = a.get(root + "/content", params={"limit": 1}).json()
     assert value["rows"] == [["eng", "a,b"]] and value["next_offset"] == 1
     assert value["total_rows"] == 2
@@ -67,6 +74,10 @@ def test_pdf_pages_and_document_text(clients):
     item = upload(a, rid, data, "reference.pdf", "literature").json()
     assert item["readable"] and item["purpose"] == "literature"
     root = f"/api/researches/{rid}/files/{item['id']}"
+    part = a.get(root + "/original", headers={"Range": "bytes=0-7"})
+    assert part.status_code == 206
+    assert "inline" in part.headers["content-disposition"]
+    assert part.content == data[:8]
     value = a.get(root + "/content", params={"page": 2}).json()
     assert value["page_count"] == 2 and "Evidence on page two" in value["text"]
     assert a.get(root + "/content", params={"page": 3}).status_code == 400
@@ -87,6 +98,38 @@ def test_pdf_pages_and_document_text(clients):
         f"/api/researches/{rid}/files/{item['id']}/content", params={"offset": 1, "limit": 1}
     ).json()
     assert value["text"] == "Second source"
+
+
+def test_preview_rejects_replaced_original_with_same_size(clients):
+    client, _, config = clients
+    rid = create(client)["id"]
+    item = upload(client, rid, b"language,value\neng,1\n").json()
+    root = f"/api/researches/{rid}/files/{item['id']}"
+    assert client.get(root + "/content").json()["source"]["sha256"] == item["sha256"]
+
+    original = config.runtime_root / "uploads" / rid / item["id"] / "original"
+    replacement = original.with_name("restore")
+    replacement.write_bytes(b"language,value\neng,2\n")
+    replacement.replace(original)
+
+    response = client.get(root + "/content")
+    assert response.status_code == 409, response.text
+    assert "与登记内容不一致" in response.text
+    assert client.get(root + "/download").status_code == 409
+
+
+def test_csv_with_field_beyond_preview_limit_is_still_downloadable(clients):
+    client, _, _ = clients
+    rid = create(client)["id"]
+    original = b"transcription\n" + b"a" * 150_000 + b"\n"
+    response = upload(client, rid, original)
+    assert response.status_code == 200, response.text
+    item = response.json()
+    assert not item["readable"]
+    assert "可下载" in item["read_error"]
+    root = f"/api/researches/{rid}/files/{item['id']}"
+    assert client.get(root + "/content").status_code == 400
+    assert client.get(root + "/download").content == original
 
 
 def test_excel_sheets_and_json_structure(clients):

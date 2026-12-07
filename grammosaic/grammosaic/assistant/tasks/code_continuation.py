@@ -10,10 +10,11 @@ import threading
 from contextlib import nullcontext
 
 from sqlalchemy import select, text
+from sqlalchemy.orm import aliased
 
 from grammosaic import assistant
 from grammosaic.app.research.user_messages import read_user_message
-from grammosaic.app.storage import ArtifactRow, CodeRunRow, EventRow, TaskRow
+from grammosaic.app.storage import CodeRunRow, EventRow, TaskRow
 from grammosaic.errors import ConflictError, NotFoundError
 
 log = logging.getLogger(__name__)
@@ -80,29 +81,6 @@ def _undelivered(session, row):
     return not identity or _was_superseded(session, session.get(TaskRow, identity))
 
 
-def _answered_code_runs(session, source):
-    """Terminal code reads already supplied to the turn that delivered a complete answer."""
-    result = source.payload.get("result") or {}
-    if result.get("disposition") not in {"answer", "deliver"} or (result.get("delivery") or {}).get("status") != "complete":
-        return set()
-    data = EventRow.payload["data"]
-    value = ArtifactRow.payload["data"]["value"]
-    return set(session.execute(
-        select(value["id"].as_string(), value["status"].as_string())
-        .select_from(EventRow)
-        .join(ArtifactRow, (ArtifactRow.task_id == EventRow.task_id)
-              & (ArtifactRow.ref == data["result_ref"].as_string()))
-        .where(
-            EventRow.task_id == source.id,
-            EventRow.generation == source.generation,
-            EventRow.payload["kind"].as_string() == "tool_completed",
-            data["status"].as_string() == "ok",
-            data["tool"].as_string().in_(("code.read", "code.execute")),
-            value["status"].as_string().in_(("succeeded", "failed", "timed_out")),
-        )
-    ))
-
-
 def after_turn(runtime, owner, research_id, task_id, generation):
     """Cover code which finished before its originating turn became successful."""
     if getattr(runtime, "closing", False):
@@ -114,13 +92,19 @@ def after_turn(runtime, owner, research_id, task_id, generation):
     deliver(runtime.store.service, owner, research_id, task_id=task_id)
     with runtime.store.service.database.session() as session:
         notice = CodeRunRow.payload["continuation_task_id"].as_string()
+        origin = aliased(TaskRow)
+        context = CodeRunRow.payload["task_context"]
         rows = session.execute(
-            select(CodeRunRow.payload["task_context"], notice)
+            select(context, notice)
+            .join(origin, (origin.id == context["task_id"].as_string())
+                  & (origin.generation == context["generation"].as_integer())
+                  & (origin.research_id == CodeRunRow.research_id))
             .outerjoin(TaskRow, TaskRow.id == notice)
             .where(
                 CodeRunRow.research_id == research_id,
                 CodeRunRow.payload["background"].as_boolean().is_(True),
                 CodeRunRow.payload["status"].as_string().in_(["succeeded", "failed", "timed_out"]),
+                origin.status == "succeeded",
                 notice.is_(None) | (TaskRow.status == "stopped"),
             ).distinct()
         )
@@ -157,7 +141,12 @@ def _enqueue(runtime, owner, research_id, context, run_id=None):
 
 def _deliver(runtime, owner, research_id, context, run_id=None):
     service = runtime.store.service
-    from grammosaic.research.background_work import deliver, latest_background_turn, mark
+    from grammosaic.research.background_work import (
+        deliver,
+        latest_background_turn,
+        mark,
+        outstanding_code_ids,
+    )
 
     with service.database.session() as session:
         scope = session.execute(
@@ -236,14 +225,7 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
                 ]
                 if not rows:
                     return
-                answered = _answered_code_runs(session, source)
-                for row in rows:
-                    if (row.id, row.payload["status"]) in answered:
-                        row.payload = {**row.payload, "continuation_task_id": source.id}
-                rows = [row for row in rows if row.payload.get("continuation_task_id") != source.id]
-                if not rows:
-                    session.commit()
-                    return
+                origin = source
                 # Keep all completions from a request on the same line of turns.
                 # A research action may supersede an unread continuation. An
                 # explicit stop still ends the line and suppresses later notices.
@@ -251,6 +233,14 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
                     session, source, skip=lambda row: _was_superseded(session, row)
                 )
                 if source is None or source.status != "succeeded":
+                    return
+                pending = outstanding_code_ids(session, origin, source)
+                for row in rows:
+                    if row.id not in pending:
+                        row.payload = {**row.payload, "continuation_task_id": origin.id}
+                rows = [row for row in rows if row.id in pending]
+                if not rows:
+                    session.commit()
                     return
                 worker_scope = source.payload.get("worker")
                 delegation = None

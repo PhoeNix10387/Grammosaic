@@ -15,6 +15,24 @@ export const content = (r: Research): Draft => ({
 });
 const equal = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
+const latestContent = (incoming: Research, acknowledged: Research) =>
+  incoming.version > acknowledged.version ||
+  (incoming.version === acknowledged.version &&
+    incoming.updated_at >= acknowledged.updated_at)
+    ? incoming
+    : acknowledged;
+type PendingSave = { path: string } & (
+  | {
+      method: "PATCH";
+      kind: "edit";
+      body: Draft & { operation_id: string; expected_version: number };
+    }
+  | {
+      method: "PUT";
+      kind: "view";
+      body: { operation_id: string; expected_version: number; view: ViewState };
+    }
+);
 export function useStudy(initial: Research) {
   const [server, setServer] = useState(initial);
   const base = useRef(initial);
@@ -30,12 +48,7 @@ export function useStudy(initial: Research) {
     key: string;
     command: SaveContinuity;
   } | null>(null);
-  const pending = useRef<{
-    path: string;
-    method: string;
-    body: unknown;
-    kind: "edit" | "view";
-  } | null>(null);
+  const pending = useRef<PendingSave | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -93,28 +106,37 @@ export function useStudy(initial: Research) {
             method: item.method,
             body: JSON.stringify(item.body),
           });
-          // Acknowledge server defaults only if this is still the submitted view.
-          // Newer gestures must remain queued rather than being replaced by the response.
-          if (
-            item.kind === "view" &&
-            equal(desiredView.current, (item.body as { view: ViewState }).view)
-          ) {
-            desiredView.current = result.view;
-            if (alive.current) setContext(result.view);
+          const acknowledged = base.current;
+          if (item.kind === "view") {
+            const current =
+              result.view_version >= acknowledged.view_version
+                ? result
+                : acknowledged;
+            if (equal(desiredView.current, item.body.view)) {
+              desiredView.current = current.view;
+              if (alive.current) setContext(current.view);
+            }
+            publish({
+              ...acknowledged,
+              view: current.view,
+              view_version: current.view_version,
+            });
+          } else {
+            const current = latestContent(result, acknowledged);
+            // A late receipt clears the submitted edits. Only fields edited
+            // again during the request stay queued against the newer version.
+            const next = { ...desired.current };
+            for (const key of Object.keys(next) as (keyof Draft)[]) {
+              if (equal(next[key], item.body[key])) next[key] = current[key];
+            }
+            desired.current = next;
+            if (alive.current) setDraft(next);
+            publish({
+              ...current,
+              view: acknowledged.view,
+              view_version: acknowledged.view_version,
+            });
           }
-          publish(
-            item.kind === "view"
-              ? {
-                  ...base.current,
-                  view: result.view,
-                  view_version: result.view_version,
-                }
-              : {
-                  ...result,
-                  view: base.current.view,
-                  view_version: base.current.view_version,
-                },
-          );
           pending.current = null;
         }
         if (alive.current) setStatus("已保存");
@@ -205,12 +227,7 @@ export function useStudy(initial: Research) {
     if (incoming.id !== id)
       throw new ApiError(409, "研究更新回执不属于此研究。");
     const acknowledged = base.current;
-    const data =
-      incoming.version > acknowledged.version ||
-      (incoming.version === acknowledged.version &&
-        incoming.updated_at >= acknowledged.updated_at)
-        ? incoming
-        : acknowledged;
+    const data = latestContent(incoming, acknowledged);
     const viewing =
       incoming.view_version >= acknowledged.view_version
         ? incoming

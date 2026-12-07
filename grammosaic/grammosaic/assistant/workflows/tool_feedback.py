@@ -687,7 +687,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             "reading_note": (
                 "No current pairing-table outputs were found. For frozen assignments mounted as "
                 "inputs, use code.list(view='runs') to find a run, then code.read(run_id=...) "
-                "to find the name of its matching input in resolved_files. Open that input "
+                "to find its source-scoped assignment_read in resolved_files. Open that input "
                 "with code.read(run_id=..., matching_file=...)."
             ),
         }

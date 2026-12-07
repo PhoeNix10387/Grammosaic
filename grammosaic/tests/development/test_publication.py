@@ -86,6 +86,7 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
     publish_internal.main()
 
     release = (config.runtime_root / "current-release").resolve()
+    assert json.loads((release / "manifest.json").read_text())["release"] == release.name
     deployment = json.loads((release / "deployment.json").read_text())
     assert deployment["model_provider"] == "deepseek"
     assert deployment["deepseek_native_web"] is False

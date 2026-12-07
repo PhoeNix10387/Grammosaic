@@ -1,6 +1,10 @@
 """Authenticated binary uploads, original downloads and explicit content previews."""
 
+import os
 import tempfile
+from contextlib import ExitStack
+from datetime import datetime
+from email.utils import format_datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -105,9 +109,34 @@ def install_routes(app, research, user):
             passage_id=passage_id, offset=offset, limit=limit,
         )
 
+    def verified_download(research_id: str, file_id: str, current: CurrentUser):
+        item, data = files.verified_original(research, current.id, research_id, file_id)
+        # FileResponse reopens its path when serving byte ranges. Give it a
+        # request-scoped snapshot of the verified bytes rather than the upload path.
+        with ExitStack() as stack:
+            if hasattr(os, "memfd_create") and Path("/proc/self/fd").is_dir():
+                fd = os.memfd_create("grammosaic-original")
+                snapshot = stack.enter_context(os.fdopen(fd, "wb"))
+                path = f"/proc/self/fd/{fd}"
+            else:
+                snapshot = stack.enter_context(tempfile.NamedTemporaryFile(delete_on_close=False))
+                path = snapshot.name
+            snapshot.write(data)
+            snapshot.flush()
+            del data
+            yield item, path, {
+                "ETag": f'"{item["sha256"]}"',
+                "Last-Modified": format_datetime(
+                    datetime.fromisoformat(item["created_at"]), usegmt=True
+                ),
+                "X-Content-Type-Options": "nosniff",
+            }
+
+    VerifiedDownload = Annotated[tuple, Depends(verified_download, scope="request")]
+
     @app.get(base + "/{file_id}/original")
-    def original(research_id: str, file_id: str, current: CurrentUser):
-        item, path = files.original_file(research, current.id, research_id, file_id)
+    def original(snapshot: VerifiedDownload):
+        item, path, headers = snapshot
         if item["media_type"] != "application/pdf":
             raise InvalidInputError("仅支持在浏览器中打开 PDF 原文件。")
         return FileResponse(
@@ -116,22 +145,22 @@ def install_routes(app, research, user):
             filename=item["filename"],
             content_disposition_type="inline",
             headers={
+                **headers,
                 "Cache-Control": "private, no-store",
-                "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
             },
         )
 
     @app.get(base + "/{file_id}/download")
-    def download(research_id: str, file_id: str, current: CurrentUser):
-        item, path = files.original_file(research, current.id, research_id, file_id)
+    def download(snapshot: VerifiedDownload):
+        item, path, headers = snapshot
         return FileResponse(
             path,
             media_type=item["media_type"],
             filename=item["filename"],
             content_disposition_type="attachment",
             headers={
-                "X-Content-Type-Options": "nosniff",
+                **headers,
                 "Content-Security-Policy": "sandbox; default-src 'none'",
             },
         )

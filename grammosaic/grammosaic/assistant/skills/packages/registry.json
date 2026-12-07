@@ -49,7 +49,7 @@
     },
     {
       "id": "analysis",
-      "version": "1.1.21",
+      "version": "1.1.22",
       "summary": "Choose analyses from the question, substantive knowledge and actual data; use specialist tools or open code",
       "files": [
         "SKILL.md",
@@ -83,7 +83,7 @@
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "a138a221c2b60eb45fcd6cb643c1960a460699fe497e99a97c0f94f21e03cc0c"
+      "sha256": "f163556d82634df943d35cdb1b7b4701c772f3b6d83c21e8423796b6896787d9"
     },
     {
       "id": "workbench",

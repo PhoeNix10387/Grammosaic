@@ -1,5 +1,7 @@
 """Open-code inputs, artifacts and execution outcomes."""
 
+from grammosaic.research.code_inputs import matching_input_read
+
 from .analysis_evidence import evidence_read
 
 
@@ -71,6 +73,9 @@ def code_run_feedback(result, name, data, value):
                     if value.get("id") and item.get("name") and item.get("sha256")
                     else {}
                 ),
+                **({"assignment_read": matching_input_read(
+                    value["id"], item["name"], item.get("provenance") or {}
+                )} if value.get("id") and item.get("kind") == "matching" else {}),
                 "file_read": evidence_read(base + f"/resolved_files/{i}"),
                 "detail_fields": [field for field in _FILE_DETAILS if field in item],
             }

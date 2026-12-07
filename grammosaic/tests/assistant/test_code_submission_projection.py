@@ -165,3 +165,19 @@ def test_evidence_directory_identifies_explicit_stdout_and_keeps_the_exact_reade
     assert entry["stdout_read"]["arguments"]["result_ref"] == "E1#/data/value/stdout"
     result["input"] = {}
     assert evidence_reading(result, {"E1": result})["reading_kind"] == "execution_receipt"
+
+
+def test_matching_input_overview_supplies_exact_read_and_database_scope():
+    from grammosaic.assistant.workflows.code_feedback import code_run_feedback
+
+    file = {"kind": "matching", "name": "renamed", "provenance": {
+        "language_source": "grambank", "society_collection_id": "dplace-dataset-ea",
+    }}
+    receipt = code_run_feedback({"result_ref": "run-result"}, "code.read", {}, {
+        "id": "run", "status": "succeeded", "resolved_files": [file],
+    })
+    entry, = receipt["data"]["value"]["resolved_files"]
+    assert entry["assignment_read"] == {
+        "tool": "code.read", "arguments": {"run_id": "run", "matching_file": "renamed"},
+        **file["provenance"],
+    }

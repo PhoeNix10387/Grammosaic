@@ -398,8 +398,12 @@ def test_latest_start_requires_target_and_host_continuation_cannot_authorize(act
         o.owner, "create", CreateResearch(**op(question="新问题"))
     )
     row = start(o, "按当前方案开始。")
-    final, _ = semantic_worker(o, row, "start")
+    final, prompts = semantic_worker(o, row, "start")
     assert final["status"] == "waiting_for_input"
+    assert len(prompts) == 2
+    assert final["result"]["disposition"] == "wait_researcher"
+    (question,) = o.actions.pending_questions(o.owner, o.research["id"], task_id=row["id"])
+    assert question.blocking and question.question == final["result"]["question"]
     assert not o.service.executor.calls
     tool, ctx = tools(o, row)
     try:

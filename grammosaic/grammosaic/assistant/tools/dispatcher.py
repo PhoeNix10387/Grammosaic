@@ -367,7 +367,7 @@ class ResearchTools(
                 raise ActionHandoff(receipt)
             # Frozen reads retain their original identity across unrelated workspace edits.
             # The saved envelope still identifies the research, arguments and resource versions.
-            if name in FROZEN_IDENTITY_READS or (name == "code.read" and parsed.matching_file is not None):
+            if name in FROZEN_IDENTITY_READS or (name == "code.read" and data["value"].get("matching_file")):
                 identity = [base]
             elif name == "research.actions" and parsed.operation_id is None:
                 # Read live state every time. Its identity changes with the returned state,

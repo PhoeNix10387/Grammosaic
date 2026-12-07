@@ -202,6 +202,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             self.open_tools(["code.execute"])
         self.before_reading_step = None
         self.start_request = None
+        self.pending_code_at_decision = set()
         self.emit = lambda kind, data: True
         self.on_skill_load = None
         self.delivery = None
@@ -320,7 +321,11 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 "relevant batch before ending the discussion.",
             )
             if self.start_request is not None and not self.ctx.unknown_operations:
-                add("start", control_parameters(StartStep), {"kind": "start"})
+                add(
+                    "start", control_parameters(StartStep), {"kind": "start"},
+                    "Start a formal model fit on a specific frozen input or saved design. "
+                    "Use ordinary reading and analysis tools for descriptive calculations.",
+                )
         parameters = control_parameters(FinishStep)
         if self.ctx.worker_scope is not None or not any(
             r.get("tool") == "exploration.read" and r.get("status") == "ok"
@@ -881,11 +886,14 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         if not isinstance(current, Decision):
             return position + 1
         failed = current.step
-        if not isinstance(failed, CallStep) or self.tools.tools[failed.name].effect != "read":
+        unbound_start = isinstance(failed, StartStep) and error_code == "unbound_fit_target"
+        if not unbound_start and (
+            not isinstance(failed, CallStep) or self.tools.tools[failed.name].effect != "read"
+        ):
             return position + 1
-        # A rejected read has no side effects. Other fully specified reads in
-        # the same model response are still usable. A write needs a new decision.
-        recoverable = status == "invalid_parameters" or error_code in {
+        # No fit was launched on a binding miss. Independent reads remain valid,
+        # just as they do after a rejected read. Writes need a new decision.
+        recoverable = unbound_start or status == "invalid_parameters" or error_code in {
             "not_found", "page_unavailable", "service_unavailable", "invalid_reference", "invalid_input",
         }
         if not recoverable:
@@ -923,7 +931,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         from grammosaic.assistant.tools.handlers.actions import ActionHandoff
         from grammosaic.assistant.variables.batch import publish_screening, recall_candidates
         from grammosaic.platform.deepseek import DeepSeekResponseError
-        from grammosaic.research.background_work import acknowledge, snapshot_for_task
+        from grammosaic.research.background_work import ACTIVE, acknowledge, snapshot_for_task
 
         surface = SessionPrompt(
             frame,
@@ -1186,6 +1194,10 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         self.ctx.task_id,
                         self.ctx.task_generation,
                     )
+                    self.pending_code_at_decision = {
+                        item["id"] for item in background
+                        if item["kind"] == "code" and item["status"] in ACTIVE
+                    }
                     surface.frame["current_work"] = self.handles.encode(
                         {
                             "pending_questions": self.published_questions(),
@@ -1398,12 +1410,19 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             saved_plan_results(self.ctx, self.tools.service),
                         )
                         if self.ctx.start_context is None:
-                            return self.with_discovery(
-                                {
-                                    "status": "needs_clarification",
-                                    "question": "这次要运行哪份冻结输入或已保存设计？",
-                                    "reason": "当前请求没有唯一完整的运行目标。",
-                                }
+                            plans = {p["id"]: p.get("title") for p in start_plans}
+                            inputs = []
+                            for ref in self.start_request.references:
+                                if ref.kind == "plan":
+                                    plans[ref.value.id] = ref.value.title
+                                elif ref.kind == "input":
+                                    inputs.append(ref.request.input_job_id)
+                            raise ToolFailure(
+                                "unbound_fit_target",
+                                "No formal model fit was started. This call did not identify "
+                                "a bound target. Available plan IDs and titles: "
+                                f"{json.dumps(plans, ensure_ascii=False)}; attached input job IDs: "
+                                f"{json.dumps(inputs)}"
                             )
                         self.ctx.user_run_request = "start"
                         check_start_binding(
@@ -1494,6 +1513,12 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                                 else "Use available evidence or report this source failure."
                             ),
                         }
+                        if exc.code == "unbound_fit_target":
+                            result["instruction"] = (
+                                "Continue the user's request with reading or analysis tools when no "
+                                "fit is needed. For a requested fit, use the target identified by "
+                                "the user; ask about the scientific choice if it remains ambiguous."
+                            )
                 if result.get("status") in {
                     "error",
                     "invalid_parameters",
@@ -1510,6 +1535,21 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         observation_fingerprints=failure_observations,
                     )
                     if signature in failures:
+                        if (result.get("error") or {}).get("code") == "unbound_fit_target":
+                            if not any(item["blocking"] for item in self.published_questions()):
+                                question = self.tools.call(self.ctx, "research.ask", {
+                                    "operation_id": str(uuid4()),
+                                    "question": (
+                                        "请指明要拟合的已保存方案，或附上要使用的冻结输入。"
+                                    ),
+                                    "affected_work": ["正式拟合"],
+                                    "gaps": ["当前请求没有指定可绑定的拟合目标。"],
+                                })
+                                if question.status != "ok":
+                                    raise ToolFailure(question.error.code, question.error.message)
+                            return self.with_discovery(
+                                self.with_questions({"disposition": "wait_researcher"})
+                            )
                         raise RuntimeError(
                             "no_progress: unchanged invocation repeated the same failure "
                             "without new evidence"
@@ -1538,6 +1578,10 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     continue
                 self.records.append({"metrics": metrics, "decision": decision.model_dump()})
                 self.observed()
+                if isinstance(step, CallStep) and step.name == "code.execute":
+                    run = (result.get("data") or {}).get("value") or {}
+                    if run.get("background") and run["status"] in ACTIVE:
+                        self.pending_code_at_decision.add(run["id"])
                 if isinstance(step, CallStep) and step.name == "workspace.report.generate":
                     document = (result.get("data") or {}).get("value") or {}
                     if document.get("publication") == "draft" and (

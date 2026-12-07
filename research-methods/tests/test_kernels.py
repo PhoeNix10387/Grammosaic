@@ -85,6 +85,13 @@ def test_weighted_population_and_empirical_quantile():
     assert all(v is None for v in empty["numeric"].values())
 
 
+def test_empirical_quantile_is_independent_of_weight_units():
+    for scale in (1.0, 1e-14, 1e100):
+        rows = [(0, scale), (10, 9 * scale)]
+        assert weighted_distribution("continuous", rows)["numeric"]["median"] == 10
+        assert inverse_empirical_quantile(rows, 0.1) == 0
+
+
 def test_category_order_is_explicit_scientific_input():
     rows = [("a", 1), ("b", 3), ("z", 0)]
     result = weighted_distribution("ordinal", rows, display_order=["b", "a"])

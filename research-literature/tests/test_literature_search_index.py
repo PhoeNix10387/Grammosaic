@@ -59,6 +59,10 @@ def test_exact_vector_and_bm25_share_source_rows(tmp_path):
         assert index.dense(query, 1)[0][0] == 0
         assert index.lexical("kinship categories", 1)[0][0] == 0
         assert index.lexical("亲属制度", 1)[0][0] == 2
+        assert index.lexical("亲属") == []
+        assert [row for row, _ in index.lexical("亲属制度kinship")] == [0, 2]
+        assert index.lexical("kinship 亲属制度") == index.lexical("亲属制度 kinship")
+        assert [row for row, _ in index.lexical("亲属制度 kinship", work_ids=["work:2"])] == [2]
         hit = index.hybrid("kinship", query, 1)[0]
         assert hit["ordinal"] == 0
         assert hit["chunk_id"] == "chunk:0"
@@ -69,3 +73,21 @@ def test_exact_vector_and_bm25_share_source_rows(tmp_path):
     np.save(tmp_path / "vectors.npy", vectors)
     with pytest.raises(ValueError, match="checksum changed"):
         verify_release(tmp_path)
+
+
+def test_lexical_uses_all_han_phrases(tmp_path):
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"status": "complete_not_selected", "profile": "qwen3-4b-v1"})
+    )
+    with sqlite3.connect(tmp_path / "index.sqlite") as db:
+        _schema(db)
+        db.execute("INSERT INTO fts_words(rowid,text) VALUES (?,?)", (2, "婚姻"))
+        db.executemany(
+            "INSERT INTO fts_trigrams(rowid,text) VALUES (?,?)",
+            [(0, "亲属制度"), (1, "婚后居住")],
+        )
+    with LiteratureSearchIndex(tmp_path) as index:
+        results = index.lexical("亲属制度 婚后居住")
+        assert [row for row, _ in results] == [0, 1]
+        assert index.lexical("婚后居住 亲属制度") == results
+        assert [row for row, _ in index.lexical("婚姻 亲属制度")] == [0, 2]

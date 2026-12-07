@@ -171,6 +171,15 @@ CodeFileInput = Annotated[
 ]
 
 
+def matching_input_read(run_id, name, provenance):
+    return {
+        "tool": "code.read",
+        "arguments": {"run_id": run_id, "matching_file": name},
+        **{key: provenance[key] for key in ("language_source", "society_collection_id")
+           if key in provenance},
+    }
+
+
 class ResolvedCodeFile(Model):
     name: str
     kind: Literal[
@@ -645,12 +654,9 @@ def resolve_files(service, owner, research_id, requests, directory):
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
         elif item.kind == "upload":
-            from grammosaic.research.files import original_file
+            from grammosaic.research.files import verified_original
 
-            original, path = original_file(service, owner, research_id, item.file_id)
-            data = path.read_bytes()
-            if hashlib.sha256(data).hexdigest() != original["sha256"]:
-                raise ConflictError("Uploaded original file changed")
+            original, data = verified_original(service, owner, research_id, item.file_id)
             fmt = path_format(original["filename"])
             provenance = {"upload": original, "reading": "user_uploaded_original"}
         else:

@@ -331,10 +331,13 @@ def evidence_reading(result, results, *, supplied_matching=None):
             if rules:
                 location["bound_matching_rules"] = rules
         if whole_value and value.get("matching_file"):
-            kind, answers = (
-                "frozen_assignment",
-                "Exact society–language assignment in the saved run input.",
-            )
+            kind = "frozen_assignment"
+            if value.get("record_status") == "absent_from_input":
+                answers = "The requested society key has no assignment row in this frozen input."
+            elif "summary" in value:
+                answers = "Assignment coverage and example keys in this frozen input."
+            else:
+                answers = "Exact society–language assignment in the saved run input."
     if name == "code.artifact" and whole_value:
         location["artifact"] = {
             k: value[k] for k in ("run_id", "name", "superseded_by") if value.get(k)

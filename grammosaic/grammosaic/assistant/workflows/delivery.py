@@ -543,6 +543,7 @@ class ResearchDelivery:
             self.ctx.research_id,
             self.ctx.task_id,
             self.ctx.task_generation,
+            unseen_code_ids=self.pending_code_at_decision,
         )
 
     def next_step_recommendation(self, draft):
@@ -604,9 +605,18 @@ class ResearchDelivery:
     def finish_turn(self, report, disposition, next_steps=()):
         from grammosaic.assistant.workflows.contracts import DeliveryItem
 
+        def pending_item(item):
+            return DeliveryItem(
+                id="pending:" + item["id"],
+                description="Original background work awaits delivery",
+                state="blocked",
+                expected_ids=[item["id"]],
+            )
+
         if self.ctx.worker_scope is not None:
             if disposition == "wait_background":
-                if not self.pending_background():
+                pending = self.pending_background()
+                if not pending:
                     raise ValueError(
                         "No worker calculation is currently pending. Recheck current work, "
                         "read any completed products and continue the assigned work."
@@ -615,7 +625,10 @@ class ResearchDelivery:
                     **report.model_dump(),
                     "disposition": disposition,
                     "status": "in_progress",
-                    "delivery": {"status": "partial", "items": []},
+                    "delivery": {
+                        "status": "partial",
+                        "items": [pending_item(item).model_dump() for item in pending],
+                    },
                 }
             if disposition not in {"answer", "deliver", "blocked"}:
                 raise ValueError("Worker returns its bounded findings or an actual block")
@@ -693,15 +706,7 @@ class ResearchDelivery:
             self.delivery.status = "blocked"
         if pending:
             self.delivery.status = "partial"
-            self.delivery.items.extend(
-                DeliveryItem(
-                    id="pending:" + item["id"],
-                    description="Original background work remains pending",
-                    state="blocked",
-                    expected_ids=[item["id"]],
-                )
-                for item in pending
-            )
+            self.delivery.items.extend(pending_item(item) for item in pending)
         result = {**result, "disposition": disposition, "delivery": self.delivery.model_dump()}
         if (
             next_steps

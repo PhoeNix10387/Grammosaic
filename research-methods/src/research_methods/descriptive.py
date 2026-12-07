@@ -1,17 +1,23 @@
 """Weighted empirical distributions on explicitly supplied observations."""
 
 from collections import defaultdict
-from math import isfinite, sqrt
+from math import isclose, isfinite, sqrt
 
 
 def inverse_empirical_quantile(values, p):
     """First observed value reaching p, with explicit caller-owned record weights."""
     values = sorted(values)
-    total = sum(weight for _, weight in values)
+    if not values:
+        return None
+    scale = max(weight for _, weight in values)
+    if not scale:
+        return values[0][0]
+    values = [(value, weight / scale) for value, weight in values]
+    cutoff = p * sum(weight for _, weight in values)
     running = 0.0
     for value, weight in values:
         running += weight
-        if running >= p * total - 1e-12:
+        if running >= cutoff or isclose(running, cutoff, rel_tol=1e-15):
             return value
     return None
 

@@ -70,6 +70,14 @@ def test_original_run_input_explains_selected_and_unmatched_societies(foundation
         assert read["sha256"] == receipt.sha256
         assert read["matching_rule"] == payload["foundation"]["language-society"]["matching_rule"]
         assert all(c["society_object_id"] == row["society_object_id"] for c in read["candidates"])
+        assert read["record_status"] == "present"
+        assert read["original_records"]["match"] == row
+    absent = read_bound_assignment(original, run, "societies", "missing-object")
+    assert absent["record_status"] == "absent_from_input"
+    assert absent["society_object_id"] == "missing-object"
+    assert "original_records" not in absent
+    overview = read_bound_assignment(original, run, "societies")
+    assert "original_records" not in overview and "candidates" not in overview
     path = files_dir / "societies"
     path.chmod(0o600)
     path.write_bytes(b"{}")

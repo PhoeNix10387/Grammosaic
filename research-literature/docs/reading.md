@@ -63,6 +63,8 @@ hits = library.rerank(query, hits, reranker.score, instruction=PROFILE["instruct
 
 向量索引是 L2 归一化 Qwen3-Embedding-4B 的连续 float32 矩阵，以内积精确扫描。BM25 使用 SQLite FTS5 的 `unicode61` 和 `trigram`，后者支持三个及以上字符的汉字短语；短汉字查询和分词困难语言的词法召回有限。hybrid 将两路各至少100项候选以RRF合并，自身不隐式调用重排器；需要重排时显式调用`rerank`。保存的 `rerank_text` 不代表执行了重排。`LiteratureSearchIndex` 的 lexical/dense/hybrid/get 不自行加载编码模型。
 
+词法查询会在各自的索引中匹配全部关键词，命中任意一个关键词即可进入候选。三字及以上的连续汉字用 trigram 做短语匹配，其余词用 unicode61。一两个汉字作为独立词时可以命中 unicode61 的完整词元。混合查询以 RRF 合并两路排名并去重。`lexical` 在单索引查询时返回 BM25 分数，在混合查询时返回取负的 RRF 分数，两者都以较小值为优。
+
 需要真实语义查询时，`query_search_index.py QUERY --root ROOT` 显式加载本项目的Qwen编码器，增加`--rerank`才加载重排器；普通lexical/block读取无需GPU。助手文献查询复用已加载的Qwen权重，每次明确传入文献`PROFILE.instruction`，不修改共用编码器的默认变量指令。变量索引预热失败不再阻止访问共用编码模型，模型本身的加载错误仍会返回。查询向量必须与所选embedding profile相容。
 
 ## 分块与上下文

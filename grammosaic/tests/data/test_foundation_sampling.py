@@ -115,3 +115,22 @@ def test_saved_foundation_common_sample_and_authoritative_collection():
         sample = select_sample(population.variables, population.observations, [variable], data)
         assert sample["matching"] is None
         assert sample["counts"]["common_units"] > 0
+
+
+@pytest.mark.parametrize("order", [("A", "B", "S"), ("B", "A", "S")])
+def test_fixed_pair_survives_language_column_scope_and_order(assets, order):
+    cards = [
+        card("A", "grambank", "language"),
+        card("B", "grambank", "language"),
+        card("S", "dplace", "society"),
+    ]
+    cards[0].scope_object_keys = ["gb:other"]
+    rows = [observation("B", "gb:l", "language"), observation("S", "dp:s1", "society")]
+
+    sample = select_sample(cards, rows, order, assets)
+
+    assert sample["counts"]["candidate_units"] == 1
+    assert sample["counts"]["common_units"] == 0
+    site, = sample["sample_sites"]
+    assert (site["language_key"], site["society_key"]) == ("gb:l", "dp:s1")
+    assert site["reasons"] == {"A": "outside_material_scope"}

@@ -92,7 +92,7 @@ class CodeRunRead(CodeRead):
     )
     matching_file: str | None = Field(
         default=None, description="Exact name of a frozen matching input. Returns record and "
-        "candidate counts, assignment states, selection reasons and actual example rows."
+        "candidate counts, assignment states, selection reasons and example keys. Omit for the run overview."
     )
     society_object_id: str | None = Field(
         default=None, description="Optional society object key to inspect "
@@ -265,11 +265,16 @@ class CodeTools:
         from grammosaic.research.code import artifact_replacements, read_bound_assignment, read_run
 
         value = read_run(self.service, ctx.owner, ctx.research_id, args.run_id)
-        if args.matching_file is not None:
+        name = args.matching_file
+        # Some callers serialize an unused optional field as text. A real file
+        # called "null" still takes precedence over that overview shorthand.
+        if name == "null" and not any(f.name == name for f in (*value.resolved_files, *value.artifacts)):
+            name = None
+        if name:
             return {"value": read_bound_assignment(
-                self.service, value, args.matching_file, args.society_object_id,
+                self.service, value, name, args.society_object_id or None,
             )}
-        if args.society_object_id is not None:
+        if args.society_object_id:
             raise InvalidInputError("Supply the matching_file containing this society")
         replacements = artifact_replacements(self.service, ctx.owner, ctx.research_id, [value.id])
         view = self._code_directory(value.model_dump(mode="json"), replacements)

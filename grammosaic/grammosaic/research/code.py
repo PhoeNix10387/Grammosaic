@@ -1071,18 +1071,20 @@ def read_bound_assignment(service, run, name, society_id=None):
             raise InvalidInputError(
                 f"{name!r} is a saved output. Read it with code.artifact(run_id={run.id!r}, name={name!r})."
             )
-        raise InvalidInputError("Choose a matching input from this run's resolved_files with kind=matching")
+        from grammosaic.research.code_inputs import matching_input_read
+
+        options = [matching_input_read(run.id, f.name, f.provenance)
+                   for f in run.resolved_files if f.kind == "matching"]
+        raise InvalidInputError(
+            f"{name!r} is not a frozen matching input of run {run.id!r}. "
+            f"Available kind=matching readers: {json.dumps(options, ensure_ascii=False)}"
+        )
     data = _safe_file(_root(service, run.id) / "files", item.name).read_bytes()
     if hashlib.sha256(data).hexdigest() != item.sha256:
         raise ConflictError("Saved matching input changed")
     payload = json.loads(data)
     matches = payload["matches"]
-    if society_id is None:
-        match = next((r for r in matches if r["state"] == "matched"), next(iter(matches), None))
-    else:
-        match = next((r for r in matches if r["society_object_id"] == society_id), None)
-        if match is None:
-            raise InvalidInputError("The requested society_object_id is absent from this input")
+
     rule = payload["foundation"]["language-society"]
     result = {
         "id": run.id, "title": run.title, "matching_file": name, "sha256": item.sha256,
@@ -1091,6 +1093,10 @@ def read_bound_assignment(service, run, name, society_id=None):
     }
     if society_id is None:
         result["summary"] = _bound_assignment_summary(payload, run.id, name)
+        return result
+    match = next((r for r in matches if r["society_object_id"] == society_id), None)
+    result["society_object_id"] = society_id
+    result["record_status"] = "present" if match is not None else "absent_from_input"
     if match:
         society = match["society_object_id"]
         snapshot = payload.get("candidates")
@@ -1098,12 +1104,14 @@ def read_bound_assignment(service, run, name, society_id=None):
             [row for row in snapshot if row["society_object_id"] == society]
             if snapshot is not None else None
         )
-        result["decision_example"] = explain_assignment({
-            "match": match, "candidates": candidates or [],
+        original = {
+            "match": match,
             "society": next(r for r in payload["societies"] if r["object_id"] == society),
             "selected_language": next((r for r in payload["languages"]
                                        if r["object_id"] == match["language_object_id"]), None),
-        })
+        }
+        result["original_records"] = original
+        result["decision_example"] = explain_assignment({**original, "candidates": candidates or []})
         result["candidates"] = candidates
     return result
 

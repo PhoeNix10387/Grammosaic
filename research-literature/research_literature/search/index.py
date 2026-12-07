@@ -208,20 +208,17 @@ class LiteratureSearchIndex:
     def lexical(
         self, query: str, limit: int = 20, *, work_ids: list[str] | None = None
     ) -> list[tuple[int, float]]:
+        """Return lower-is-better BM25 scores, or negated RRF scores for mixed queries."""
         if limit <= 0 or not query.strip() or work_ids == []:
             return []
-        han = _HAN.search(query)
-        if han:
-            table = "fts_trigrams"
-            match = '"' + han.group(0).replace('"', '""') + '"'
-        else:
-            table = "fts_words"
-            words = [w.casefold() for w in _WORDS.findall(query) if w.casefold() not in _COMMON]
-            if not words:
-                return []
-            match = " OR ".join('"' + w.replace('"', '""') + '"' for w in words)
+        phrases = _HAN.findall(query)
+        words = [
+            word.casefold()
+            for word in _WORDS.findall(_HAN.sub(" ", query))
+            if word.casefold() not in _COMMON
+        ]
         scope = ""
-        parameters = [match]
+        parameters = []
         if work_ids is not None:
             scope = (
                 " AND rowid IN (SELECT ordinal FROM passages WHERE work_id IN "
@@ -229,12 +226,22 @@ class LiteratureSearchIndex:
             )
             parameters.append(json.dumps(work_ids))
         parameters.append(limit)
-        rows = self.db.execute(
-            f"SELECT rowid,bm25({table}) FROM {table} WHERE {table} MATCH ? "
-            f"{scope} ORDER BY bm25({table}),rowid LIMIT ?",
-            parameters,
-        )
-        return [(int(row), float(score)) for row, score in rows]
+        channels = {}
+        for table, terms in (("fts_words", words), ("fts_trigrams", phrases)):
+            if not terms:
+                continue
+            match = " OR ".join(f'"{term}"' for term in sorted(set(terms)))
+            rows = self.db.execute(
+                f"SELECT rowid,bm25({table}) FROM {table} WHERE {table} MATCH ? "
+                f"{scope} ORDER BY bm25({table}),rowid LIMIT ?",
+                [match, *parameters],
+            )
+            channels[table] = [(int(row), float(score)) for row, score in rows]
+        if len(channels) <= 1:
+            return next(iter(channels.values()), [])
+        # BM25 scores from different tokenizers are not directly comparable.
+        ranked = fuse_rrf(channels, 60)[:limit]
+        return [(int(item["row"]), -float(item["rrf_score"])) for item in ranked]
 
     def hybrid(
         self,

@@ -512,7 +512,7 @@ def register_tools(self, *, standalone_web=False):
             "Read a saved code run, generating code, artifacts and exact input provenance.",
             "Read run status, declared scientific scope and artifact identities/counts. "
             "Read the script, input manifest, original inputs, stdout and file provenance "
-            "through exact detail references. Use matching_file for the frozen assignment "
+            "through exact detail references. Each matching input provides a source-scoped assignment_read. Use matching_file for the frozen assignment "
             "counts by assignment state, qualification and selection reason. Use counts to check "
             "whether examples exist, and example_ids to select a society_object_id for its original "
             "candidate alternatives. Distance can be recorded without deciding the match.",

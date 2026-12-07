@@ -14,6 +14,8 @@
 
 材料写入和依赖由[研究材料](../../grammosaic/research/materials.py)、[采用变更](../../grammosaic/research/adoption_changes.py)与[准备冻结](../../grammosaic/research/preparation_adoptions.py)处理。研究层负责决定使用哪份资料，数值方法接受已解析的观察、预测项和抽样条件。[单宽表读写](data-modeling/analysis-wide.md) · [模型起始配置](data-modeling/additive-relationship-v3.md) · [统计计算接口](../../../research-methods/README.md)
 
+语言—社会共同样本按所选配对来源的原语言对象键查找固定配对。同一来源有多列测量时，所有列提供的对象键均参与定位，材料范围和可用观察按列判断。调整列序不改变候选配对或缺失原因。
+
 ## 开放代码、图形与原行
 
 输入清单将各项材料、上传件和既有产物绑定到这次运行。产物以运行和文件名定位。原生图从保存的数表选取原行、列和图元标识，支持成员展开的汇总图还需绑定成员表。用户点选图元讨论时，工作台传递原图及其选区。图形作者保存的局部发现引用同一组对象，才能从发现返回图上高亮。领域图沿已保存的探索样本读取地图、分类森林及缺失组的成员。静态图可以作为证据呈现，其像素本身没有行身份。[开放计算输入](../../grammosaic/research/code_inputs.py) · [数表与图元映射](../../grammosaic/research/code_views.py) · [领域图形](../../grammosaic/research/visualizations.py) · [具体交互](../technical-manual/shared-workbench.md#观察与指向)

@@ -313,8 +313,8 @@ def select_sample(
                 "The selected language measurements need an explicit common object source "
                 "for the installed language-society correspondence."
             )
-        anchor = next((v for v in languages if sources_by_column[v] == language_source), None)
-        if anchor is None:
+        matching_columns = [v for v in languages if sources_by_column[v] == language_source]
+        if not matching_columns:
             raise InvalidInputError(
                 "Matching language source must have a selected language variable"
             )
@@ -353,9 +353,13 @@ def select_sample(
         assigned_languages = {
             m.language_object_key for m in matching.societies if m.language_object_key is not None
         }
+        matching_keys = {
+            identity: {key for v in matching_columns for key, _ in group.get(v, [])}
+            for identity, group in lang_groups.items()
+        }
         language_lookup = {}
         for identity, group in lang_groups.items():
-            for key, _ in group.get(anchor, []):
+            for key in matching_keys[identity]:
                 language_lookup[key] = (identity, group)
         linked_languages = set()
         for society_key, group in society_groups.items():
@@ -372,15 +376,15 @@ def select_sample(
                 linked_languages.add(identity)
         for identity, group in lang_groups.items():
             if identity not in linked_languages:
-                anchor_keys = [key for key, _ in group.get(anchor, [])]
+                source_keys = matching_keys[identity]
                 link_reason = (
                     "matching_language_record_unavailable"
-                    if not anchor_keys
+                    if not source_keys
                     else "fixed_society_outside_scope"
-                    if assigned_languages.intersection(anchor_keys)
+                    if assigned_languages.intersection(source_keys)
                     else "no_fixed_pair"
                 )
-                language_key = anchor_keys[0] if len(anchor_keys) == 1 else identity
+                language_key = next(iter(source_keys)) if len(source_keys) == 1 else identity
                 candidates.append((language_key, None, group, link_reason))
     else:
         for identity, group in (lang_groups if languages else society_groups).items():

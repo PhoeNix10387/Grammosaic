@@ -87,14 +87,9 @@ def source_rows(data, query):
         names = available if selected is None else selected
         if not names or set(names) - set(available):
             raise ValueError(f"Select columns from {available}")
-        definitions = [
-            {"field": name, "datatype": "string"} for name in names if name in identity
-        ]
-        definitions += [
-            {"field": col["variable_id"], **col}
-            for col in result["columns"]
-            if col["variable_id"] in names
-        ]
+        fields = {name: {"datatype": "string"} for name in identity}
+        fields.update({col["variable_id"]: col for col in result["columns"]})
+        definitions = [{"field": name, **fields[name]} for name in names]
         rows = ({name: row[name] for name in names} for row in result["rows"])
         return (
             rows,
@@ -183,6 +178,11 @@ def source_rows(data, query):
         definitions = [{"field": name, **fields[name]} for name in names]
         return rows, definitions, {}
     if form == "coverage":
+        if selected is not None and "_source_row" in selected:
+            raise ValueError(
+                "_source_row is unavailable for form=coverage; "
+                "use form=table with table=variable_coverage for stored rows"
+            )
         if grambank:
             rows = data.coverage(**selection)
         elif selection["society_ids"] is not None:

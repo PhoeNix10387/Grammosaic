@@ -113,6 +113,34 @@ def test_report_is_partial_and_escapes_research_text():
     relationships.jobs.assert_not_called()
 
 
+@pytest.mark.parametrize("kind", ["prior", "posterior"])
+def test_probability_only_reports_do_not_describe_generated_replications(kind):
+    from grammosaic.app.report_rendering import predictive_section
+
+    result_id = "result" if kind == "posterior" else None
+    review = SimpleNamespace(
+        kind=kind,
+        status="complete",
+        value=predictive_example(
+            kind=kind, result_id=result_id, replicated_language_y=None
+        ),
+    )
+    relationships = SimpleNamespace(predictive_review=lambda *_: review)
+    run = dict(result_handle="handle", content_result_id=result_id) if result_id else None
+    summary = {}
+    html = predictive_section(
+        relationships, "owner", "research", "job", "input", kind, run, saved_checks=summary
+    )
+
+    assert summary[kind]["checks"] == []
+    assert "仅概率分布" in html
+    assert "尚无可呈现的复制响应统计量" in html
+    assert '<figure class="predictive-check">' not in html
+    assert "生成一次 Bernoulli 复制观察" not in html
+    assert "每语言生成一次响应" not in html
+    assert "每语言复制一次响应" not in html
+
+
 def test_predictive_risks_stay_visible_and_generic_guidance_stays_in_details():
     from research_methods.models.binary.predictive_types import PredictiveCheck
 

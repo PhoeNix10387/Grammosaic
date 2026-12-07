@@ -396,3 +396,66 @@ it("refreshes bag changes while retaining newer local edits", async () => {
   expect(result.current.draft.notes).toBe("New local note");
   unmount();
 });
+
+it("acknowledges a late edit receipt without rolling back refreshed material or text", async () => {
+  const receipt = deferred<Research>();
+  const saved = { ...initial, version: 2, notes: "Submitted note" };
+  const measurement = material({ id: "grambank:GB001", sha256: "g" });
+  const newer = {
+    ...saved,
+    version: 3,
+    bag: [measurement.id],
+    materials: [measurement],
+    notes: "Later server note",
+  };
+  mock.mockReturnValueOnce(receipt.promise).mockResolvedValueOnce(newer);
+  const { result, unmount } = renderHook(() => useStudy(initial));
+  act(() => result.current.edit({ notes: saved.notes }));
+  let saving!: Promise<void>;
+  act(() => {
+    saving = result.current.flush();
+  });
+  await act(() => result.current.refresh());
+  await act(async () => {
+    receipt.resolve(saved);
+    await saving;
+  });
+
+  expect(mock).toHaveBeenCalledTimes(2);
+  expect(result.current.server).toEqual(newer);
+  expect(result.current.draft.notes).toBe(newer.notes);
+  expect(result.current.status).toBe("已保存");
+  unmount();
+});
+
+it("acknowledges a late view receipt without rolling back a refreshed view", async () => {
+  const receipt = deferred<Research>();
+  const saved = {
+    ...initial,
+    view_version: 2,
+    view: { ...initial.view, analysis_scroll: 80 },
+  };
+  const newer = {
+    ...saved,
+    view_version: 3,
+    view: { ...saved.view, analysis_scroll: 180 },
+  };
+  mock.mockReturnValueOnce(receipt.promise).mockResolvedValueOnce(newer);
+  const { result, unmount } = renderHook(() => useStudy(initial));
+  act(() => result.current.saveContext(saved.view));
+  let saving!: Promise<void>;
+  act(() => {
+    saving = result.current.flush();
+  });
+  await act(() => result.current.refresh());
+  await act(async () => {
+    receipt.resolve(saved);
+    await saving;
+  });
+
+  expect(mock).toHaveBeenCalledTimes(2);
+  expect(result.current.server).toEqual(newer);
+  expect(result.current.context).toEqual(newer.view);
+  expect(result.current.viewPending).toBe(false);
+  unmount();
+});

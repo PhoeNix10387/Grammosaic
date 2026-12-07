@@ -218,7 +218,15 @@ def test_worker_code_wait_continues_worker_then_notifies_parent(work):
         source.status = "succeeded"
         source.payload = {
             **source.payload,
-            "result": {"disposition": "wait_background"},
+            "result": {
+                "disposition": "wait_background",
+                "delivery": {
+                    "items": [
+                        {"id": "pending:" + identity, "state": "blocked"}
+                        for identity in (code_id, later_code_id)
+                    ]
+                },
+            },
         }
         for identity, status in [(code_id, "succeeded"), (later_code_id, "running")]:
             session.add(
@@ -258,7 +266,9 @@ def test_worker_code_wait_continues_worker_then_notifies_parent(work):
         assert frame["current_request"]["text"] == resumed["worker"]["question"]
         assert f"run_id={code_id}; status=succeeded" in frame["background_completion"]
         row.status = "succeeded"
-        row.payload = {**row.payload, "result": {"disposition": "wait_background"}}
+        row.payload = {**row.payload, "result": {"disposition": "wait_background", "delivery": {
+            "items": [{"id": "pending:" + later_code_id, "state": "blocked"}]
+        }}}
         later = session.get(CodeRunRow, later_code_id)
         later.payload = {**later.payload, "status": "succeeded"}
         session.commit()

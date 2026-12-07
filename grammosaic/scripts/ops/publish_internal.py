@@ -243,7 +243,7 @@ def publish(config, args, scratch, destination):
     retain_frontend_assets(release, retained)
     # SQLite online backup captures one consistent snapshot while the current
     # process continues serving tabs. The live database is shared through handover.
-    prepared = scratch / "verified"
+    prepared = scratch / destination.name
     save_release(release, prepared, path, hashes)
     if args.if_idle:
         require_idle(path, config.runtime_root / "uploads")

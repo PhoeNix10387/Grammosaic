@@ -27,6 +27,8 @@
 
 D-PLACE 长表默认给出观察身份、原值、编码、数值、来源缺失和数值问题，以及编码标签、变量 dataset、社会集。Grambank 长表默认给出观察 ID、language_id、变量、原值、Code_ID、source_missing、原代码文字 code_value 和原代码解释 code_label。备注、出处等补充字段可通过 columns 明确取出，或使用 table 形式读取全部字段。显式选列按调用者要求执行，查询条件仍保留在回执中。
 
+宽表按 `columns` 的顺序返回行和列定义，并以同一顺序导出。覆盖统计 `form=coverage` 不提供 `_source_row`。如需已存覆盖表的行号，请使用 `form=table`、`table=variable_coverage`。
+
 表级 filters 支持字段等值或列表匹配；在原字段上按来源文字匹配，None 匹配来源声明的 null。派生数值列使用其实际类型，布尔字段按来源声明匹配。通用表筛选与 long/wide 的变量、社会选择分别使用，不静默忽略不适用的参数。
 
 宽表保留所选对象全集及实际表示。D-PLACE 的对象是 society，Grambank 的对象是来源 languages 记录，可能属于 language、dialect 或 family 层级；长表以 observation 行计数。null_cells 表示输出列中的空值。原始表 raw 模式及 Grambank 的 raw 宽表保留原缺失标记，不能单凭 JSON null 数量判断来源缺失。

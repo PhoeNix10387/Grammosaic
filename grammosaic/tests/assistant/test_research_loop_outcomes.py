@@ -360,3 +360,39 @@ def test_review_followup_needs_treatment_of_its_own_review(step):
         agent.apply(decision)
     receipt["input"]["worker_id"] = "assigned"
     assert agent.apply(decision)["disposition"] == step.get("disposition", "answer")
+
+
+@pytest.mark.parametrize("fit", [False, True])
+def test_unbound_start_returns_choices_to_current_turn(fit, monkeypatch):
+    agent = driver()
+    question = (
+        "请拟合模型" if fit else
+        '请把三个社会变量设计限制到共享的 Grambank 语言子集，重算同一批五个特征的"取 1 / 联合可得"比例，仍然只做描述性计算：比较差值在限制后是否缩小。'
+    )
+    plans = [{"id": "within", "title": "语系内比较"}, {"id": "all", "title": "全部语言"}]
+    agent.ctx.research["plans"] = plans if fit else []
+    agent.start_request = SimpleNamespace(text=question, references=[])
+    first = response({"step": {"kind": "start", "target": None, "excerpt": question}})
+    original_apply = agent.apply
+    reads = []
+
+    def apply(decision):
+        if decision.step.kind == "tool":
+            reads.append(decision.step.name)
+            return {"status": "ok", "total": 0}
+        return original_apply(decision)
+
+    monkeypatch.setattr(agent, "apply", apply)
+    if not fit:
+        for name, args in [("code.list", {"view": "runs"}), ("code.read", {"run_id": "saved-run"})]:
+            agent.requirements.allowed_tools.append(name)
+            first["output"].extend(call(name, **args)["output"])
+    result = asyncio.run(agent.run(None, {}, saved=[
+        first, finish("answer", "请选择语系内比较或全部语言。" if fit else "继续使用共同样本。"),
+    ]))
+    feedback = next(row["feedback"] for row in agent.records if "feedback" in row)
+    assert feedback["error"]["code"] == "unbound_fit_target"
+    assert ("语系内比较" in feedback["error"]["message"]) == fit
+    assert reads == ([] if fit else ["code.list", "code.read"])
+    assert result["disposition"] == "answer"
+    assert agent.ctx.start_context is None

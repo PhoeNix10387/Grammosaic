@@ -6,10 +6,50 @@ import os
 from pathlib import Path
 
 import pytest
-from test_wals import make_source
-
 from research_data.access import DuplicateObservationError, open_database
 from research_data.preprocessing.wals import prepare
+from research_data.tools import call_tool
+from test_wals import make_source
+
+
+def _check_selected_source_columns(path, variable, target):
+    arguments = {
+        "database": "wals",
+        "language_ids": ["eng"],
+        "variable_ids": [variable],
+    }
+    coverage = call_tool(
+        "data_read",
+        arguments | {"form": "coverage", "columns": ["_source_row"]},
+        path=path,
+    )
+    assert coverage["error"]["code"] == "invalid_request"
+    assert (
+        "_source_row is unavailable for form=coverage" in coverage["error"]["message"]
+    )
+
+    names = [variable, "language_id"]
+    arguments |= {"form": "wide", "columns": names}
+    preview = call_tool("data_read", arguments | {"mode": "preview"}, path=path)
+    assert preview["ok"], preview
+    assert [c["field"] for c in preview["columns"]] == names
+    assert list(preview["rows"][0]) == names
+    export = call_tool(
+        "data_read",
+        arguments
+        | {"mode": "export", "output_format": "csv", "output_path": str(target)},
+        path=path,
+    )
+    assert export["ok"], export
+    with target.open(newline="", encoding="utf8") as stream:
+        assert next(csv.reader(stream)) == names
+
+
+def test_selected_source_columns(tmp_path):
+    source = make_source(tmp_path / "source")
+    out = tmp_path / "prepared"
+    prepare(source, out)
+    _check_selected_source_columns(out / "data.sqlite", "39A", tmp_path / "wide.csv")
 
 
 def test_missing_duplicate_and_population(tmp_path):
@@ -139,3 +179,4 @@ def test_real_readable_chapters_and_wide(tmp_path):
         assert sum(r["5A"] == "Other" for r in wide) == 242
         assert data.chapter("39")["variable_ids"] == ["39A", "39B"]
         assert len(data.chapter("144")["variable_ids"]) == 25
+    _check_selected_source_columns(out / "data.sqlite", "81A", tmp_path / "wide.csv")

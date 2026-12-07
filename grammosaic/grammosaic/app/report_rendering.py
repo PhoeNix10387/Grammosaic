@@ -96,23 +96,30 @@ def _render_predictive(review, summary):
     from grammosaic.app.report_figures import render_predictive_figure
 
     parts.append(render_predictive_figure(summary))
-    parts.append(
-        "<p>"
-        + (
-            "固定原观察设计，由所列模型组件的联合先验在看到Y之前每语言生成一次响应。"
-            if review.kind == "prior"
-            else (
-                "固定原观察设计，条件于本次拟合已估计的依赖效应每语言复制一次响应；不验证新组泛化。"
+    replicated = value.status == "replicated_data_check"
+    if replicated:
+        parts.append(
+            "<p>"
+            + (
+                "固定原观察设计，由所列模型组件的联合先验在看到Y之前每语言生成一次响应。"
+                if review.kind == "prior"
+                else (
+                    "固定原观察设计，条件于本次拟合已估计的依赖效应每语言复制一次响应；"
+                    "不验证新组泛化。"
+                )
             )
+            + "社会类别和Area按原语言内贡献权重分组，贡献权重和不是记录条数或ESS。</p>"
         )
-        + "社会类别和Area按原语言内贡献权重分组，贡献权重和不是记录条数或ESS。</p>"
-    )
-    parts.append("<p>预测摘要用于检查模型与观察的相容性；预测尾比例不是经过校准的 p 值。</p>")
+        parts.append(
+            "<p>预测摘要用于检查模型与观察的相容性；预测尾比例不是经过校准的 p 值。</p>"
+        )
     if value.warnings:
         parts.append("<p>检查限制：" + text("；".join(value.warnings)) + "</p>")
+    sampling = "再转为概率"
+    if replicated:
+        sampling += "并生成一次 Bernoulli 复制观察"
     parts.append(
-        f"<p>随机种子：{value.seed}；每语言先平均完整线性预测量，"
-        "再转为概率并生成一次 Bernoulli 复制观察。</p>"
+        f"<p>随机种子：{value.seed}；每语言先平均完整线性预测量，{sampling}。</p>"
     )
     return "".join(parts)
 

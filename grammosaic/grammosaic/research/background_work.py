@@ -400,16 +400,55 @@ def acknowledge(service, owner, research_id, task_id, generation, delegation_id,
         session.commit()
 
 
-def pending_status(work):
+def _pending_delivery_ids(source):
+    """The finish receipt identifies the work promised to this discussion."""
+    result = source.payload.get("result") or {}
+    return {
+        item["id"].removeprefix("pending:")
+        for item in (result.get("delivery") or {}).get("items", [])
+        if item["id"].startswith("pending:") and item["state"] == "blocked"
+    }
+
+
+def outstanding_code_ids(session, origin, current):
+    """Follow only receipts on this background line. A local answer covers its own notice."""
+    pending = _pending_delivery_ids(origin)
+    line = set()
+    turn = current
+    while turn is not None and turn.id != origin.id:
+        parent = background_parent(turn)
+        if turn.id in line or parent is None or not _inherits_background(turn, parent):
+            return _pending_delivery_ids(origin)
+        line.add(turn.id)
+        if (turn.payload.get("result") or {}).get("disposition") in {"wait_background", "deliver"}:
+            pending &= _pending_delivery_ids(turn)
+        turn = session.get(TaskRow, parent[0])
+        if turn is None or turn.generation != parent[1]:
+            return _pending_delivery_ids(origin)
+    return pending
+
+
+def pending_status(work, *, unseen_code_ids=frozenset()):
     return [
         {key: item[key] for key in ("kind", "id", "generation", "status")}
         for item in work
-        if item["status"] in ACTIVE
+        if item["status"] in ACTIVE or (
+            # The finish response was based on a frame where this run was active.
+            # Preserve its place in the receipt even if it finished in the meantime.
+            item["kind"] == "code"
+            and item["id"] in unseen_code_ids
+            and item["status"] in {"succeeded", "failed", "timed_out"}
+        )
     ]
 
 
-def pending_for_task(service, owner, research_id, task_id, generation):
-    return pending_status(status_for_task(service, owner, research_id, task_id, generation))
+def pending_for_task(
+    service, owner, research_id, task_id, generation, *, unseen_code_ids=frozenset()
+):
+    return pending_status(
+        status_for_task(service, owner, research_id, task_id, generation),
+        unseen_code_ids=unseen_code_ids,
+    )
 
 
 def mark_ess(row):
@@ -622,6 +661,17 @@ def deliver(service, owner, research_id, *, task_id=None):
                         row.binding.get("preparation_overview_origin")
                         if kind == "preparation" else None
                     )
+                    if kind == "code":
+                        task_context = row.payload.get("task_context") or {}
+                        parent = session.get(TaskRow, task_context["task_id"])
+                        if (
+                            parent is not None
+                            and parent.generation == task_context.get("generation")
+                            and parent.status == "succeeded"
+                            and row.id not in outstanding_code_ids(session, parent, source)
+                        ):
+                            _record_delivery(kind, row, context, parent.id)
+                            continue
                     if origin and row.status == "stopped" and (
                         origin not in nonstopped_preparation_origins
                     ):
