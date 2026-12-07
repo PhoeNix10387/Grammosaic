@@ -1,7 +1,8 @@
-export const sampleReason = (reason: string) =>
+export const sampleReason = (reason: string, fallback = reason) =>
   (
     ({
       missing: "缺失",
+      outside_material_scope: "超出该材料选定的范围",
       outside_category_selection: "未纳入",
       source_missing: "来源缺失",
       no_observation: "无原观察",
@@ -29,7 +30,7 @@ export const sampleReason = (reason: string) =>
       different_fixed_pair: "采用了不同的固定配对",
       not_in_frozen_model_sample: "未进入原模型样本",
     }) as Record<string, string>
-  )[reason] ?? reason;
+  )[reason] ?? fallback;
 
 const reasons: Record<string, string> = {
   usable: "有效",
@@ -61,7 +62,7 @@ const reasons: Record<string, string> = {
 export function savedMeasurementReason(reason: string) {
   if (reason.startsWith("unavailable_input:")) {
     const parts = reason.split(":");
-    return `原输入不可用：${reasons[parts.at(-1)!] ?? "尚未确定"}`;
+    return `原输入不可用：${reasons[parts.at(-1)!] ?? sampleReason(parts.at(-1)!, "尚未确定")}`;
   }
-  return reasons[reason] ?? reason;
+  return reasons[reason] ?? sampleReason(reason);
 }

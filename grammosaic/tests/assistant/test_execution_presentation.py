@@ -96,7 +96,8 @@ def test_evidence_directory_offers_fresh_exploration_only_for_owned_permitted_ma
 
 
 
-def test_code_execute_opens_only_permitted_companion_readers(tools):
+def test_code_readers_follow_saved_artifacts_within_the_permitted_surface(tools):
+    from grammosaic.assistant.tools.native_bindings import direct_readers
     from grammosaic.assistant.workflows.runner import TaskRequirements
 
     agent = ResearchAgent(
@@ -107,6 +108,12 @@ def test_code_execute_opens_only_permitted_companion_readers(tools):
             discoverable_tools=["code.read", "code.artifact"],
         ),
     )
+    _, _, dispatch = agent.native_surface()
+    assert "code__execute" in dispatch
+    assert not {"code__read", "code__artifact"} & dispatch.keys()
+    run = {"id": "saved", "status": "succeeded", "artifacts": [{"name": "table.csv"}]}
+    receipt = compact({"tool": "code.execute", "status": "ok", "result_ref": "E1", "data": {"value": run}})
+    agent.open_tools(direct_readers(agent.permitted_routes(), receipt))
     _, _, dispatch = agent.native_surface()
     assert {"code__execute", "code__read", "code__artifact"} <= dispatch.keys()
     assert "code__list" not in dispatch and "chart__save" not in dispatch
@@ -205,7 +212,9 @@ def test_saved_input_manifest_is_readable_without_repeating_its_object_keys(name
     original = {"tool": name, "status": "ok", "result_ref": ref, "data": {"value": run}}
     shown = compact(original)
     view = shown["data"]["value"]
-    assert ("figure_from_table" in shown) == (name == "code.execute")
+    assert shown["chart_source"] == {
+        "tool": "chart.save", "run_id": "original", "csv_files": ["coverage.pairing.csv"]
+    }
     assert shown["artifact_reads"] == [{
         "tool": "code.artifact",
         "arguments": {"run_id": "original", "name": "coverage.pairing.csv"},
@@ -426,3 +435,34 @@ def test_population_overview_survives_root_reread_with_all_detail_rows(tool, fie
             assert _parent_read(results, original, pointer)["data"]["value"] == resolve(
                 results, read["arguments"]["result_ref"]
             )
+
+
+def test_saved_csv_numeric_ranges_only_summarize_exact_numeric_columns():
+    from grammosaic.assistant.workflows.tabular_feedback import column_ranges
+
+    n, ranges = column_ranges(["unlabeled", "empty", "mixed", "nonfinite"], [
+        ["9007199254740993", "", "unavailable", "1"],
+        ["9007199254740992", "", "2", "NaN"],
+        ["", "", "3", "2"],
+    ])
+    assert n == 3
+    assert ranges == {"unlabeled": {"min": "9007199254740992", "max": "9007199254740993", "nonblank_rows": 2}}
+    assert column_ranges(["a", "a"], [["1", "2"]]) == (1, {})
+
+def test_run_overview_only_links_inputs_with_declared_origins():
+    from grammosaic.assistant.workflows.code_feedback import code_run_feedback
+
+    files = [
+        {"kind": "artifact", "run_id": "earlier", "artifact_name": "data.csv", "name": "sample"},
+        {"kind": "run_input", "run_id": "earlier", "name": "input"},
+        {"kind": "source_table", "name": "unrelated"},
+    ]
+    value = {"id": "view", "status": "succeeded", "files": files}
+    result = {"result_ref": "E1", "tool": "code.read", "status": "ok", "data": {"value": value}}
+    viewed = code_run_feedback(result, "code.read", result["data"], value)["data"]["value"]
+    assert viewed["other_saved_runs"] == {"tool": "code.list", "arguments": {"view": "runs"}}
+    artifact, frozen, unrelated = viewed["files"]
+    assert artifact["source_read"] == {"tool": "code.artifact", "arguments": {"run_id": "earlier", "name": "data.csv"}}
+    assert frozen["source_read"] == {"tool": "code.read", "arguments": {"run_id": "earlier"}}
+    assert unrelated == files[2]
+    assert all("source_read" not in row for row in files)

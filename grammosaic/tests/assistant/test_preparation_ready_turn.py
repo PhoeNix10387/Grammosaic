@@ -287,6 +287,9 @@ def test_ready_runs_only_description_and_retains_facts(
             assert "variable_definitions" not in overview
             assert overview["wide_schema"]["status"] == "ok"
             if len(calls) == 1:
+                available = {tool["name"] for tool in kwargs["tools"]}
+                assert {"analysis__job", "data__wide_page"} <= available
+                assert not {"code__read", "analysis__result", "workspace__report__read"} & available
                 names = ["data.wide_page"]
                 if report_requested:
                     names += [

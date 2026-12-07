@@ -14,12 +14,9 @@ from pydantic import Field, model_validator
 from sqlalchemy import JSON, func, select, text, tuple_
 
 from grammosaic.app.storage import (
-    PATH_ARTIFACT_FIELDS,
-    PATH_ARTIFACT_FILTER_SQL,
-    PATH_ARTIFACT_INDEX,
-    PATH_ARTIFACT_PROJECTION_SQL,
     ArtifactRow,
     CodeRunRow,
+    CommonSampleRow,
     MemoryRow,
     PreparationRow,
     ReceiptRecord,
@@ -31,6 +28,7 @@ from grammosaic.app.storage import (
     VisualizationRow,
 )
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.key_comparisons import KeyComparison, read_key_comparisons
 from grammosaic.research.memory_contracts import (
     ClosureReview,
@@ -44,7 +42,7 @@ from grammosaic.research.memory_contracts import (
     record_reading,
 )
 from grammosaic.research.objects import ChoiceOrigin, Operation, RecordTarget
-from grammosaic.research.quantity_readings import cited_quantities
+from grammosaic.research.quantity_readings import CitedQuantity, cited_quantities
 
 _PRESERVED_SCIENTIFIC_FIELDS = (
     "judgment_kind",
@@ -321,114 +319,16 @@ def _artifact_directory(session, research_id, references):
     return by_task
 
 
-def _target_references(session, research_id, references):
-    """Classify just the requested receipts; the event log is not their authority."""
-    if not references:
-        return references
-    known_noncode = session.execute(
-        select(ArtifactRow.task_id, ArtifactRow.ref).join(TaskRow).where(
-            TaskRow.research_id == research_id,
-            tuple_(ArtifactRow.task_id, ArtifactRow.ref).in_(references),
-            ArtifactRow.payload["tool"].as_string().not_in(("code.read", "code.execute", "code.artifact")),
-        )
-    )
-    # An absent task-local alias can still resolve to a saved content-addressed
-    # receipt in this study. The ordinary artifact directory checks that identity.
-    return references.difference(known_noncode)
-
-
-def _targets(entry, artifacts, references=()):
-    """Use exact read identities and the saved discussion target, never live UI selection."""
+def _bound_targets(entry):
+    """A judgment's stated scope and its frozen analysis bindings define its subject."""
     targets = list(entry.targets)
     for binding in entry.bindings:
         if binding.analysis_result:
             targets.append(RecordTarget(kind="result", id=binding.analysis_result))
         elif binding.analysis_input_job:
             targets.append(RecordTarget(kind="job", id=binding.analysis_input_job))
-    for ref in entry.evidence_refs:
-        artifact = artifacts.get(ref.partition("#")[0], {})
-        if artifact.get("status") != "ok":
-            continue
-        value = artifact.get("data", {}).get("value", {})
-        tool = artifact.get("tool")
-        if tool in {"code.execute", "code.read"} and value.get("id"):
-            matches = [
-                item.get("request", {})
-                for item in references
-                if item.get("request", {}).get("kind") == "code"
-                and item["request"].get("run_id") == value["id"]
-                and item["request"].get("artifact_name")
-            ]
-            targets.extend(
-                RecordTarget(kind="code", id=value["id"], artifact_name=item["artifact_name"])
-                for item in matches
-            ) if matches else targets.append(RecordTarget(kind="code", id=value["id"]))
-        elif tool == "code.artifact" and value.get("run_id"):
-            targets.append(
-                RecordTarget(kind="code", id=value["run_id"], artifact_name=value["name"])
-            )
     return list({t.model_dump_json(): t for t in targets}.values())
 
-
-def _receipt_sql(sql, alias):
-    return sql.replace("json_extract(payload,", f"json_extract({alias}.payload,")
-
-
-_SAVED_RECEIPT_PROJECTION = _receipt_sql(PATH_ARTIFACT_PROJECTION_SQL, "saved")
-_ORIGINAL_RECEIPT_PROJECTION = _receipt_sql(PATH_ARTIFACT_PROJECTION_SQL, "original")
-_RECEIPT_FIELDS = tuple(PATH_ARTIFACT_FIELDS)
-_RECEIPT_TOOL = _RECEIPT_FIELDS.index("tool")
-_RECEIPT_REF = _RECEIPT_FIELDS.index("result_ref")
-_SAVED_OBJECT_IDS = ", ".join(
-    f"json_extract({_SAVED_RECEIPT_PROJECTION}, '$[{_RECEIPT_FIELDS.index(field)}]')"
-    for field in ("result_id", "binding_result", "code_id", "code_run_id")
-)
-_CONTENT_RECEIPT = re.compile(r"result:[0-9a-f]{64}")
-
-# Drive exact aliases through the requested rows and reuse the compact path index.
-# Noncandidate receipts never need their scientific bodies inspected.
-_EVIDENCE_RECEIPTS = text(f"""
-    WITH requested AS (
-        SELECT key AS number, value->>0 AS task_id, value->>1 AS ref,
-               value->>2 AS exact, value->>3 AS path
-        FROM json_each(:addresses)
-    )
-    SELECT requested.number, saved.task_id, saved.ref,
-           {_SAVED_RECEIPT_PROJECTION} AS projection,
-           CASE WHEN json_extract({_SAVED_RECEIPT_PROJECTION}, '$[{_RECEIPT_TOOL}]')
-                     IN ('code.read', 'code.execute', 'code.artifact')
-                THEN json_extract(
-                    saved.payload, '$.input.name', '$.data.value.name', '$.data.value.status',
-                    '$.data.value.research_id'
-                )
-           END AS code_details,
-           json_type(saved.payload, requested.path) AS location_type,
-           json_type(saved.payload, '$.data.value') AS value_type
-    FROM requested
-    CROSS JOIN workspace_tasks source
-        ON source.id = requested.task_id AND source.research_id = :research_id
-    CROSS JOIN workspace_task_artifacts saved INDEXED BY {PATH_ARTIFACT_INDEX.name}
-        ON saved.ref = requested.ref
-        AND saved.task_id = coalesce(
-            (SELECT local.task_id FROM workspace_task_artifacts local
-             WHERE local.task_id = source.id AND local.ref = requested.ref),
-            (SELECT owned.id FROM workspace_tasks owned
-             CROSS JOIN workspace_task_artifacts original INDEXED BY {PATH_ARTIFACT_INDEX.name}
-             WHERE requested.exact AND owned.research_id = :research_id
-               AND original.task_id = owned.id AND original.ref = requested.ref
-               AND {_receipt_sql(PATH_ARTIFACT_FILTER_SQL, "original")}
-               AND json_extract({_ORIGINAL_RECEIPT_PROJECTION}, '$[{_RECEIPT_REF}]') = original.ref
-             ORDER BY owned.id LIMIT 1)
-        )
-    WHERE {_receipt_sql(PATH_ARTIFACT_FILTER_SQL, "saved")}
-      AND json_extract({_SAVED_RECEIPT_PROJECTION}, '$[{_RECEIPT_TOOL}]') IN (
-          'analysis.result', 'code.read', 'code.execute', 'code.artifact', 'evidence.result'
-      )
-      AND (:object_ids IS NULL
-          OR json_extract({_SAVED_RECEIPT_PROJECTION}, '$[{_RECEIPT_TOOL}]') = 'evidence.result'
-          OR EXISTS (SELECT 1 FROM json_each(:object_ids) AS object_id
-                     WHERE object_id.value IN ({_SAVED_OBJECT_IDS})))
-""").columns(projection=JSON, code_details=JSON)
 
 _OWNED_EVIDENCE_OBJECTS = text("""
     WITH requested AS (
@@ -451,183 +351,107 @@ _OWNED_EVIDENCE_OBJECTS = text("""
 """)
 
 
-def _receipt_pointer(pointer):
-    """Translate a stored JSON pointer without reading the cited value."""
-    if not pointer:
-        return ()
-    if not pointer.startswith("/") or re.search(r"~(?![01])", pointer):
-        return None
-    return tuple(part.replace("~1", "/").replace("~0", "~") for part in pointer[1:].split("/"))
+def task_citation_index(session, research_id, task_id, output, issued=None):
+    """Resolve the actual citations once at delivery. Never fetch unrelated observations."""
+    from grammosaic.app.evidence.references import original_evidence_location, resolve
 
+    claims = list(output.get("claims") or [])
+    parents = []
+    for section in ("plan_reviews", "result_interpretations"):
+        for reading in output.get(section) or []:
+            parents.append(reading["plan_ref" if section == "plan_reviews" else "result_ref"])
+            claims.append(reading)
+            for field in ("claims", "caveats", "unresolved"):
+                claims.extend(c for c in reading.get(field) or [] if isinstance(c, dict))
+    refs = dict.fromkeys(ref for claim in claims for key in ("evidence_refs", "analysis_fact_refs", "fact_refs")
+                         for ref in (claim.get(key) or []))
+    refs.update(dict.fromkeys(parents))
+    known = {}
+    locations = {}
+    quantities = {}
+    for ref in refs:
+        source_task = task_id
 
-def _receipt_json_path(parts):
-    return "$" + "".join(
-        f"[{part}]" if re.fullmatch(r"0|[1-9][0-9]*", part)
-        else "." + json.dumps(part, ensure_ascii=False)
-        for part in parts
-    )
+        def load(root):
+            nonlocal source_task
+            key = source_task, root
+            if key not in known:
+                if source_task == task_id and issued and root in issued:
+                    known[key] = source_task, issued[root]
+                else:
+                    query = select(ArtifactRow.task_id, ArtifactRow.payload).join(TaskRow).where(
+                        TaskRow.research_id == research_id, ArtifactRow.ref == root
+                    )
+                    row = session.execute(query.where(TaskRow.id == source_task)).first()
+                    if row is None and re.fullmatch(r"result:[0-9a-f]{64}", root):
+                        row = session.execute(query.where(
+                            ArtifactRow.payload["result_ref"].as_string() == root
+                        ).order_by(TaskRow.id).limit(1)).first()
+                    known[key] = tuple(row) if row else (source_task, None)
+            source_task, artifact = known[key]
+            if artifact and artifact.get("research_id") in {None, research_id}:
+                return artifact
+            return None
 
-
-def _read_evidence_receipts(session, research_id, addresses, *, object_ids):
-    """Read only specifically cited locations. A local alias takes precedence."""
-    requested = []
-    candidates = []
-    for task_id, reference in addresses:
-        ref, _, pointer = reference.partition("#")
-        parts = _receipt_pointer(pointer)
-        if ref and parts is not None and (not parts or parts[0] == "data"):
-            requested.append((task_id, reference))
-            candidates.append((
-                task_id, ref, bool(_CONTENT_RECEIPT.fullmatch(ref)),
-                _receipt_json_path(parts),
-            ))
-    if not candidates:
-        return {}
-    return {
-        requested[row.number]: row
-        for row in session.execute(
-            _EVIDENCE_RECEIPTS,
-            {
-                "addresses": json.dumps(candidates), "research_id": research_id,
-                "object_ids": None if object_ids is None else json.dumps(sorted(object_ids)),
-            },
-        )
+        root = ref.partition("#")[0]
+        artifact = load(root)
+        if not artifact or artifact.get("status") != "ok":
+            continue
+        try:
+            original, address = original_evidence_location(artifact, load, ref)
+            if not original:
+                continue
+            pointer = address.partition("#")[2]
+            value = (original.get("data") or {}).get("value")
+            if isinstance(value, dict) and value.get("research_id") not in {None, research_id}:
+                continue
+            targets = cited_objects(original, pointer)
+            amounts = cited_quantities(ref, original, pointer)
+            if targets or amounts:
+                # An existing envelope alone does not establish that the cited row exists.
+                resolve({root: artifact}, ref)
+                if original is not artifact or address != ref:
+                    resolve({address.partition("#")[0]: original}, address)
+                if targets:
+                    locations[ref] = targets
+                if amounts:
+                    quantities[ref] = [amount.model_dump(mode="json") for amount in amounts]
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue  # Unresolved citations remain in the claim without a workbench link.
+    candidates = list(dict.fromkeys(
+        (t.kind, t.id, t.artifact_name) for targets in locations.values() for t in targets
+        if t.kind in {"code", "result"}
+    ))
+    owned = {
+        candidates[i] for i in session.scalars(_OWNED_EVIDENCE_OBJECTS, {
+            "objects": json.dumps(candidates), "research_id": research_id,
+        })
+    } if candidates else set()
+    owned_locations = {
+        ref: [target.model_dump(mode="json", exclude_none=True) for target in targets
+              if target.kind not in {"code", "result"} or (target.kind, target.id, target.artifact_name) in owned]
+        for ref, targets in locations.items()
     }
-
-
-_RESULT_METADATA = frozenset({
-    "input", "id", "result_id", "content_result_id", "run_id", "research_id",
-    "created_at", "status", "version", "read_only", "new_calculation",
-    "authorization_record_matches_input", "quantity_semantics", "changes_relationship_model",
-})
-
-
-def _cited_evidence_object(row, identity, pointer, research_id):
-    """Select object identities from the actual successful reader output."""
-    if row.value_type != "object":
-        return None
-    tool = identity["tool"]
-    if tool == "analysis.result":
-        if not (
-            pointer in ((), ("data",), ("data", "value"))
-            or pointer[:2] == ("data", "findings")
-            or pointer[:2] == ("data", "value") and pointer[2] not in _RESULT_METADATA
-        ):
-            return None
-        result_arg, result_binding = identity["result_id"], identity["binding_result"]
-        if result_arg and result_binding and result_arg != result_binding:
-            return None
-        return ("result", result_binding or result_arg, None)
-    if tool in {"code.read", "code.execute", "code.artifact"}:
-        name_arg, name, code_status, value_research = row.code_details
-        if value_research not in (None, research_id):
-            return None
-        if pointer not in ((), ("data",), ("data", "value")) and (
-            pointer[:2] != ("data", "value")
-            or pointer[2] in {"id", "run_id", "name", "research_id", "media_type"}
-        ):
-            return None
-        if tool == "code.artifact":
-            if not isinstance(name, str) or not name or (name_arg and name_arg != name):
-                return None
-            run_id = identity["code_run_id"]
-        else:
-            if tool == "code.execute" and code_status not in (None, "succeeded"):
-                return None
-            run_id, name = identity["code_id"], None
-        if identity["run_id"] and identity["run_id"] != run_id:
-            return None
-        return ("code", run_id, name)
-    return None
+    return {"citation_locations": owned_locations, "citation_quantities": quantities}
 
 
 def project_evidence_objects(session, research_id, entries, *, object_ids=None, record_ids=None):
-    """Locate cited output for exact reads or an explicitly focused object search."""
-    for entry in entries:
-        entry.evidence_objects = []
-    if object_ids is not None and not object_ids:
-        return
-    by_id = {entry.id: entry for entry in entries}
-    by_entry = {}
-    for entry in entries:
-        if not entry.source_task or (record_ids is not None and entry.id not in record_ids):
-            continue
-        previous = by_id.get(entry.supersedes)
-        # Older corrections can copy references without preserving which turn's
-        # alias they meant. Content-addressed references retain their identity.
-        inherited_aliases = (
-            set(previous.evidence_refs)
-            if previous is not None and previous.source_task != entry.source_task else set()
-        )
-        by_entry[entry.id] = [
-            (entry.source_task, ref) for ref in entry.evidence_refs
-            if ref not in inherited_aliases or _CONTENT_RECEIPT.fullmatch(ref.partition("#")[0])
-        ]
-    citations = {citation for addresses in by_entry.values() for citation in addresses}
-    if not citations:
-        return
-    pending = {citation: (citation, set(), None) for citation in sorted(citations)}
-    receipts, objects = {}, {}
-    while pending:
-        requested = {address for address, _, _ in pending.values()} - receipts.keys()
-        receipts.update(dict.fromkeys(requested))
-        receipts.update(_read_evidence_receipts(
-            session, research_id, sorted(requested), object_ids=object_ids
-        ))
-        following = {}
-        for citation, (address, seen, expected_type) in pending.items():
-            row = receipts.get(address)
-            if row is None or row.location_type is None or (
-                expected_type is not None and expected_type != row.location_type
-            ):
-                continue
-            identity = dict(zip(PATH_ARTIFACT_FIELDS, row.projection, strict=True))
-            if identity["research_id"] not in (None, research_id):
-                continue
-            pointer = address[1].partition("#")[2]
-            if identity["tool"] == "evidence.result":
-                original_ref = identity["evidence_ref"]
-                if row.value_type is None or not isinstance(original_ref, str) or not original_ref:
-                    continue
-                if pointer not in {"", "/data", "/data/value"} and not pointer.startswith(
-                    "/data/value/"
-                ):
-                    continue
-                original_root, _, original_pointer = original_ref.partition("#")
-                suffix = original_pointer
-                if pointer.startswith("/data/value/"):
-                    suffix += pointer.removeprefix("/data/value")
-                resolved = row.task_id, original_root + ("#" + suffix if suffix else "")
-                key = row.task_id, row.ref
-                if key not in seen:
-                    selected_type = (
-                        row.location_type if pointer.startswith("/data/value/") else row.value_type
-                    )
-                    following[citation] = resolved, seen | {key}, selected_type
-            else:
-                target = _cited_evidence_object(
-                    row, identity, _receipt_pointer(pointer), research_id
-                )
-                if target and isinstance(target[1], str) and target[1] and (
-                    object_ids is None or target[1] in object_ids
-                ):
-                    objects[citation] = target
-        pending = following
-    if not objects:
-        return
-    candidates = list(dict.fromkeys(objects.values()))
-    owned = {
-        candidates[index] for index in session.scalars(
-            _OWNED_EVIDENCE_OBJECTS,
-            {"objects": json.dumps(candidates), "research_id": research_id},
-        )
-    }
-    for entry in entries:
-        cited = dict.fromkeys(objects.get(address) for address in by_entry.get(entry.id, []))
-        entry.evidence_objects = [
-            RecordTarget(kind=target[0], id=target[1], artifact_name=target[2])
-            for target in cited if target in owned
-        ]
+    """Look up the sealed citation index of selected task judgments; detailed receipts stay on disk."""
+    selected = [entry for entry in entries if record_ids is None or entry.id in record_ids]
+    task_ids = {e.source_task for e in selected if e.id.startswith(f"task:{e.source_task}:") and e.evidence_refs}
+    indices = dict(session.execute(select(TaskRow.id, TaskRow.payload["citation_locations"]).where(
+        TaskRow.research_id == research_id, TaskRow.id.in_(task_ids)
+    )).all()) if task_ids else {}
+    for entry in selected:
+        if entry.id.startswith(f"task:{entry.source_task}:"):
+            index = indices.get(entry.source_task) or {}
+            for ref in entry.evidence_refs:
+                for location in index.get(ref, []):
+                    target = RecordTarget.model_validate(location)
+                    if target not in entry.evidence_objects:
+                        entry.evidence_objects.append(target)
+        if object_ids is not None:
+            entry.evidence_objects = [target for target in entry.evidence_objects if target.id in object_ids]
 
 
 def _scope_assessment(details, discussion_target, *, require_result_binding=False):
@@ -742,16 +566,12 @@ def _task_records(task_id, payload, artifacts, discussion_target):
     for origin in interpretation_provenance(task_id, payload, artifacts):
         origins[origin["entry_id"]] = origin
     entries.extend(interpretation_entries(task_id, payload, discussion_target, artifacts))
-    from grammosaic.app.evidence.references import original_evidence_location
-
+    quantities = payload.get("citation_quantities") or {}
     for item in entries:
-        for ref in item.evidence_refs:
-            artifact = artifacts.get(ref.partition("#")[0])
-            if artifact:
-                original, location = original_evidence_location(artifact, artifacts.get, ref)
-                if original and original.get("status") == "ok":
-                    pointer = location.partition("#")[2]
-                    item.quantity_readings.extend(cited_quantities(ref, original, pointer))
+        item.quantity_readings = [
+            CitedQuantity.model_validate(value)
+            for ref in item.evidence_refs for value in quantities.get(ref, [])
+        ]
         item.record_type = "finding"
         item.origin = ChoiceOrigin(
             actor="assistant",
@@ -759,7 +579,7 @@ def _task_records(task_id, payload, artifacts, discussion_target):
             message_event_id=payload.get("user_message_event_id"),
         )
         item.created_at = payload.get("created_at")
-        item.targets = _targets(item, artifacts, payload.get("references", []))
+        item.targets = _bound_targets(item)
     return entries, origins
 
 
@@ -845,7 +665,7 @@ def apply_corrections(
         select(MemoryRow).where(MemoryRow.research_id == research_id).order_by(MemoryRow.revision)
     ):
         version = row.revision
-        item = MemoryEntry.model_validate(row.payload)
+        item = MemoryEntry.from_saved(row.payload)
         prior = next((e for e in entries if e.id == item.supersedes), None)
         same_evidence = prior is not None and (
             not item.evidence_refs or set(item.evidence_refs) == set(prior.evidence_refs)
@@ -856,6 +676,8 @@ def apply_corrections(
                     setattr(item, field, getattr(prior, field))
             if same_evidence and not item.quantity_readings:
                 item.quantity_readings = prior.quantity_readings
+            if same_evidence and not item.evidence_objects:
+                item.evidence_objects = list(prior.evidence_objects)
             if same_evidence and not item.source_readings:
                 item.source_readings = prior.source_readings
             if same_evidence and not item.bindings:
@@ -931,7 +753,7 @@ def apply_corrections(
 def read_records(session, research, *, discussion_target=None, extra_entries=()):
     entries = list(extra_entries)
     durable = [
-        MemoryEntry.model_validate(payload)
+        MemoryEntry.from_saved(payload)
         for payload in session.scalars(
             select(MemoryRow.payload)
             .where(MemoryRow.research_id == research.id)
@@ -968,7 +790,7 @@ def read_records(session, research, *, discussion_target=None, extra_entries=())
                 TaskRow.payload["result"]["plan_reviews"],
                 TaskRow.payload["created_at"],
                 TaskRow.payload["user_message_event_id"],
-                TaskRow.payload["references"],
+                TaskRow.payload["citation_quantities"],
             )
             .where(
                 TaskRow.research_id == research.id,
@@ -987,9 +809,9 @@ def read_records(session, research, *, discussion_target=None, extra_entries=())
             },
             created,
             message,
-            refs,
+            quantities,
         )
-        for identity, claims, interpretations, reviews, created, message, refs in tasks
+        for identity, claims, interpretations, reviews, created, message, quantities in tasks
         if claims or interpretations or reviews
     ]
     # Detail identities are needed only for actual judgments, not every successful
@@ -997,7 +819,8 @@ def read_records(session, research, *, discussion_target=None, extra_entries=())
     # Task-local aliases take precedence. Cross-turn references to content-addressed
     # observations retain the original artifact without copying its saved body.
     judgment_tasks = {task_id for task_id, *_ in tasks}
-    references, target_references = set(), set()
+    references = set()
+    comparisons = set()
     for item in [*(entry for entry in entries if entry.record_type is not None), *durable]:
         if not item.source_task:
             continue
@@ -1005,9 +828,8 @@ def read_records(session, research, *, discussion_target=None, extra_entries=())
         # Deduplication compares the original basis of actual task judgments.
         # Other saved records already carry their bindings and explicit targets.
         if item.source_task in judgment_tasks:
+            comparisons.add(item.source_task)
             references.update(item_refs)
-        elif not item.targets:
-            target_references.update(item_refs)
     for task_id, result, _, _, _ in tasks:
         claims = list(result.get("claims", []))
         for section in ("result_interpretations", "plan_reviews"):
@@ -1022,21 +844,20 @@ def read_records(session, research, *, discussion_target=None, extra_entries=())
                 )
                 claims.extend(interpretation.get("claims", []))
         for claim in claims:
-            references.update(
-                (task_id, ref.partition("#")[0])
-                for ref in [*claim.get("evidence_refs", []), *claim.get("analysis_fact_refs", [])]
-            )
-    references.update(_target_references(session, research.id, target_references))
+            needed = list(claim.get("analysis_fact_refs", []))
+            if task_id in comparisons:
+                needed.extend(claim.get("evidence_refs", []))
+            references.update((task_id, ref.partition("#")[0]) for ref in needed)
     directory = _artifact_directory(session, research.id, references)
     origins = {}
-    for tid, result, created, message, refs in tasks:
+    for tid, result, created, message, quantities in tasks:
         values, provenance = _task_records(
             tid,
             {
                 "result": result,
                 "created_at": created,
                 "user_message_event_id": message,
-                "references": refs or [],
+                "citation_quantities": quantities or {},
             },
             directory.get(tid, {}),
             discussion_target,
@@ -1101,7 +922,6 @@ def read_records(session, research, *, discussion_target=None, extra_entries=())
         discussion_target=discussion_target,
     )
     for item in entries:
-        item.evidence_objects = []
         if (
             item.record_type is None
             and item not in extra_entries
@@ -1118,7 +938,7 @@ def read_records(session, research, *, discussion_target=None, extra_entries=())
             )
             item.summary = item.summary or item.content or item.text
             if not item.targets:
-                item.targets = _targets(item, directory.get(item.source_task, {}))
+                item.targets = _bound_targets(item)
     from grammosaic.assistant.tasks.interpretation_memory import applicability
 
     for item in entries:
@@ -1236,6 +1056,15 @@ def _validate_targets(session, research, targets):
             }[target.kind]
             if not any(item["id"] == target.id for item in research.payload.get(field, [])):
                 raise NotFoundError("记录指向的研究对象不存在。")
+        elif target.kind == "common_sample":
+            root, separator, selection = target.id.partition("/")
+            basis = session.scalar(select(CommonSampleRow.basis).where(
+                CommonSampleRow.research_id == research.id, CommonSampleRow.ref == root
+            ))
+            if basis is None or (separator and (
+                selection != "exact_glottocode" or selection not in basis["counts"]
+            )):
+                raise NotFoundError("这批共同样本不属于当前研究或范围不存在。")
         elif target.kind == "result":
             result = session.get(RelationshipResultRow, target.id)
             job = session.get(RelationshipJobRow, result.run_id) if result else None
@@ -1484,6 +1313,8 @@ def _code_read_runs(observations):
         if pointer not in {"", "/data", "/data/value"} and not pointer.startswith("/data/value/"):
             continue
         value = original["data"]["value"]
+        if original["tool"] == "code.artifact" and (value.get("visual_selection") or value.get("selection")):
+            continue  # A read of selected marks or rows supports precisely that selection.
         identity = value.get("run_id") or value.get("id")
         if identity and value.get("status") not in {"failed", "cancelled", "queued", "running"}:
             runs.add(identity)
@@ -1491,32 +1322,15 @@ def _code_read_runs(observations):
 
 
 def _supporting_artifact_reads(session, research_id, records, targets):
-    """A cited current finding can already establish the identity of its saved table/figure."""
-    # A pending challenge changes the interpretation's status. It does not change
-    # the bytes of an explicitly cited artifact. Supporting-record applicability
-    # and supersession are checked independently by the ordinary record lifecycle.
-    expected = {}
-    for record in records:
-        if record.record_type != "finding" or record.status == "superseded" or record.action == "retire":
-            continue
-        shared = [t for t in targets if t.artifact_name and t in record.targets]
-        if not shared:
-            continue
-        for ref in record.evidence_refs:
-            root, _, path = ref.partition("#")
-            if path in {"", "/data", "/data/value"} or path.startswith("/data/value/"):
-                expected.setdefault((record.source_task or "", root), []).extend(shared)
-
-    observed = []
-    for task, receipts in _artifact_directory(session, research_id, set(expected)).items():
-        for root, receipt in receipts.items():
-            if receipt["status"] == "ok" and receipt["tool"] == "code.artifact":
-                value = receipt["data"]["value"]
-                observed.extend(
-                    t for t in expected[task, root]
-                    if (t.id, t.artifact_name) == (value["run_id"], value["name"])
-                )
-    return observed
+    """Use only the original locations sealed with the supporting finding."""
+    project_evidence_objects(session, research_id, records)
+    return [
+        target for target in targets
+        if any(record.record_type == "finding" and record.status != "superseded"
+               and record.action != "retire" and (not record.targets or target in record.targets)
+               and any(obj.covers(target) for obj in record.evidence_objects)
+               for record in records)
+    ]
 
 
 def _code_evidence_covers(session, research_id, target, read_runs):
@@ -1742,6 +1556,11 @@ def save(
         from grammosaic.app.evidence.references import selected_source_observation
 
         observations = list(_cited_observations(session, research_id, evidence, effective_refs))
+        originals = []
+        for _, original, pointer in observations:
+            for target in cited_objects(original, pointer):
+                if target not in originals:
+                    originals.append(target)
         source_readings = [
             {"reference": ref, **reading} for ref, original, pointer in observations
             if (reading := selected_source_observation(original, pointer)) is not None
@@ -1755,10 +1574,11 @@ def save(
             read_runs = _code_read_runs(observations) if code_targets else set()
             remaining = [
                 target for target in code_targets
-                if not _code_evidence_covers(session, research_id, target, read_runs)
+                if not any(obj.covers(target) for obj in originals)
+                and not _code_evidence_covers(session, research_id, target, read_runs)
             ]
             associated = _supporting_artifact_reads(
-                session, research_id, (by_id[i] for i in command.related_record_ids), remaining
+                session, research_id, [by_id[i] for i in command.related_record_ids], remaining
             ) if remaining and command.related_record_ids else []
             for target in remaining:
                 if target not in associated:
@@ -1808,6 +1628,7 @@ def save(
             targets=effective_targets,
             key_comparisons=key_comparisons,
             source_readings=source_readings,
+            evidence_objects=originals,
             quantity_readings=[
                 reading for ref, original, pointer in observations
                 for reading in cited_quantities(ref, original, pointer)
@@ -1828,7 +1649,10 @@ def save(
                 id=item.id,
                 research_id=research_id,
                 revision=revision(session, research_id) + 1,
-                payload=item.model_dump(mode="json"),
+                payload={
+                    **item.model_dump(mode="json", exclude={"evidence_objects"}),
+                    **({"cited_locations": [t.model_dump(mode="json") for t in originals]} if originals else {}),
+                },
             )
         )
         session.flush()

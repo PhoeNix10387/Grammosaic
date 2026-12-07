@@ -92,7 +92,7 @@ def test_unavailable_screen_never_substitutes_another_result_or_changes_write_sc
             raise NotFoundError("Missing original")
 
     svc = SimpleNamespace(relationships=Results())
-    ctx = SimpleNamespace(owner="owner", research_id="study", references=[])
+    ctx = SimpleNamespace(owner="owner", research_id="study", research={"materials": []}, references=[])
     screen = dict(
         kind="result", result_handle="result", input_id="input", content_result_id="content"
     )
@@ -104,6 +104,10 @@ def test_unavailable_screen_never_substitutes_another_result_or_changes_write_sc
         {"kind": "material", "request": {"kind": "material", "material_id": "other"}, "value": {}}
     ]
     assert object_readings(svc, ctx, screen) == []
+    ctx.research["materials"].append({"id": "other"})
+    [selected] = object_readings(svc, ctx, screen)
+    assert selected["source"] == "attachment" and selected["kind"] == "material"
+    assert selected["current_distribution_read"]["arguments"] == {"query": {"variables": ["other"]}}
 
 
 @pytest.mark.parametrize("visible", [False, True])

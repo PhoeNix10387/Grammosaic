@@ -1,0 +1,199 @@
+"""Purpose navigation opens scoped contracts and supports a separate full directory."""
+
+from grammosaic.assistant.tools.capability_routes import DOMAINS, route_requests
+from grammosaic.assistant.tools.registry import capability_navigation, register_tools
+from tests.fixtures.assistant.advice import driver
+
+
+def test_registered_tools_are_reachable_from_domains(monkeypatch):
+    from grammosaic import assistant
+
+    monkeypatch.setattr(assistant, "MULTI_AGENT_ENABLED", True)
+    dispatcher = driver().tools
+    register_tools(dispatcher, standalone_web=True)
+    covered = {name for domain in DOMAINS for group in domain.capabilities for name in group.tools}
+    assert covered == set(dispatcher.tools)
+    assert all(len(group.tools) <= 3 for domain in DOMAINS for group in domain.capabilities)
+
+
+def test_combined_purposes_open_starters_alongside_exact_names():
+    permitted = set(driver().tools.tools)
+    names, selection = route_requests(["samples", "literature", "exploration.read", "unknown.tool"], permitted)
+    assert names == [
+        "exploration.read", "literature.keyword", "literature.hybrid", "unknown.tool",
+    ]
+    assert selection is None
+    assert route_requests(["open:compare samples", "open:language society matching"], permitted)[0] == [
+        "exploration.compare", "data.connections",
+    ]
+
+
+def test_free_text_opens_a_group_and_preserves_other_purpose_results():
+    tools = driver().tools.tools
+    names, selection = route_requests(
+        ["discover:read a private PDF", "discover:predictive checks"], set(tools),
+    )
+    assert names == ["research.files", "analysis.predictive", "analysis.predictive.retry"]
+    result = capability_navigation(tools, set(tools), selection=selection)
+    assert [item["query"] for item in result["results"]] == [
+        "read a private PDF", "predictive checks",
+    ]
+    assert result["results"][0]["groups"][0]["open"] == "open:uploads"
+
+
+def test_directory_and_routing_are_filtered_by_current_permissions():
+    tools = driver().tools.tools
+    permitted = {"workspace.path.read", "exploration.read", "literature.keyword"}
+    names, selection = route_requests(
+        ["samples", "discover:literature", "research.history", "discover:all", "discover:functions"], permitted,
+    )
+    assert names == ["exploration.read", "literature.keyword", "research.history"]
+    navigation = capability_navigation(tools, permitted)
+    assert set(navigation) == {"domains"}
+    assert {domain["name"] for domain in navigation["domains"]} == {
+        "sources", "samples", "collaboration",
+    }
+    result = capability_navigation(
+        tools,
+        permitted,
+        [{"type": "function", "name": "literature__keyword"}],
+        selection=selection,
+    )
+    assert set(result) == {"results"}
+    scoped, grouped, full = result["results"]
+    assert grouped["groups_by_domain"]["samples"] == ["sample exploration"]
+    assert grouped["full_directory"] == "discover:functions"
+    assert "tools" not in grouped
+    assert scoped["groups"] == [{
+        "domain": "sources", "open": "open:literature search",
+        "tools": [{"name": "literature.keyword"}],
+    }]
+    assert {entry["name"] for entry in full["tools"]} == permitted
+
+
+def test_unavailable_exact_groups_do_not_route_to_a_different_capability():
+    permitted = {"inclusion.result"}
+    assert route_requests(["open:relationship result"], permitted) == (
+        ["open:relationship result"], None,
+    )
+    assert route_requests(["discover:relationship result"], permitted) == (
+        [], {"queries": ["relationship result"]},
+    )
+
+
+def test_ambiguous_operations_expose_choices_and_use_the_actual_target():
+    tools = driver().tools.tools
+    permitted = {"exploration.compare", "analysis.model_comparison"}
+    route = ["discover:compare"]
+    names, selection = route_requests(route, permitted)
+    assert not names
+    result, = capability_navigation(tools, permitted, selection=selection)["results"]
+    assert set(result["choose"]) == {"open:compare samples", "open:model comparison"}
+    assert route_requests(route, permitted, {"result"})[0] == ["analysis.model_comparison"]
+    assert route_requests(route, permitted, {"exploration"})[0] == ["exploration.compare"]
+    assert not route_requests(route, permitted, {"exploration", "result"})[0]
+    assert route_requests(["discover:read uploaded paper"], tools, {"upload"})[0] == ["research.files"]
+    assert "chart.save" in route_requests(["discover:draw a chart from a saved table"], tools, {"csv"})[0]
+    assert route_requests(["discover:method for an ordinal outcome"], tools)[0] == ["code.execute"]
+    assert route_requests(["results"], set(tools)) == ([], {"queries": ["results"]})
+
+
+def test_chart_contract_for_an_attached_table_requires_a_saved_csv_and_permission():
+    from grammosaic.assistant.tools.native_bindings import opening_tools
+
+    ref = {"kind": "code", "request": {"artifact_name": "table.CSV", "run_id": "r"},
+           "value": {"status": "succeeded", "artifacts": [{"name": "table.CSV"}]}}
+    assert opening_tools({"chart.save"}, [ref]) == ["chart.save"]
+    assert opening_tools({"code.artifact"}, [ref]) == ["code.artifact"]
+    assert opening_tools({"chart.save"}, [{**ref, "value": {"status": "running"}}]) == []
+    assert opening_tools({"chart.save"}, [{**ref, "request": {"artifact_name": "other.csv"}}]) == []
+
+
+def test_operational_status_keeps_fallback_and_does_not_revoke_an_exact_retry():
+    from grammosaic.assistant.workflows.runner import Decision
+
+    agent = driver()
+    agent.tools.known_unavailable = lambda ctx: {"literature.hybrid": "Use literature.keyword."}
+    def open_names(*names):
+        return agent.apply(Decision(step={"kind": "tools", "names": names}))
+    grouped = open_names("literature", "samples")
+    assert set(grouped["opened_tools"]) == {"literature.keyword", "exploration.read"}
+    assert "literature.hybrid" in grouped["currently_unavailable"]
+    assert open_names("literature.hybrid")["opened_tools"] == ["literature.hybrid"]
+    agent.close_stage_contracts()
+    agent.tools.known_unavailable = lambda ctx: {}
+    assert set(open_names("literature")["opened_tools"]) == {"literature.keyword", "literature.hybrid"}
+
+
+def test_stage_releases_incidental_actions_but_preserves_a_named_pending_action():
+    from grammosaic.assistant.workflows.runner import Decision
+
+    agent = driver()
+    names = ["workspace.visualize", "workspace.visualization.read", "chart.save"]
+    agent.requirements.discoverable_tools.extend(names)
+    agent.apply(Decision(step={"kind": "tools", "names": ["open:visualization"]}))
+    assert set(names) <= set(agent.requirements.allowed_tools)
+    agent.apply(Decision(step={"kind": "tools", "names": ["chart.save"]}))
+    agent.close_stage_contracts()
+    assert set(agent.requirements.allowed_tools).intersection(names) == {"chart.save"}
+
+
+def test_focused_read_can_open_execution_and_search_without_executing():
+    from types import SimpleNamespace
+
+    from grammosaic.assistant.workflows.runner import Decision
+
+    agent = driver()
+    agent.reference_kinds = {"code"}
+    agent.start_request = SimpleNamespace(references=[])
+    assert not {"start", "search_variables"} & agent.native_surface()[2].keys()
+    receipt = agent.apply(Decision(step={"kind": "tools", "names": ["start", "search_variables"]}))
+    assert set(receipt["opened_tools"]) == {"start", "search_variables"}
+    assert {"start", "search_variables"} <= agent.native_surface()[2].keys()
+    repeat = agent.apply(Decision(step={"kind": "tools", "names": ["start", "search_variables"]}))
+    assert repeat["opened_tools"] == []
+    assert set(repeat["already_available"]) == {"start", "search_variables"}
+    agent.close_stage_contracts()
+    assert "start" not in agent.native_surface()[2]
+    agent.reference_kinds = {"plan"}
+    assert "start" in agent.native_surface()[2]
+
+
+def test_opening_group_labels_can_be_used_together_without_listing_functions():
+    tools = driver().tools.tools
+    permitted = {"literature.keyword", "exploration.read", "code.execute", "data.source_schema"}
+    menu = capability_navigation(tools, permitted)
+    groups = [g for domain in menu["domains"] for g in domain["groups"]]
+    opened, catalogue = route_requests(groups, permitted)
+    assert set(opened) == permitted and catalogue is None
+    assert route_requests(["open:computation"], permitted) == (["code.execute"], None)
+    opened, catalogue = route_requests(["open:source tables"], permitted)
+    assert opened == []
+    result = capability_navigation(tools, permitted, selection=catalogue)["results"][0]
+    assert any(g["open"] == "open:source data" for g in result["groups"])
+
+
+def test_attached_material_can_read_its_current_counts_without_reselecting_the_source():
+    from types import SimpleNamespace
+    from grammosaic.assistant.tasks.object_readings import object_readings
+    from grammosaic.assistant.tools.native_bindings import direct_readers
+
+    ref = {"kind": "material", "material_id": "m"}
+    ctx = SimpleNamespace(references=[{"request": ref}], research={"materials": [{"id": "m"}]})
+    reading, = object_readings(None, ctx, None)
+    assert reading["current_distribution_read"]["arguments"] == {"query": {"variables": ["m"]}}
+    assert direct_readers({"exploration.read"}, reading) == ["exploration.read"]
+    assert direct_readers({"measurement.read"}, reading) == []
+    ctx.research["materials"] = []
+    assert object_readings(None, ctx, None) == []
+
+
+def test_domain_starts_from_identified_object_and_preserves_other_purposes():
+    tools = set(driver().tools.tools)
+    grouped = ["samples", "literature"]
+    assert route_requests(grouped, tools, {"common_sample", "literature"})[0] == [
+        "exploration.sample", "literature.contents", "literature.read",
+    ]
+    assert route_requests(["open:literature search"], tools, {"literature"})[0] == [
+        "literature.keyword", "literature.hybrid",
+    ]

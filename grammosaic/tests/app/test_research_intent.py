@@ -48,7 +48,13 @@ def test_initial_interest_starts_one_bounded_turn_and_survives_a_goal_change(cli
         assert task.payload["input"]["question"] == initial
         events = list(session.scalars(select(EventRow).where(EventRow.task_id == task.id)))
         messages = [event.payload["data"] for event in events if event.payload["kind"] == "message"]
-        assert messages == [{"role": "user", "source": "initial_question", "text": initial}]
+        assert len(messages) == 1
+        assert messages[0]["source"] == "initial_question" and messages[0]["role"] == "user"
+        from grammosaic.app.research.user_messages import read_user_message
+
+        original = read_user_message(session, task)
+        assert original.text == initial
+        assert original.operation_id == task.payload["request"]["operation_id"]
 
 
 def test_scoped_guidance_is_corrected_withdrawn_and_read_from_persistence(clients):

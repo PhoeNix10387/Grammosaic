@@ -261,7 +261,9 @@ def test_saved_semantic_read_precedes_gpu_on_every_reuse(durable, monkeypatch):
     assert ctx.progress == 1 and ctx.research == frozen_input
     assert worker.call(ctx, name, {"query": "possession"}) == original
     assert source_checks == [True, True]
-    assert [kind for kind, _ in events] == ["evidence_reused"]
+    assert [kind for kind, _ in events] == ["evidence_reused", "evidence_reused"]
+    assert events[0][1]["arguments"] != events[1][1]["arguments"]
+    assert events[0][1]["object_ref"] == events[1][1]["object_ref"] == original.result_ref + "#/data/items"
     # Adding another observation preserves the saved read.
     call(worker, ctx, "variables.read", ids=["wals:58A"])
     progress = ctx.progress
@@ -553,3 +555,35 @@ def test_one_reader_compares_cards_and_normalizes_repeated_ids(tools):
     tools.tools["variables.read"] = replace(tools.tools["variables.read"], handler=fail_handler)
     assert tools.source_read(ctx, "variables.read", original.input) == original
     assert len(original.data["items"]) == 2
+
+
+def test_attempts_have_separate_outcomes_and_one_saved_reading(durable):
+    from sqlalchemy import select
+    from grammosaic.app.storage import ArtifactRow, EventRow
+
+    worker, ctx, _ = durable
+    root = "result:table"
+    ctx.results[root] = {"tool": "code.artifact", "status": "ok", "result_ref": root,
+                         "data": {"value": {"rows": [{"count": 2}]}}}
+    target = root + "#/data/value/rows/0/count"
+
+    def read(ref):
+        return worker.call(ctx, "evidence.result", {"result_ref": ref})
+
+    first = read(target)
+    wrong = read(first.result_ref + "#/data/absent")
+    second = read(first.result_ref + "#/data")
+    third = read(second.object_ref)
+    assert first.result_ref == second.result_ref == third.result_ref
+    assert wrong.status == "error" and wrong.object_ref is None
+    with worker.runtime.store.database.session() as session:
+        task = worker.row["id"]
+        events = session.scalars(select(EventRow).where(EventRow.task_id == task).order_by(EventRow.id)).all()
+        completions = [e.payload["data"] for e in events if e.payload["kind"] == "tool_completed"]
+        assert [e.get("object_ref") for e in completions] == [target, None, target, target]
+        assert [e["status"] for e in completions] == ["ok", "error", "ok", "ok"]
+        assert all(e["duration_ms"] >= 0 for e in completions)
+        starts = [e.payload["data"]["arguments"]["result_ref"] for e in events if e.payload["kind"] == "tool_started"]
+        assert starts == [target, first.result_ref + "#/data/absent", first.result_ref + "#/data", target]
+        artifacts = session.scalars(select(ArtifactRow.ref).where(ArtifactRow.task_id == task)).all()
+        assert artifacts == [first.result_ref]

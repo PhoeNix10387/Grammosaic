@@ -115,6 +115,7 @@ const SourceReader = lazyReading("来源", attempt =>
 
 import { GroupComparison } from "../features/results/GroupComparison";
 import { ComparisonReturnContext, comparisonResultKey } from "../features/results/comparisonNavigation";
+import { CommonSampleDialog } from "../features/samples/CommonSampleDialog";
 import { JointCoverageFigure } from "../features/samples/JointCoverageFigure";
 
 export function Workspace({
@@ -123,12 +124,14 @@ export function Workspace({
   choose,
   logout,
   username,
+  initialOriginal,
 }: {
   data: WorkspaceData;
   study: Study;
   choose: () => void;
   logout: () => void;
   username: string;
+  initialOriginal?: FindingOriginal;
 }) {
   const [comparisonId, setComparisonId] = useState<string>();
   const [comparisonPages, setComparisonPages] = useState<string[]>([]);
@@ -185,6 +188,7 @@ export function Workspace({
   const [choicesOpen, setChoicesOpen] = useState(false);
   const [assistantExpanded, setAssistantExpanded] = useAssistantExpansion();
   const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [commonSample, setCommonSample] = useState<string>();
   const [reportOpen, setReportOpen] = useState(false);
   const [reportVisited, setReportVisited] = useState(false);
   useEffect(() => {
@@ -734,6 +738,9 @@ export function Workspace({
         else setCommandError("这项方法的分析归属暂未读取，请刷新研究。");
         break;
       }
+      case "common_sample":
+        setCommonSample(id);
+        break;
       case "report":
         setRequestedReportId(id);
         setReportOpen(true);
@@ -746,6 +753,14 @@ export function Workspace({
         break;
     }
   };
+  const initialOpened = useRef<FindingOriginal>(undefined);
+  useEffect(() => {
+    if (initialOriginal && initialOriginal !== initialOpened.current) {
+      initialOpened.current = initialOriginal;
+      study.updateContext({ inspector_collapsed: true });
+      openWorkspaceDestination(originalDestination(initialOriginal));
+    }
+  }, [initialOriginal]);
   const openPathTarget = (target: PathTarget) => openWorkspaceDestination(pathDestination(target));
   const openPathNode = (node: PathNode) => {
     const destination = nodeDestination(node);
@@ -2155,6 +2170,7 @@ export function Workspace({
             />
           </WorkspacePanel>
         </div>
+        {commonSample && <CommonSampleDialog research={study.server.id} sampleRef={commonSample} close={() => setCommonSample(undefined)} />}
         <Modal
           title="研究报告"
           open={reportOpen}

@@ -132,10 +132,11 @@ def test_single_group_and_repeated_read_share_original_summary_and_identity(save
     summary = compact(raw)["data"]["value"]
     assert_group_summary(summary, raw["data"]["value"], saved)
     root_reread = read(raw, "")
-    assert compact(root_reread)["data"]["value"] == compact(raw)
+    assert compact(root_reread)["data"]["value"] == summary
     subtree_reread = read(raw, "/data/value")
-    nested = compact(subtree_reread)
-    assert_group_summary(nested["data"]["value"], raw["data"]["value"], raw)
+    parents = {item["result_ref"]: item for item in (saved, raw)}
+    nested = compact(subtree_reread, result_lookup=parents.__getitem__)
+    assert_group_summary(nested["data"]["value"], raw["data"]["value"], saved)
     assert nested["result_ref"] == subtree_reread["result_ref"]
 
 
@@ -215,9 +216,7 @@ def test_parent_and_nested_check_reads_defer_draws_but_preserve_bindings(saved):
         nested = read(raw, "/data/value")
         assert compact(nested, result_lookup=results.__getitem__)["data"]["value"] == expected
         nested_wrapper = read(raw, "/data")
-        assert compact(nested_wrapper, result_lookup=results.__getitem__)["data"]["value"] == {
-            "value": expected
-        }
+        assert compact(nested_wrapper, result_lookup=results.__getitem__)["data"]["value"] == expected
     assert "draws" not in shown_check["statistic"]
     reference = shown_check["draws_read"]["arguments"]["result_ref"]
     exact = read(saved, reference.partition("#")[2])

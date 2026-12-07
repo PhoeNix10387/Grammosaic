@@ -204,12 +204,17 @@ def recall_candidates(tools, ctx, question, queries, emit, *, limit=10, for_deli
         }
         # Concept belongs in the key: shared query text can require different reranking.
         key = ("variables.semantic", query.natural_language, query.keywords, query.concept)
-        if key not in cache:
+        availability = getattr(tools, "known_unavailable", None)
+        skip_reason = (availability(ctx) or {}).get("variables.semantic") if callable(availability) else None
+        if not skip_reason and key not in cache:
             cache[key] = checked_read(tools, ctx, "variables.semantic", args, partial=True)
-        response = cache[key]
-        lanes = [response]
-        if response.status not in {"ok", "no_matches"}:
-            if response.error.code != "service_unavailable":
+        response = cache.get(key)
+        lanes = [response] if response is not None else []
+        errors = []
+        if response is None or response.status not in {"ok", "no_matches"}:
+            if response is None:
+                errors.append({"tool": "variables.semantic", "code": "service_unavailable", "message": skip_reason})
+            elif response.error.code != "service_unavailable":
                 raise ToolFailure(response.error.code, response.error.user_message)
             # This explicitly partial path is exposed through errors and candidate gaps.
             fallback_key = ("variables.keyword", query.keywords)
@@ -230,7 +235,7 @@ def recall_candidates(tools, ctx, question, queries, emit, *, limit=10, for_deli
                 "keywords": query.keywords,
                 "ranking": retrieval_ranking(response, limit),
                 "source_refs": [lane.result_ref for lane in lanes],
-                "errors": [
+                "errors": errors + [
                     {"tool": lane.tool, **lane.error.model_dump()} for lane in lanes if lane.error
                 ],
             }

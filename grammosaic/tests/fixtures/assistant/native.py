@@ -36,13 +36,37 @@ def expand_receipt_fields(update, receipts):
             fields.update({key: record[key] for key in source["fields"]})
 
 
+def user_text(messages):
+    [content] = [item["content"] for item in messages if item.get("role") == "user"]
+    return content[0]["text"] if isinstance(content, list) else content
+
+
+def tool_receipts(messages):
+    """Return the readings actually sent in either supported request representation."""
+    for message in messages:
+        if message.get("type") == "function_call_output":
+            yield json.loads(message["output"])
+        if message.get("role") == "user" and isinstance(message.get("content"), list):
+            for part in message["content"][1:]:
+                if part.get("type") != "input_text":
+                    continue
+                try:
+                    payload = json.loads(part["text"])
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                for reading in payload.get("workbench_readings", []):
+                    if "receipt" in reading:
+                        yield reading["receipt"]
+
+
 def current_frame(messages):
     """Read the turn opening and apply the model-visible current-state updates."""
     frame = json.loads(messages[1]["content"])
     receipts = {}
     for message in messages[2:]:
-        if message.get("type") == "function_call_output":
-            result = json.loads(message["output"])
+        for result in tool_receipts([message]):
             if isinstance(result, dict) and result.get("result_ref"):
                 receipts[result["result_ref"]] = result
         if message.get("role") != "developer":
@@ -102,7 +126,7 @@ def response(value):
         if kind == "tool":
             name, arguments = step["name"].replace(".", "__"), step["arguments"]
         else:
-            name = "skill__" + step["name"].replace("-", "_") if kind == "skill" else kind
+            name = kind
             if kind == "search":
                 name = "search_variables"
             arguments = {key: item for key, item in step.items() if key != "kind"}

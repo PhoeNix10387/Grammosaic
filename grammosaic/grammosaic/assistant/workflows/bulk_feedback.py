@@ -4,7 +4,7 @@ _OWNED_PAGES = {
     "data.wide_page": "rows",
     "inclusion.members": "members",
 }
-BULK_READS = {"data.connections", "analysis.contributions"} | _OWNED_PAGES.keys()
+BULK_READS = {"data.connections", "analysis.contributions", "exploration.sample"} | _OWNED_PAGES.keys()
 _INLINE_ROWS = 5
 _PREVIEW_ROWS = 3
 _TREE_COLLECTIONS = ("nodes", "edges", "leaves", "group_references", "independent_references")
@@ -40,6 +40,7 @@ _IDENTITIES = {
         "society_name",
         "weight",
     ),
+    "exploration.sample": ("language_key", "society_key", "qualification"),
     "inclusion.members": ("language_key", "language_name", "included", "spatial_group"),
 }
 
@@ -114,6 +115,8 @@ def _value_view(name, value, reference):
         if field in page:
             return {**value, "value": _page(page, reference + "/value", field, name)}
         return value
+    if name == "exploration.sample":
+        return _page(value, reference, "members", name) if isinstance(value.get("members"), list) else value
     if name == "analysis.contributions":
         return _page(value, reference, "rows", name) if "rows" in value else value
     if "items" in value:
@@ -146,6 +149,9 @@ def bulk_parent(name, original, pointer, selected, reference):
             return _page(selected, reference, field, name)
         if pointer == "/data/value/value/" + field and isinstance(selected, list):
             return _rows_view(selected, reference, name, offset=value["value"]["offset"])
+    elif name == "exploration.sample":
+        if pointer == "/data/value/members" and isinstance(selected, list):
+            return _rows_view(selected, reference, name, offset=value["offset"])
     elif name == "analysis.contributions":
         if pointer == "/data/value/rows" and isinstance(selected, list):
             return _rows_view(selected, reference, name, offset=value["offset"])

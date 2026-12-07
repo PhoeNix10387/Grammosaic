@@ -8,6 +8,35 @@ from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.workflows.tool_feedback import compact
 
 
+def test_frozen_input_and_editable_plan_have_separate_readers():
+    prior_plan = {"terms": [{"variable_id": "prior-variable"}]}
+    terms = [{"variable_id": "current-variable", "levels": [{"code_id": "A", "label": "A", "raw": 1}],
+              "category_support": [{"languages": 2, "contribution_indices": [4, 6]}]}]
+    saved = {
+        "tool": "analysis.input", "status": "ok", "result_ref": "result:input",
+        "data": {"value": {
+            "plan": {"id": "plan", "specification": prior_plan, "workspace_plan": {"focus": "draft"}},
+            "value": {"specification": {"terms": terms, "event": "present"}, "terms": terms},
+        }},
+    }
+    original = deepcopy(saved)
+    envelope = compact(saved)
+    plan, frozen = envelope["data"]["plan"], envelope["data"]["value"]
+
+    def read(reader):
+        return resolve({saved["result_ref"]: saved}, reader["arguments"]["result_ref"])
+
+    assert read(plan["specification"]) == prior_plan
+    assert read(plan["workspace_plan"]) == {"focus": "draft"}
+    assert read(frozen["specification"]["terms"]) == terms
+    assert frozen["specification"]["event"] == "present"
+    assert frozen["terms"][0]["variable_id"] == "current-variable"
+    assert frozen["terms"][0]["category_support"][0]["languages"] == 2
+    assert read(envelope["detail_reads"]["/terms/0/category_support/0/contribution_indices"]) == [4, 6]
+    assert read(envelope["detail_reads"]["/terms/0/levels"]) == terms[0]["levels"]
+    assert saved == original
+
+
 @pytest.mark.parametrize("tool", ["analysis.input", "analysis.support"])
 def test_input_overview_keeps_decisions_and_exact_detail_addresses(tool):
     scientific = {

@@ -127,7 +127,7 @@ class ConnectionQuery(Model):
         return self
 
 
-def read_connections(service, query):
+def read_connections(service, query, *, owner=None, research_id=None):
     foundation = getattr(service.evidence, "foundation", None)
     if foundation is None:
         raise AssetUnavailableError("新数据基础尚未在当前实例启用。")
@@ -152,7 +152,11 @@ def read_connections(service, query):
                 sample = select_population_sample(
                     foundation, population, population.observations, requested.variables
                 )
-            return {"kind": "coverage", "summary": coverage_stages(population, sample)}
+            summary = coverage_stages(population, sample)
+            if sample is not None and research_id is not None:
+                from grammosaic.research.common_samples import freeze
+                summary["matched_sample"]["sample_ref"] = freeze(service, owner, research_id, population, sample)
+            return {"kind": "coverage", "summary": summary}
         if query.kind == "profiles":
             rows = connections.profiles(
                 query.language_source,

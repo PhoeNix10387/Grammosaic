@@ -110,7 +110,7 @@ def select_entries(
 
 
 def locate_cited_objects(session, research_id, entries, targets):
-    object_ids = {target.id for target in targets if target.kind in {"result", "code"}}
+    object_ids = {target.id for target in targets if target.kind in {"result", "code", "job", "common_sample"}}
     if object_ids:
         from grammosaic.research.records import project_evidence_objects
 
@@ -263,6 +263,7 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
         request = reference.get("request", reference)
         field = {
             "material": "material_id",
+            "common_sample": "sample_ref",
             "plan": "plan_id",
             "code": "run_id",
             "visualization": "visualization_id",
@@ -284,7 +285,7 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
                 for binding in mark.get("sources", []):
                     origin = binding.get("reference", binding)
                     if origin.get("run_id") and origin.get("artifact_name"):
-                        targets.append(RecordTarget(kind="code", id=origin["run_id"], artifact_name=origin["artifact_name"]))
+                        targets.append(RecordTarget(kind="code", id=origin["run_id"], artifact_name=origin["artifact_name"], row_indices=origin.get("row_indices")))
         if kind == "comparison":
             for side in ("left", "right"):
                 original = request[side]
@@ -324,8 +325,11 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
             if value.get("node"):
                 nodes.append(value["node"])
             for node in nodes:
-                if node.get("target"):
-                    targets.append(RecordTarget.model_validate(node["target"]))
+                target = node.get("target") or {}
+                if target.get("kind") and target["kind"] != "comparison_group":
+                    targets.append(RecordTarget.model_validate({
+                        key: value for key, value in target.items() if key in RecordTarget.model_fields
+                    }))
                 if node.get("analysis_id"):
                     targets.append(RecordTarget(kind="analysis", id=node["analysis_id"]))
                 if node.get("record_id"):
@@ -345,6 +349,7 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
                     kind={"input": "job", "predictive": "result"}.get(kind, kind),
                     id=identity,
                     artifact_name=request.get("artifact_name") if kind == "code" else None,
+                    row_indices=request.get("row_indices") if kind == "code" else None,
                     selection_ids=request.get("selection_ids") if kind == "code" else None,
                 )
             )
@@ -493,5 +498,6 @@ def current_memory(
         return {
             "updated_at": research.updated_at,
             "entries": directory(relevant, include_superseded_content=False),
-            "read": {"tool": "research.memory", "arguments": {}},
+            "study_record_count": len(entries),
+            **({"read": {"tool": "research.memory", "arguments": {}}} if entries else {}),
         }

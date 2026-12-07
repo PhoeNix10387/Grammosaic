@@ -261,7 +261,7 @@ def report_figures(html):
     return parser.figures
 
 
-def report_feedback(result, value):
+def report_feedback(result, value, *, value_ref=None):
     """Project the requested report reading and expose its available detail reads."""
     reading = result.get("input", {}).get("reading", "body")
     if reading in {"figures", "html", "draft", "details"}:
@@ -279,7 +279,7 @@ def report_feedback(result, value):
     summary["original_html"] = (
         {
             "tool": "evidence.result",
-            "arguments": {"result_ref": result["result_ref"] + "#/data/value/html"},
+            "arguments": {"result_ref": (value_ref or result["result_ref"] + "#/data/value") + "/html"},
         }
         if "html" in value
         else {

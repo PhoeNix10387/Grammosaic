@@ -798,9 +798,10 @@ class ResearchService:
             from grammosaic.app.evidence.references import saved_literature_context
 
             try:
-                artifact, reading = saved_literature_context(
+                artifact, selection = saved_literature_context(
                     self, owner, research_id, request.source_ref
                 )
+                reading = selection.value
             except ValueError as error:
                 raise ConflictError(str(error)) from error
             source = reading["source"]
@@ -978,6 +979,7 @@ class ResearchService:
             return output(record)
 
     def read_exploration(self, owner, research_id, query, *, full_population=False):
+        from grammosaic.research.common_samples import freeze
         from grammosaic.research.material_description import describe_materials
         from grammosaic.research.measurement_interpretations import exploration_inputs
         from grammosaic.research.objects import ResearchExplorationQuery
@@ -1000,6 +1002,7 @@ class ResearchService:
                 inputs,
                 products,
                 full_population=full_population,
+                save_sample=lambda population, sample: freeze(self, owner, research_id, population, sample),
             )
         except FrozenAssetChangedError as error:
             raise AssetChangedError(str(error)) from error

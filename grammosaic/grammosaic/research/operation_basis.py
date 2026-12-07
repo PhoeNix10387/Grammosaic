@@ -8,9 +8,15 @@ from grammosaic.platform.contracts import Model
 
 
 class OperationBasis(Model):
-    reason: str = ""
-    guidance_ids: list[str] = Field(default_factory=list)
-    record_ids: list[str] = Field(default_factory=list)
+    reason: str = Field(default="", description="Why this operation is appropriate for the researcher's request.")
+    guidance_ids: list[str] = Field(default_factory=list, description=(
+        "Exact saved requirement:<id>:<version> references for expert guidance applied here. "
+        "Leave empty when none is cited."
+    ))
+    record_ids: list[str] = Field(default_factory=list, description=(
+        "IDs of saved study findings or reasons applied here. Tool receipts identify observations separately. "
+        "Leave empty when no such record is cited."
+    ))
 
 
 def resolve_basis(session, record, basis):
@@ -26,7 +32,7 @@ def resolve_basis(session, record, basis):
     for identity in dict.fromkeys(basis.record_ids):
         row = session.get(MemoryRow, identity)
         if row is not None and row.research_id == record.id:
-            records[identity] = MemoryEntry.model_validate(row.payload)
+            records[identity] = MemoryEntry.from_saved(row.payload)
     unresolved = set(basis.record_ids) - records.keys()
     if unresolved:
         records.update(
@@ -163,7 +169,7 @@ def record_operation(
         if prior.research_id != record.id or prior.payload.get("operation") != details:
             raise ConflictError("操作身份已用于其他实际操作。")
         retain_sources()
-        return MemoryEntry.model_validate(prior.payload)
+        return MemoryEntry.from_saved(prior.payload)
     retain_sources()
     session.add(
         MemoryRow(

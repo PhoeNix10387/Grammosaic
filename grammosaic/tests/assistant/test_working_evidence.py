@@ -26,6 +26,94 @@ def put(window, event, **kwargs):
     window.observe(event["result_ref"], event, **kwargs)
 
 
+def test_active_sample_keeps_scientific_payload_and_can_reopen_exact_reading():
+    w = EvidenceWindow()
+    event = reading("E1", {"variables": [{"scope": "nouns", "effective_category_rules": {"?": "missing"}}],
+                           "descriptive": {"common_units": 7, "candidate_units": 9, "conditions": ["per language"]}},
+                    "exploration.read")
+    event.update(projection="descriptive_statistics", detail_reads={"/x": {"records": 3}},
+                 reading_note="First reading.")
+    put(w, event)
+    assert shown(w, event) == event
+    w.begin_batch()
+    compact = shown(w, event)
+    assert compact["original_read"]["arguments"]["result_ref"] == "E1#/data/value"
+    assert compact["data"] == event["data"] and "detail_reads" not in compact
+    assert w.select(["E1#/data/value"]) == []
+    assert shown(w, event) == event
+
+
+def test_cross_domain_reads_keep_scoped_counts_and_the_selected_original_until_replaced():
+    w = EvidenceWindow()
+    column = {"column_id": "adopted", "unit": "source row", "scope": {"region": "A"},
+              "source_code_counts": [{"code": "yes", "source_cell_counts": [{"value": "1", "observations": 4}]}],
+              "coverage": {"observed_units": 7, "unobserved_units": 2}}
+    sample = reading("sample", {"variables": [column], "descriptive": {"common_units": 6, "total_weight": 6}},
+                     "exploration.read")
+    sample["projection"] = "descriptive_statistics"
+    source = reading("passage", {"text": "Verified wording. " * 40}, "evidence.result")
+    source["projection"] = "selected_search_passage"
+    put(w, sample)
+    put(w, source)
+    for ref in ("a", "b", "c"):
+        w.begin_batch()
+        put(w, reading(ref, {"text": "Unrelated details. " * 50}))
+    counts = shown(w, sample)["distribution_counts"]
+    assert counts["source_code_counts"] == column["source_code_counts"]
+    assert counts["scope"] == column["scope"] and counts["coverage"] == column["coverage"]
+    assert counts["sample"]["common_units"] == 6
+    assert shown(w, source)["data"] == source["data"]
+    w.begin_batch()
+    put(w, {**source, "result_ref": "different passage"})
+    put(w, reading("next distribution", {"variables": []}, "exploration.read"))
+    assert "data" not in shown(w, source) and "distribution_counts" not in shown(w, sample)
+    assert shown(w, source)["original_read"]
+
+
+def test_linked_sample_keeps_code_meaning_when_its_source_definition_leaves_the_desk():
+    w = EvidenceWindow()
+    definition = reading("definition", {"measurement": {"id": "m", "definition": "Long source text. " * 99,
+        "name": "Attestation", "value_domain": {"categories": [{"code": "0", "description": "absent"}]}},
+        "interpretations": [{"statement": "Only nouns.", "limitations": ["Not verbs."]}]}, "measurement.read")
+    put(w, definition)
+    w.begin_batch()
+    sample = reading("sample", {"variables": [{"meaning_from": {"call_id": "definition",
+        "result_ref": "definition", "fields": ["measurement", "interpretation_summary"]}}]}, "exploration.read")
+    put(w, sample)
+    w.begin_batch()
+    put(w, reading("passage", {"text": "Unrelated passage."}))
+    kept = shown(w, definition)
+    assert "Long source text" not in str(kept)
+    fields = kept["linked_column_meaning"]
+    assert fields["measurement"]["value_domain"]["categories"][0]["description"] == "absent"
+    assert fields["interpretation_summary"][0]["limitations"] == ["Not verbs."]
+    w.begin_batch()
+    put(w, reading("other", {"text": "Another passage."}))
+    assert "linked_column_meaning" not in shown(w, definition)
+    w.select(["sample"])
+    assert shown(w, definition)["linked_column_meaning"] == fields
+    w.select(["definition"])
+    assert shown(w, definition) == definition
+
+
+def test_navigation_is_consumed_only_by_a_decision_and_remains_rediscoverable():
+    from grammosaic.assistant.tasks.session import SessionPrompt
+
+    prompt = SessionPrompt({}, [], None)
+    receipt = {"opened_tools": ["literature.keyword"], "catalogue": {"results": [
+        {"query": "compare", "choose": ["open:model comparison", "open:compare samples"], "groups": []}
+    ]}}
+    prompt.append_output("c1", receipt, navigation=True)
+    def projected():
+        return json.loads(next(prompt.outgoing_exchanges())["output"])
+    prompt.extend([{"type": "reasoning"}])
+    assert projected() == receipt
+    prompt.extend([{"type": "function_call", "call_id": "c2"}])
+    assert projected() == {"opened_tools": ["literature.keyword"], "rediscover": ["discover:compare"],
+                           "choices": {"compare": receipt["catalogue"]["results"][0]["choose"]}}
+    assert json.loads(prompt.exchanges[0]["output"]) == receipt
+
+
 def test_sources_survive_comparison_and_retire_only_on_their_own_successful_binding():
     w = EvidenceWindow()
     wording = "Quotation from a particular edition. " * 45
@@ -219,3 +307,19 @@ def test_later_request_size_is_independent_of_the_size_of_an_unused_new_reader(p
         return cold
 
     assert later_output(100) == later_output(20000)
+
+def test_requested_source_code_stays_readable_while_validating_its_result():
+    w = EvidenceWindow()
+    event = reading("E3", "original script body\n" * 100, "evidence.result")
+    origin = "E1#/data/value/code"
+    put(w, event, arguments={"result_ref": origin})
+    w.begin_batch()
+    put(w, reading("table", {"value": "Count according to the saved script."}))
+    assert shown(w, event)["data"]["value"] == event["data"]["value"]
+    w.begin_batch()
+    put(w, reading("other", {"value": "Unrelated observation."}))
+    retired = shown(w, event)
+    assert "data" not in retired
+    assert retired["original_read"]["arguments"]["result_ref"] == origin
+    assert w.select([origin]) == []
+    assert shown(w, event)["data"] == event["data"]

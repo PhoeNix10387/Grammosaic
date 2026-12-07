@@ -37,7 +37,7 @@ const page = (value: Record<string, unknown>) =>
 
 // Validate the identity-bearing fields at the browser transfer boundary. The
 // referenced data itself is still resolved and authorized by the research API.
-function reference(value: unknown): value is ResearchObjectReference {
+export function isResearchReference(value: unknown): value is ResearchObjectReference {
   if (!record(value)) return false;
   switch (value.kind) {
     case "activity":
@@ -139,6 +139,8 @@ function reference(value: unknown): value is ResearchObjectReference {
       );
     case "plan":
       return text(value.plan_id);
+    case "common_sample":
+      return text(value.sample_ref);
     case "exploration":
       return (
         (value.reading == null ||
@@ -284,7 +286,7 @@ export function readResearchElementsDrop(data: Transfer): ResearchAttachment | n
       text(value.researchId) &&
       Array.isArray(value.references) &&
       value.references.length > 0 &&
-      value.references.every(reference)
+      value.references.every(isResearchReference)
       ? { researchId: value.researchId, references: value.references }
       : null;
   } catch {

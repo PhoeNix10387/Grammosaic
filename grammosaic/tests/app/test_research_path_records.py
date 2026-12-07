@@ -83,6 +83,7 @@ def test_shared_record_identity_title_summary_targets_and_related_basis(record_p
         qualification="只适用于原样本",
         limitations=["完整解释中保留的科学限制"],
         targets=[{"kind": "code", "id": "first", "artifact_name": "plot.view.json"}],
+        evidence_objects=[{"kind": "code", "id": "first", "artifact_name": "plot.view.json", "selection_ids": ["group-A"]}],
     )
     reason = entry(
         "why-contrast",
@@ -104,6 +105,7 @@ def test_shared_record_identity_title_summary_targets_and_related_basis(record_p
     assert nodes["finding:original"].limitations == finding.limitations
     assert "Full original" not in nodes["finding:original"].summary
     assert nodes["finding:original"].target.artifact_name == "plot.view.json"
+    assert nodes["finding:original"].target.selection_ids == ["group-A"]
     assert nodes["finding:why-contrast"].role == "reason"
     assert nodes["code:contrast"].role == "record"
     assert any(

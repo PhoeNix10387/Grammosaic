@@ -335,7 +335,7 @@ def test_search_hit_reread_keeps_full_passage_and_exact_source_siblings(name):
     text = "A complete original passage. " * 200
     hit = {"id": "fragment", "section_path": ["Pronouns"], "page": 0, "source_text": text,
            "text": "indexed rendering", "quote_mode": "Resolve source spans", "spans": [{"unit": 3}]}
-    item = {"source": {"work_id": "w", "title": "Original", "year": 2001}, "hit": {"text": text},
+    item = {"source": {"work_id": "w", "title": "Original", "year": 2001, "venue": "Example Journal"}, "hit": {"text": text},
             "context": {"hit": hit, "related_units": [{"text": "Example printed in a table"}]}}
     original = {"status": "ok", "tool": name, "result_ref": "E12", "data": {"items": [item]}}
     pointer = "/data/items/0"
@@ -347,6 +347,9 @@ def test_search_hit_reread_keeps_full_passage_and_exact_source_siblings(name):
     assert catalogue_reread(original, view["context_ref"].split("#")[1]) == item["context"]
     assert catalogue_reread(original, pointer + "/hit/text") == text
     assert catalogue_reread(original, "/data") == compact(original)["data"]
+    original["resource_versions"] = {"literature": "frozen-library"}
+    assert compact(original)["data"]["sources"][0]["release"] == "frozen-library"
+    assert catalogue_reread(original, pointer)["source"]["release"] == "frozen-library"
 
 
 def test_opening_html_passage_keeps_chapter_authorship_and_true_locator():
@@ -358,3 +361,40 @@ def test_opening_html_passage_keeps_chapter_authorship_and_true_locator():
     result = search_passage(item, "E7#/data/items/0")
     assert result["source"]["chapter"] == chapter
     assert result["location"] == {"section": "Examples", "section_path": ["Book", "Chapter", "Examples"]}
+
+
+def test_passage_identity_survives_a_different_query_and_distinguishes_reading_from_discovery():
+    from grammosaic.assistant.workflows.search_feedback import SearchOverlap
+
+    window = SearchOverlap()
+    source = {"document_id": "doc", "file_sha256": "file-version"}
+    def hit(ref, phrase, block="chunk:one", edition=source):
+        return {"tool": "literature.keyword", "status": "ok", "result_ref": ref,
+                "data": {"sources": [edition], "items": [{"source_index": 0,
+                    "source_ref": ref + "#/data/items/0", "passage_id": block, "excerpt": phrase}]}}
+    def item(event):
+        return window.project(event)["data"]["items"][0]
+    first = hit("E1", "First excerpt.")
+    assert "passage_previously_read" not in item(first)
+    second = item(hit("E2", "Different excerpt from the same original."))
+    assert second["source_ref"] == "E1#/data/items/0"
+    assert second["hit_ref"] == "E2#/data/items/0"
+    assert "passage_previously_read" not in second
+    read = {"tool": "evidence.result", "status": "ok", "result_ref": "E3",
+            "data": {"value": {"source": source, "location": {"id": "chunk:one"}, "text": "Entire paragraph."}}}
+    window.project(read)
+    assert "passage_previously_read" not in item(hit("E2b", "Same shape from an unrelated table."))
+    read["projection"] = "selected_search_passage"
+    read["object_ref"] = "E1#/data/items/0"
+    window.project(read)
+    later = hit("E4", "Another excerpt.")
+    assert item(later)["passage_previously_read"] is True
+    assert item(later)["source_ref"] == "E1#/data/items/0"
+    assert "passage_previously_read" not in item(hit("E5", "Another excerpt.", block="chunk:two"))
+    assert "passage_previously_read" not in item(hit("E6", "Another excerpt.", edition={**source, "file_sha256":"revised"}))
+    messages = [{"type":"function_call","call_id":"last","name":"literature__keyword"},
+                {"type":"function_call_output","call_id":"last","output":json.dumps(window.project(later))}]
+    rebuilt = json.loads(window.rebuild(messages)[1]["output"])
+    row = rebuilt["data"]["items"][0]
+    assert "passage_previously_read" not in row and "hit_ref" not in row
+    assert row["source_ref"] == "E4#/data/items/0"

@@ -162,15 +162,11 @@ def continuation_frame(frame):
                 }
             entries.append(entry)
         frame["research_memory"] = {**memory, "entries": entries}
-    if any(t.get("description") for t in frame.get("tools", [])):
-        frame["tools"] = [
-            {"name": tool["name"]} for tool in frame["tools"] if tool.get("description")
-        ]
     frame["resume_readers"] = (
         "The directory keeps current objects, original user words and historical next steps. "
         "For earlier replies use research.history(task_id, after=event_id-1, limit=1). "
         "For an object's full definition use its read address or workspace.read. "
         "Saved operation reasons open with research.record.read(record_id). Additional permitted "
-        "tool names are listed under tools; request contracts with tools(names=[...])."
+        "readers can be opened by capability or exact name."
     )
     return frame

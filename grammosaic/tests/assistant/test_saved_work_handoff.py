@@ -712,9 +712,7 @@ def test_consumed_script_has_exact_source_while_scientific_output_remains_visibl
         "result_ref": "E3",
         "data": {"value": "saved text\n" * 100},
     }
-    assert retained_receipt(receipt, {"result_ref": "E1#/data/value/stdout"}) is None
-    kept = retained_receipt(receipt, {"result_ref": "E1#/data/value/code"})
-    assert kept["original_read"]["arguments"] == {"result_ref": "E1#/data/value/code"}
+    assert retained_receipt(receipt) is None
     failed = {
         "tool": "code.execute",
         "status": "ok",

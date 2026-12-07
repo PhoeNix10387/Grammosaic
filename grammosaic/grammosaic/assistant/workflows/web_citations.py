@@ -50,13 +50,18 @@ def visible_message(item):
     return "".join(rendered)
 
 
-def final_message_text(output):
+def final_message_text(output, *, annotated=True):
     """Only assistant answer blocks can supply a public turn result."""
-    return "\n\n".join(
-        text
-        for item in output
-        if item.get("type") == "message"
-        and item.get("role") == "assistant"
-        and item.get("phase") in {None, "final_answer"}
-        if (text := visible_message(item)).strip()
-    )
+    blocks = []
+    for item in output:
+        if (item.get("type") != "message" or item.get("role") != "assistant"
+                or item.get("phase") not in {None, "final_answer"}):
+            continue
+        if annotated:
+            text = visible_message(item)
+        else:
+            text = "".join(part.get("text", "") for part in item.get("content", [])
+                           if part.get("type") == "output_text")
+        if text.strip():
+            blocks.append(text)
+    return "\n\n".join(blocks)

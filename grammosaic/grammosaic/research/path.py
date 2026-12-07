@@ -40,10 +40,12 @@ PATH_ARTIFACT_QUERY = text(f"""
 class PathTarget(Model):
     kind: Literal[
         "analysis", "plan", "code", "visualization", "material", "report", "task", "job",
-        "preparation", "comparison_group",
+        "preparation", "comparison_group", "common_sample",
     ]
     id: str
     artifact_name: str | None = None
+    selection_ids: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    row_indices: list[int] | None = Field(default=None, exclude_if=lambda value: value is None)
     result_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     visualization_reading: VisualizationReference | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -520,23 +522,18 @@ def _read(session, record):
         if target in nodes:
             references.setdefault(artifact["ref"], target)
 
-    # Expansion receipts retain an exact original reference; they are another
-    # read of that work, never a new work node. Resolve chained expansions too.
-    expansions = [a for a in artifacts if a["tool"] == "evidence.result" and a["status"] == "ok"]
-    while expansions:
-        unresolved = []
-        for artifact in expansions:
-            original = artifact["evidence_ref"]
-            target = (
-                references.get(original.partition("#")[0]) if isinstance(original, str) else None
-            )
-            if target:
+    # Successful reopens are issued against the original selection. An operation
+    # field (e.g. a reader's input) is not evidence from the work it opened.
+    for artifact in artifacts:
+        if artifact["tool"] != "evidence.result" or artifact["status"] != "ok":
+            continue
+        original = artifact["evidence_ref"]
+        if not isinstance(original, str):
+            continue
+        root, _, pointer = original.partition("#")
+        if pointer in {"", "/data", "/original"} or pointer.startswith(("/data/", "/original/")):
+            if target := references.get(root):
                 references[artifact["ref"]] = target
-            else:
-                unresolved.append(artifact)
-        if len(unresolved) == len(expansions):
-            break
-        expansions = unresolved
 
     def referenced(reference):
         return references.get(reference.partition("#")[0])
@@ -762,14 +759,24 @@ def _read(session, record):
         explicit = next(
             (
                 target
-                for target in entry.targets
-                if target.kind in {"code", "visualization", "report", "job"}
-                and target_nodes(target)
+                for target in [*entry.targets, *entry.evidence_objects]
+                if target.kind == "common_sample" or (
+                    target.kind in {"code", "visualization", "report", "job"} and target_nodes(target)
+                )
             ),
             None,
         )
+        if explicit and explicit.kind == "code" and not (explicit.row_indices or explicit.selection_ids):
+            selections = [source for source in entry.evidence_objects if (
+                source.kind == "code" and source.id == explicit.id
+                and (not explicit.artifact_name or explicit.artifact_name == source.artifact_name)
+                and (source.row_indices or source.selection_ids)
+            )]
+            if len(selections) == 1:
+                explicit = selections[0]
         primary = (
-            PathTarget(kind=explicit.kind, id=explicit.id, artifact_name=explicit.artifact_name)
+            PathTarget(kind=explicit.kind, id=explicit.id, artifact_name=explicit.artifact_name,
+                       selection_ids=explicit.selection_ids, row_indices=explicit.row_indices)
             if explicit
             else next((nodes[target].target for target in targets if nodes[target].target), None)
         )

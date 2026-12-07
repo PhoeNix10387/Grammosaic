@@ -13,7 +13,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import aliased
 
 from grammosaic import assistant
-from grammosaic.app.research.user_messages import read_user_message
+from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, read_user_message
 from grammosaic.app.storage import CodeRunRow, EventRow, TaskRow
 from grammosaic.errors import ConflictError, NotFoundError
 
@@ -49,13 +49,6 @@ def completed_run_reads(session, research_id, continuation_id):
         }
         for run_id, status in runs
     ]
-
-
-def open_completed_code_readers(driver, row, allowed):
-    if row.get("completed_code_runs"):
-        readers = {"code.read", "code.artifact", "code.list"} & set(allowed)
-        if readers:
-            driver.open_tools(readers)
 
 
 def _was_superseded(session, task):
@@ -274,7 +267,7 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
                             TaskRow.research_id == research_id,
                             TaskRow.id != source.id,
                             TaskRow.status.in_(["queued", "running", "waiting_for_input"]),
-                            EventRow.payload["data"]["source"].as_string() == "user_request",
+                            EventRow.payload["data"]["source"].as_string().in_(USER_INPUT_SOURCES),
                             EventRow.payload["at"].as_string() > source.payload["created_at"],
                         )
                         .limit(1)

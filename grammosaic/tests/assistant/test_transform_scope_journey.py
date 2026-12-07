@@ -56,7 +56,8 @@ def drive(f, row, decisions):
                     "exploration.read",
                     "variables.read",
                 }
-                names = [item["name"] for item in frame["tools"] if item["name"] in needed]
+                assert frame["capabilities"]["domains"]
+                names = sorted(needed)
                 return response({"step": {"kind": "tools", "names": names}}), {
                     "source": "synthetic_tool_discovery",
                 }

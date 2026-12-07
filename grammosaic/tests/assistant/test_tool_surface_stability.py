@@ -107,7 +107,7 @@ def test_new_normal_and_background_turns_share_controls_and_read_prefix():
         "analysis__job",
         "research__memory",
     } <= common_names
-    assert any(name.startswith("skill__") for name in common_names)
+    assert "skill" in common_names
     assert "search_variables" in normal_dispatch and "publish_candidates" not in normal_dispatch
     normal.ctx._discovery_batches = {"discovery-1": {"items": {}}}
     assert "publish_candidates" in normal.native_surface()[2]
@@ -131,7 +131,7 @@ def test_start_surface_tracks_turn_context_without_classifying_request_words(
     request_text, unknown, background, expected
 ):
     agent = driver()
-    agent.start_request = SimpleNamespace(text=request_text) if request_text is not None else None
+    agent.start_request = SimpleNamespace(text=request_text, references=[]) if request_text is not None else None
     agent.requirements.background_delivery = background
     if unknown:
         agent.ctx.unknown_operations.add("uncertain-operation")
@@ -191,7 +191,7 @@ def test_native_discovery_keeps_pending_actions_and_can_reopen_consumed_contract
         executed.append((name, arguments))
         result = {"tool": name, "status": "ok"}
         if name == "code.execute":
-            result["figure_from_table"] = "The saved run has values.csv."
+            result["chart_source"] = {"tool": "chart.save", "run_id": "saved-run", "csv_files": ["values.csv"]}
         return SimpleNamespace(error=None, model_dump=lambda: result)
 
     agent.tools.call = call
@@ -241,6 +241,40 @@ def test_native_discovery_keeps_pending_actions_and_can_reopen_consumed_contract
         False, True, True, True, True, True, False, False, False, False,
     ]
     assert ["chart__save" in functions for functions in requests] == [
-        False, False, False, False, False, True, True, True, False, True,
+        False, False, True, True, True, True, True, True, False, True,
     ]
     assert requests[5]["chart__save"] == requests[-1]["chart__save"]
+
+
+def test_one_discovery_opens_sample_and_literature_readers_and_releases_them_on_handoff():
+    from grammosaic.assistant.workflows.runner import Decision
+
+    agent = driver()
+    agent.requirements.allowed_tools = ["analysis.result"]
+    agent.requirements.discoverable_tools = ["analysis.result", "literature.hybrid", "exploration.read"]
+    receipt = agent.apply(Decision(step={"kind": "tools", "names": ["samples", "literature"]}))
+    assert set(receipt["opened_tools"]) == {"exploration.read", "literature.hybrid"}
+    assert {"exploration__read", "literature__hybrid", "analysis__result"} <= set(agent.native_surface()[2])
+    agent.close_stage_contracts()
+    assert agent.requirements.allowed_tools == ["analysis.result"]
+    assert "literature__hybrid" not in agent.native_surface()[2]
+    assert agent.apply(Decision(step={"kind": "tools", "names": ["literature"]}))["opened_tools"] == ["literature.hybrid"]
+
+
+def test_plain_and_structured_activity_delivery_are_separately_discoverable():
+    from grammosaic.assistant.workflows.runner import Decision
+
+    agent = driver()
+    agent.brief_delivery = True
+    def finish_parameters():
+        return next(item["parameters"] for item in agent.native_surface()[0] if item["name"] == "finish")
+
+    before = finish_parameters()
+    assert {"text", "report", "next_steps"} <= before["properties"].keys()
+    assert "activity_update" not in before["properties"]
+    assert "PlanReview" not in before["$defs"]
+    receipt = agent.apply(Decision(step={"kind": "tools", "names": ["finish.activity"]}))
+    assert receipt["opened_tools"] == ["finish.activity"]
+    after = finish_parameters()
+    assert "activity_update" in after["properties"]
+    assert "PlanReview" not in after["$defs"]

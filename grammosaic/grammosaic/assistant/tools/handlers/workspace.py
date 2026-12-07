@@ -703,30 +703,17 @@ class WorkspaceTools:
             raise
 
     def _report_evidence(self, ctx, reference):
-        """Recover literature provenance through explicit evidence-reader wrappers."""
-        from grammosaic.app.evidence.references import resolve, resolve_owned
+        """Follow the same original and fragment as research records and the generic reader."""
+        from grammosaic.app.evidence.references import original_evidence_location, resolve, resolve_owned
 
         original = ctx.results[reference.partition("#")[0]]
-        source_reference = reference
-        artifact = original
-        seen = set()
-        while artifact["tool"] == "evidence.result":
-            root, _, pointer = source_reference.partition("#")
-            if root in seen:
-                raise ToolFailure("invalid_reference", "Cyclic evidence reader reference")
-            seen.add(root)
-            if pointer and pointer != "/data/value" and not pointer.startswith("/data/value/"):
-                break
-            suffix = pointer.removeprefix("/data/value")
-            selected = artifact["input"]["result_ref"]
-            selected_root, _, selected_pointer = selected.partition("#")
-            source_reference = selected_root + (
-                "#" + selected_pointer + suffix if selected_pointer or suffix else ""
-            )
-            artifact = self.saved_result(ctx, selected_root)
+        artifact, source_reference = original_evidence_location(
+            original, lambda root: self.saved_result(ctx, root), reference
+        )
         if artifact["tool"].startswith("literature.") or artifact["tool"] in {
             "code.artifact", "variables.read", "variables.source", "research.files", "web.search", "web.fetch",
             "analysis.model_comparison", "analysis.result", "workspace.reference", "research.record.read",
+            "exploration.sample", "data.connections", "research.record.save",
         }:
             projected = report_evidence(
                 source_reference,

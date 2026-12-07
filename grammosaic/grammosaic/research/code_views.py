@@ -39,6 +39,8 @@ class ViewChart(Model):
     source: ChartSource
     x: str = Field(min_length=1)
     y: str = Field(min_length=1)
+    row_unit: str | None = Field(default=None, min_length=1, description="What one source row represents, when known.")
+    denominator_columns: list[str] = Field(default_factory=list, description="Original CSV columns explicitly defining row-specific denominators, when applicable.")
     x_scale: Literal["numeric", "category"] | None = None
     x_jitter: float | None = Field(
         default=None,
@@ -192,7 +194,7 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
     encoded = view.model_dump_json().encode()
     request = command.model_dump(mode="json")
     # A retry of a previously saved numeric chart retains its operation identity.
-    for field in ("x_scale", "x_jitter", "point_key"):
+    for field in ("x_scale", "x_jitter", "point_key", "row_unit", "denominator_columns"):
         if not request["chart"][field]:
             del request["chart"][field]
     for selection in request["selections"]:
@@ -417,6 +419,8 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False):
         name: getattr(chart, name) for name in ("x", "y", "group", "lower", "upper", "point_key")
     }
     missing = {name: column for name, column in fields.items() if column and column not in columns}
+    if absent := set(chart.denominator_columns) - set(columns):
+        raise InvalidInputError(f"Denominator columns are absent from the chart source: {sorted(absent)}")
     if len(columns) != len(set(columns)) or missing:
         raise InvalidInputError(
             "Chart columns must identify distinct original CSV headers. "
@@ -737,6 +741,8 @@ def read_visual_selection(service, owner, research_id, run_id, name, selection_i
             "x_label",
             "y_label",
             "x_scale",
+            "row_unit",
+            "denominator_columns",
             "group",
             "lower",
             "upper",

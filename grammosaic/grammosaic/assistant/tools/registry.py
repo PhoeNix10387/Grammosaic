@@ -62,12 +62,13 @@ def register_tools(self, *, standalone_web=False):
         discovery_summary="Identify native database tables, columns, missing-value declarations and "
         "the JSON layout before reading source data.",
     )
+    from grammosaic.research.common_samples import CommonSampleRead, read_sample
     from grammosaic.research.data_connections import ConnectionQuery, read_connections
 
     self.tools["data.connections"] = Tool(
         "data.connections",
         "Which source objects represent a given language or society, and which measurements have observations for them? Read saved connections: profiles, "
-        "coverage for public measurement_ids (observed objects, usable keys, evaluated joint sample), "
+        "coverage for public measurement_ids (observed objects, usable keys and a sample_ref for exploration.sample or a common_sample code file), "
         "fixed society-to-language "
         "decisions, candidate explanations, per-object Glottolog ISO 639-3 and source disagreements, geography/Area and numerical references, "
         "Glottolog classification, direct published EDGE leaves, and numerical reference paths. "
@@ -96,11 +97,11 @@ def register_tools(self, *, standalone_web=False):
         "and language and society locations remain separate. Never rematch after filtering values.",
         ConnectionQuery,
         c.ObjectOutput,
-        lambda ctx, args: {"value": read_connections(self.service, args)},
+        lambda ctx, args: {"value": read_connections(self.service, args, owner=ctx.owner, research_id=ctx.research_id)},
         discovery_summary=(
-            "List available language_source and society_collection_id combinations with kind=profiles. Matching takes both selectors and returns the installed rule, "
-            "a named pair and the reason it was selected. Coverage takes measurement_ids to count jointly usable objects. "
-            "Look up source objects, original observations, Glottolog classification, direct "
+            "Inspect source objects and public measurement coverage (observations, usable keys and evaluated overlap). "
+            "Profiles list language_source and society_collection_id; matching explains a saved pair for those selectors. "
+            "Look up original observations, Glottolog classification, direct "
             "EDGE matches by Glottocode and numerical paths by reference ID."
         ),
     )
@@ -247,8 +248,7 @@ def register_tools(self, *, standalone_web=False):
         (
             "materials.transform",
             (
-                "Derive a material or saved reduction from adopted materials using explicit "
-                "fixed transformations."
+                "Recode or combine adopted measurements into a new material, or summarize several inputs with reduction axes."
             ),
             "Transform saved materials directly into a new shelf material or a saved reduction.\n\n"
             "Use ordered saved material IDs for input_variable_ids. "
@@ -417,10 +417,12 @@ def register_tools(self, *, standalone_web=False):
         (
             "code.execute",
             (
-                "Run Python or R on public observations or saved research inputs and retain "
-                "artifacts and provenance."
+                "Calculate from public observations or saved inputs in Python/R. Choose the method "
+                "for the outcome; research_methods supports binary, continuous and ordered regression."
             ),
-            "Run Python/R on original public observations or research data and save artifacts.\n\n"
+            "Run Python/R on original observations or saved research inputs. Choose methods for "
+            "the question and outcome; research_methods supports Bernoulli, Gaussian and ordinal "
+            "regression. Save artifacts with their provenance.\n\n"
             "For substantive calculations supply science_choices describing the actual estimand, "
             "sample_selection, weighting and method. Reuse choices for unchanged science; "
             "use chart.save to create a first workbench figure from a saved CSV or revise an existing figure. Missing declarations "
@@ -974,8 +976,9 @@ def register_tools(self, *, standalone_web=False):
         ),
         (
             "workspace.plan.freeze_observations",
-            "Prepare saved binary plans with different outcomes on identical frozen observations.",
-            "Send one plans list with the IDs and current versions of all saved plans. "
+            "Prepare saved binary plans for different outcomes on identical observations and weights without fitting.",
+            "For a comparison spanning different outcomes, send one plans list with the IDs "
+            "and current versions of all saved plans. "
             "Each member retains its own Y coding and complete model design. "
             "The inputs share exact language observations or language–society contributions "
             "and weights. Plans must use the same observation unit and compatible source materials. "
@@ -1001,7 +1004,8 @@ def register_tools(self, *, standalone_web=False):
         (
             "workspace.plan.compare_start",
             "Fit a baseline and all requested alternatives together on one frozen common sample for the same binary event.",
-            "Send one ordered plans list with each saved plan ID and current version. "
+            "Fit all requested alternatives against one baseline for the same binary event on "
+            "a single common sample. Send one ordered plans list with each saved plan ID and current version. "
             "Put the baseline first, including a saved plan with no predictors if requested. "
             "Include every alternative in the same call so all use the same response, "
             "eligible societies and recalculated language weights. Each plan runs once. "
@@ -1061,6 +1065,17 @@ def register_tools(self, *, standalone_web=False):
             "Does not refit or create variables.",
             workspace.ReductionRead,
             self.workspace_reduction_read,
+            "read",
+        ),
+        (
+            "exploration.sample",
+            "Read or cross-tabulate a saved common sample, retaining its exact members.",
+            "Use the sample_ref returned by coverage, material exploration or a user selection. "
+            "Overview identifies membership and its basis; members pages expose original identities, "
+            "values and weights; table counts two categorical columns. Exact-only selects fixed exact matches. "
+            "Use the returned sample_ref as a code.execute file of kind common_sample.",
+            CommonSampleRead,
+            lambda ctx, args: {"value": read_sample(self.service, ctx.owner, ctx.research_id, args)},
             "read",
         ),
         (
@@ -1206,8 +1221,8 @@ def register_tools(self, *, standalone_web=False):
         (
             "analysis.binary_defaults",
             (
-                "Read the binary relationship method's scientific meaning and starting prior "
-                "and dependence settings."
+                "For a chosen binary language event, inspect starting priors and dependence "
+                "settings before designing its relationship model."
             ),
             "Read the binary language-event/social-measurement relationship method's "
             "scientific meaning and starting prior/dependence "
@@ -1557,8 +1572,8 @@ def register_tools(self, *, standalone_web=False):
     )
     self.tools["analysis.result"] = Tool(
         "analysis.result",
-        "For a saved category event-probability chart, use reading=category_probability "
-        "for the modeled event, category estimates, intervals, and what was averaged. "
+        "Read a saved binary relationship fit. For its category event-probability chart, "
+        "reading=category_probability gives the modeled event, category estimates, intervals, and what was averaged. "
         "For an overview of the whole fit use reading=findings. It returns the adopted "
         "measurements, sample, plotted probabilities and joint uncertainty in one read. "
         "Use reading=detail for original evidence, technical audit or a specific contrast. "
@@ -1575,8 +1590,8 @@ def register_tools(self, *, standalone_web=False):
         ResultEvidence,
         lambda ctx, a: result_evidence(self.service, ctx, a),
         discovery_summary=(
-            "Read a saved probability chart, model findings, frozen scientific decisions, "
-            "diagnostics and detailed numerical support."
+            "Interpret a saved binary relationship fit or its event-probability chart at the "
+            "original sample and design; read estimates and uncertainty."
         ),
     )
     from grammosaic.assistant.tools.handlers.analysis import (
@@ -1593,8 +1608,8 @@ def register_tools(self, *, standalone_web=False):
         c.ObjectOutput,
         lambda ctx, a: {"value": model_comparison_evidence(self.service, ctx, a)},
         discovery_summary=(
-            "Compare two saved results on verified identical observations using paired "
-            "predictive scores."
+            "Compare predictive performance for the same event in two saved fits on identical "
+            "observations and contributions, without refitting."
         ),
     )
     self.tools["analysis.family_options"] = Tool(
@@ -1846,13 +1861,62 @@ def register_tools(self, *, standalone_web=False):
     )
 
 
-def tool_catalogue(tools, permitted, native_tools=()):
+def tool_catalogue(tools, permitted, native_tools=(), *, opened=()):
     """Lightweight discovery from the authoritative registered tool contracts."""
     opened_names = {item["name"] for item in native_tools if item.get("type") == "function"}
     return [
         {"name": name}
-        if name.replace(".", "__") in opened_names
+        if name in opened or name.replace(".", "__") in opened_names
         else {"name": name, "description": tool.discovery_summary}
         for name, tool in tools.items()
         if name in permitted
     ]
+
+
+def capability_navigation(tools, permitted, native_tools=(), selection=None, *, opened=(),
+                          objects=(), unavailable=None):
+    """Describe permitted domains and render any purpose-specific directory requests."""
+    from grammosaic.assistant.tools.capability_routes import DOMAINS, matching_capabilities
+
+    permitted = set(tools) & set(permitted)
+    availability = {name: reason for name, reason in (unavailable or {}).items() if name in permitted}
+    if selection is None:
+        return {
+            "domains": [
+                {"name": domain.name, "description": domain.description,
+                 "groups": [g.name for g in domain.capabilities if permitted.intersection(g.tools)]}
+                for domain in DOMAINS
+                if any(permitted.intersection(group.tools) for group in domain.capabilities)
+            ],
+            **({"currently_unavailable": availability} if availability else {}),
+        }
+
+    results = []
+    listed = set()
+    for query in selection["queries"]:
+        if query.casefold() == "all":
+            results.append({"query": query, "groups_by_domain": {
+                domain.name: [g.name for g in domain.capabilities if permitted.intersection(g.tools)]
+                for domain in DOMAINS if any(permitted.intersection(g.tools) for g in domain.capabilities)
+            }, "full_directory": "discover:functions"})
+            continue
+        if query.casefold() == "functions":
+            listed.update(permitted)
+            results.append({"query": query, "tools": tool_catalogue(tools, permitted, native_tools, opened=opened)})
+            continue
+        matches = matching_capabilities(query, permitted, objects)
+        if matches and (len(matches) == 1 or matches[0][0] > matches[1][0]):
+            matches = matches[:1]
+        groups = [
+            {
+                "domain": domain.name,
+                "open": f"open:{group.name}",
+                "tools": tool_catalogue(tools, available, native_tools, opened=opened),
+            }
+            for _, domain, group, available in matches
+        ]
+        listed.update(name for _, _, _, names in matches for name in names)
+        ties = [f"open:{group.name}" for score, _, group, _ in matches if score == matches[0][0]]
+        results.append({"query": query, "groups": groups, **({"choose": ties} if len(ties) > 1 else {})})
+    scoped = {name: reason for name, reason in availability.items() if name in listed}
+    return {"results": results, **({"currently_unavailable": scoped} if scoped else {})}

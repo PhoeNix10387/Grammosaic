@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { ProgressReport } from "../../shared/api/report";
+import { linkReportOriginals } from "./reportOriginals";
 import { formatNumberText } from "../../shared/formatNumberText";
 import readingStyle from "./report-reading.css?raw";
 import "./report.css";
@@ -33,8 +34,18 @@ export function reportDeliveryHtml(report: ProgressReport): string {
   );
 }
 
-function reportPreviewHtml(html: string, createdAt: string) {
+function reportPreviewHtml(html: string, report: ProgressReport) {
   const document = new DOMParser().parseFromString(html, "text/html");
+  linkReportOriginals(document, report);
+  let hasUpdatedJudgment = false;
+  for (const marker of document.querySelectorAll<HTMLElement>("[data-cited-judgment]")) {
+    const original = marker.dataset.citedJudgment!;
+    const update = report.judgment_updates?.[original];
+    if (!update) continue;
+    marker.className = "qualification";
+    marker.textContent = (update.retired ? "这项判断已撤回。" : "这项判断已修订。") + update.summary;
+    hasUpdatedJudgment = true;
+  }
   const originalBlocks = new Set<Element>();
   // Progress reports place original questions, notes and requirements after
   // these headings. Their saved text can include exact numbers.
@@ -60,9 +71,9 @@ function reportPreviewHtml(html: string, createdAt: string) {
     NodeFilter.SHOW_TEXT,
   );
   const headerDate = document.querySelector("body > header > .report-meta");
-  const duplicateDate = headerDate?.textContent?.trim() === createdAt;
+  const duplicateDate = headerDate?.textContent?.trim() === report.created_at;
   if (duplicateDate) headerDate?.remove();
-  let changed = duplicateDate;
+  let changed = duplicateDate || hasUpdatedJudgment;
   let hasOriginalLinks = false;
   for (const link of document.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     const href = link.getAttribute("href");
@@ -111,8 +122,8 @@ function reportPreviewHtml(html: string, createdAt: string) {
 
 export function SavedReportPreview({ report }: { report: ProgressReport }) {
   const preview = useMemo(
-    () => reportPreviewHtml(reportDeliveryHtml(report), report.created_at),
-    [report.html, report.final_review_limitations, report.created_at],
+    () => reportPreviewHtml(reportDeliveryHtml(report), report),
+    [report],
   );
   return (
     <iframe

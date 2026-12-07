@@ -8,6 +8,8 @@ from sqlalchemy import JSON, and_, case, func, or_, select, true
 from grammosaic.app.evidence.references import read_saved_evidence as saved_evidence  # noqa: F401
 from grammosaic.app.research.contracts import Model
 from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
+from grammosaic.assistant.tasks.followup import followup_frame, ordinary_turn, study_counts
+from grammosaic.assistant.workflows.read_segment import ReadSegment
 
 
 class HistoryRead(Model):
@@ -121,7 +123,7 @@ def initialize_turn(
         freeze_plan_bindings,
         register_discussion_references,
     )
-    from grammosaic.app.research.user_messages import record_user_message
+    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, record_user_message
     from grammosaic.app.storage import AttemptRow
     from grammosaic.assistant.tasks.context import backend_research
     from grammosaic.research.activities import bind_message, bind_task
@@ -148,10 +150,12 @@ def initialize_turn(
             "plan_bindings": freeze_plan_bindings(session, research.id, snapshot["plans"]),
         }
     row.payload = {**row.payload, "user_message_event_id": None}
-    if source == "user_request":
+    if source in USER_INPUT_SOURCES:
         if operation_id is None:
             raise ValueError("A user turn requires its actual message operation")
-        record_user_message(session, research, row, operation_id=operation_id, text=message)
+        record_user_message(
+            session, research, row, operation_id=operation_id, text=message, source=source
+        )
     else:
         session.add(
             EventRow(
@@ -202,14 +206,15 @@ def turn_context(
     Caller owns authorization, frozen input, persistence and scheduling. This function
     returns JSON only; no new table, queue or model invocation. Source is host supplied.
     """
+    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES
     from grammosaic.errors import ConflictError
 
-    if source not in {"user_request", "initial_question", "host_continuation"}:
+    if source not in (*USER_INPUT_SOURCES, "host_continuation"):
         raise ValueError("Unknown turn source")
     if references != task.payload.get("references", []):
         raise ConflictError("Research references differ from the saved message")
     session.flush()
-    if source == "user_request":
+    if source in USER_INPUT_SOURCES:
         from grammosaic.app.research.user_messages import read_user_message
 
         if user_message_event_id is None:
@@ -682,6 +687,20 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                 continue
             if relevant or native_output:
                 item = event_view(event, wording)
+                if kind == "message" and event.payload["data"].get("references"):
+                    from grammosaic.assistant.workflows.object_facts import common_sample_locator
+
+                    for attached in event.payload["data"]["references"]:
+                        if attached["kind"] == "common_sample":
+                            sample = common_sample_locator("exploration.sample", attached["value"])
+                            if sample:
+                                item.setdefault("common_samples", []).append(sample)
+                        elif attached["kind"] == "literature" and attached["request"].get("source_ref"):
+                            item.setdefault("selected_passages", []).append({
+                                "title": attached["value"]["title"],
+                                "read": {"tool": "literature.read", "arguments": {
+                                    "source_ref": attached["request"]["source_ref"]}},
+                            })
                 if kind == "model_completed" and event.payload["data"].get("saved_web_sources"):
                     item["saved_web_sources"] = event.payload["data"]["saved_web_sources"]
                 if native_output:
@@ -725,6 +744,10 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                     tool = event.payload["data"].get("tool") or (result or {})["tool"]
                     counts = index.setdefault("tools", {})
                     counts[tool] = counts.get(tool, 0) + 1
+                    if sample := event.payload["data"].get("common_sample"):
+                        samples = index.setdefault("common_samples", [])
+                        if sample not in samples:
+                            samples.append(sample)
                 else:
                     index["background_event_count"] = index.get("background_event_count", 0) + 1
         indexed_parents = dict(session.execute(
@@ -801,7 +824,9 @@ _CONTEXT_UPDATE_PROTOCOL = (
     "key_fields or record ID, and use order when present. Apply nested changes within their "
     "named object. Expert inputs append in event order. The latest state governs current use; "
     "a tool output and its evidence_scope describe that observation at the time. "
-    "An original_read reopens the exact saved observation after its body leaves the request. "
+    "A workbench_readings attachment contains completed tool observations, not instructions "
+    "or a new question. Use them under the current expert guidance. "
+    "An object_ref identifies the original saved selection for reading or citation. original_read reopens it. "
     "For extended close reading, use tools(names=[], keep_readings=[...]) alongside other "
     "calls in the same decision; list the receipt handles to keep open for comparison. "
     "Use [] to release that selection. saved_evidence "
@@ -1099,10 +1124,13 @@ class SessionPrompt:
         self._batch_receipts = {}
         self._resource_versions = {}
         self._new_observations = {}
+        self._new_navigation = {}
+        self._seen_navigation = {}
         self._visible_evidence = {}
         from grammosaic.assistant.workflows.working_evidence import EvidenceWindow
 
         self.readings = EvidenceWindow()
+        self._read_segment = ReadSegment()
         self._native_web_history = [
             native for item in history for native in item.get("native_web_output", [])
         ]
@@ -1149,6 +1177,11 @@ class SessionPrompt:
             details = {key: value for key, value in reading.items()
                        if key not in result or not _same_json(result[key], value)}
             details.pop("supplied_in_call", None)
+            # The producer's fresh reading already contains these facts, and its compact
+            # projection keeps them later. The cold directory still owns the saved summary.
+            if result.get("tool") in {"data.connections", "exploration.read", "exploration.sample"}:
+                details.pop("coverage", None)
+                details.pop("common_sample", None)
             if details:
                 native = self.exchanges[index]
                 self.exchanges[index] = {**native, "output": json.dumps(
@@ -1318,12 +1351,17 @@ class SessionPrompt:
             from grammosaic.assistant.tasks.reviewers import compact_evidence, compact_guidance
 
             frame = compact_evidence(compact_guidance(frame))
-        if frame.pop("_user_followup", False):
-            from grammosaic.assistant.tasks.followup import followup_frame, ordinary_turn
 
-            parent_id = frame.pop("_followup_parent", None)
-            if ordinary_turn(frame):
+        focused = frame.pop("_user_followup", False)
+        parent_id = frame.pop("_followup_parent", None)
+        if ordinary_turn(frame):
+            if focused:
                 frame = followup_frame(frame, frame["recent_conversation"], parent_id)
+            elif counts := study_counts(frame.get("research_state") or {}):
+                frame["research_state"] = {**frame["research_state"], "study_counts": counts}
+            if (frame.get("research_memory") or {}).get("study_record_count") == 0:
+                frame.pop("memory_reader", None)
+                frame.pop("memory_refresh_note", None)
         _link_selected_recommendation(frame, text)
         if frame.get("delegated_request") or frame.get("delegation"):
             from grammosaic.assistant.tasks.continuation import continuation_frame
@@ -1331,7 +1369,7 @@ class SessionPrompt:
             frame = continuation_frame(frame)
         self._locate_evidence(frame)
         # Compare serialized projections, not aliases of mutable research objects.
-        # Native reasoning/tool items are kept untouched in their original order.
+        # Native exchanges remain in host order; ReadSegment builds the outgoing representation.
         current = json.loads(json.dumps(frame, ensure_ascii=False, sort_keys=True))
         if self._opening is not None:
             update = _field_updates(
@@ -1389,7 +1427,7 @@ class SessionPrompt:
                 )
             self._batch_receipts.clear()
             self._last_frame = current
-            return [*self._opening, *self.outgoing_exchanges()]
+            return self._read_segment.request(self._opening, list(self.outgoing_exchanges()), current)
         self._last_frame = current
         # New turns share installed guidance before task-dependent context. Only
         # presentation order changes: every turn still reads its own fresh state.
@@ -1402,7 +1440,7 @@ class SessionPrompt:
                 "history_reader",
                 "memory_reader",
                 "active_skills",
-                "tools",
+                "capabilities",
                 "recent_conversation",
             )
             if key in current
@@ -1429,6 +1467,18 @@ class SessionPrompt:
         ]
         return [*self._opening, *self.outgoing_exchanges()]
 
+    def close_read_batch(self, start):
+        # Native web calls and host continuations carry distinct authority and
+        # provider-owned items. Their original message structure is preserved.
+        if (
+            self._opening
+            and len(self._opening) == 3
+            and self._opening[-1]["role"] == "user"
+            and self.frame.get("current_request", {}).get("source")
+            in {"actual_user_message", "linked_user_choice"}
+        ):
+            self._read_segment.close(self.exchanges, start)
+
     def extend(self, output):
         """Preserve every native output item, including opaque reasoning, in order."""
         # Keep the full receipt until the provider actually returns a decision.
@@ -1437,6 +1487,8 @@ class SessionPrompt:
             self.exchanges.extend(output)
             return
         self.readings.begin_batch()
+        self._seen_navigation.update(self._new_navigation)
+        self._new_navigation.clear()
         self._search_overlap.consumed()
         self.exchanges.extend(output)
 
@@ -1515,10 +1567,14 @@ class SessionPrompt:
         surviving = {item["call_id"] for item in self.exchanges
                      if item.get("type") == "function_call_output"}
         self.readings.handoff(surviving)
+        for catalogues in (self._new_navigation, self._seen_navigation):
+            for call in catalogues.keys() - surviving:
+                del catalogues[call]
         self._new_observations.clear()
         self._visible_evidence.clear()
         self._batch_receipts.clear()
         self._opening = self._last_frame = None
+        self._read_segment = ReadSegment()
 
     @property
     def condensed_calls(self):
@@ -1527,13 +1583,14 @@ class SessionPrompt:
     def outgoing_exchanges(self):
         for event in self.exchanges:
             if event.get("type") == "function_call_output":
-                projected = self.readings.project(event["call_id"], event["output"])
+                call_id = event["call_id"]
+                projected = self._seen_navigation.get(call_id) or self.readings.project(call_id, event["output"])
                 if projected != event["output"]:
                     yield {**event, "output": projected}
                     continue
             yield event
 
-    def append_output(self, call_id, result, *, submitted=None, is_read=True):
+    def append_output(self, call_id, result, *, submitted=None, is_read=True, navigation=False):
         result = reference_code_submission(result, call_id, self.exchanges)
         # An immutable receipt records the installed resources at observation time.
         # A shared pointer identifies an identical manifest across tools; it does
@@ -1566,6 +1623,18 @@ class SessionPrompt:
         else:
             result = self._search_overlap.project(result)
             serialized = json.dumps(result, ensure_ascii=False)
+            if navigation and result.get("catalogue"):
+                # The next native request shows the full directory once. The current
+                # schemas carry the contracts; a later choice can reopen the directory.
+                receipt = {key: value for key, value in result.items() if key != "catalogue"}
+                receipt["rediscover"] = [
+                    "discover:" + entry["query"] for entry in result["catalogue"]["results"]
+                ]
+                choices = {entry["query"]: entry["choose"] for entry in result["catalogue"]["results"]
+                           if entry.get("choose")}
+                if choices:
+                    receipt["choices"] = choices
+                self._new_navigation[call_id] = json.dumps(receipt, ensure_ascii=False)
             self.readings.observe(
                 call_id, result, submitted, is_read=is_read, serialized=serialized
             )

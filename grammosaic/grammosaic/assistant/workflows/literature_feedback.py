@@ -60,15 +60,17 @@ def source_context(value):
     return view
 
 
-def search_passage(item, reference):
+def search_passage(item, reference, *, release=None):
     """Read the matched passage once, with its source and original quotation limits."""
     context = item["context"]
     hit = context["hit"]
     source = item.get("source") or {}
     origin = {k: source[k] for k in (
-        "kind", "work_id", "document_id", "title", "authors", "year", "doi", "url",
-        "release", "source_format", "location_kind",
+        "kind", "work_id", "document_id", "title", "authors", "year", "venue", "doi", "url",
+        "release", "file_sha256", "representation_sha256", "source_format", "location_kind",
     ) if source.get(k) not in (None, [], "")}
+    if release:
+        origin.setdefault("release", release)
     chapter = source.get("chapter")
     if chapter:
         origin["chapter"] = {k: chapter[k] for k in ("id", "title", "authors", "url", "citation") if chapter.get(k)}
@@ -101,6 +103,7 @@ def literature_search_view(result):
     sources = []
     source_indexes = {}
     items = []
+    release = (result.get("resource_versions") or {}).get("literature")
     for index, item in enumerate(result["data"]["items"]):
         hit = item["context"]["hit"]
         passage = hit.get("source_text") or hit.get("text") or ""
@@ -112,9 +115,11 @@ def literature_search_view(result):
         original_source = item.get("source") or {}
         source = {
             key: original_source[key]
-            for key in ("work_id", "document_id", "title", "authors", "year", "doi")
+            for key in ("work_id", "document_id", "file_sha256", "representation_sha256", "release", "title", "authors", "year", "venue", "doi")
             if original_source.get(key)
         }
+        if release:
+            source.setdefault("release", release)
         chapter = original_source.get("chapter")
         if isinstance(chapter, dict):
             source["chapter"] = {k: chapter[k] for k in ("id", "title", "authors", "url") if chapter.get(k)}
@@ -127,6 +132,7 @@ def literature_search_view(result):
             sources.append(source)
         items.append({
             "source_index": source_index,
+            **({"passage_id": hit["id"]} if hit.get("id") else {}),
             "pages": hit.get("pages") or item["hit"].get("pages"),
             "section": hit.get("section_path") or item["hit"].get("section_path"),
             **{
@@ -142,7 +148,7 @@ def literature_search_view(result):
         "sources": sources,
         "items": items,
         "reading_note": (
-            "Each source_index selects a zero-based entry in sources. Excerpts are for discovery. "
+            "Each source_index selects a zero-based entry in sources. Excerpts locate candidates. hit_ref, when present, retains this query-specific hit. "
             "Read source_ref with evidence.result for the full matched passage, bibliographic source and location. "
             "Use the same source_ref with workspace.literature.add to retain the work. "
             "Use literature.read for the wider saved reading context. Follow quote_mode when quoting exact wording."
@@ -212,7 +218,7 @@ def literature_catalogue_view(result):
             "reading_note": note,
         }
     selected = query.get("work_ids") is not None
-    bibliography_fields = {"title", "authors", "year", "doi", "venue", "bibliographic_url"}
+    bibliography_fields = {"title", "authors", "year", "venue", "doi", "venue", "bibliographic_url"}
     rows = []
     for index, item in enumerate(items):
         base = result["result_ref"] + f"#/data/items/{index}"
@@ -279,7 +285,7 @@ def literature_reading(value, reference):
     return {
         "source": {
             key: source[key]
-            for key in ("kind", "work_id", "document_id", "title", "authors", "year", "doi", "url")
+            for key in ("kind", "work_id", "document_id", "title", "authors", "year", "venue", "doi", "url")
             if source.get(key) not in (None, [], "")
         },
         "reading": {

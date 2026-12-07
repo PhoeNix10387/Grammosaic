@@ -117,31 +117,11 @@ def task_request(session, task):
 
     try:
         if message := bound_user_message(session, task):
-            return message.text, "user_message", message.event_id
+            source = session.get(EventRow, message.event_id).payload["data"]["source"]
+            origin = "user_action" if source == "initial_question" else "user_message"
+            return message.text, origin, message.event_id
     except ConflictError as error:
         raise InvalidAuthorizationError(str(error)) from error
-    # A same-task retry may have no new user message. The original creation
-    # action is still bound to its first-generation event and frozen request.
-    original = task.payload.get("request", {})
-    question = original.get("question")
-    if (
-        task.payload.get("origin") == "initial_question"
-        and original.get("origin") == "initial_question"
-        and isinstance(question, str)
-        and question.strip()
-    ):
-        event = session.scalar(
-            select(EventRow).where(
-                EventRow.task_id == task.id,
-                EventRow.generation == 1,
-                EventRow.payload["kind"].as_string() == "message",
-                EventRow.payload["data"]["source"].as_string() == "initial_question",
-                EventRow.payload["data"]["role"].as_string() == "user",
-                EventRow.payload["data"]["text"].as_string() == question,
-            )
-        )
-        if event is not None:
-            return question, "user_action", event.id
     raise InvalidAuthorizationError("没有匹配的真实研究输入，不能将助手归纳登记为用户委托。")
 
 

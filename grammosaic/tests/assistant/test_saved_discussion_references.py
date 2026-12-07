@@ -126,11 +126,12 @@ def test_saved_objects_start_task_and_expose_original_evidence(clients):
     reads = read_discussion(None, ctx)
     frame = worker_context(ctx, row, "Explain original objects", None, {}, reads)
     assert all("value" not in ref for ref in frame["references"])
-    original = next(item for item in reads if item["tool"] == "workspace.report.read")
-    overview = compact(original)
+    assert len(reads) == 2 and all(r["tool"] == "workspace.reference" for r in reads)
+    report_read, reduction_read = reads
+    overview = compact(report_read)["data"]["value"]["value"]
     from grammosaic.app.evidence.references import resolve
 
-    original_read = overview["data"]["value"]["original_html"]
+    original_read = overview["original_html"]
     assert original_read == {
         "tool": "workspace.report.read",
         "arguments": {"report_id": report["id"], "reading": "html"},
@@ -141,7 +142,8 @@ def test_saved_objects_start_task_and_expose_original_evidence(clients):
         SimpleNamespace(service=service), ctx, ReportRead(**original_read["arguments"])
     )
     assert full["value"]["html"] == report["html"]
-    full_receipt = {**original, "result_ref": "result:full-report", "data": full}
+    full_receipt = {"tool": "workspace.report.read", "input": {}, "status": "ok",
+                    "result_ref": "result:full-report", "data": full}
     ctx.results[full_receipt["result_ref"]] = full_receipt
     detail = compact(full_receipt)["data"]["value"]["original_html"]
     assert resolve(ctx.results, detail["arguments"]["result_ref"]) == report["html"]
@@ -162,9 +164,8 @@ def test_saved_objects_start_task_and_expose_original_evidence(clients):
         message = session.get(EventRow, saved.payload["user_message_event_id"])
         assert "html" not in message.payload["data"]["references"][0]["value"]
         assert session.get(ReportRow, report["id"]).payload == report
-    reduced = next(item for item in reads if item["tool"] == "workspace.reduction.read")
-    projection = compact(reduced)
-    assert "scores" not in projection["data"]["value"]
+    projection = compact(reduction_read)
+    assert "scores" not in projection["data"]["value"]["value"]
     assert (
         resolve(ctx.results, projection["detail_reads"]["scores"]["arguments"]["result_ref"])
         == reduction["scores"]

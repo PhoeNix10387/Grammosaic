@@ -358,6 +358,16 @@ it("shows the single variable's actual record denominator beside its reading sel
   expect(screen.getByText("原记录等权")).toBeTruthy();
 });
 
+it("labels material scope exclusions in the missing-pattern matrix", () => {
+  render(<ExplorationDescription value={{
+    ...summary,
+    missing_patterns: [{ reasons: { "grambank:Y": "outside_material_scope" }, units: 2 }],
+  }} name={id => id} mode="missing" />);
+  const table = screen.getByRole("table", { name: "联合完整性组合" });
+  expect(within(table).getByLabelText("grambank:Y：超出该材料选定的范围")).toBeTruthy();
+  expect(table.textContent).not.toContain("outside_material_scope");
+});
+
 it("separates complete paired units, variable reasons and missing fixed pairs without guessing causes", () => {
   render(
     <ExplorationDescription

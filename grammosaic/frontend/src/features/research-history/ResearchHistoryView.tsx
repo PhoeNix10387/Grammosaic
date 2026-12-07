@@ -43,7 +43,9 @@ import {
 import "./research-history.css";
 
 export type FindingOriginal =
-  | { kind: "code"; id: string; artifact_name?: string | null; selection_ids?: string[] | null }
+  | { kind: "code"; id: string; artifact_name?: string | null; selection_ids?: string[] | null; row_indices?: number[] | null }
+  | { kind: "common_sample"; id: string }
+  | { kind: "visualization"; id: string; reading?: Extract<ResearchObjectReference, { kind: "visualization" }> }
   | { kind: "result"; id: string; input_id?: string; content_result_id?: string };
 type Props = {
   bookmark?: React.RefObject<HistoryGraphPlace | undefined>;
@@ -424,7 +426,7 @@ function HistoryView({
     setFallbackId(node.id);
     onSelect({
       activity_id: null,
-      source: node.target
+      source: node.record_id ? { kind: "record", id: node.record_id } : node.target && node.target.kind !== "common_sample"
         ? { kind: node.target.kind === "comparison_group" ? "preparation" : node.target.kind, id: node.target.id }
         : null,
     });
@@ -1012,16 +1014,19 @@ function FindingOriginals({ entry, open, work }: {
 }) {
   if (entry.record_type !== "finding" || entry.closure_review) return null;
   const originals = new Map<string, FindingOriginal>();
-  const targets = entry.targets ?? [];
+  const targets = [...(entry.targets ?? []), ...(entry.evidence_objects ?? [])];
   const artifactRuns = new Set(targets
     .filter((target) => target.kind === "code" && target.artifact_name)
     .map((target) => target.id));
   for (const target of targets) {
-    if (target.kind !== "code" && target.kind !== "result") continue;
+    if (target.kind !== "code" && target.kind !== "result" && target.kind !== "common_sample" && target.kind !== "visualization") continue;
     if (target.kind === "code" && !target.artifact_name && artifactRuns.has(target.id))
       continue;
+    if (target.kind === "code" && target.artifact_name && !target.row_indices?.length && !target.selection_ids?.length &&
+        targets.some(other => other.id === target.id && other.artifact_name === target.artifact_name &&
+          (other.selection_ids?.length || other.row_indices?.length))) continue;
     const original: FindingOriginal = target.kind === "code"
-      ? { kind: target.kind, id: target.id, artifact_name: target.artifact_name ?? null, ...(target.selection_ids?.length ? { selection_ids: target.selection_ids } : {}) }
+      ? { kind: target.kind, id: target.id, artifact_name: target.artifact_name ?? null, ...(target.selection_ids?.length ? { selection_ids: target.selection_ids } : {}), ...(target.row_indices?.length ? { row_indices: target.row_indices } : {}) }
       : { kind: target.kind, id: target.id };
     originals.set(JSON.stringify(original), original);
   }
@@ -1040,6 +1045,10 @@ function FindingOriginals({ entry, open, work }: {
   if (!originals.size) return null;
   const resultLabel = (target: FindingOriginal) => target.kind === "result"
     ? (names.get(target.id)?.method_id ? names.get(target.id)!.title : "打开原分析结果")
+    : target.kind === "visualization" ? "打开原探索视图"
+    : target.kind === "common_sample" ? (target.id.endsWith("/exact_glottocode") ? "查看精确匹配的共同样本" : "查看共同样本")
+    : target.selection_ids?.length ? `查看原图选区（${target.selection_ids.length} 项）`
+    : target.row_indices?.length ? `查看原表选区（${target.row_indices.length} 行）`
     : target.artifact_name ? `打开 ${target.artifact_name}` : "打开原代码运行";
   const counts = new Map<string, number>();
   for (const target of originals.values()) {

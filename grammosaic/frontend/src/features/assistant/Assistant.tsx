@@ -634,6 +634,7 @@ export function Assistant({
                   : value.kind === "wide" && value.row_ids?.length
                     ? `所选资料记录 · ${value.row_ids.length} 条`
                     : {
+                        common_sample: "共同样本",
                         wide: "资料视图",
                         inclusion: "纳入分析",
                         predictive: "预测检查",

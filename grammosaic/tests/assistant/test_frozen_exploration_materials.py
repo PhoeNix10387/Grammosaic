@@ -142,6 +142,11 @@ def test_explicit_exploration_keeps_send_time_scope(clients, monkeypatch, change
     calls = []
     # This test checks saved query scope; scientific source reads are independent.
     monkeypatch.setattr(service, "exploration_assets", lambda: None)
+    def empty_selection(assets, population, rows, required):
+        assert not rows
+        assert list(required) == population.query.sample_column_ids
+        return {"sample_column_ids": required, "members": [], "matching": None, "basis": "language_equal_paired"}
+    monkeypatch.setattr("grammosaic.data.exploration.sampling.select_population_sample", empty_selection)
     from grammosaic.data.exploration.types import (
         DescriptiveSummary,
         ExplorationClassificationTopology,
@@ -190,7 +195,7 @@ def test_explicit_exploration_keeps_send_time_scope(clients, monkeypatch, change
     monkeypatch.setattr("grammosaic.research.material_description.read_observations", source_read)
     monkeypatch.setattr(
         "grammosaic.research.material_description.describe",
-        lambda *args: DescriptiveSummary.model_construct(),
+        lambda *args, sample: DescriptiveSummary.model_construct(),
     )
     resolved = service.read_exploration(owner, identity, read_query)
     assert resolved.query.variables == ["grambank:Y", "dplace:X"]

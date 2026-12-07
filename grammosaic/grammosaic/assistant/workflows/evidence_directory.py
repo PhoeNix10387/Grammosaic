@@ -4,6 +4,7 @@ from grammosaic.app.evidence.references import original_evidence_location, selec
 
 from .analysis_evidence import evidence_read
 from .literature_feedback import literature_reading
+from .object_facts import common_sample_locator, connection_facts
 
 
 def attachment_kind(result):
@@ -66,6 +67,8 @@ def _exploration_evidence_reading(result):
             if key in descriptive
         },
     }
+    if locator := common_sample_locator("exploration.read", value):
+        reading["common_sample"] = locator
     if value.get("variables"):
         distributions = {
             item.get("column_id", item.get("variable_id")): item
@@ -217,10 +220,13 @@ def evidence_reading(result, results, *, supplied_matching=None):
     """Describe the scope of saved evidence without changing or reopening the receipt."""
     if result.get("status") != "ok":
         return {}
-    original, reference = original_evidence_location(result, results.get)
+    # The directory describes what this retained observation contains. Access
+    # to another observation is checked by the owned reader when it is opened.
+    original, reference = original_evidence_location(result, results.get, describe_saved=True)
     root, _, pointer = reference.partition("#")
     name = (original or {}).get("tool")
-    location = {"original_ref": reference} if reference != result["result_ref"] else {}
+    target = result.get("object_ref") or reference
+    location = {"original_ref": target} if target != result["result_ref"] else {}
     if original is not None and original.get("status") != "ok":
         return {
             **location,
@@ -278,9 +284,16 @@ def evidence_reading(result, results, *, supplied_matching=None):
             "candidates": "Candidate language endpoints, eligibility and selection reasons.",
             "coverage": "Availability of the requested measurements and evaluated joint counts.",
         }
+        if locator := common_sample_locator(name, value):
+            location["common_sample"] = locator
+        elif value.get("kind") == "coverage" and result["tool"] == name:
+            location["coverage"] = connection_facts(value)
         scope = value.get("kind")
         if scope in scopes:
             kind, answers = "connection_" + scope, scopes[scope]
+    if name == "exploration.sample" and whole_value and value.get("sample_ref"):
+        kind, answers = "common_sample", "Exact membership at the selected scope and weighting."
+        location["common_sample"] = common_sample_locator(name, value)
     if name in {"code.execute", "code.read"} and (
         whole_value
         or pointer
@@ -499,7 +512,7 @@ def evidence_reading(result, results, *, supplied_matching=None):
         from grammosaic.app.evidence.references import saved_library_unit
 
         unit = saved_library_unit(original, pointer)
-        location.update(literature_reading(unit or value, reference))
+        location.update(literature_reading(unit or value, target))
         if name == "literature.contents" and "units" not in value and "reading" in location:
             location["reading"]["scope"] = "source_contents"
     if original is not None and name and (name.startswith("literature.") or name in {"research.files", "variables.read", "variables.source"}):
@@ -508,6 +521,8 @@ def evidence_reading(result, results, *, supplied_matching=None):
             reading = location.setdefault("reading", {})
             reading.pop("text_origins", None)
             reading.update(observation)
+            if name == "variables.source" and observation["scope"] == "published_source_text":
+                location["read"] = evidence_read(reference)
             scope = observation["scope"]
             if name == "research.files" and scope == "uploaded_passage":
                 from grammosaic.app.evidence.references import selected_upload_hit

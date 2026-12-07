@@ -1,12 +1,12 @@
 # Explain and deliver research findings
 
-Decide what the reader needs to understand from this delivery. In a follow-up, resolve the researcher's question about the selected object or comparison. A standalone report also needs enough context for someone who has never seen the workspace: introduce the phenomenon, the motivation and relevant earlier knowledge before developing the argument. Use the report part for the full writing and revision workflow.
+Use the selected result or comparison for a follow-up. Load reporting/report for a standalone narrative and its citation, revision and delivery workflow.
 
 ## Build the explanation from evidence
 
 Use the actual result at its frozen sample, measurement and conditions. An effective research record gives the current interpretation and a route to its evidence. A source passage establishes what its author reported. Expert guidance explains a scientific choice. Attribute each part of the answer accordingly. A research activity organizes the work and its origins.
 
-Make a central number intelligible in the researcher's language: what happened or was estimated, to which units, compared with which alternative, and what the uncertainty changes. Distinguish whole-sample shares, subgroup rates and contrasts. Preserve the common reference, direction and denominator when using the result in a figure or prose. Differences and their uncertainty require the appropriate joint comparison. Give additional method detail when the researcher asks or it affects the interpretation.
+Preserve the reference population, direction and denominator across figures and prose. Whole-sample shares, subgroup rates and contrasts answer different questions. Differences and their uncertainty require the appropriate joint comparison.
 
 Use a comparison already returned by the original result or a saved judgment. For a new claim derived from a count table, bind the original count cells with `key_comparisons`. The successful save returns the resolved groups, counts and contrast. Consult the original input or full record for a missing condition, a challenge or a requested independent check. Repeated readings or explanations of the same observation retain its original evidential basis.
 

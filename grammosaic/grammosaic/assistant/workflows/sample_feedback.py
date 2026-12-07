@@ -245,8 +245,15 @@ def exploration_feedback(result, data, value):
             exploration_column(variable, base + f"/variables/{i}")
             for i, variable in enumerate(value["variables"])
         ]
-    if len(view.get("variables", [])) > 1:
-        for column in view["variables"]:
+    columns = view.get("variables", [])
+    if len(columns) == 1 and any("source_cell_counts" in code for code in columns[0].get("source_code_counts", [])):
+        view["count_basis"] = (
+            "source_cell_counts tabulate the literal source values of observed records in each column's scope. "
+            "Coverage counts source objects, including those without an observation. "
+            "The descriptive sample uses the selected materials and their adopted readings."
+        )
+    if len(columns) > 1:
+        for column in columns:
             column.pop("source_code_counts", None)
         for index, distribution in enumerate(descriptive.get("variables", [])):
             for field in ("categories", "histogram"):
@@ -319,38 +326,21 @@ def exploration_feedback(result, data, value):
         "data": {**data, "value": view},
         "projection": "descriptive_statistics",
         "detail_reads": details,
-        "reading_note": "descriptive.sample_column_ids identifies the adopted columns required "
-        "for this common descriptive sample; sample_variables retains source measurement IDs. "
-        "Column summaries retain category labels, effective category rules and interpretation "
-        "statements and limitations; later adopted rules replace earlier declarations for "
-        "the same code; actual value validity is reported in counts and reasons. "
-        "Joint readings link to marginal frequencies and histograms. Full definitions and interpretations remain "
-        "at each column's detail reads; column_read retrieves the exact original column. "
-        "Use column_id to distinguish readings and original object keys to count samples. "
-        "pair.cells retains category numerators "
-        "(weight) and row/column proportions. descriptive.basis, common_units and "
-        "contribution_count state its units. family_composition_summary and "
-        "area_composition_summary describe named and unassigned joint-sample membership "
-        "and weights; largest named group shares divide by all composition units or weights, "
-        "including unassigned, and unit and weight maxima may refer to different groups. "
-        "rows_read retrieves every saved composition row. Family units count "
-        "original languages when language columns are present, otherwise original societies; "
-        "Area units count original societies. These are distinct from candidate availability "
-        "in grouped_coverage. common_language_categories, when present, counts "
-        "the saved codes once per original language in this joint sample and summarizes "
-        "whether multiple observed codes coexist within named families. This is descriptive "
-        "support, independent of any model event coding. If further within-family checks "
-        "are needed, use mixed_family_roots to target query.family_roots or a calculation "
-        "on saved sample inputs. grouped_coverage rows give "
-        "availability and missingness by group, without code counts or within-group "
-        "association estimates. Observations are a saved "
-        "page: total/offset/limit/has_more retain "
-        "its pagination, not a complete dataset. Read that page through detail_reads or "
-        "request another page with exploration.read. Source chapter/wiki bodies, original "
-        "members, topology roots and points remain readable at their references. Pass "
-        "large detail references to code.execute input_refs for targeted summaries. This "
-        "descriptive sample can differ from a model requiring additional covariates, "
-        "classification or positions.",
+        "reading_note": (
+            "sample_column_ids identifies required adopted columns; sample_variables identifies source measurements. "
+            "Count original objects. Later adopted rules replace earlier rules for the same code; counts and reasons "
+            "give actual value validity. Pair cells give weights and row/column proportions. Composition shares "
+            "include unassigned units or weights in the denominator; the maxima can describe different groups. "
+            "Family units are languages if language columns are present, otherwise societies; Area units are societies. "
+            "Grouped coverage measures availability, not within-group associations. common_language_categories counts "
+            "codes once per original language in the joint sample, independently of model event coding. Observation "
+            "rows are paged. A fitted sample may require additional covariates, classification or positions."
+        ),
+        "detail_guide": (
+            "column_read opens the original adopted column; marginal distributions, composition rows, topology and "
+            "source documents have their own readers. Use mixed_family_roots to request family-specific samples. "
+            "Use exploration.read for another observation page. A sample_ref opens the actual joint members with exploration.sample or a common_sample code file."
+        ),
     }
 
 

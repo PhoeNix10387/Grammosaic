@@ -29,7 +29,7 @@ def installed(tmp_path):
                 selected_document_id TEXT,status TEXT);
             CREATE TABLE work_classifications(work_id TEXT,priority TEXT,record TEXT);
             CREATE TABLE documents(document_id TEXT,work_id TEXT,sha256 TEXT,source_path TEXT,
-                title TEXT,authors TEXT,year INTEGER,doi TEXT,status TEXT);
+                title TEXT,authors TEXT,year INTEGER,doi TEXT,venue TEXT,status TEXT);
             CREATE TABLE document_state(document_id TEXT,parse_status TEXT,hybrid_indexed INTEGER);
         """)
         for identity in ("paper", "metadata"):
@@ -46,7 +46,7 @@ def installed(tmp_path):
                 ),
             )
         db.execute(
-            "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?)",
             (
                 "document",
                 "paper",
@@ -55,6 +55,7 @@ def installed(tmp_path):
                 "Paper",
                 "[]",
                 2025,
+                None,
                 None,
                 "pending_parse",
             ),
@@ -235,9 +236,11 @@ def test_missing_assets_are_distinct_from_changed_sources(installed):
 
 
 def test_unselected_document_cannot_be_opened_as_current_source(installed):
+    from research_literature.errors import LiteratureDocumentNotFound
+
     root, _, _ = installed
     with (
         LiteratureKnowledgeBase(root) as library,
-        pytest.raises(KeyError, match="not selected"),
+        pytest.raises(LiteratureDocumentNotFound, match="not selected"),
     ):
         library.document_source("other-document")

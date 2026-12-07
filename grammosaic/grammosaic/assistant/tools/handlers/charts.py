@@ -29,7 +29,7 @@ class ChartSettings(ViewChart):
         return "" if value is None else value
 
     @field_validator(
-        "category_order", "group_order", mode="before", json_schema_input_type=list[str] | None
+        "category_order", "group_order", "denominator_columns", mode="before", json_schema_input_type=list[str] | None
     )
     @classmethod
     def default_order(cls, value):

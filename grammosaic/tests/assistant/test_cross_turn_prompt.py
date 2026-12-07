@@ -511,3 +511,14 @@ def test_worker_corrections_append_exact_words_and_selectors_but_revisions_repla
     assert current_frame(revised)["pending_expert_inputs"] == state["pending_expert_inputs"]
     fresh = SessionPrompt(state, [], registry()).messages("guide", [], [])
     assert current_frame(fresh)["pending_expert_inputs"] == state["pending_expert_inputs"]
+
+
+def test_unfocused_turn_distinguishes_confirmed_empty_inventory_and_unread_memory():
+    state = frame("actual_user_message", "What is in this study?", 1)
+    state["research_state"].update(materials=[], bag=[], files=[])
+    for count in (0, 2):
+        state["research_memory"] = {"study_record_count": count, "entries": []}
+        projected = current_frame(SessionPrompt(state, [], registry()).messages("guide", [], []))
+        assert projected["research_state"]["study_counts"] == {"materials": 0, "bag": 0, "files": 0}
+        assert ("memory_reader" in projected) == bool(count)
+        assert ("memory_refresh_note" in projected) == bool(count)

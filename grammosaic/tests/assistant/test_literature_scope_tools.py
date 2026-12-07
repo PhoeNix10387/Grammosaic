@@ -107,6 +107,27 @@ def test_installed_hit_retained_as_exact_activity_source(library_tools, monkeypa
     assert passage["text"] == original_item["context"]["hit"]["text"]
     assert call(worker, ctx, "evidence.result", result_ref=passage["context_ref"]).data["value"] == original_item["context"]
     reading = call(worker, ctx, "literature.read", source_ref=source_ref)
+    assert reading.object_ref == exact.object_ref == source_ref
+    from grammosaic.assistant.tasks.object_readings import object_readings
+
+    ctx.references = [{"kind": "literature", "request": {"kind": "literature", "source_ref": source_ref},
+                       "value": {"title": "Installed"}}]
+    [selected] = object_readings(worker.service, ctx, {"kind": "common_sample", "sample_ref": "another"})
+    assert selected["text"] == original_item["context"]["hit"]["text"]
+    assert selected["location"]["id"] == original_item["context"]["hit"]["id"]
+    assert selected["source"] == "attachment"
+    assert selected["citation"]["release"] == "test-v1"
+    assert selected["read"]["arguments"]["source_ref"] == source_ref
+    assert "adjacent_blocks" not in selected
+    ctx.references = []
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+    from grammosaic.assistant.workflows.evidence_directory import evidence_reading
+
+    directory = evidence_reading(reading.model_dump(), ctx.results)
+    assert directory["original_ref"] == directory["read"]["arguments"]["result_ref"] == source_ref
+    writing = source_entries(ctx.results)
+    assert set(writing) == {source_ref, passage["context_ref"]}
+    assert writing[source_ref]["read"]["arguments"]["result_ref"] == source_ref
     shown = compact(reading.model_dump())["data"]
     assert shown["source"]["release"] == "test-v1"
     assert shown["content"]["hit"] == original_item["context"]["hit"]

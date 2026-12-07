@@ -764,7 +764,7 @@ def test_static_chart_colors_follow_raw_identity_across_order_and_filter(kind, m
 
 
 @pytest.mark.parametrize("column", ["glottocode", "language_glottocode"])
-def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column):
+def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column, tmp_path):
     from grammosaic.research.code_views import read_visual_selection
     from grammosaic.assistant.workflows.tool_feedback import compact
 
@@ -785,7 +785,9 @@ def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column):
     ))
     saved = save_chart(service, owner, research, run.id, spec)
     raw = read_visual_selection(service, owner, research, run.id, saved.name, ["row-0"]).model_dump(mode="json")
-    receipt = {"tool": "code.artifact", "result_ref": "result:original", "data": {"value": {"visual_selection": raw}}}
+    receipt = {"tool": "code.artifact", "result_ref": "result:original", "data": {"value": {
+        "run_id": run.id, "name": saved.name, "visual_selection": raw,
+    }}}
     plotted, members = compact(receipt)["data"]["value"]["visual_selection"]["items"][0]["sources"]
     assert plotted["plotted_values"] == [["B", "2", "g1"]]
     assert "selection" not in plotted
@@ -794,3 +796,118 @@ def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column):
     assert members["records_read"]["arguments"]["result_ref"].endswith("/visual_selection/items/0/sources/1/selection")
     assert raw["items"][0]["sources"][1]["selection"]["row_indices"] == [0, 2]
     assert raw["items"][0]["sources"][1]["selection"]["rows"] == [["aaaa1234", "x"], ["aaaa1234", "x"]]
+    import json
+    from grammosaic.research.code_inputs import ChartMembersInput, resolve_files
+    mount = ChartMembersInput(**compact(receipt)["data"]["value"]["visual_selection"]["member_input"])
+    folder = tmp_path / "files"
+    file, = resolve_files(service, owner, research, [mount], folder)
+    table, = json.loads((folder / mount.name).read_bytes())["tables"]
+    assert file.rows == 2
+    assert [(r["row_index"], r["values"]) for r in table["rows"]] == [
+        (0, ["aaaa1234", "x"]), (2, ["aaaa1234", "x"]),
+    ]
+    assert all(r["memberships"][0]["glottocode_column"] == column for r in table["rows"])
+    with pytest.raises(InvalidInputError, match="no declared sample members"):
+        resolve_files(service, owner, research, [mount.model_copy(update={
+            "selection_ids": ["row-0", "row:1"],
+        })], tmp_path / "mixed")
+
+
+
+def test_declared_chart_row_unit_and_denominators_reach_object_reading(saved_csv):
+    from types import SimpleNamespace
+
+    from grammosaic.assistant.tasks.object_readings import code_chart
+
+    _, service, owner, rid, run, _ = saved_csv
+    cmd = command()
+    cmd.chart.group = None
+    cmd.chart.group_labels = {}
+    cmd.chart.group_order = []
+    cmd.chart.row_unit = "group"
+    cmd.chart.denominator_columns = ["value"]
+    artifact = save_chart(service, owner, rid, run.id, cmd)
+    reading = code_chart(service, SimpleNamespace(owner=owner, research_id=rid),
+                         {"run_id": run.id, "artifact_name": artifact.name}, {})
+    assert reading["all_plotted_values"] == {"columns": ["category", "value"],
+                                            "rows": [["B", "2"], ["A", "3"]]}
+    assert reading["declared_row_unit"] == "group"
+    assert reading["denominators"]["source_ranges"]["value"]["nonblank_rows"] == reading["plotted_rows"]
+    assert reading["table_read"]["arguments"] == {"name": "data.csv", "run_id": run.id}
+    assert reading["table_read"]["source_columns"] == ["category", "value", "group"]
+    assert reading["table_read"]["column_count"] == 3
+    cmd.chart.denominator_columns = ["absent"]
+    with pytest.raises(InvalidInputError, match="Denominator columns"):
+        save_chart(service, owner, rid, run.id, cmd)
+
+def test_chart_values_cover_only_encoding_and_never_sample_a_large_chart():
+    from types import SimpleNamespace as NS
+
+    from grammosaic.assistant.tasks.object_readings import plotted_values
+
+    view = NS(chart=NS(x="measure", y="fraction", lower="low", upper="high", group=None),
+              columns=["measure", "n", "fraction", "low", "high"],
+              rows=[["A", "381", "0.50", "0.22", "0.69"]])
+    assert plotted_values(view) == {"columns": ["measure", "fraction", "low", "high"],
+                                    "rows": [["A", "0.50", "0.22", "0.69"]]}
+    view.rows *= 100
+    assert plotted_values(view) is None
+    view.rows = [["x" * 20000, "2", "0.50", "0.1", "0.9"]]
+    assert plotted_values(view) is None
+
+def test_attached_mark_and_its_original_rows_survive_correction_and_report(saved_csv):
+    from grammosaic.app.report_narrative import report_evidence
+    from grammosaic.app.reports import _cited_judgment_updates
+    from grammosaic.app.research.discussions import freeze_reference
+    from grammosaic.app.storage import ArtifactRow, TaskRow
+    from grammosaic.research.activities import read_source
+    from grammosaic.research.cited_objects import cited_objects
+    from grammosaic.research.code_views import read_findings
+    from grammosaic.research.objects import CodeReference
+    from grammosaic.research.records import SaveResearchRecord, read, save
+
+    _, service, owner, study, run, _ = saved_csv
+    chart = save_chart(service, owner, study, run.id, command())
+    selection = CodeReference(run_id=run.id, artifact_name=chart.name, selection_ids=["row-0"])
+    snapshot = freeze_reference(service, owner, study, selection)
+    ref = "result:selected-mark"
+    receipt = {"research_id": study, "status": "ok", "tool": "workspace.reference",
+               "data": {"value": snapshot}, "result_ref": ref}
+    with service.database.session() as session:
+        session.add(TaskRow(id="turn", research_id=study, kind="assistant", status="succeeded",
+                            version=1, generation=1, payload={}))
+        session.flush()
+        session.add(ArtifactRow(task_id="turn", ref=ref, payload=receipt))
+        session.commit()
+    target, = cited_objects(receipt)
+    assert target.selection_ids == ["row-0"]
+    row, = cited_objects(receipt, "/data/value/visual_selection/items/0/sources/0/selection/rows/0/1")
+    assert (row.artifact_name, row.row_indices) == ("data.csv", [0])
+    assert cited_objects(receipt, "/input") == []
+    cmd = SaveResearchRecord(operation_id="save-mark", record_type="finding", title="Marked group",
+                             summary="An observation", content="Original interpretation", basis="program_fact",
+                             evidence_refs=[ref], targets=[target])
+    other = target.model_copy(update={"selection_ids": ["row:1"]})
+    with pytest.raises(InvalidInputError, match="exact run"):
+        save(service, owner, study, cmd.model_copy(update={"targets": [other]}))
+    prior = save(service, owner, study, cmd)
+    revised = save(service, owner, study, cmd.model_copy(update={
+        "action": "correct", "supersedes": prior.id, "operation_id": "correct-mark",
+        "content": "Corrected interpretation", "evidence_refs": [], "targets": [],
+    }))
+    assert read(service, owner, study, prior.id).status == "superseded"
+    current = read(service, owner, study, revised.id)
+    assert current.evidence_objects == current.targets == [target]
+    assert read_source(service, owner, study, "record", revised.id) == current.model_dump(mode="json")
+    finding, = read_findings(service, owner, study, run.id, chart.name)
+    assert finding.code_targets == [target] and finding.claim.text == "Corrected interpretation"
+    observed = {"tool": "research.record.read", "status": "ok", "data": {"value": current.model_dump(mode="json")}}
+    assert report_evidence("result:record#/data/value/content", observed, current.content).workbench_objects == [target]
+    assert report_evidence("result:record#/data/value/id", observed, current.id).workbench_objects == []
+    with service.database.session() as session:
+        markup = f'<span data-cited-judgment="{prior.id}"></span>'
+        assert _cited_judgment_updates(session, study, markup) == {
+            prior.id: {"current_id": current.id, "retired": False, "summary": current.summary},
+        }
+        assert _cited_judgment_updates(session, study, f'<span data-cited-judgment="{current.id}"></span>') == {}
+        assert _cited_judgment_updates(session, study, f'<span data-workbench-object="{chart.name}"></span>') == {}

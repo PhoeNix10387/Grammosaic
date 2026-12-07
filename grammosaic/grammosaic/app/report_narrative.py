@@ -9,9 +9,10 @@ from markdown_it import MarkdownIt
 from pydantic import Field, JsonValue, model_validator
 
 from grammosaic.platform.contracts import Model
+from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.claims import Claim
 from grammosaic.research.key_comparisons import ComparisonRef
-from grammosaic.research.objects import VisualizationView
+from grammosaic.research.objects import RecordTarget, VisualizationReference, VisualizationView
 from grammosaic.research.quantity_readings import CitedQuantity, cited_quantities
 
 PROSE = MarkdownIt("commonmark", {"html": False}).enable("table")
@@ -153,6 +154,8 @@ class ReportDraft(Model):
 
 
 class ReportEvidence(Model):
+    judgment_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    workbench_objects: list[RecordTarget] = Field(default_factory=list, exclude_if=lambda v: not v)
     quantity_readings: list[CitedQuantity] = Field(default_factory=list, exclude_if=lambda v: not v)
     reference: str
     source_reference: str | None = None
@@ -396,7 +399,16 @@ def report_evidence(reference, artifact, resolved):
         text_origins = observation.get("text_origins", {})
     if text_origins and isinstance(value, dict):
         value["text_origins"] = text_origins
+    record = (artifact.get("data") or {}).get("value")
+    judgment_id = None
+    if (tool in {"research.record.read", "research.record.save"} and isinstance(record, dict)
+            and record.get("record_type") == "finding"
+            and reference.partition("#")[2] in {"", "/data", "/data/value", "/data/value/content",
+                                                "/data/value/summary", "/data/value/text"}):
+        judgment_id = record.get("id")
     return ReportEvidence(
+        judgment_id=judgment_id,
+        workbench_objects=cited_objects(artifact, reference.partition("#")[2]),
         reference=reference,
         tool=tool,
         reading_scope=reading_scope,
@@ -431,7 +443,7 @@ def method_summary(spec):
     return description
 
 
-def claim_html(claim, citations):
+def claim_html(claim, citations, *, workbench_links=()):
     source_refs = getattr(claim, "source_refs", [])
     refs = list(dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs, *source_refs]))
     destinations = dict.fromkeys(
@@ -449,6 +461,7 @@ def claim_html(claim, citations):
         + "</a>"
         for anchor, label in destinations
     )
+    links = " ".join(filter(None, [links, *workbench_links]))
     body = PROSE.render(claim.text)
     if links:
         if body.endswith("</p>\n"):
@@ -930,8 +943,35 @@ def render_narrative(
             captions.append(record.key_comparisons[ref.comparison_index].caption)
         return captions
 
+    def judgment_marker(identity):
+        return f'<span data-cited-judgment="{escape(identity, quote=True)}"></span>'
+
+    def workbench_link(target, label):
+        address = escape(target.model_dump_json(exclude_none=True), quote=True)
+        return f'<span hidden data-workbench-object="{address}">{escape(label)}</span>'
+
     def render_claim(claim):
-        return claim_html(claim, citations) + "".join(
+        objects = {}
+        judgment_ids = {ref.record_id for ref in claim.comparison_refs}
+        for ref in [*claim.evidence_refs, *claim.analysis_fact_refs]:
+            if item := evidence_by_ref.get(ref):
+                if item.judgment_id:
+                    judgment_ids.add(item.judgment_id)
+                for target in item.workbench_objects:
+                    if target.kind in {"code", "common_sample", "result"}:
+                        objects[target.model_dump_json(exclude_none=True)] = target
+        links = []
+        for target in objects.values():
+            label = ("查看共同样本" if target.kind == "common_sample" else
+                     "打开原分析结果" if target.kind == "result" else
+                     f"查看图中选区（{len(target.selection_ids)} 项）" if target.selection_ids else
+                     f"查看原表选区（{len(target.row_indices)} 行）" if target.row_indices else
+                     f"查看 {target.artifact_name}" if target.artifact_name else "查看代码运行")
+            links.append(workbench_link(target, label))
+        body = claim_html(claim, citations, workbench_links=links)
+        if judgment_ids:
+            body += "".join(judgment_marker(identity) for identity in sorted(judgment_ids))
+        return body + "".join(
             '<p class="comparison-reading">' + escape(text) + "</p>"
             for text in comparison_captions(claim)
         )
@@ -985,6 +1025,7 @@ def render_narrative(
             if selection.result_handle not in results:
                 raise ReportContentError("图表必须引用本次报告中已完成的原结果。")
             source = figure_source(materials, results[selection.result_handle])
+            result_link = workbench_link(RecordTarget(kind="result", id=selection.result_handle), "打开原分析结果")
             if selection.kind == "predictive":
                 saved_check = (
                     (predictive_figures or {})
@@ -1011,6 +1052,7 @@ def render_narrative(
                     caption=caption(selection),
                     subsequent_caption=caption(selection) if selection.comparison_refs else "",
                 )
+                pieces.append(result_link)
                 continue
             add_figure(
                 ("result", selection.model_dump_json(exclude={"caption", "comparison_refs"})),
@@ -1023,6 +1065,7 @@ def render_narrative(
                 caption=caption(selection),
                 subsequent_caption=caption(selection) if selection.comparison_refs else "",
             )
+            pieces.append(result_link)
         for selected in finding.artifacts:
             saved = next(
                 (
@@ -1046,6 +1089,10 @@ def render_narrative(
                 add_figure(("code", selected.model_dump_json()), render_artifact)
             else:
                 pieces.append(render_artifact())
+            pieces.append(workbench_link(
+                RecordTarget(kind="code", id=selected.run_id, artifact_name=selected.name),
+                "打开工作台原图" if saved["media_type"] in FIGURE_MEDIA_TYPES else "打开工作台原件",
+            ))
         for selected in finding.visualizations:
             key = selected.saved_view_key()
             saved = next(
@@ -1058,6 +1105,13 @@ def render_narrative(
                 ("visualization", selected.model_dump_json()),
                 partial(render_saved_artifact, saved, caption(selected)),
             )
+            pieces.append(workbench_link(VisualizationReference(
+                visualization_id=selected.visualization_id, reading=selected.reading,
+                object_keys=selected.object_keys or None,
+            ), "打开原探索视图"))
+        for selection in (*finding.figures, *finding.artifacts, *finding.visualizations):
+            for ref in selection.comparison_refs:
+                pieces.append(judgment_marker(ref.record_id))
         pieces.append("</article>")
     if not draft.findings:
         pieces.append("<p>本次未提出额外的分析发现。</p>")

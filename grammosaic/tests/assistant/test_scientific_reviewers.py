@@ -986,11 +986,29 @@ def test_saved_disposition_keeps_objection_and_accepts_reasoned_disagreement(cas
     assert saved["review_resolution"]["record_ids"] == ["response"]
 
 
-def test_two_native_readings_are_fresh_and_initial_opinions_saved(case):
+@pytest.mark.parametrize("assigned_fit", [False, True])
+def test_two_native_readings_are_fresh_and_initial_opinions_saved(case, assigned_fit):
     from grammosaic.assistant.tasks.store import TaskResult
 
     runtime, ctx, submitted = case
-    record(runtime, ctx)
+    evidence_refs = []
+    result_ref = "result:reviewed-fit"
+    if assigned_fit:
+        with runtime.store.database.session() as session:
+            session.add(ArtifactRow(
+                task_id=ctx.task_id,
+                ref=result_ref,
+                payload={
+                    "tool": "analysis.result",
+                    "status": "ok",
+                    "result_ref": result_ref,
+                    "input": {"result_id": "published-fit"},
+                    "data": {"value": {"result_id": "fit-content"}},
+                },
+            ))
+            session.commit()
+        evidence_refs.append(result_ref)
+    record(runtime, ctx, evidence_refs=evidence_refs)
     child = reviewers.refresh(runtime, ctx)[0]
     row = runtime.store.get(ctx.owner, ctx.research_id, child["id"])
     worker = Invocation(
@@ -1013,11 +1031,19 @@ def test_two_native_readings_are_fresh_and_initial_opinions_saved(case):
         async def respond(self, **kwargs):
             self.calls += 1
             frame = current_frame(kwargs["input"])
-            assert "code.read" not in {item["name"] for item in frame["tools"]}
-            assert "data.wide_page" not in {item["name"] for item in frame["tools"]}
-            assert "analysis.result" in {item["name"] for item in frame["tools"]}
-            assert "evidence__result" in {item["name"] for item in kwargs["tools"]}
-            assert "analysis__result" in {item["name"] for item in kwargs["tools"]}
+            native_tools = {item["name"] for item in kwargs["tools"]}
+            assert not {"code__read", "data__wide_page"} & native_tools
+            if assigned_fit:
+                assert {"analysis__result", "evidence__result"} <= native_tools
+                (fit_source,) = frame["evidence_directory"]
+                assert fit_source["read"] == {
+                    "tool": "evidence.result", "arguments": {"result_ref": result_ref},
+                }
+                assert fit_source["current_read"] == {
+                    "tool": "analysis.result", "arguments": {"result_id": "published-fit"},
+                }
+            else:
+                assert not {"analysis__result", "evidence__result"} & native_tools
             check_worker_call(worker, tools.tools, "evidence.result", {})
             if self.calls == 1:
                 assert frame["review_stage"] == "independent"

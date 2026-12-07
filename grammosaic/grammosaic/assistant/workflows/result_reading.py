@@ -107,6 +107,10 @@ def selected_result_reading(snapshot, root=None):
     frozen = value["input"]
     meaning = value.get("quantity_semantics") or {}
     result = {
+        "plan_id": owned["binding"]["analysis_plan"],
+        "frozen_input_read": {"tool": "analysis.input", "arguments": {
+            "input_job_id": owned["binding"]["analysis_input_job"],
+        }},
         "sample": frozen["sample"],
         "outcome": frozen["outcome"],
         "outcome_reading": owned.get("outcome_reading"),

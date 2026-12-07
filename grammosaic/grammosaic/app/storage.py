@@ -58,6 +58,17 @@ TABLES = [
 ]
 
 
+class CommonSampleRow(Base):
+    __tablename__ = "workspace_common_samples"
+    research_id: Mapped[str] = mapped_column(ForeignKey("workspace_researches.id", ondelete="CASCADE"), primary_key=True)
+    ref: Mapped[str] = mapped_column(String, primary_key=True)
+    basis: Mapped[dict] = mapped_column(JSON)
+    members: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+TABLES.append(CommonSampleRow.__table__)
+
+
 class MeasurementDefinitionRow(Base):
     __tablename__ = "measurement_definitions"
     id: Mapped[str] = mapped_column(String, primary_key=True)

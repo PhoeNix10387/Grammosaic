@@ -16,10 +16,7 @@ from grammosaic.assistant.tasks.actions import (
     recover_actions,
     selection_request,
 )
-from grammosaic.assistant.tasks.code_continuation import (
-    completed_run_reads,
-    open_completed_code_readers,
-)
+from grammosaic.assistant.tasks.code_continuation import completed_run_reads
 from grammosaic.assistant.tasks.context import (
     backend_research,
     read_assistant_operations,
@@ -35,7 +32,7 @@ from grammosaic.assistant.tools.handlers.actions import ACTION_TOOLS, ActionHand
 from grammosaic.assistant.tools.handlers.frozen_reviews import (
     FROZEN_REVIEW_READS,
 )
-from grammosaic.assistant.tools.native_bindings import opening_tools
+from grammosaic.assistant.tools.native_bindings import direct_readers, opening_tools
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from grammosaic.config import ResourceConfig
 from grammosaic.errors import ConflictError
@@ -347,6 +344,7 @@ class AssistantRuntime:
                 output,
                 status=status,
                 explained_fit=ctx.explained_fit,
+                issued=ctx.results,
             )
         except ActionHandoff:
             # The shared transaction saved the receipt, stopped this generation and queued
@@ -756,16 +754,22 @@ class AssistantRuntime:
                 with self.store.database.session() as session:
                     record = tools.service.owned(session, ctx.owner, ctx.research_id)
                     ctx.pending_fit = pending_fit_delivery(session, record)
-            saved_code = False
-            if "code.list" in allowed and not row.get("worker"):
-                from sqlalchemy import select
-
-                from grammosaic.app.storage import CodeRunRow
-
-                with self.store.database.session() as session:
-                    saved_code = session.scalar(
-                        select(CodeRunRow.id).where(CodeRunRow.research_id == ctx.research_id).limit(1)
-                    ) is not None
+            screen_focus = row.get("screen_focus_at_send") if focused_request else None
+            references = ctx.references or ([screen_focus] if screen_focus else [])
+            initial = set(opening_tools(allowed, references))
+            if ctx.pending_fit or result_binding or comparison_results:
+                initial.add("analysis.result")
+            if len(comparison_results) > 1:
+                initial.add("analysis.model_comparison")
+            if overview:
+                initial.update({
+                    "analysis.job", "data.wide_schema", "data.wide_summary",
+                    "data.wide_page", "data.availability",
+                })
+            if history:
+                initial.add("research.history")
+            if saved_draft:
+                initial.add("workspace.report.read")
             requirements = TaskRequirements(
                 requested_output=row.get("requested_output"),
                 background_delivery=bool(
@@ -777,38 +781,20 @@ class AssistantRuntime:
                 else [result_binding["result_id"]]
                 if result_binding and not standard_fit
                 else [],
-                allowed_tools=sorted(allowed)
-                if comparison_group
-                else opening_tools(
-                    allowed,
-                    ctx.references
-                    or (
-                        [row["screen_focus_at_send"]]
-                        if focused_request
-                        and (row.get("screen_focus_at_send") or {}).get("kind")
-                        in {"code", "result", "visualization"}
-                        else []
-                    ),
-                    saved_code=saved_code,
-                    saved_fit=bool(ctx.pending_fit)
-                    or any(
-                        (entry.get("result") or {}).get("result_handle")
-                        for entry in ctx.research.get("delegations", [])
-                    ),
-                ),
+                allowed_tools=sorted(initial & allowed),
                 discoverable_tools=sorted(allowed),
             )
             if requirements.result_ids:
                 emit("interpretation_started", {"result_ids": requirements.result_ids})
             driver = ResearchAgent(tools, ctx, requirements, skills=registry)
+            driver.reference_kinds = {ref["kind"] for ref in references}
+            if ctx.pending_fit or result_binding or comparison_results:
+                driver.reference_kinds.add("result")
             driver.draft_delivery = draft_delivery
-            if requirements.requested_output == "report" or (saved_draft and not report_resume):
-                driver.open_tools(["workspace.report.read", "workspace.report.generate"])
-            if report_resume:
-                driver.open_tools(
-                    ["workspace.report.read", "research.worker.read", "workspace.report.generate"]
-                )
-            open_completed_code_readers(driver, row, allowed)
+            if (
+                requirements.requested_output == "report" or saved_draft or report_resume
+            ) and "workspace.report.generate" in allowed:
+                driver.open_tools(["workspace.report.generate"])
             driver.review_delivery_id = review_delivery
             driver.records = Journal(emit)
             driver.emit = emit
@@ -950,7 +936,35 @@ class AssistantRuntime:
                 readings = object_readings(tools.service, ctx, row.get("screen_focus_at_send"))
                 if readings:
                     frame["object_readings"] = readings
+                    driver.discussion_objects.update(
+                        r["kind"] for r in readings if r.get("status") != "unavailable"
+                    )
+                if any(entry.get("common_samples") or entry.get("selected_passages") for entry in history):
+                    from grammosaic.assistant.tasks.followup import conversation_index
+
+                    _, adjacent_turns, _ = conversation_index(
+                        history, row.get("parent_id"), [r.get("request", r) for r in references]
+                    )
+                    readers = direct_readers(allowed, adjacent_turns)
+                    if "exploration.sample" in readers:
+                        driver.discussion_objects.add("common_sample")
+                    if "literature.read" in readers:
+                        driver.discussion_objects.add("literature")
+                    driver.open_tools(readers)
+            driver.open_tools(direct_readers(
+                allowed,
+                frame.get("references"),
+                frame.get("requested_reads"),
+                frame.get("object_readings"),
+                frame.get("completed_code_runs"),
+                frame.get("report_review_resume"),
+                frame.get("autoresearch"),
+                (frame.get("delegated_request") or {}).get("references"),
+                frame.get("comparison_delivery"),
+            ))
             named_measurements = tools.evidence.mentioned_ids(text)
+            if named_measurements and "variables.read" in allowed:
+                driver.open_tools(["variables.read"])
             if frame.get("_user_followup"):
                 frame["current_measurements"] = sorted(named_measurements)
             named_measurements.update(
@@ -1046,16 +1060,10 @@ class AssistantRuntime:
         tools.worker_allowed_tools = allowed
         requirements = TaskRequirements(
             background_delivery=True,
-            allowed_tools=sorted(
-                allowed
-                if scope.get("review")
-                else allowed
-                & {"evidence.result", "research.record.read", "workspace.requirement.read"}
-            ),
+            allowed_tools=opening_tools(allowed, ctx.references),
             discoverable_tools=sorted(allowed),
         )
         driver = ResearchAgent(tools, ctx, requirements, skills=SkillRegistry())
-        open_completed_code_readers(driver, row, allowed)
         driver.records = Journal(emit)
         driver.emit = emit
         driver.on_skill_load = lambda value: emit(
@@ -1074,6 +1082,10 @@ class AssistantRuntime:
         frame = bounded_worker_context(ctx, row, reads)
         if row.get("completed_code_runs"):
             frame["completed_code_runs"] = row["completed_code_runs"]
+        driver.open_tools(direct_readers(
+            allowed, frame.get("requested_reads"), frame.get("completed_code_runs"),
+            frame.get("scientific_facts"),
+        ))
         result = await driver.run(
             logged,
             driver.handles.encode(frame),
@@ -1102,7 +1114,7 @@ class AssistantRuntime:
             )
             requirements = TaskRequirements(
                 background_delivery=True,
-                allowed_tools=sorted(allowed),
+                allowed_tools=opening_tools(allowed, ctx.references),
                 discoverable_tools=sorted(allowed),
             )
             driver = ResearchAgent(tools, ctx, requirements, skills=SkillRegistry())
@@ -1133,6 +1145,9 @@ class AssistantRuntime:
                 "basis, possible_answer_change and minimal_remedy. No issue is a valid "
                 "outcome. Do not require additional fits or unanimous agreement.",
             }
+            driver.open_tools(direct_readers(
+                allowed, frame.get("scientific_facts"), frame.get("current_author_basis"),
+            ))
             result = await driver.run(
                 logged,
                 driver.handles.encode(frame),

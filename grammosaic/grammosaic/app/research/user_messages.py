@@ -17,6 +17,8 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import ResearchExplorationQuery, TrialChoice
 from grammosaic.research.workspace import now
 
+USER_INPUT_SOURCES = ("user_request", "initial_question")
+
 
 class MessageTrialFocus(Model):
     read_query: ResearchExplorationQuery
@@ -37,14 +39,16 @@ class UserMessage(Model):
     trial_focus: MessageTrialFocus | None = None
 
 
-def record_user_message(session, research, task, *, operation_id, text):
+def record_user_message(session, research, task, *, operation_id, text, source="user_request"):
     """Called only at real input boundaries, in their existing write transaction."""
+    if source not in USER_INPUT_SOURCES:
+        raise ValueError("A saved user message requires a user input source")
     if task.research_id != research.id or not isinstance(text, str) or not text.strip():
         raise ConflictError("真实用户消息需要同研究的非空原文。")
     frozen = task.payload["input"]
     data = {
         "role": "user",
-        "source": "user_request",
+        "source": source,
         "operation_id": operation_id,
         "text": text,
         "references": task.payload.get("references", []),
@@ -116,7 +120,7 @@ def bound_user_message(session, task):
 
 def _user_message(event):
     data = event.payload.get("data", {})
-    if data.get("source") != "user_request" or data.get("role") != "user":
+    if data.get("source") not in USER_INPUT_SOURCES or data.get("role") != "user":
         raise ConflictError("宿主接续文字不能作为真实用户请求。")
     try:
         message = UserMessage.model_validate(
@@ -142,7 +146,7 @@ def _research_user_events(research_id):
         .where(
             TaskRow.research_id == research_id,
             EventRow.payload["kind"].as_string() == "message",
-            EventRow.payload["data"]["source"].as_string() == "user_request",
+            EventRow.payload["data"]["source"].as_string().in_(USER_INPUT_SOURCES),
             EventRow.payload["data"]["role"].as_string() == "user",
         )
     )

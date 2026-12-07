@@ -211,6 +211,8 @@ def test_wrapped_execution_receipt_preserves_saved_stdout_without_independent_ac
     assert read.status == "ok", read
     assert read.data["value"] == original
     assert wrapper in worker.loaded_evidence_refs
+    assert read.object_ref == root + "#/data/value"
+    assert tools.call(worker, "evidence.result", {"result_ref": read.object_ref}).data == read.data
     denied = tools.call(worker, "evidence.result", {"result_ref": root})
     assert denied.status == "error" and denied.error.code == "invalid_authorization"
 
@@ -645,3 +647,60 @@ def test_missing_source_evidence_keeps_the_actual_read_outcome(tools, status, fi
             read()
         assert raised.value.code == "insufficient_evidence"
         assert message in raised.value.message
+
+
+@pytest.mark.parametrize(("source_tool", "data", "pointer", "sibling"), [
+    ("variables.read", {"items": [{"definition": "Presence"}, {"definition": "Presence"}]},
+     "/data/items/0", "/data/items/1"),
+    ("data.connections", {"value": {"items": [{"observations": [{"id": "a"}, {"id": "a"}]}]}},
+     "/data/value/items/0/observations/0", "/data/value/items/0/observations/1"),
+    ("literature.keyword", {"items": [{"context": {"hit": "Original text."}}] * 2},
+     "/data/items/0", "/data/items/1"),
+    ("code.artifact", {"value": {"selection": {"rows": [[7, 7]], "row_indices": [12], "columns": ["a", "b"]}}},
+     "/data/value/selection/rows/0/0", "/data/value/selection/rows/0/1"),
+    ("code.artifact", {"value": {"rows": [{"A/B": 7, "A~B": 7}]}},
+     "/data/value/rows/0/A~1B", "/data/value/rows/0/A~0B"),
+])
+def test_reopening_an_object_uses_its_edition_and_selection(tools, source_tool, data, pointer, sibling):
+    from grammosaic.app.evidence.references import resolve
+    from grammosaic.assistant.workflows.evidence_directory import evidence_reading
+
+    ctx = begin(tools)
+    for root in ("result:first", "result:revised"):
+        ctx.results[root] = {"tool": source_tool, "result_ref": root, "status": "ok", "data": data}
+    target = "result:first#" + pointer
+
+    def read(ref):
+        return tools.call(ctx, "evidence.result", {"result_ref": ref})
+
+    first = read(target)
+    for suffix in ("", "#/data", "#/data/value"):
+        other = read(first.result_ref + suffix)
+        assert other.status == "ok"
+        assert other.result_ref == first.result_ref
+        assert other.object_ref == other.input["result_ref"] == target
+        assert other.data == {"value": resolve(ctx.results, target)}
+    assert read("result:first#" + sibling).object_ref != target
+    assert read("result:revised#" + pointer).result_ref != first.result_ref
+    assert read(first.result_ref + "#/input/result_ref").data == {"value": target}
+    assert read(first.result_ref + "#/input/result_ref").object_ref == first.result_ref + "#/input/result_ref"
+    denied = read(first.result_ref + "#/data/value/absent")
+    assert denied.status == "error" and denied.object_ref is None
+    assert read(first.object_ref).data == first.data
+    if source_tool == "code.artifact":
+        assert evidence_reading(first.model_dump(), ctx.results)["original_ref"] == target
+
+
+def test_nested_field_resembling_a_reader_remains_the_source_value(tools):
+    ctx = begin(tools)
+    root = "result:table"
+    looks_like_a_reader = {"tool": "evidence.result", "status": "ok", "result_ref": root,
+                           "input": {"result_ref": "result:other"}, "data": {"value": "different"}}
+    ctx.results[root] = {"tool": "code.artifact", "status": "ok", "result_ref": root,
+                         "data": {"value": {"payload": looks_like_a_reader}}}
+    ref = root + "#/data/value/payload"
+    for _ in range(3):
+        read = tools.call(ctx, "evidence.result", {"result_ref": ref})
+        assert read.object_ref == root + "#/data/value/payload"
+        assert read.data == {"value": looks_like_a_reader}
+        ref = read.result_ref + "#/data"

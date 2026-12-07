@@ -210,7 +210,7 @@ def test_literature_search_keeps_original_text_and_context_boundaries():
         view = compact(saved)["data"]
         item, following = view["items"]
         assert item["excerpt"] == "Original text"
-        assert view["sources"] == [{"document_id": "doc"}]
+        assert view["sources"] == [{"document_id": "doc", "file_sha256": "original"}]
         assert item["source_index"] == following["source_index"] == 0
         assert following["excerpt"] == "Next passage" and following["page"] == 4
         assert not {"ranking", "context", "hit"}.intersection(item)

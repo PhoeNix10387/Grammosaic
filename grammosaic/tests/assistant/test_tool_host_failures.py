@@ -28,6 +28,7 @@ class Value(Model):
 
 def synthetic_tools(handler):
     tools = object.__new__(ResearchTools)
+    tools.retrieval = None
     tools.check = lambda ctx: None
     tools.check_source = lambda name, arguments=None: None
     tools.resource_versions = lambda: {}
@@ -95,6 +96,17 @@ def test_research_exploration_preserves_asset_and_host_error_identity(monkeypatc
     assert type(failure.value) is expected
     if error is FrozenAssetChangedError:
         assert isinstance(failure.value.__cause__, FrozenAssetChangedError)
+
+
+def test_document_id_from_another_reader_is_recoverable():
+    from research_literature.errors import LiteratureDocumentNotFound
+
+    def fail(*args):
+        raise LiteratureDocumentNotFound("not selected")
+
+    result = dispatch(fail, {"number": 1})
+    assert result.error.code == "not_found"
+    assert "original reader" in result.error.message
 
 
 def test_authorization_error_has_typed_feedback():

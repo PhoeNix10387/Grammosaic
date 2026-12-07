@@ -6,11 +6,12 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError
 
 from grammosaic import assistant
+from grammosaic.app.evidence.references import reading_target
 from grammosaic.app.research.contracts import Model
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.dispatcher import SELF_RESOLVING_READS, ToolFailure
-from grammosaic.assistant.tools.native_bindings import NativeBindings
+from grammosaic.assistant.tools.native_bindings import NativeBindings, direct_readers
 from grammosaic.assistant.variables.batch import Screening, SearchQuery
 from grammosaic.assistant.workflows.capabilities import SkillID
 from grammosaic.assistant.workflows.delivery import (
@@ -73,7 +74,7 @@ class ToolsStep(Model):
 class SkillStep(Model):
     kind: Literal["skill"]
     name: SkillID
-    part: str = "entry"
+    part: str = Field(default="entry", description="Section within the named guide; entry lists the sections.")
 
 
 class FinishStep(Model):
@@ -134,9 +135,9 @@ class SearchStep(Model):
 class StartStep(Model):
     kind: Literal["start"]
     target: str | None = Field(
-        description=(
+        default=None, description=(
             "Input job ID attached to this request, or workspace plan ID named by it; "
-            "null only when this message attaches exactly one input or plan"
+            "null for a sole attached target or when the researcher refers to an unidentified plan"
         )
     )
     excerpt: str = Field(
@@ -178,7 +179,13 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         self.skills = skills if skills is not None else SkillRegistry()
         self.records = []
         self.loaded_parts = set()
-        self._discovered_actions = {}
+        self._stage_tools = set()
+        self._pending_actions = set()
+        self.reference_kinds = {ref["kind"] for ref in invocation.references if ref.get("kind")}
+        self._stage_objects = set()
+        self.discussion_objects = set()
+        self._opened_controls = set()
+        self._activity_delivery = False
         self._writing_links = {}
         self.requirements = requirements or TaskRequirements()
         if getattr(invocation, "worker_scope", None) is not None:
@@ -243,6 +250,19 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 set(self.requirements.discoverable_tools) | (RESEARCH_ONLY & set(self.tools.tools))
             )
 
+    def optional_controls(self):
+        if self.requirements.background_delivery:
+            return set()
+        focused = bool(self.reference_kinds) and self.requirements.allowed_tools is not None
+        visible = set(self._opened_controls)
+        if not focused or "variables.keyword" in self.requirements.allowed_tools:
+            visible.add("search_variables")
+        if self.start_request is None or self.ctx.unknown_operations:
+            visible.discard("start")
+        elif not focused or self.reference_kinds & {"input", "plan"}:
+            visible.add("start")
+        return visible
+
     def native_surface(self):
         """Registered tool contracts become native functions without a decision union."""
         from grammosaic.assistant.tools.native_schema import control_parameters, function_parameters
@@ -286,32 +306,17 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         if permitted or self.brief_delivery:
             parameters = control_parameters(ToolsStep)
             parameters["properties"]["names"]["description"] = (
-                "Names of additional functions from the catalogue whose contracts you need. "
+                "Capability routes or exact function names to open together. "
                 "Use [] when only setting keep_readings. Exposed functions can be called directly."
             )
             add("tools", parameters, {"kind": "tools"})
-        for skill in self.skills.catalogue():
-            parts = self.skills.parts(skill["id"])
-            if parts:
-                parameters = {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "part": {
-                            "type": "string",
-                            "enum": parts,
-                            "description": "; ".join(
-                                f"{part}: {skill['part_summaries'][part]}" for part in parts
-                            ),
-                        },
-                    },
-                    "required": ["part"],
-                }
-                add(
-                    "skill__" + skill["id"].replace("-", "_"), parameters,
-                    {"kind": "skill", "name": skill["id"]}, skill["summary"],
-                )
-        if not self.requirements.background_delivery:
+        add(
+            "skill", control_parameters(SkillStep), {"kind": "skill"},
+            "Read guidance for a research decision. Use part=entry for the guide and its "
+            "section index, or request a known section directly. Can accompany other calls.",
+        )
+        controls = self.optional_controls()
+        if "search_variables" in controls:
             add(
                 "search_variables",
                 control_parameters(SearchStep),
@@ -320,12 +325,24 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 "recommendations, check the definitions and use publish_candidates for the "
                 "relevant batch before ending the discussion.",
             )
-            if self.start_request is not None and not self.ctx.unknown_operations:
-                add(
-                    "start", control_parameters(StartStep), {"kind": "start"},
-                    "Start a formal model fit on a specific frozen input or saved design. "
-                    "Use ordinary reading and analysis tools for descriptive calculations.",
+        if "start" in controls:
+            has_target = self.ctx.research.get("plans") or any(
+                ref.kind in {"input", "plan"} for ref in self.start_request.references
+            )
+            start_parameters = control_parameters(StartStep)
+            if has_target:
+                description = (
+                    "Execute the specific saved fit requested by the researcher. "
+                    "The named binary workflow accepts a frozen input or saved relationship plan. "
+                    "Other outcomes use analysis/methods and open code."
                 )
+            else:
+                start_parameters["properties"].pop("target")
+                description = (
+                    "For an explicit request to run the current plan with no saved target, "
+                    "ask which analysis the researcher means. No fit will start."
+                )
+            add("start", start_parameters, {"kind": "start"}, description)
         parameters = control_parameters(FinishStep)
         if self.ctx.worker_scope is not None or not any(
             r.get("tool") == "exploration.read" and r.get("status") == "ok"
@@ -343,6 +360,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         parameters.setdefault("$defs", {}).update(definitions)
         parameters["properties"]["report"] = {"anyOf": [report, {"type": "null"}]}
         if self.brief_delivery:
+            if not self._activity_delivery:
+                parameters["properties"].pop("activity_update")
             # A local answer can cite evidence directly. Keep specialized structured
             # attachments discoverable without making every reader carry their forms.
             report["properties"] = {
@@ -571,8 +590,6 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             allowed = self.requirements.allowed_tools
             if allowed is not None and step.name not in allowed:
                 raise ValueError("Tool outside host task scope: " + step.name)
-            if step.name in self._discovered_actions:
-                self._discovered_actions[step.name] = True
             if step.name in self.tools.tools:
                 try:
                     args = (
@@ -602,6 +619,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 # with the same evidence and continue through the usual review gate.
                 args["complete"] = False
             result = self.tools.call(self.ctx, step.name, args)
+            if not result.error:
+                self._pending_actions.discard(step.name)
             if step.name == "workspace.delegation.start" and result.status == "ok":
                 self.refresh_delegated_tools()
             if result.error and result.error.code in {
@@ -619,16 +638,56 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         if isinstance(step, ToolsStep):
             before = set(self.tools.tools if self.requirements.allowed_tools is None
                          else self.requirements.allowed_tools)
-            detailed = "finish.report" in step.names and self.ctx.worker_scope is None
-            names = [n for n in step.names if n != "finish.report"] if detailed else step.names
-            opened = self.open_tools(names, discovery=True, has_control=detailed)
+            from grammosaic.assistant.tools.capability_routes import route_requests
+            from grammosaic.assistant.tools.registry import capability_navigation
+
+            controls = set(step.names) & {"finish.report", "finish.activity"} if self.ctx.worker_scope is None else set()
+            permitted = self.permitted_routes()
+            objects = self.reference_kinds | self.discussion_objects | self._stage_objects
+            unavailable = self.tool_availability()
+            optional = set()
+            if not self.requirements.background_delivery:
+                optional.add("search_variables")
+                if self.start_request is not None and not self.ctx.unknown_operations:
+                    optional.add("start")
+            selected_controls = optional.intersection(step.names)
+            requested = [n for n in step.names if n not in controls | selected_controls]
+            names, selection = route_requests(requested, permitted, objects, unavailable)
+            if "start" in optional and "workspace.plan.start" in names:
+                selected_controls.add("start")
+            visible_controls = self.optional_controls()
+            opened = self.open_tools(names, discovery=True, explicit=step.names,
+                                     has_control=bool(controls or selected_controls or selection))
             receipt = {"opened_tools": sorted(set(opened["available_tools"] or ()) - before)}
-            available = opened["requested_tools"] & before
+            if selected_controls:
+                receipt["opened_tools"].extend(sorted(selected_controls - visible_controls))
+                self._opened_controls.update(selected_controls)
+            if unavailable:
+                matched, _ = route_requests(requested, permitted, objects)
+                skipped = {name: unavailable[name] for name in matched if name in unavailable and name not in names}
+                if skipped:
+                    receipt["currently_unavailable"] = skipped
+            if selection:
+                exposed = self.requirements.allowed_tools
+                receipt["catalogue"] = capability_navigation(
+                    self.tools.tools, permitted, selection=selection,
+                    opened=permitted if exposed is None else set(exposed), objects=objects,
+                    unavailable=unavailable,
+                )
+                if listed_outages := receipt["catalogue"].pop("currently_unavailable", None):
+                    receipt.setdefault("currently_unavailable", {}).update(listed_outages)
+            available = (opened["requested_tools"] & before) | (selected_controls & visible_controls)
             if opened.get("unavailable_tools"):
                 receipt.update(
                     unavailable_tools=opened["unavailable_tools"], diagnostic=opened["diagnostic"]
                 )
-            if detailed:
+            if "finish.activity" in controls:
+                if self._activity_delivery or not self.brief_delivery:
+                    available.add("finish.activity")
+                else:
+                    receipt["opened_tools"].append("finish.activity")
+                self._activity_delivery = True
+            if "finish.report" in controls:
                 if self.brief_delivery:
                     receipt["opened_tools"].append("finish.report")
                 else:
@@ -640,6 +699,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         if isinstance(step, SkillStep):
             receipt = self.activate(step.name, step.part)
             receipt.pop("available_tools")
+            if step.part == "entry":
+                receipt["sections"] = [part for part in self.skills.parts(step.name) if part != "entry"]
             return receipt
         report = step.report or Report()
         if self.ctx.worker_scope is None or step.text is not None:
@@ -780,10 +841,21 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             result_lookup=lambda root: self.tools.saved_result(self.ctx, root),
         )
 
-    def open_tools(self, names, *, discovery=False, has_control=False):
+    def permitted_routes(self):
+        permitted = set(self.requirements.discoverable_tools)
+        permitted.update(self.tools.tools if self.requirements.allowed_tools is None
+                         else self.requirements.allowed_tools)
+        if self.ctx.unknown_operations:
+            permitted = {name for name in permitted if self.tools.tools[name].effect != "research_action"}
+        return permitted
+
+    def tool_availability(self):
+        check = getattr(self.tools, "known_unavailable", None)
+        return (check(self.ctx) or {}) if callable(check) else {}
+
+    def open_tools(self, names, *, discovery=False, has_control=False, explicit=(), stage_only=False):
         """Expose permitted schemas; model discovery can report partial success."""
         from grammosaic.assistant.tasks.autoresearch import RESEARCH_ONLY
-        from grammosaic.assistant.tools.native_bindings import CODE_READERS
 
         permitted = set(self.requirements.discoverable_tools)
         permitted.update(self.requirements.allowed_tools or [])
@@ -800,10 +872,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         rejected = names - permitted
         requested = names & permitted
         names = set(requested)
-        if names & {"web.fetch", "literature.contents"}:
-            names.update({"evidence.find_passages"} & permitted)
         if "code.execute" in names:
-            names.update((CODE_READERS | {"data.source_schema"}) & permitted)
+            names.update({"data.source_schema"} & permitted)
         receipt = {"requested_tools": requested}
         if rejected:
             message = "Tool outside host task scope: " + ", ".join(sorted(rejected))
@@ -823,28 +893,29 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             receipt.update(unavailable_tools=sorted(rejected), diagnostic=message)
         if self.requirements.allowed_tools is not None:
             before = set(self.requirements.allowed_tools)
-            for name in names:
-                if not discovery:
-                    self._discovered_actions.pop(name, None)
-                elif self.tools.tools[name].effect in {"workspace_write", "research_action"} and (
-                    name not in before or name in self._discovered_actions
-                ):
-                    self._discovered_actions[name] = False
-            self.requirements.allowed_tools = sorted(
-                before | names
+            self._stage_tools.update(
+                name for name in names - before
+                if discovery or stage_only or self.tools.tools[name].effect == "read"
             )
+            named = {native_names.get(name, name) for name in explicit}
+            self._pending_actions.update(
+                name for name in named & requested & self._stage_tools
+                if self.tools.tools[name].effect in {"workspace_write", "research_action"}
+            )
+            self.requirements.allowed_tools = sorted(before | names)
         receipt["available_tools"] = self.requirements.allowed_tools
         return receipt if discovery else {"available_tools": receipt["available_tools"]}
 
-    def close_stage_action_contracts(self):
-        """Release used contracts after a completed stage; keep unused requests pending."""
-        expired = {name for name, used in self._discovered_actions.items() if used}
+    def close_stage_contracts(self):
+        """Only a specifically requested, still pending action crosses the stage boundary."""
+        expired = self._stage_tools - self._pending_actions
+        self._stage_tools.difference_update(expired)
+        self._stage_objects.clear()
+        self._opened_controls.clear()
         if expired:
             self.requirements.allowed_tools = [
                 name for name in self.requirements.allowed_tools if name not in expired
             ]
-            for name in expired:
-                self._discovered_actions.pop(name)
             expired_native = {name.replace(".", "__") for name in expired}
             self._native_order = [name for name in self._native_order if name not in expired_native]
 
@@ -865,6 +936,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         )
 
     def activate(self, name, part="entry"):
+        if part not in self.skills.parts(name):
+            raise ValueError(f"Available sections for {name}: {', '.join(self.skills.parts(name))}")
         key = (name, part)
         if key in self.loaded_parts:
             return {
@@ -880,16 +953,52 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             self.on_skill_load(entry)
         return {"skill": name, "part": part, "available_tools": self.requirements.allowed_tools}
 
-    def independent_read_end(self, decisions, position, status, error_code):
+    def ask_for_fit_target(self, *, has_choices):
+        from uuid import uuid4
+
+        if not any(item["blocking"] for item in self.published_questions()):
+            question = self.tools.call(self.ctx, "research.ask", {
+                "operation_id": str(uuid4()),
+                "question": (
+                    "请指明要拟合的已保存方案，或附上要使用的冻结输入。"
+                    if has_choices else
+                    "当前研究还没有可运行的方案。你希望通过这项分析了解什么？"
+                ),
+                "affected_work": ["正式拟合"],
+                "gaps": ["当前请求没有指定可绑定的拟合目标。"],
+            })
+            if question.status != "ok":
+                raise ToolFailure(question.error.code, question.error.message)
+        return self.with_discovery(self.with_questions({"disposition": "wait_researcher"}))
+
+    def independent_read_end(self, decisions, position, status, error_code, attempted_name):
         """Keep independent reads in a declared batch when one read is unavailable."""
         current = decisions[position][0]
-        if not isinstance(current, Decision):
-            return position + 1
-        failed = current.step
+        failed = current.step if isinstance(current, Decision) else None
+        invalid_navigation = status == "invalid_parameters" and attempted_name in {"skill", "tools"}
         unbound_start = isinstance(failed, StartStep) and error_code == "unbound_fit_target"
-        if not unbound_start and (
+        if not (unbound_start or invalid_navigation) and (
             not isinstance(failed, CallStep) or self.tools.tools[failed.name].effect != "read"
         ):
+            # A rejected operation cannot change a previously saved receipt. Only
+            # that exact kind of independent read can pass a failed write.
+            if isinstance(failed, CallStep) and (
+                status == "invalid_parameters" or error_code in {"not_found", "invalid_input", "invalid_reference"}
+            ):
+                end = position + 1
+                while end < len(decisions):
+                    other = decisions[end][0]
+                    if not isinstance(other, Decision) or not isinstance(other.step, CallStep):
+                        break
+                    read = other.step
+                    ref = read.arguments.get("result_ref")
+                    if read.name != "evidence.result" or not isinstance(ref, str):
+                        break
+                    root = self.handles.decode(ref).partition("#")[0]
+                    if (self.ctx.results.get(root) or {}).get("status") != "ok":
+                        break
+                    end += 1
+                return end
             return position + 1
         # No fit was launched on a binding miss. Independent reads remain valid,
         # just as they do after a rejected read. Writes need a new decision.
@@ -938,16 +1047,18 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             list(history),
             self.skills,
         )
-        from grammosaic.assistant.tools.registry import tool_catalogue
+        from grammosaic.assistant.tools.registry import capability_navigation
 
         surface.frame["tool_discovery"] = (
-            "Use exposed functions directly. In native calls, double underscores represent dots "
-            "in registered tool names. Open additional contracts together with tools(names=[...]). "
-            "Requested action contracts stay available throughout the stage. After a stage "
-            "delivery, reopen previously used actions by name when needed. "
-            "Use guidance already in active_skills. "
-            "Load additional parts only for decisions that need their guidance. "
-            "Discovery and skill loading leave the original request scope in force."
+            "Use exposed functions directly. capabilities.domains[].groups lists the executable group names. "
+            "Select all groups needed for this question in one tools(names=[...]) call; exact functions also work. "
+            "If no label fits, discover:<purpose> resolves a match or offers choices. "
+            "discover:functions supplies the full contract index on demand. "
+            "On an object, use its linked sources or the study run index for a different saved run. "
+            "Open search_variables for a new measurement search or start for an explicitly requested fit. "
+            "Use skill(name,part) alongside discovery if guidance is needed. For a changed research "
+            "activity use workspace.activity.update or open finish.activity for delivery. "
+            "Tools and suggested next steps do not grant permission to act."
         )
         replay = iter(saved) if saved is not None else None
         failures = set()
@@ -968,8 +1079,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         from grammosaic.assistant.tasks.followup import ordinary_turn, object_ids
 
         self.brief_delivery = (
-            frame.get("_user_followup", False)
-            and ordinary_turn(frame)
+            ordinary_turn(frame)
             and not self.requirements.structured_delivery
             and self.ctx.worker_scope is None
         )
@@ -980,7 +1090,6 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             current = self.tools.read_current(self.ctx)
             self.ctx.research = backend_research(current)
 
-        requested_single_body = False
         while True:
             if self.before_reading_step is not None:
                 await self.before_reading_step()
@@ -1205,13 +1314,21 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         }
                     )
             self.observed()
+            operations = surface.frame.get("operations") or {}
+            direct = set(direct_readers(self.permitted_routes(), operations, surface.frame.get("current_work")))
+            if operations.get("preparations") or any(
+                entry.get("job") or entry.get("preparation") for entry in operations.get("submitted_operations", [])
+            ):
+                direct.add("analysis.job")
+            if direct:
+                self.open_tools(direct & self.permitted_routes())
             native_tools, schema, dispatch = self.native_surface()
-            surface.frame["tools"] = tool_catalogue(
+            surface.frame["capabilities"] = capability_navigation(
                 self.tools.tools,
-                set(self.requirements.discoverable_tools)
-                | set(self.requirements.allowed_tools or []),
-                native_tools,
+                self.permitted_routes(),
+                native_tools, unavailable=self.tool_availability(),
             )
+            surface.frame.pop("tools", None)
             adopted_sources = {
                 self.handles.decode(source["reference"])
                 for record in (surface.frame.get("research_memory") or {}).get("entries", [])
@@ -1318,15 +1435,13 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                                 and decision.step.disposition in {"answer", "deliver"}
                                 and text.strip()
                             ):
-                                body = decision.step.text
-                                if body and body.strip() != text.strip() and not requested_single_body:
-                                    requested_single_body = True
-                                    raise ValueError(
-                                        "Two different public reply bodies were returned. Submit finish alone "
-                                        "with the complete answer to the researcher's question in text. "
-                                        "Reuse the existing evidence and attachments; no new research is needed."
-                                    )
-                                if not body:
+                                # The structured delivery owns the reply. A provider can
+                                # also emit a preamble alongside the terminal call.
+                                if decision.step.text is None:
+                                    decision.step.text = text
+                                elif text != decision.step.text and decision.step.text.strip() == final_message_text(
+                                    output, annotated=False
+                                ).strip():
                                     decision.step.text = text
                         except (ValidationError, ValueError, KeyError, TypeError) as exc:
                             decision = ValueError(str(exc)) if isinstance(exc, TypeError) else exc
@@ -1403,20 +1518,23 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             )
                         from grammosaic.assistant.tasks.actions import saved_plan_results
 
+                        saved_designs = saved_plan_results(self.ctx, self.tools.service)
                         self.ctx.start_context = recognized_start_context(
                             self.start_request,
                             step.target,
                             start_plans,
-                            saved_plan_results(self.ctx, self.tools.service),
+                            saved_designs,
                         )
                         if self.ctx.start_context is None:
-                            plans = {p["id"]: p.get("title") for p in start_plans}
+                            plans = {p["id"]: p.get("title") for p in (*start_plans, *saved_designs)}
                             inputs = []
                             for ref in self.start_request.references:
                                 if ref.kind == "plan":
                                     plans[ref.value.id] = ref.value.title
                                 elif ref.kind == "input":
                                     inputs.append(ref.request.input_job_id)
+                            if not plans and not inputs and len(decisions) == 1:
+                                return self.ask_for_fit_target(has_choices=False)
                             raise ToolFailure(
                                 "unbound_fit_target",
                                 "No formal model fit was started. This call did not identify "
@@ -1517,7 +1635,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             result["instruction"] = (
                                 "Continue the user's request with reading or analysis tools when no "
                                 "fit is needed. For a requested fit, use the target identified by "
-                                "the user; ask about the scientific choice if it remains ambiguous."
+                                "the user. If no target exists, ask what analysis or research question they meant."
                             )
                 if result.get("status") in {
                     "error",
@@ -1536,27 +1654,15 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     )
                     if signature in failures:
                         if (result.get("error") or {}).get("code") == "unbound_fit_target":
-                            if not any(item["blocking"] for item in self.published_questions()):
-                                question = self.tools.call(self.ctx, "research.ask", {
-                                    "operation_id": str(uuid4()),
-                                    "question": (
-                                        "请指明要拟合的已保存方案，或附上要使用的冻结输入。"
-                                    ),
-                                    "affected_work": ["正式拟合"],
-                                    "gaps": ["当前请求没有指定可绑定的拟合目标。"],
-                                })
-                                if question.status != "ok":
-                                    raise ToolFailure(question.error.code, question.error.message)
-                            return self.with_discovery(
-                                self.with_questions({"disposition": "wait_researcher"})
-                            )
+                            return self.ask_for_fit_target(has_choices=bool(plans or inputs))
                         raise RuntimeError(
                             "no_progress: unchanged invocation repeated the same failure "
                             "without new evidence"
                         )
                     failures.add(signature)
                     boundary = self.independent_read_end(
-                        decisions, position, result["status"], (result.get("error") or {}).get("code")
+                        decisions, position, result["status"], (result.get("error") or {}).get("code"),
+                        attempts[call_id]["name"],
                     )
                     if boundary < stop_at:
                         stop_at, blocking_call = boundary, call_id
@@ -1657,9 +1763,10 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                                     "tool": step.name,
                                     "result_ref": ref,
                                     "earlier_call_id": supplied_reads[ref],
-                                    "original_read": {
-                                        "tool": "evidence.result", "arguments": {"result_ref": ref}
-                                    },
+                                    **({"original_read": {
+                                        "tool": "evidence.result",
+                                        "arguments": {"result_ref": reading_target(self.ctx.results[ref])},
+                                    }} if result["status"] == "ok" else {}),
                                     "reading_note": "The earlier call supplied this reading.",
                                 }
                             ),
@@ -1700,10 +1807,29 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             for column in feedback["data"]["value"].get("variables", [])
                             if "meaning_from" in column
                         )
+                if feedback.get("status") == "ok":
+                    permitted = self.permitted_routes()
+                    if isinstance(step, CallStep) and (object_kind := {
+                        "analysis.result": "result", "measurement.read": "material",
+                        "exploration.read": "exploration", "literature.read": "literature",
+                    }.get(step.name)):
+                        self._stage_objects.add(object_kind)
+                    if isinstance(step, CallStep) and step.name in {"code.execute", "code.read"} and feedback.get("chart_source"):
+                        self._stage_objects.add("csv")
+                        if "chart.save" in permitted:
+                            self.open_tools(["chart.save"], stage_only=True)
+                        else:
+                            feedback.pop("chart_source")
+                    readers = direct_readers(permitted, feedback)
+                    if "exploration.sample" in readers:
+                        self._stage_objects.add("common_sample")
+                    if readers:
+                        self.open_tools(readers)
                 surface.append_output(
                     call_id, feedback,
                     submitted=attempts[call_id]["arguments"] if step.kind == "tool" else None,
                     is_read=step.kind == "tool" and self.tools.tools[step.name].effect == "read",
+                    navigation=isinstance(step, ToolsStep),
                 )
                 if (
                     self.ctx.worker_scope is None
@@ -1788,9 +1914,20 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             )
                         break
             else:
+                if self.ctx.worker_scope is None and decisions and all(
+                    isinstance(decision, Decision) and (
+                        isinstance(decision.step, (ToolsStep, SkillStep))
+                        or (
+                            isinstance(decision.step, CallStep)
+                            and decision.step.name in self.tools.tools
+                            and self.tools.tools[decision.step.name].effect == "read"
+                        )
+                    )
+                    for decision, _ in decisions
+                ):
+                    surface.close_read_batch(batch_start)
                 # Saving a judgment or report updates shared state within this stage.
-                # Only a successful stage delivery closes its reading segment.
-                # Keep the full chain for repair or if the retained batch refers to it.
+                # Only a successful stage delivery triggers a research handoff.
                 if (
                     stage_boundary
                     and self.ctx.worker_scope is None
@@ -1819,4 +1956,9 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         ref: content for ref, content in supplied_content.items() if ref in retained
                     }
                 if stage_boundary:
-                    self.close_stage_action_contracts()
+                    self.close_stage_contracts()
+                    self._activity_delivery = False
+                    self.brief_delivery = (
+                        ordinary_turn(surface.frame) and not self.current_delegation()
+                        and not self.requirements.structured_delivery and self.ctx.worker_scope is None
+                    )

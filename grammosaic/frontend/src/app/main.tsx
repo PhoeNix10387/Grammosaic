@@ -6,6 +6,9 @@ import type { Research, ResearchSummary, User } from "../shared/api/client";
 import { httpAdapter } from "../shared/data";
 import type { WorkspaceData } from "../shared/data";
 import { Workspace } from "./Workspace";
+import { reportApi } from "../shared/api/report";
+import { reportAddress, reportOriginal } from "../features/report/reportOriginals";
+import type { FindingOriginal } from "../features/research-history/ResearchHistoryView";
 import { Auth, AuthLoading } from "./Auth";
 import { useStudy } from "../shared/study";
 import { ResearchPicker as Picker } from "./ResearchPicker";
@@ -15,10 +18,12 @@ function Active({
   data,
   user,
   choose,
+  original,
   logout,
 }: {
   research: Research;
   data: WorkspaceData;
+  original?: FindingOriginal;
   user: User;
   choose: () => void;
   logout: () => Promise<void>;
@@ -44,6 +49,7 @@ function Active({
         study={study}
         data={data}
         username={user.username}
+        initialOriginal={original}
         choose={() => guard(choose)}
         logout={() => guard(logout)}
       />
@@ -77,6 +83,7 @@ export function App() {
   const [auth, setAuth] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [data, setData] = useState<WorkspaceData>();
+  const [original, setOriginal] = useState<{ study: string; target: FindingOriginal }>();
   const [research, setResearch] = useState<Research>();
   const [items, setItems] = useState<ResearchSummary[]>([]);
   const [picker, setPicker] = useState(false);
@@ -122,16 +129,24 @@ export function App() {
       .then(async ([d, list]) => {
         setData(d);
         setItems(list);
-        const previous = sessionStorage.getItem("research:" + user.id);
+        const address = reportAddress();
+        const previous = address?.study ?? sessionStorage.getItem("research:" + user.id);
         const found = list.find((r) => r.id === previous && r.available);
         if (found) {
           setPicker(true);
           const current = await request<Research>("/researches/" + found.id, {
             signal: c.signal,
           });
+          if (address) {
+            const report = await reportApi.read(found.id, address.report, c.signal);
+            setOriginal({study: found.id, target: reportOriginal(report, address.index)});
+          }
           setResearch(current);
           setPicker(false);
-        } else setPicker(true);
+        } else {
+          setPicker(true);
+          if (address) setError("当前账户无法打开这份报告所属的研究。");
+        }
       })
       .catch((e) => {
         if (e.name !== "AbortError") setError(e.message);
@@ -252,6 +267,7 @@ export function App() {
         <Active
           key={`${user.id}:${research.id}:${research.version}:${research.view_version}`}
           research={research}
+          original={original?.study === research.id ? original.target : undefined}
           data={data}
           user={user}
           choose={() => void choose()}

@@ -73,7 +73,7 @@ def _common_language_categories(variable, points, rows, variable_id):
     )
 
 
-def describe(variables, observations, query, assets):
+def describe(variables, observations, query, assets, *, sample=None):
     by_id = {variable.column_id: variable for variable in variables}
     measurements = {identity: variable.measurement for identity, variable in by_id.items()}
 
@@ -103,7 +103,7 @@ def describe(variables, observations, query, assets):
                 interpretations=by_id[v].adopted_interpretations or [by_id[v].interpretation],
             )
         )
-    sample = select_sample(
+    sample = sample if sample is not None else select_sample(
         variables,
         observations,
         required,

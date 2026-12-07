@@ -108,13 +108,9 @@ def source_evidence_directory(service, ctx, references, *, review_stage="indepen
         entry = {"reference": reference}
         try:
             artifact = load(reference)
-            original, seen = artifact, set()
-            while original["tool"] == "evidence.result":
-                root = original["input"]["result_ref"].partition("#")[0]
-                if root in seen:
-                    raise ValueError("Cyclic saved review evidence")
-                seen.add(root)
-                original = load(root)
+            from grammosaic.app.evidence.references import original_evidence_location
+
+            original, _ = original_evidence_location(artifact, load, reference.partition("#")[0])
             tool = original["tool"]
             entry["source_tool"] = tool
             entry["reading_identity"] = "immutable_saved_receipt"

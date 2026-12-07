@@ -7,6 +7,7 @@ from sqlalchemy import func, literal_column, or_, select
 from grammosaic.app.evidence.references import (
     has_source_wording,
     original_evidence_location,
+    reading_target,
     resolve,
     selected_source_observation,
     selected_upload_hit,
@@ -48,7 +49,8 @@ def _uploaded_reading(value, scope, hit=None):
         location = {"passage_id": hit["passage_id"], "page_start": hit["page"], "page_end": hit["page"]}
     return {
         "source": {"title": source.get("title") or value["file"]["filename"],
-                   "upload_id": value["file"]["id"]},
+                   "upload_id": value["file"]["id"],
+                   **{k: source[k] for k in ("sha256",) if source.get(k)}},
         "reading": {"scope": scope, "location": location},
     }
 
@@ -135,9 +137,10 @@ def source_entries(results):
             if value.get("view") not in {None, "passage"}:
                 continue
             scope = "uploaded_passage" if value.get("passage") else "uploaded_preview"
-            entries[ref] = _entry(ref, tool, _uploaded_reading(value, scope))
+            target = reading_target(receipt)
+            entries[target] = _entry(target, tool, _uploaded_reading(value, scope))
         elif tool == "evidence.result":
-            original_ref = (receipt.get("input") or {}).get("result_ref", "")
+            original_ref = reading_target(receipt)
             root, _, pointer = original_ref.partition("#")
             match = re.fullmatch(
                 r"/data/items/([0-9]+)(?:/context(?:/hit(?:/(?:text|source_text))?)?)?", pointer
@@ -178,15 +181,38 @@ def source_entries(results):
                 continue
             if not has_source_wording(value):
                 continue
-            reading = literature_reading(value, ref)
+            target = receipt.get("object_ref") or ref
+            reading = literature_reading(value, target)
             reading["reading"].update(selected_source_observation(receipt, "") or {})
             if value["source"].get("kind") == "web":
                 kind, answers = web_reading_purpose(value)
                 if kind != "web_source":
                     continue
                 reading.update(reading_kind=kind, answers=answers)
-            entries[ref] = _entry(ref, tool, reading)
-    return entries
+            entries[target] = _entry(target, tool, reading)
+    return distinct_passages(entries)
+
+
+def distinct_passages(entries):
+    """Direct reading and a selected full PDF block can name the same published upload passage."""
+    keep = {}
+    duplicates = set()
+    for ref, entry in entries.items():
+        source = entry.get("source") or {}
+        reading = entry.get("reading") or {}
+        location = reading.get("location") or {}
+        if reading.get("scope") != "uploaded_passage" or not all(
+            (source.get("upload_id"), source.get("sha256"), location.get("passage_id"))
+        ):
+            continue
+        key = (source["upload_id"], source["sha256"], location["passage_id"])
+        duplicates.add(ref)
+        rank = (entry["tool"] != "research.files", ref)
+        if key not in keep or rank < keep[key]:
+            keep[key] = rank
+    chosen = {ref for _, ref in keep.values()}
+    duplicates.difference_update(chosen)
+    return {ref: entry for ref, entry in entries.items() if ref not in duplicates}
 
 
 def mark_retained_sources(entries, literature):
@@ -205,7 +231,8 @@ def saved_source_entries(service, owner, research_id):
         # of a cross-turn pointer to the same owned study.
         tool = func.json_extract(ArtifactRow.payload, literal_column("'$.tool'"))
         status = func.json_extract(ArtifactRow.payload, literal_column("'$.status'"))
-        upstream = func.json_extract(ArtifactRow.payload, "$.input.result_ref")
+        upstream = func.coalesce(func.json_extract(ArtifactRow.payload, "$.object_ref"),
+                                 func.json_extract(ArtifactRow.payload, "$.input.result_ref"))
         owned = select(ArtifactRow.ref, ArtifactRow.payload).join(TaskRow).where(
             TaskRow.research_id == research_id, status == "ok"
         )

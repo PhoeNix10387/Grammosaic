@@ -52,7 +52,9 @@ def result():
 
 
 def driver(result):
-    invocation = SimpleNamespace(
+    from grammosaic.assistant.tools.types import Invocation
+
+    invocation = Invocation(
         worker_scope=None,
         owner="owner",
         research_id="research",

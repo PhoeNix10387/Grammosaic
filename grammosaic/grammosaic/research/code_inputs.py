@@ -72,6 +72,12 @@ class SourceTableInput(NamedInput):
         return self
 
 
+class CommonSampleInput(NamedInput):
+    kind: Literal["common_sample"]
+    sample_ref: str = Field(min_length=1, description="Mount exact previously evaluated members, with original identities and values.")
+    weighting: Literal["members", "equal_language"] = "members"
+
+
 class AttributesInput(NamedInput):
     kind: Literal["attributes"]
     object_keys: list[str] = Field(min_length=1)
@@ -132,6 +138,15 @@ class ArtifactInput(NamedInput):
     artifact_name: str = Field(min_length=1)
 
 
+class ChartMembersInput(NamedInput):
+    """Union of declared member rows per original table, with mark and group membership retained."""
+
+    kind: Literal["chart_members"]
+    run_id: str = Field(min_length=1)
+    artifact_name: str = Field(min_length=1)
+    selection_ids: list[str] = Field(min_length=1)
+
+
 class FrozenRunInput(NamedInput):
     """Mount an existing input by its original name. Its original JSON, CSV or other format is retained."""
 
@@ -158,11 +173,13 @@ CodeFileInput = Annotated[
     MaterialsInput
     | ObservationsInput
     | SourceTableInput
+    | CommonSampleInput
     | AttributesInput
     | MatchingInput
     | PhylogenyInput
     | PreparationInput
     | ArtifactInput
+    | ChartMembersInput
     | FrozenRunInput
     | UploadInput
     | ModelInput
@@ -186,6 +203,7 @@ class ResolvedCodeFile(Model):
         "materials",
         "context",
         "sample",
+        "common_sample",
         "observations",
         "source_table",
         "attributes",
@@ -193,6 +211,7 @@ class ResolvedCodeFile(Model):
         "phylogeny",
         "preparation",
         "artifact",
+        "chart_members",
         "upload",
         "model_input",
         "posterior",
@@ -475,6 +494,13 @@ def resolve_files(service, owner, research_id, requests, directory):
                 rows = payload["counts"]["candidate_units"]
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
+        elif item.kind == "common_sample":
+            from grammosaic.research.common_samples import materialize
+            payload = materialize(service, owner, research_id, item.sample_ref, weighting=item.weighting)
+            provenance = {key: payload[key] for key in ("sample_ref", "unit", "weighting", "match_filter", "read_assets_id", "matching")}
+            rows = payload["count"]
+            data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+            fmt = "json"
         elif item.kind == "observations":
             from grammosaic.data.exploration.reader import read_observations
 
@@ -653,6 +679,37 @@ def resolve_files(service, owner, research_id, requests, directory):
             payload, provenance, rows = scientific_file(service, owner, research_id, item)
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
+        elif item.kind == "chart_members":
+            from grammosaic.research.code_views import read_visual_selection
+
+            selection = read_visual_selection(
+                service, owner, research_id, item.run_id, item.artifact_name, item.selection_ids
+            )
+            tables = {}
+            for mark in selection.items:
+                members = [source for source in mark.sources if source.sample_members]
+                if not members:
+                    raise InvalidInputError(f"Mark {mark.label!r} has no declared sample members")
+                for source in members:
+                    key = source.reference.run_id, source.reference.artifact_name
+                    table = tables.setdefault(key, {
+                        "run_id": key[0], "artifact_name": key[1],
+                        "columns": source.selection.columns, "rows": {},
+                    })
+                    for index, values in zip(source.selection.row_indices, source.selection.rows, strict=True):
+                        row = table["rows"].setdefault(index, {
+                            "row_index": index, "values": values, "memberships": [],
+                        })
+                        membership = {"mark_id": mark.id, "group": source.member_group,
+                                      "glottocode_column": source.glottocode_column or "glottocode"}
+                        if membership not in row["memberships"]:
+                            row["memberships"].append(membership)
+            for table in tables.values():
+                table["rows"] = [table["rows"][i] for i in sorted(table["rows"])]
+            payload = {"tables": list(tables.values())}
+            data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+            fmt, rows = "json", sum(len(t["rows"]) for t in payload["tables"])
+            provenance = item.model_dump(exclude={"name", "kind"})
         elif item.kind == "upload":
             from grammosaic.research.files import verified_original
 

@@ -242,6 +242,7 @@ def recover_actions(tools, ctx, row):
 
 def read_discussion(tools, ctx):
     """Deliver every captured attachment without changing its original meaning."""
+    from grammosaic.app.evidence.references import snapshot_location
     from grammosaic.assistant.tools.contracts import ToolResult
 
     def result_seed(owned, result_id):
@@ -280,40 +281,26 @@ def read_discussion(tools, ctx):
         selected_result = reference["kind"] == "result" and reference["value"].get("scope") == "selection"
         if selected_result:
             data["binding"] = reference["value"]["binding"]
+        ref = "result:" + digest([ctx.research_id, data])
         result = ToolResult(
             input={"reference": reference["request"]},
             tool="workspace.reference",
             research_id=ctx.research_id,
             evidence=ctx.research["evidence"],
             status="ok",
-            result_ref="result:" + digest([ctx.research_id, data]),
+            result_ref=ref,
+            object_ref=snapshot_location(ref, data),
             data=data,
         ).model_dump(mode="json")
         ctx.results[result["result_ref"]] = result
         results.append(result)
-        if selected_result or reference["kind"] not in {"report", "comparison", "reduction", "result"}:
+        if selected_result or reference["kind"] not in {"comparison", "result"}:
             continue
         # Reader-shaped artifacts expose the captured original through existing evidence
         # and schema consumers. No live read or calculation replaces the attachment.
         seeds = []
-        if reference["kind"] == "report":
-            seeds.append(
-                (
-                    "workspace.report.read",
-                    {"report_id": reference["request"]["report_id"]},
-                    {"value": reference["value"]},
-                )
-            )
-        elif reference["kind"] == "result":
+        if reference["kind"] == "result":
             seeds.append(result_seed(reference["value"], reference["request"]["result_handle"]))
-        elif reference["kind"] == "reduction":
-            seeds.append(
-                (
-                    "workspace.reduction.read",
-                    {"calculation_id": reference["request"]["calculation_id"]},
-                    {"value": reference["value"]},
-                )
-            )
         else:
             seeds.append(
                 (
@@ -333,13 +320,15 @@ def read_discussion(tools, ctx):
             for side in ("left", "right"):
                 seeds.append(result_seed(reference[side], reference["request"][side]["result_id"]))
         for name, arguments, data in seeds:
+            ref = "result:" + digest([ctx.research_id, name, arguments, data])
             observed = ToolResult(
                 input=arguments,
                 tool=name,
                 research_id=ctx.research_id,
                 evidence=ctx.research["evidence"],
                 status="ok",
-                result_ref="result:" + digest([ctx.research_id, name, arguments, data]),
+                result_ref=ref,
+                object_ref=snapshot_location(ref, data),
                 data=data,
             ).model_dump(mode="json")
             ctx.results[observed["result_ref"]] = observed

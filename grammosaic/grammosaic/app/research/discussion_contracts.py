@@ -43,6 +43,7 @@ from grammosaic.modeling.methods.additive_contracts import (
 from grammosaic.modeling.methods.model_comparison import ModelComparison
 from grammosaic.platform.contracts import Model
 from grammosaic.app.research.contracts.analysis import RelationshipFocus
+from grammosaic.research.common_samples import CommonSampleView
 from grammosaic.research.activities import Activity, ActivitySourceRef
 from grammosaic.research.code import CodeRun
 from grammosaic.research.code_views import CodeVisualSelection
@@ -292,8 +293,20 @@ class ReductionSnapshot(Model):
     value: ReductionFit
 
 
+class CommonSampleReference(Model):
+    kind: Literal["common_sample"] = "common_sample"
+    sample_ref: str = Field(min_length=1)
+
+
+class CommonSampleSnapshot(Model):
+    kind: Literal["common_sample"] = "common_sample"
+    request: CommonSampleReference
+    value: CommonSampleView
+
+
 ResearchObjectReference = Annotated[
     ActivityReference
+    | CommonSampleReference
     | ResearchPathReference
     | VisualizationReference
     | CodeReference
@@ -376,6 +389,7 @@ class VisualizationSnapshot(Model):
 
 ResearchObjectSnapshot = Annotated[
     ActivitySnapshot
+    | CommonSampleSnapshot
     | ResearchPathSnapshot
     | VisualizationSnapshot
     | CodeSnapshot

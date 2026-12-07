@@ -12,7 +12,7 @@ from grammosaic.app.report_contracts import ProgressReport
 from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.app.storage import ReportRow
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
-from tests.fixtures.assistant.native import current_frame
+from tests.fixtures.assistant.native import current_frame, tool_receipts, user_text
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -142,10 +142,10 @@ def test_result_readability_guidance_reaches_native_model_request(tools):
         async def respond(self, **kwargs):
             system, context, user = kwargs["input"][:3]
             assert system["role"] == "system"
-            assert "Explain what the data or model compares" in system["content"]
-            assert "honoring any order the researcher asks for" in system["content"]
-            assert "observed values from estimates" in system["content"]
-            assert "Preserve the common reference" in context["content"]
+            assert "languages, societies or measurements" in system["content"]
+            assert "typologist who may be unfamiliar with statistics" in system["content"]
+            assert "Distinguish observations from estimates" in system["content"]
+            assert "reference population, direction and denominator" in context["content"]
             assert user == {"role": "user", "content": question}
             return {"output": [message({"text": "这是模型估计的概率。"})]}, {}
 
@@ -233,8 +233,10 @@ def test_turn_created_delegation_has_one_fresh_record_through_correction_and_sto
                     "existing_analyses": [],
                 }
                 original = self.requests[0]
-                assert kwargs["input"][:len(original)] == original
-                assert reasoning in kwargs["input"]
+                assert kwargs["input"][0] == original[0]
+                assert user_text(kwargs["input"]) == user_text(original)
+                assert len(list(tool_receipts(kwargs["input"]))) == turn - 1
+                assert reasoning not in kwargs["input"]
             if turn == 2:
                 research["delegations"][0].update(
                     status="stopped", targets=[{"kind": "material", "id": "corrected-target"}]
@@ -966,18 +968,33 @@ def test_terminal_finish_delivers_one_unambiguous_body(
     assert result["delivery"]["status"] == ("complete" if expected else "partial")
 
 
-def test_conflicting_terminal_bodies_request_one_delivery_without_rereading(tools):
+@pytest.mark.parametrize("disposition", ["answer", "deliver"])
+def test_terminal_structured_text_is_authoritative_in_one_response(tools, disposition):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     agent = ResearchAgent(tools, tools.begin("alice", study["id"]))
-    def finish(call_id):
-        return {"type": "function_call", "name": "finish", "call_id": call_id,
-                "arguments": json.dumps({"disposition": "answer", "text": "完整回答。"})}
-    result = asyncio.run(agent.run(None, {}, saved=[
-        {"output": [message({"text": "另一份正文。"}), finish("first")]},
-        {"output": [finish("clarified")]},
-    ]))
+    preamble = message({"text": "准备工作已结束。"})
+    preamble["content"][0]["annotations"] = [{
+        "type": "url_citation", "url": "https://example.org/unrelated", "title": "Preamble",
+    }]
+    finish = {"type": "function_call", "name": "finish", "call_id": "terminal",
+              "arguments": json.dumps({"disposition": disposition, "text": "完整回答。"})}
+    result = asyncio.run(agent.run(None, {}, saved=[{"output": [preamble, finish]}]))
     assert result["text"] == "完整回答。"
-    assert "Two different public reply bodies" in str(agent.records)
+    assert result["delivery"]["status"] == "complete"
+
+
+def test_identical_terminal_message_preserves_native_citation(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]))
+    body = "可在文献中核对。"
+    annotated = message({"text": body})
+    annotated["content"][0]["annotations"] = [{
+        "type": "url_citation", "url": "https://example.org/paper", "title": "Paper",
+    }]
+    finish = {"type": "function_call", "name": "finish", "call_id": "terminal",
+              "arguments": json.dumps({"disposition": "answer", "text": body})}
+    result = asyncio.run(agent.run(None, {}, saved=[{"output": [annotated, finish]}]))
+    assert result["text"] == body + " [Paper](https://example.org/paper)"
 
 
 def test_tools_are_discovered_without_skill_loading_and_scope_errors_return_feedback(tools):
@@ -1004,7 +1021,7 @@ def test_tools_are_discovered_without_skill_loading_and_scope_errors_return_feed
                     item for item in kwargs["input"] if item.get("type") == "function_call_output"
                 ]
                 assert "outside host task scope" in outputs[-1]["output"]
-                arguments = {"names": ["research.context"]}
+                arguments = {"names": ["planning"]}
                 name = "tools"
             elif index == 3:
                 assert "research__context" in names
@@ -1029,7 +1046,8 @@ def test_tools_are_discovered_without_skill_loading_and_scope_errors_return_feed
     assert not agent.active_skills
     assert "variables.card" not in tools.tools
     first = client.requests[0]
-    assert "research.context" in str(first["input"])
+    assert current_frame(first["input"])["capabilities"]["domains"][0]["name"] == "planning"
+    assert "research.context" not in str(current_frame(first["input"])["capabilities"])
 
 
 @pytest.mark.parametrize(
@@ -1251,8 +1269,12 @@ def test_exact_permitted_reader_returns_the_observation_without_a_discovery_roun
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize("arguments", [{"question": "How are the samples linked?"}, {"kind": "matching"}])
-def test_bad_connection_parameters_do_not_discard_a_separate_read(tools, arguments):
+@pytest.mark.parametrize(("native", "arguments"), [
+    ("data__connections", {"question": "How are the samples linked?"}),
+    ("data__connections", {"kind": "matching"}),
+    ("skill", {"name": "measurements", "part": "entry"}),
+])
+def test_bad_reader_or_navigation_parameters_do_not_discard_a_separate_read(tools, native, arguments):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     agent = ResearchAgent(tools, tools.begin("alice", study["id"]), TaskRequirements(
         allowed_tools=["data.connections", "research.context"],
@@ -1266,7 +1288,7 @@ def test_bad_connection_parameters_do_not_discard_a_separate_read(tools, argumen
             assert "input_value=" not in outputs[0]["diagnostic"]
             return {"output": [message({"text": "Read the study before selecting the pairing."})]}, {}
         return {"output": [
-            {"type": "function_call", "call_id": "bad", "name": "data__connections",
+            {"type": "function_call", "call_id": "bad", "name": native,
              "arguments": json.dumps(arguments)},
             {"type": "function_call", "call_id": "other", "name": "research__context", "arguments": "{}"},
         ]}, {}
@@ -1422,3 +1444,21 @@ def test_unavailable_capability_defers_its_second_read_even_for_different_inputs
 
     asyncio.run(agent.run(SimpleNamespace(respond=respond), {}))
     assert attempted == ["first"]
+
+
+def test_rejected_write_can_still_read_an_issued_receipt_but_not_a_new_object(tools):
+    from grammosaic.assistant.workflows.runner import Decision
+    from tests.fixtures.assistant.advice import driver
+
+    agent = driver()
+    origin = "result:previous"
+    agent.ctx.results[origin] = {"tool":"literature.keyword", "status":"ok", "result_ref":origin,
+                                 "input":{}, "data":{"items":[]}}
+    agent.handles.register(agent.ctx.results[origin])
+    def call(name, args):
+        return (Decision(step={"kind":"tool","name":name,"arguments":args}), name)
+    write = call("code.execute", {})
+    read = call("evidence.result", {"result_ref": agent.handles.encode(origin) + "#/data/items"})
+    unknown = call("evidence.result", {"result_ref": "unissued#/data/items"})
+    assert agent.independent_read_end([write, read, unknown, write], 0, "error", "not_found", "code__execute") == 2
+    assert agent.independent_read_end([write, read, write], 0, "error", "conflict", "code__execute") == 1

@@ -246,6 +246,19 @@ def test_directory_filters_exact_objects_and_keeps_related_correction_readable(t
     assert listing[0]["read"]["arguments"] == {"record_id": replacement.id}
 
 
+def test_no_saved_judgments_and_no_judgments_selected_have_distinct_evidence(tools):
+    ctx = begin(tools)
+    focus = [{"kind": "material", "request": {"material_id": "one"}}]
+    def read():
+        return current_memory(tools.service, ctx.owner, ctx.research_id, None, focus)
+    empty = read()
+    assert empty["entries"] == [] and empty["study_record_count"] == 0 and "read" not in empty
+    save_record(tools, ctx, targets=[{"kind": "material", "id": "two"}])
+    other = read()
+    assert other["entries"] == [] and other["study_record_count"] == 1
+    assert other["read"]["tool"] == "research.memory"
+
+
 def test_expert_guidance_survives_unrelated_turns_and_refreshes_with_original_scope(tools):
     ctx = begin(tools)
     task = start(tools, ctx)

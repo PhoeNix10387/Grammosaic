@@ -79,6 +79,25 @@ def test_source_code_count_preserves_json_code_identity():
     ]
 
 
+def test_original_cells_are_counted_separately_within_a_decoded_code(monkeypatch):
+    from types import SimpleNamespace
+
+    from grammosaic.data.exploration.measurement_reading import source_code_counts
+
+    meaning = SimpleNamespace(semantic="uninterpreted", support="insufficient", reason="unknown")
+    monkeypatch.setattr("grammosaic.data.measurements.semantics.compile_interpretation",
+                        lambda *_: lambda row: meaning)
+    definition = SimpleNamespace(value_domain=SimpleNamespace(categories=["one"]))
+    conditions = [{"raw_value": "?"}, {"raw_value": "?"}, {"raw_value": ""}, {"raw_value": None}, {}]
+    [row] = source_code_counts([SimpleNamespace(code=None, conditions=c) for c in conditions], definition)
+    assert row["count"] == 5
+    assert row["source_cell_counts"] == [
+        {"value": "?", "observations": 2}, {"value": "", "observations": 1},
+        {"value": None, "observations": 1},
+    ]
+    assert source_code_counts([], definition) == []
+
+
 def test_multiple_measurements_read_source_tables_once(exploration, monkeypatch):
     from collections import Counter
 

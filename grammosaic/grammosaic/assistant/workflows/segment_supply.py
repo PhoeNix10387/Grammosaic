@@ -147,11 +147,8 @@ def segment_feedback(result, *, context, supplied):
     return {
         **result,
         "data": {**result["data"], "value": {**value, "variables": columns}},
-        "supplied_meaning_note": "meaning_from identifies displayed definition or interpretation "
-        "fields equal to the earlier measurement.read in this segment. It does not equate "
-        "measurement versions or adoptions. Current column version, adoption, scope, category "
-        "eligibility, effective rules and sample counts remain here. Original column detail "
-        "reads remain complete.",
+        "supplied_meaning_note": "meaning_from refers only to the named, equal fields of the earlier measurement.read. "
+        "It does not equate versions or adoptions. Use this column's scope, rules and counts.",
     }
 
 
@@ -230,7 +227,7 @@ def retained_navigation(receipt):
     }
 
 
-def retained_receipt(receipt, submitted=None):
+def retained_receipt(receipt):
     """Once seen, retain the decision-relevant parts of a saved operational reading."""
     navigation = retained_navigation(receipt)
     if navigation is not None:
@@ -240,21 +237,13 @@ def retained_receipt(receipt, submitted=None):
     data = receipt.get("data") or {}
     value = data.get("value")
     name = receipt.get("tool")
-    arguments = (
-        submitted or receipt.get("input") or (receipt.get("evidence_scope") or {}).get("input", {})
-    )
     original = receipt["result_ref"]
 
-    if name == "evidence.result":
-        # Only source code has this lifetime. A returned passage, scientific table
-        # or stdout can be the actual basis for the next comparison or delivery.
-        original = arguments.get("result_ref", "")
-        if not original.endswith("#/data/value/code") or not isinstance(value, str):
-            return None
-        kept = {"original_script": original}
-    elif not isinstance(value, dict):
+    # An explicitly opened original is working evidence. EvidenceWindow retains
+    # the body while in use, and retires it to its exact location afterwards.
+    if name == "evidence.result" or not isinstance(value, dict):
         return None
-    elif name == "research.history" and isinstance(value.get("items"), list):
+    if name == "research.history" and isinstance(value.get("items"), list):
         # User words, judgments and failures stay verbatim. Successful lifecycle
         # events can be located by their exact event range and evidence reference.
         events = value["items"]

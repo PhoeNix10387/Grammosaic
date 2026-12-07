@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -16,6 +17,14 @@ from grammosaic.assistant.variables.search import VariableSearch
 from grammosaic.config import variable_search_root
 
 logger = logging.getLogger(__name__)
+
+
+def _literature_encoder_slot():
+    # Per-query instructions and reranking do not change the embedding weights.
+    ignored = {"id", "instruction", "reranker"}
+    def settings(profile):
+        return {k: v for k, v in profile.items() if k not in ignored}
+    return "_encoder" if settings(LITERATURE_PROFILE) == settings(VARIABLE_PROFILE) else "_literature_encoder"
 
 
 class Retrieval:
@@ -33,6 +42,7 @@ class Retrieval:
         self._started = self._finished = None
         self._error = None
         self._keyword_state = self._semantic_state = "not_checked"
+        self._unavailable_encoders = set()
 
     def status(self):
         with self._status_lock:
@@ -49,6 +59,22 @@ class Retrieval:
                 "keyword_state": self._keyword_state,
                 "semantic_state": self._semantic_state,
             }
+
+    def known_unavailable(self):
+        """Report established operational facts without initializing an index or encoder."""
+        if os.environ.get("CUDA_VISIBLE_DEVICES") in ("", "-1"):
+            return {
+                name: f"No CUDA device exposed. Use {fallback}."
+                for name, fallback in (("variables.semantic", "variables.keyword"),
+                                       ("literature.hybrid", "literature.keyword"))
+            }
+        with self._status_lock:
+            unavailable = {}
+            if self._semantic_state in {"unavailable", "failed"} or self._unavailable_encoders & {"_encoder", "_reranker"}:
+                unavailable["variables.semantic"] = "Variable semantic retrieval unavailable."
+            if self._unavailable_encoders and _literature_encoder_slot() in self._unavailable_encoders:
+                unavailable["literature.hybrid"] = "Literature embedding service unavailable."
+            return unavailable
 
     def _report(self, stage):
         with self._status_lock:
@@ -182,12 +208,19 @@ class Retrieval:
             model = getattr(self, attribute)
             if model is None:
                 label = "重排模型" if reranker else "语义模型"
-                model = QwenEncoder(
-                    self.config.models_root,
-                    reranker=reranker,
-                    profile=profile,
-                    on_stage=lambda stage: self._report(f"{label}：{stage}"),
-                )
+                try:
+                    model = QwenEncoder(
+                        self.config.models_root,
+                        reranker=reranker,
+                        profile=profile,
+                        on_stage=lambda stage: self._report(f"{label}：{stage}"),
+                    )
+                except SemanticRetrievalUnavailable:
+                    with self._status_lock:
+                        self._unavailable_encoders.add(attribute)
+                    raise
+                with self._status_lock:
+                    self._unavailable_encoders.discard(attribute)
                 setattr(self, attribute, model)
             return model
 
@@ -197,13 +230,7 @@ class Retrieval:
         )
 
     def literature_vector(self, query):
-        # Ranking weights and per-query instructions do not affect the embedding instance.
-        ignored = {"id", "instruction", "reranker"}
-
-        def embedding_settings(profile):
-            return {k: v for k, v in profile.items() if k not in ignored}
-
-        if embedding_settings(LITERATURE_PROFILE) == embedding_settings(VARIABLE_PROFILE):
+        if _literature_encoder_slot() == "_encoder":
             model = self.encoder()
         else:
             model = self._load_encoder("_literature_encoder", LITERATURE_PROFILE)
@@ -215,7 +242,7 @@ class Retrieval:
         self.check()
         if self._index is None:
             self._index = VariableIndex(self.manifest_path.parent)
-        return self._index.search(
+        results = self._index.search(
             query,
             self.encoder(),
             limit=limit,
@@ -223,3 +250,7 @@ class Retrieval:
             keywords=keywords,
             rerank_query=rerank_query,
         )
+        if rerank:
+            with self._status_lock:
+                self._semantic_state = "ready"
+        return results

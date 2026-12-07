@@ -221,6 +221,11 @@ def test_discovery_metadata_does_not_change_native_functions_or_permissions():
         ("analysis.input", "final sample formation"),
         ("data.wide_summary", "distinct from a final model sample"),
         ("inclusion.result", "distinct from the relationship model"),
+        ("code.execute", "binary, continuous and ordered"),
+        ("workspace.plan.freeze_observations", "different outcomes"),
+        ("workspace.plan.compare_start", "same binary event"),
+        ("analysis.model_comparison", "two saved fits"),
+        ("analysis.result", "saved binary relationship fit"),
     ],
 )
 def test_discovery_retains_scientific_capability_distinctions(name, distinction):

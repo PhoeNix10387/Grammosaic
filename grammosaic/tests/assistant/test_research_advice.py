@@ -232,28 +232,27 @@ def test_research_schema_excludes_conversation_answer_and_unnecessary_confirmati
 def test_loaded_skill_parts_remain_stable_and_repeated_reload_is_idempotent():
     d = driver()
     step = Decision(step={"kind": "skill", "name": "analysis", "part": "entry"})
-    d.apply(step)
-    schema = native_parameters(d, "skill__analysis")
-    assert "entry" in schema["properties"]["part"]["enum"]
+    receipt = d.apply(step)
+    assert receipt["sections"] == [p for p in d.skills.parts("analysis") if p != "entry"]
+    schema = native_parameters(d, "skill")
+    assert "entry" in schema["properties"]["part"]["description"]
     assert d.apply(step)["already_loaded"] is True
 
 
-def test_native_skill_discovery_exposes_each_part_purpose_without_loading_it():
+def test_single_skill_reader_offers_packages_then_sections_on_demand():
     d = driver()
-    schema = native_parameters(d, "skill__materials")
-    assert schema["required"] == ["part"]
-    assert d.native_surface()[2]["skill__materials"]["name"] == "materials"
-    offered = schema["properties"]["part"]
-    catalogue = next(item for item in d.skills.catalogue() if item["id"] == "materials")
-    assert "discovery" in offered["enum"]
-    assert catalogue["part_summaries"]["discovery"] in offered["description"]
-    functions, _, _ = d.native_surface()
-    native = next(item for item in functions if item["name"] == "skill__materials")
-    assert native["description"] == catalogue["summary"]
+    schema = native_parameters(d, "skill")
+    assert set(schema["required"]) == {"name", "part"}
+    assert "materials" in schema["properties"]["name"]["enum"]
+    assert "part_summaries" not in str(schema)
     assert d.active_skills == []
+    with pytest.raises(ValueError, match="discovery"):
+        d.activate("materials", "missing")
     loaded = d.activate("materials", "discovery")
     assert loaded["part"] == "discovery"
     assert d.active_skills[0]["content"] == d.skills.load("materials", "discovery")["content"]
+    receipt = d.apply(Decision(step={"kind": "skill", "name": "materials", "part": "discovery"}))
+    assert "sections" not in receipt
 
 
 def test_only_issued_locations_are_candidates_without_resolving_sources():

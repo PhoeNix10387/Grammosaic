@@ -296,15 +296,21 @@ type Operation = {
     | "execution_stopped";
   quiet: boolean;
   count: number;
+  questionKey?: string;
 };
 function operations(events: Event[], names: ActivityNames, live: boolean) {
   const result: Operation[] = [];
   for (const event of events) {
     if (event.kind === "tool_started") {
+      const args = record(event.data.arguments);
+      const questionKey = event.data.tool === "research.ask" && typeof args.question === "string"
+        ? JSON.stringify([event.generation, args.question.trim(), args.targets ?? []])
+        : undefined;
       result.push({
         id: event.id,
         generation: event.generation,
         ...toolLabel(event, names),
+        questionKey,
         at: event.at,
         state: "running",
         count: 1,
@@ -701,7 +707,15 @@ export function AssistantActivity({
   const phase = assistantPhase(task, events, names);
   const live = phase.active && !error;
   const items = operations(currentStageEvents(events), names, live);
-  const groups = task.status === "running" ? [] : groupedOperations(items);
+  // The audit trail keeps both attempts. Only unresolved questions belong in the status.
+  const savedQuestions = new Set<string>();
+  const outstanding = items.slice().reverse().filter(item => {
+    const key = item.questionKey;
+    if (!key) return true;
+    if (item.state === "completed") savedQuestions.add(key);
+    return item.state !== "failed" || !savedQuestions.has(key);
+  }).reverse();
+  const groups = task.status === "running" ? [] : groupedOperations(outstanding);
   const recent = groups
     .filter((item) => item.state !== "running" && item.state !== "completed")
     .slice(-2);

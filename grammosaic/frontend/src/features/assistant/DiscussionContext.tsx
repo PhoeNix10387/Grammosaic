@@ -4,6 +4,7 @@ import {
   type OpenExploration,
 } from "./ReferenceReading";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { CommonSampleDialog } from "../samples/CommonSampleDialog";
 import { Modal } from "../../shared/Modal";
 import { createPortal } from "react-dom";
 import type { ResearchContinuity } from "../../shared/api/continuity";
@@ -23,6 +24,21 @@ import { discussionPosition, originalChartPosition } from "./discussionPosition"
 import { workspaceApi, type ResearchObjectReference } from "../../shared/api/workspace";
 
 type Snapshot = components["schemas"]["TaskOut"]["references"][number];
+function SampleHistory({ study, snapshot }: {
+  study: string;
+  snapshot: Extract<Snapshot, {kind: "common_sample"}>;
+}) {
+  const [open, setOpen] = useState(false);
+  const sample = snapshot.value;
+  const columns = Object.entries(sample.columns);
+  return <>
+    <button className="text-button" onClick={() => setOpen(true)}>查看讨论时的共同样本 · {sample.count}</button>
+    {open && <CommonSampleDialog research={study} sampleRef={sample.sample_ref}
+      axes={columns.length === 2 && columns.every(([, col]) => col.kind !== "continuous") ? columns.map(([key]) => key) : undefined}
+      paired={sample.unit === "language_society_pair"} close={() => setOpen(false)} />}
+  </>;
+}
+
 function SingleDiscussionContext({
   task,
   study,
@@ -254,6 +270,7 @@ function FullDiscussionContext({
     <>
       {task?.references.map((snapshot, index) =>
         !firstDiscussionTarget(task.references, index) ? null :
+        snapshot.kind === "common_sample" ? <SampleHistory key={index} study={task.research_id} snapshot={snapshot} /> :
         onResume && task.result?.text && originalFigureLabel(snapshot.request) ? (
           <OriginalFigureLink key={index} research={task.research_id} reference={snapshot.request}
             snapshot={snapshot} onResume={onResume} />
@@ -374,6 +391,7 @@ function discussionLabel(kind: string) {
     plan: "分析方法",
     trial: "试验材料",
     exploration: "变量探索",
+    common_sample: "共同样本",
     wide: "讨论时的资料",
     inclusion: "样本纳入",
     result: "讨论时的结果",

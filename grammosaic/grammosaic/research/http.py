@@ -22,6 +22,7 @@ from grammosaic.research.choices import (
     ResolveProposal,
     SaveRequirement,
 )
+from grammosaic.research.common_samples import CommonSampleRead, CommonSampleView, read_sample
 from grammosaic.research.comparison_delivery import CommonSampleReading, read_common_sample
 from grammosaic.research.data_connections import ConnectionQuery, read_connections
 from grammosaic.research.delegations import StartResearchDelegation, start_research
@@ -98,7 +99,7 @@ def install_routes(app, research, user):
     @app.post(base + "/data-connections/read")
     def data_connections(research_id: str, body: ConnectionQuery, current: CurrentUser):
         research.get(current.id, research_id)
-        return read_connections(research, body)
+        return read_connections(research, body, owner=current.id, research_id=research_id)
 
     @app.get("/api/measurements/{identifier}", response_model=SourceMeasurementReading)
     def source_measurement_reading(identifier: str, current: CurrentUser):
@@ -432,6 +433,10 @@ def install_routes(app, research, user):
     @app.put(base + "/exploration", response_model=ResearchOut)
     def save_exploration(research_id: str, body: SaveExploration, current: CurrentUser):
         return research.save_exploration(current.id, research_id, body.query)
+
+    @app.post(base + "/samples/read", response_model=CommonSampleView, response_model_exclude_unset=True)
+    def sample_read(research_id: str, body: CommonSampleRead, current: CurrentUser):
+        return read_sample(research, current.id, research_id, body)
 
     @app.post(base + "/exploration/read", response_model=ExplorationResult)
     def explore(research_id: str, body: ResearchExplorationQuery, current: CurrentUser):

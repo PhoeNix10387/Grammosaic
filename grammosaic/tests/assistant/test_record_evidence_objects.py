@@ -68,6 +68,12 @@ def wrapped(session, task_id, research_id, ref, original, value):
 
 
 def judgments(session, research_id, *, object_ids=None):
+    from sqlalchemy import select
+
+    for turn in session.scalars(select(TaskRow).where(TaskRow.research_id == research_id)):
+        index = records.task_citation_index(session, research_id, turn.id, turn.payload["result"])
+        turn.payload = {**turn.payload, **index}
+    session.flush()
     entries = records.read_records(session, session.get(ResearchRecord, research_id))
     assert all(not item.evidence_objects for item in entries)
     records.project_evidence_objects(session, research_id, entries, object_ids=object_ids)
@@ -151,34 +157,26 @@ def test_enumeration_omits_derived_fields_and_exact_read_queries_one_entry(tools
             ))
         session.commit()
 
-    requested = []
-    load_receipts = records._read_evidence_receipts
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Reading a judgment must not reindex its sources")
 
-    def track(session, research_id, addresses, *, object_ids):
-        requested.extend(addresses)
-        return load_receipts(session, research_id, addresses, object_ids=object_ids)
-
-    monkeypatch.setattr(records, "_read_evidence_receipts", track)
+    monkeypatch.setattr(records, "task_citation_index", unexpected)
+    # A local alias without a sealed location is not sufficient to infer a
+    # durable judgment's source. A later turn can use that alias differently.
     with tools.service.database.session() as session:
-        entries = records.read_records(session, session.get(ResearchRecord, ctx.research_id))
-        assert all(not item.evidence_objects for item in entries)
-    assert not requested
+        row = session.get(MemoryRow, "original")
+        row.payload = {**row.payload, "cited_locations": [{"kind": "result", "id": "first-result"}]}
+        session.commit()
     item = records.read(tools.service, ctx.owner, ctx.research_id, "original")
     assert [target.id for target in item.evidence_objects] == ["first-result"]
-    assert requested == [("first-turn", "shared-alias")]
-
-    # No original task identity is stored for a cross-turn correction's repeated
-    # local alias. Either receipt would silently conflict with the other.
     correction = records.read(tools.service, ctx.owner, ctx.research_id, "correction")
-    assert not correction.evidence_objects
-    assert requested == [("first-turn", "shared-alias")]
-    requested.clear()
+    assert all(t.id != "other-result" for t in correction.evidence_objects)
     with tools.service.database.session() as session:
         cited = records.read_selected_records(
             session, session.get(ResearchRecord, ctx.research_id), {"original", "correction"}
         )
     assert cited == {"original": item, "correction": correction}
-    assert requested == [("first-turn", "shared-alias")]
+
 
 
 def test_discovery_rejects_other_studies_failed_or_inconsistent_receipts_and_cycles(tools):

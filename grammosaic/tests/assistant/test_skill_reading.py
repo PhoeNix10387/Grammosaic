@@ -38,7 +38,7 @@ def test_entry_and_guide_share_verified_bytes_but_new_task_checks_current_packag
     assert entry["content"] == original(root / "analysis" / "SKILL.md")
     assert guide["content"] != entry["content"]
     driver = ResearchAgent(
-        SimpleNamespace(tools=tools), SimpleNamespace(results={}), skills=registry
+        SimpleNamespace(tools=tools), SimpleNamespace(results={}, references=[]), skills=registry
     )
     assert driver.skills is registry
 

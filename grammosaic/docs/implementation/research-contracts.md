@@ -2,6 +2,8 @@
 
 这里列出修改应用时需要同时核对的生产者、读取者与身份字段。概念解释和实例见[技术手册](../technical-manual/README.md)。具体 HTTP 请求类型以[接口契约](../../frontend/openapi.json)为准。
 
+各类对象的权威来源、直接依赖及已保存资料的引用规则见[研究对象与操作边界](research-object-boundaries.md)。
+
 ## 材料、采用与执行
 
 | 写入 | 读取和使用 | 必须保持的关系 |
@@ -15,6 +17,12 @@
 材料写入和依赖由[研究材料](../../grammosaic/research/materials.py)、[采用变更](../../grammosaic/research/adoption_changes.py)与[准备冻结](../../grammosaic/research/preparation_adoptions.py)处理。研究层负责决定使用哪份资料，数值方法接受已解析的观察、预测项和抽样条件。[单宽表读写](data-modeling/analysis-wide.md) · [模型起始配置](data-modeling/additive-relationship-v3.md) · [统计计算接口](../../../research-methods/README.md)
 
 语言—社会共同样本按所选配对来源的原语言对象键查找固定配对。同一来源有多列测量时，所有列提供的对象键均参与定位，材料范围和可用观察按列判断。调整列序不改变候选配对或缺失原因。
+
+### 共同样本的保存与使用
+
+研究内的公共测量联合覆盖返回 `summary.matched_sample.sample_ref`，多材料探索返回 `descriptive.sample_ref`。每份样本绑定当时使用的数据版本、列及采用、范围、成员原键、原观察和取值。跨来源配对还绑定安装配对的版本与匹配类型。变更材料后再次探索会按新采用产生相应样本，先前引用仍能打开。
+
+`POST /api/researches/{id}/samples/read` 与助手工具 `exploration.sample` 共用读取实现。概览只读取依据和计数，成员明细可分页。交叉表指定行列，以实际成员计数，也可返回每个语言等权时的加权量与比例。`exact_only=true` 在已经确定的配对中选取精确匹配，返回该子集的引用。开放代码用 `files[].kind=common_sample` 挂载整批成员，运行输入清单保存所用引用与权重口径。单列覆盖、未计算联合覆盖的读件只有各自的计数。[样本读者](../../grammosaic/research/common_samples.py) · [代码文件](../../grammosaic/research/code_inputs.py)
 
 ## 开放代码、图形与原行
 

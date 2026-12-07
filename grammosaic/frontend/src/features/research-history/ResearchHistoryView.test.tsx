@@ -226,6 +226,11 @@ it("opens each named artifact and the exact result referenced by a finding", asy
       { kind: "result", id: "original-result" },
       { kind: "task", id: "source-task" },
     ],
+    evidence_objects: [
+      {kind: "code", id: "original-run", artifact_name: "residual_split_by_level.csv", row_indices: [3, 7]},
+      {kind: "code", id: "original-run", artifact_name: "estimates.view.json", selection_ids: ["estimate:B"]},
+      {kind: "common_sample", id: "sample/exact_glottocode"},
+    ],
   });
   const openFinding = vi.fn();
   render(<Harness initial={{ activity_id: "reading", source: currentRecord.ref }} onOpenFinding={openFinding} />);
@@ -236,6 +241,13 @@ it("opens each named artifact and the exact result referenced by a finding", asy
   fireEvent.click(screen.getByRole("button", { name: "打开原分析结果" }));
   expect(openFinding).toHaveBeenLastCalledWith({ kind: "result", id: "original-result" });
   expect(screen.queryByRole("button", { name: "打开原代码运行" })).toBeNull();
+  expect(screen.queryByRole("button", {name: "打开 residual_split_by_level.csv"})).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "查看原图选区（1 项）"}));
+  expect(openFinding).toHaveBeenLastCalledWith({kind: "code", id: "original-run", artifact_name: "estimates.view.json", selection_ids: ["estimate:B"]});
+  fireEvent.click(screen.getByRole("button", {name: "查看原表选区（2 行）"}));
+  expect(openFinding).toHaveBeenLastCalledWith({kind: "code", id: "original-run", artifact_name: "residual_split_by_level.csv", row_indices: [3, 7]});
+  fireEvent.click(screen.getByRole("button", {name: "查看精确匹配的共同样本"}));
+  expect(openFinding).toHaveBeenLastCalledWith({kind: "common_sample", id: "sample/exact_glottocode"});
 });
 
 it("opens with the immediate semantic groups, then reads judgments, discussion and real products locally", async () => {

@@ -29,16 +29,17 @@ class LiteratureTools:
 
     def read(self, ctx, a):
         if a.source_ref:
-            from grammosaic.app.evidence.references import saved_literature_context
+            from grammosaic.app.evidence.references import LocatedValue, saved_literature_context
             from grammosaic.assistant.tools.types import ToolFailure
 
             self._resolve_reference(ctx, a.source_ref)
             try:
-                original, value = saved_literature_context(
+                original, selection = saved_literature_context(
                     self.service, ctx.owner, ctx.research_id, a.source_ref
                 )
             except ValueError as error:
                 raise ToolFailure("invalid_reference", str(error)) from error
+            value = selection.value
             if original["tool"] in {"literature.keyword", "literature.hybrid"}:
                 value = {"source": value["source"], "content": value["context"]}
             if value["source"].get("kind") != "web":
@@ -46,7 +47,7 @@ class LiteratureTools:
                     value["source"].get("release") or original["resource_versions"]["literature"]
                 )
                 value = {**value, "source": {**value["source"], "release": release}}
-            return {"value": value}
+            return LocatedValue(selection.object_ref, value)
         value = self.library().read(**a.model_dump(exclude={"source_ref"}))
         return {
             "value": {

@@ -433,6 +433,7 @@ export function ExplorationDescription({
   unit,
   observationUnit,
   onCommonSelection,
+  onOpenSample,
   onPatternSelection,
   selectedPattern,
   selectedObjects,
@@ -453,6 +454,7 @@ export function ExplorationDescription({
   unit?: (id: string) => string | undefined;
   observationUnit?: (id: string) => string | undefined;
   onCommonSelection?: () => void;
+  onOpenSample?: () => void;
   onPatternSelection?: (reasons: Record<string, string>) => void;
   selectedPattern?: Record<string, string> | null;
   selectedObjects?: string[];
@@ -610,6 +612,10 @@ export function ExplorationDescription({
                 {singleReading.valid_units + singleReading.excluded_units}{" "}
                 {recordUnit(explorationColumnId(singleReading))}
               </>
+            ) : onOpenSample && value.sample_ref ? (
+              <button className="text-button" onClick={onOpenSample}>
+                查看共同样本 · {value.common_units} {paired ? "对" : value.candidate_unit === "original_language" ? "种语言" : "个社会"} →
+              </button>
             ) : paired ? (
               <>
                 共同有效 <strong>{value.language_count}</strong> 种语言 ·{" "}

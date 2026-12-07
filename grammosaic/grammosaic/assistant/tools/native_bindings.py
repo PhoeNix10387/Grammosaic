@@ -5,60 +5,110 @@ from uuid import NAMESPACE_URL, uuid5
 
 from grammosaic.app.evidence.references import resolve
 from grammosaic.app.relationships.contracts import can_start_predictive
+from grammosaic.assistant.tools.capability_routes import OBJECT_READERS
 from grammosaic.assistant.workflows.advice import native_choice_schema
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.modeling.methods.relationship_types import ArtifactLocation
 from grammosaic.research.materials import excluded
 from grammosaic.research.transforms import product_sha256
 
-
-CODE_READERS = {"code.list", "code.read", "code.artifact"}
-
-
-def opening_tools(permitted, references=(), *, saved_fit=False, saved_code=False):
-    """Stable reading surface; full permitted contracts remain available through tools()."""
-    names = {
-        "workspace.read",
-        "research.files",
-        "workspace.requirement.read",
+RECEIPT_READERS = frozenset().union(
+    *OBJECT_READERS.values(),
+    {
+        "analysis.contributions",
+        "analysis.job",
+        "analysis.measurement",
+        "analysis.plan",
+        "code.artifact",
+        "data.availability",
+        "data.wide_schema",
+        "evidence.find_passages",
+        "evidence.result",
+        "literature.catalogue",
+        "research.history",
         "research.memory",
         "research.record.read",
-        "research.history",
-        "evidence.result",
-        "analysis.job",
         "research.worker.read",
-        "research.actions",
-        "variables.read",
-    }
-    if saved_fit:
-        names.add("analysis.result")
-    if saved_code:
-        names.update(CODE_READERS)
-    readers = {
-        "report": {"workspace.report.read", "evidence.sources"},
-        "upload": {"research.files"},
-        "comparison": {"analysis.model_comparison", "analysis.result"},
-        "reduction": {"workspace.reduction.read"},
-        "transform": {"workspace.transform.read"},
-        "literature": {"literature.contents", "literature.read", "evidence.sources"},
-        "material": {"measurement.read", "variables.read"},
-        "variable": {"variables.read"},
-        "plan": {"workspace.plan.read"},
-        "input": {"analysis.input"},
-        "exploration": {"exploration.read"},
-        "trial": {"exploration.read"},
-        "wide": {"data.wide_summary", "data.wide_page"},
-        "code": {"code.read", "code.artifact"},
-        "research_path": {"workspace.path.read"},
-        "activity": {"workspace.activity.read", "workspace.activity.source"},
-        "visualization": {"workspace.visualization.read"},
-        "result": {"analysis.result"},
-        "inclusion": {"inclusion.result", "inclusion.source"},
-        "predictive": {"analysis.predictive"},
-    }
+        "variables.source",
+        "workspace.plan.frozen_observations",
+        "workspace.requirement.read",
+    },
+)
+
+
+def opening_tools(permitted, references=()):
+    """Expose operations with an identified input in the attached or current objects."""
+    names = set()
     for reference in references:
-        names.update(readers.get(reference["kind"], ()))
+        kind = reference["kind"]
+        names.update(OBJECT_READERS.get(kind, ()))
+        if kind == "code" and (artifact := (reference.get("request") or reference).get("artifact_name")):
+            names.add("code.artifact")
+            run = reference.get("value") or {}
+            if run.get("status") == "succeeded" and artifact.lower().endswith(".csv") and any(
+                item.get("name") == artifact for item in run.get("artifacts", [])
+            ):
+                names.add("chart.save")
     return sorted(names & set(permitted))
+
+
+def direct_readers(permitted, *projections):
+    """Expose permitted native readers advertised by host-projected receipts."""
+    remaining = set(permitted) & RECEIPT_READERS
+    names = set()
+
+    def add(name):
+        if name in remaining:
+            remaining.remove(name)
+            names.add(name)
+
+    pending = list(projections)
+    while pending and remaining:
+        value = pending.pop()
+        if isinstance(value, (list, tuple)):
+            pending.extend(item for item in value if isinstance(item, dict))
+            continue
+        if not isinstance(value, dict):
+            continue
+        if isinstance(value.get("sample_ref"), str):
+            add("exploration.sample")
+        tool = value.get("tool")
+        if isinstance(tool, str) and isinstance(value.get("arguments"), dict):
+            add(tool)
+            continue
+        if isinstance(tool, str) and isinstance(value.get("result_ref"), str):
+            add("evidence.result")
+            if tool == "evidence.find_passages":
+                add(tool)
+        if tool in ("literature.keyword", "literature.hybrid", "code.list"):
+            data = value.get("data") or {}
+            items = data.get("items") or []
+            if data.get("view") == "passage_matches" and any(
+                item.get("source_ref") for item in items
+            ):
+                add("literature.read")
+            if tool == "code.list":
+                if any(item.get("id") or item.get("run_id") for item in items):
+                    add("code.read")
+                if any(item.get("artifacts") or item.get("artifact_name") for item in items):
+                    add("code.artifact")
+        if value.get("version") == "owned-wide-relationship-job-v1" and value.get("id"):
+            add("analysis.job")
+            if value.get("input_id"):
+                add("analysis.input")
+            if value.get("result_handle"):
+                add("analysis.result")
+        if value.get("id") and {"phase", "analysis_requested"} <= value.keys():
+            add("analysis.job")
+        # Visit the projected navigation, skipping raw payload fields.
+        for key, item in value.items():
+            if key in {
+                "arguments", "input", "content", "rows", "draws", "columns", "units", "passages",
+            }:
+                continue
+            if isinstance(item, (dict, list, tuple)):
+                pending.append(item)
+    return sorted(names)
 
 
 class NativeBindings:

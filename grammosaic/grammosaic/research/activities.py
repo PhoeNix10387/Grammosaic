@@ -952,6 +952,10 @@ def associate(service, owner, research_id, command):
 
 
 def read_source(service, owner, research_id, kind, identity):
+    if kind == "record":
+        from grammosaic.research.records import read
+
+        return read(service, owner, research_id, identity).model_dump(mode="json")
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
         source = _catalog(session, record).get((kind, identity))
@@ -979,12 +983,6 @@ def read_source(service, owner, research_id, kind, identity):
             if source.details["plan_type"] == "working":
                 return service.plan_from_record(record, identity)
             return session.get(s.RelationshipPlanRow, identity).payload
-        if kind == "record" and identity.startswith("requirement:"):
-            from grammosaic.research.records import _guidance
-
-            return next(
-                entry.model_dump(mode="json") for entry in _guidance(record) if entry.id == identity
-            )
         if kind in ROW_SOURCES:
             return session.get(ROW_SOURCES[kind], identity).payload
         if kind == "result":
@@ -1002,9 +1000,10 @@ def read_source(service, owner, research_id, kind, identity):
             from grammosaic.app.evidence.references import saved_literature_context
 
             try:
-                _, reading = saved_literature_context(
+                _, selection = saved_literature_context(
                     service, owner, research_id, item["source_ref"]
                 )
+                reading = selection.value
             except (NotFoundError, ValueError):
                 return item
             return {

@@ -74,6 +74,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("clears the recovered question warning while keeping unrelated failed questions visible", () => {
+  const ask = (id: number, question: string, status: string) => [
+    event(id, "tool_started", { tool: "research.ask", arguments: { question, operation_id: String(id) } }),
+    event(id + 1, "tool_completed", { tool: "research.ask", status }),
+  ];
+  const failed = ask(1, "请选择研究范围", "error");
+  const recovered = [...failed, ...ask(3, "请选择研究范围", "ok")];
+  const view = render(activity(failed, "waiting_for_input"));
+  expect(screen.getByLabelText("需留意的操作").textContent).toContain("失败");
+  view.rerender(activity(recovered, "waiting_for_input"));
+  expect(screen.queryByLabelText("需留意的操作")).toBeNull();
+  view.rerender(activity([...ask(0, "要比较哪些社会？", "error"), ...recovered], "waiting_for_input"));
+  expect(screen.getByLabelText("需留意的操作").textContent).toContain("失败");
+});
+
 it("shows grounded activity labels for web search, limited reads and unavailable pages", () => {
   const search = event(1, "tool_started", { tool: "web.search" });
   const evidence = event(2, "model_completed", {

@@ -119,9 +119,10 @@ def test_directed_matrix_selection_is_sufficient_and_keeps_exact_detail_addresse
         "input_job_id": "job",
         "variable_id": "y",
     }
-    assert object_readings(service, ctx, {"kind": "result", "result_handle": "elsewhere"})[0][
-        "in_requested_read"
-    ]
+    assert object_readings(service, ctx, {"kind": "result", "result_handle": "elsewhere"}) == []
+    assert selected["frozen_input_read"] == {
+        "tool": "analysis.input", "arguments": {"input_job_id": "job"}
+    }
     rel.result.assert_called_once_with("owner", "study", "result", "input", "content")
     rel.measurement.assert_called_once()
     assert value == original

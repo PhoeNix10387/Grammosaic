@@ -618,6 +618,13 @@ def freeze_reference(researches, owner, research_id, request):
         VariableSnapshot,
     )
 
+    if request.kind == "common_sample":
+        from grammosaic.app.research.discussion_contracts import CommonSampleSnapshot
+        from grammosaic.research.common_samples import CommonSampleRead, read_sample
+
+        value = read_sample(researches, owner, research_id, CommonSampleRead(sample_ref=request.sample_ref))
+        return CommonSampleSnapshot(request=request, value=value).model_dump(mode="json")
+
     if request.kind == "activity":
         from grammosaic.app.research.discussion_contracts import (
             ActivityDiscussion,

@@ -6,6 +6,8 @@
 
 目录按当前资产返回 `file_available`、`readable`、`keyword_searchable`、`semantic_searchable`，分别表示所选原文件、可读全文、含可检索文本的词汇索引及向量文件是否安装。它们不是GPU就绪或检索质量的保证，也不采用旧`pending_parse`／`hybrid_indexed`字段。执行读取时仍核对相应内容。`status`继续表示作品的active／suppressed／bibliographic_only选择状态。收藏的`readable`复用同一全文判断，并保存当次采用值。
 
+命中段落与全文读取携带所选文档的书目信息，包括目录中已记录的期刊或出版物名称（`venue`）。`document_id` 属于文献库的选中文档，找不到时返回 `LiteratureDocumentNotFound`。
+
 原PDF／HTML通过 `document_source()` 从选中文件读取，不要求已有分块或检索索引。关键词查询只打开SQLite索引，首次向量查询才载入向量矩阵。缺少某项资产返回明确的不可用反馈，其他能力仍可继续使用；损坏或身份不符不会被当作“无搜索结果”。
 
 ```python

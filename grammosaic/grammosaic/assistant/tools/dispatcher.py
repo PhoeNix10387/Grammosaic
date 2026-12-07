@@ -7,10 +7,14 @@ import sqlite3
 import time
 
 from pydantic import ValidationError
-from research_literature.errors import LiteratureUnavailableError, SemanticRetrievalUnavailable
+from research_literature.errors import (
+    LiteratureDocumentNotFound,
+    LiteratureUnavailableError,
+    SemanticRetrievalUnavailable,
+)
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
-from grammosaic.app.evidence.references import original_read
+from grammosaic.app.evidence.references import LocatedValue, original_read, snapshot_location
 from grammosaic.app.preparations.review import FrozenAccessError
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.handlers.actions import ActionHandoff, ActionTools, handed_off
@@ -301,7 +305,7 @@ class ResearchTools(
     def source_read(self, ctx, name, arguments):
         return self.call(ctx, name, arguments)
 
-    def on_reused_read(self, ctx, result):
+    def on_reused_read(self, ctx, result, arguments, started):
         """Persistent task runtimes record reuse without duplicating scientific artifacts."""
 
     def execute_handler(self, ctx, name, arguments, handler, parsed):
@@ -342,7 +346,7 @@ class ResearchTools(
                     self.check_saved_source(ctx, name, arguments, reused)
                     if ctx.cancelled.is_set():
                         raise ToolFailure("cancelled", "Task stopped during read")
-                    self.on_reused_read(ctx, reused)
+                    self.on_reused_read(ctx, reused, arguments, started)
                     ctx.trace.append({"arguments": arguments, "result": reused.model_dump()})
                     return reused
             raw = self.execute_handler(ctx, name, arguments, tool.handler, parsed)
@@ -350,9 +354,11 @@ class ResearchTools(
                 raise ToolFailure("cancelled", "Task stopped during read")
             identity_input = parsed.model_dump(mode="json")
             if name == "evidence.result":
-                reference, value = original_read(parsed.result_ref, raw["value"])
-                base["input"] = identity_input = {"result_ref": reference}
-                raw = {"value": value}
+                raw = original_read(parsed.result_ref, raw["value"], ctx.results.get)
+                base["input"] = identity_input = {"result_ref": raw.object_ref}
+            object_ref = raw.object_ref if isinstance(raw, LocatedValue) else None
+            if isinstance(raw, LocatedValue):
+                raw = {"value": raw.value}
             data = public(tool.output.model_validate(raw).model_dump(mode="json"))
             if tool.effect == "research_action" and handed_off(data["value"]):
                 receipt = data["value"]
@@ -388,10 +394,14 @@ class ResearchTools(
                 from grammosaic.assistant.workflows.predictive_feedback import bind_predictive_readers
 
                 data = {"value": bind_predictive_readers(data["value"], ref)}
+            status = "no_matches" if data.get("items") == [] else "ok"
+            if status == "ok" and tool.effect == "read" and object_ref is None:
+                object_ref = snapshot_location(ref, data)
             result = c.ToolResult(
                 **base,
-                status="no_matches" if data.get("items") == [] else "ok",
+                status=status,
                 result_ref=ref,
+                object_ref=object_ref,
                 data=data,
             )
         except FrozenAccessError as e:
@@ -417,6 +427,15 @@ class ResearchTools(
         except ToolFailure as e:
             result = c.ToolResult(
                 **base, status="error", error=c.ToolError(code=e.code, message=e.message)
+            )
+        except LiteratureDocumentNotFound:
+            result = c.ToolResult(
+                **base, status="error", error=c.ToolError(
+                    code="not_found",
+                    message="No selected library document has this ID. Use a document_id from a "
+                    "library hit or catalogue entry. For another source, use the original "
+                    "reader or its saved evidence reference.",
+                ),
             )
         except NotFoundError as exc:
             result = c.ToolResult(
@@ -513,6 +532,11 @@ class ResearchTools(
                 ctx.progress += 1
             ctx.results[result.result_ref] = IssuedObservation(result.model_dump())
             ctx.loaded_evidence_refs.discard(result.result_ref)
+        if name in {"variables.semantic", "literature.hybrid"}:
+            if result.error and result.error.code == "service_unavailable":
+                ctx.unavailable_tools[name] = result.error.message
+            elif result.status in {"ok", "no_matches"}:
+                ctx.unavailable_tools.pop(name, None)
         ctx.trace.append({"arguments": arguments, "result": result.model_dump()})
         return result
 
@@ -535,3 +559,7 @@ class ResearchTools(
 
             self.retrieval = Retrieval(self.config, catalog=self.evidence)
         return self.retrieval
+
+    def known_unavailable(self, ctx):
+        status = getattr(self.retrieval, "known_unavailable", None)
+        return {**(status() if callable(status) else {}), **ctx.unavailable_tools}

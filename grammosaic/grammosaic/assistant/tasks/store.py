@@ -859,7 +859,7 @@ class TaskStore:
                     row,
                     source="user_request" if body["origin"] == "user" else "initial_question",
                     message=body["question"],
-                    operation_id=body["operation_id"] if body["origin"] == "user" else None,
+                    operation_id=body["operation_id"],
                     continuation_from={"task_id": body["parent_id"], "reason": "start"}
                     if body["parent_id"]
                     else None,
@@ -1003,7 +1003,7 @@ class TaskStore:
             ) is not None
 
     def write(
-        self, task_id, generation, kind, data, *, status=None, artifact=None, explained_fit=None
+        self, task_id, generation, kind, data, *, status=None, artifact=None, explained_fit=None, issued=None
     ):
         if kind == "overview_evidence_reused":
             artifact = ToolResult.model_validate(data).model_dump(mode="json")
@@ -1012,6 +1012,11 @@ class TaskStore:
 
         web_results = []
         delivered_visualization = visualization_delivery(artifact)
+        if kind == "tool_completed" and artifact and artifact.get("status") == "ok":
+            from grammosaic.assistant.workflows.object_facts import common_sample_locator
+
+            if sample := common_sample_locator(artifact["tool"], (artifact.get("data") or {}).get("value") or {}):
+                data = {**data, "common_sample": sample}
         if kind == "model_completed":
             web_results = web_artifacts(data.get("response", {}), research_id=None)
         if web_results:
@@ -1040,6 +1045,14 @@ class TaskStore:
                 compressed = zlib.compress(raw, level=1)
                 data = {key: value for key, value in data.items() if key not in fields}
                 data["request_archive"] = "zlib-json-v1"
+        citation_index = {"citation_locations": {}, "citation_quantities": {}}
+        if kind == "result" and any(data.get(key) for key in ("claims", "result_interpretations", "plan_reviews")):
+            from grammosaic.research.records import task_citation_index
+
+            with self.database.session() as snapshot:
+                study = snapshot.scalar(select(TaskRow.research_id).where(TaskRow.id == task_id))
+                if study is not None:
+                    citation_index = task_citation_index(snapshot, study, task_id, data, issued)
         event_json = json.dumps({"kind": kind, "at": now(), "data": data})
         artifact_json = json.dumps(artifact) if artifact and artifact.get("result_ref") else None
         with self.database.session() as s:
@@ -1228,7 +1241,7 @@ class TaskStore:
                 row.version += 1
                 row.payload = {**row.payload, "updated_at": now()}
                 if kind == "result":
-                    row.payload = {**row.payload, "result": data}
+                    row.payload = {**row.payload, "result": data, **citation_index}
                 if kind == "error":
                     row.payload = {**row.payload, "error": data["message"]}
                 from grammosaic.research.delegations import update_from_task

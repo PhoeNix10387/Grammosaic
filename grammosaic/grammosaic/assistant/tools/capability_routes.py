@@ -1,0 +1,273 @@
+"""Purpose-based navigation over the registered research tool contracts."""
+
+import re
+from dataclasses import dataclass
+
+
+OBJECT_READERS = {
+    "report": {"workspace.report.read", "evidence.sources"},
+    "upload": {"research.files"},
+    "comparison": {"analysis.model_comparison", "analysis.result"},
+    "reduction": {"workspace.reduction.read"},
+    "transform": {"workspace.transform.read"},
+    "literature": {"literature.contents", "literature.read", "evidence.sources"},
+    "material": {"measurement.read", "variables.read"},
+    "variable": {"variables.read"},
+    "plan": {"workspace.plan.read"},
+    "input": {"analysis.input"},
+    "exploration": {"exploration.read"},
+    "common_sample": {"exploration.sample"},
+    "trial": {"exploration.read"},
+    "wide": {"data.wide_summary", "data.wide_page"},
+    "code": {"code.read", "code.list"},
+    "research_path": {"workspace.path.read"},
+    "activity": {"workspace.activity.read", "workspace.activity.source"},
+    "visualization": {"workspace.visualization.read"},
+    "result": {"analysis.result"},
+    "inclusion": {"inclusion.result", "inclusion.source"},
+    "predictive": {"analysis.predictive"},
+}
+
+
+@dataclass(frozen=True)
+class Capability:
+    name: str
+    terms: str
+    tools: tuple[str, ...]
+    objects: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Domain:
+    name: str
+    description: str
+    capabilities: tuple[Capability, ...]
+
+
+def capability(name, terms, tools, objects=""):
+    return Capability(name, terms, tuple(tools.split()), tuple(objects.split()))
+
+
+DOMAINS = (
+    Domain("sources", "Find literature, public sources, or uploaded files and read original text.", (
+        capability("literature search", "scholarship sources search by terms or meaning",
+                   "literature.keyword literature.hybrid"),
+        capability("library catalogue", "installed bibliography holdings text availability metadata",
+                   "literature.catalogue"),
+        capability("literature reading", "paper article passage citation quote original text",
+                   "literature.contents literature.read literature.quote", "literature"),
+        capability("public web", "website webpage url public page internet",
+                   "web.search web.fetch"),
+        capability("uploads", "uploaded file attachment private pdf csv spreadsheet",
+                   "research.files", "upload"),
+        capability("saved evidence", "citation passage original source previously read",
+                   "evidence.sources evidence.find_passages evidence.result"),
+        capability("literature shelf", "bookmark save article reference bibliography",
+                   "workspace.literature.add workspace.literature.remove"),
+    )),
+    Domain("measurements", "Find variables, inspect source definitions, or interpret adopted measurements.", (
+        capability("variable search", "find measurement feature dataset",
+                   "variables.keyword variables.semantic variables.read"),
+        capability("source documentation", "variable origin source definition documentation provenance",
+                   "variables.source.search variables.source"),
+        capability("adopted measurement", "material definition interpretation coding meaning",
+                   "measurement.read measurement.interpret", "material"),
+    )),
+    Domain("samples", "Inspect original data, population coverage, matching, and joint samples.", (
+        capability("source data", "dataset source table raw columns schema missing",
+                   "data.assets data.source_schema"),
+        capability("language society matching", "pairing coverage attestation glottolog edge phylogeny geography",
+                   "data.connections"),
+        capability("sample exploration", "original observations sample distribution missing joint coverage",
+                   "exploration.read", "material variable exploration trial"),
+        capability("saved common sample", "fixed members subset exact match cross-tabulate frozen population",
+                   "exploration.sample", "common_sample"),
+        capability("compare samples", "comparison changes membership populations weights selections",
+                   "exploration.compare", "exploration trial"),
+        capability("prepared data", "wide table population counts pairing availability",
+                   "data.wide_schema data.wide_summary data.wide_page"),
+        capability("prepared definitions", "wide table measurement missing values availability",
+                   "data.wide_measurement data.availability"),
+    )),
+    Domain("materials", "Manage the material shelf, scopes, transformations, and reductions.", (
+        capability("shelf management", "material adopt add remove rename bag",
+                   "workspace.bag.add workspace.bag.remove workspace.material.rename"),
+        capability("sample exclusions", "material exclude restore",
+                   "workspace.material.exclude workspace.exclusion.restore"),
+        capability("material scope", "category restrict population lineage area",
+                   "materials.scope materials.categories workspace.scope_options"),
+        capability("material transformation", "recode formula combine reduction components",
+                   "materials.transform workspace.transform.read"),
+        capability("reduction components", "pca principal component analysis axis select save",
+                   "workspace.reduction.read materials.reduction.select", "reduction"),
+    )),
+    Domain("planning", "Read or update study goals, requirements, proposals, plans, and authorizations.", (
+        capability("study overview", "context goal research question aim current workspace",
+                   "workspace.read research.context workspace.goal.save"),
+        capability("requirements", "condition requirement research design",
+                   "workspace.requirement.read workspace.requirement.save workspace.requirement.remove"),
+        capability("proposals", "suggest option approve feedback",
+                   "workspace.proposals.read workspace.proposal.create workspace.proposal.resolve"),
+        capability("editable plan", "model specification defaults design",
+                   "workspace.plan.read workspace.plan.save analysis.binary_defaults"),
+        capability("dependence", "phylogeny geography covariance spatial",
+                   "workspace.plan.update_dependence"),
+        capability("authorization", "execution delegation approved permitted materials",
+                   "workspace.delegation.start workspace.delegation.materials"),
+        capability("ask researcher", "clarify missing decision question researcher",
+                   "research.ask"),
+    )),
+    Domain("fitting", "Prepare and run authorized binary relationship fits and check model support.", (
+        capability("fit preparation", "fit ready model input compiled specification support",
+                   "workspace.plan.prepare analysis.plan analysis.support"),
+        capability("fit execution", "start fit run model formal estimate relationship",
+                   "workspace.plan.start analysis.start"),
+        capability("job status", "background task operations stop jobs result progress",
+                   "research.actions analysis.job analysis.stop_job"),
+        capability("paired comparison fit", "paired predictive comparative model alternatives identical observations",
+                   "workspace.plan.freeze_observations workspace.plan.frozen_observations workspace.plan.compare_start"),
+    )),
+    Domain("results", "Interpret saved fits, frozen samples, predictive checks, or inclusion results.", (
+        capability("relationship result", "probability coefficient estimates contrasts interpretation binary fit",
+                   "analysis.result analysis.location"),
+        capability("frozen sample", "final sample coverage contribution observations fitted measurements",
+                   "analysis.input analysis.measurement analysis.contributions"),
+        capability("model comparison", "compare fitted models predictive performance elpd pareto same event fit",
+                   "analysis.model_comparison", "result comparison"),
+        capability("between families", "family contrast joint draws forest lineage comparison",
+                   "analysis.family_options analysis.family_comparison"),
+        capability("predictive checks", "prior posterior model check ppc diagnostic retry",
+                   "analysis.predictive analysis.predictive.retry"),
+        capability("inclusion result", "language inclusion probability members effective outcome",
+                   "inclusion.list inclusion.result inclusion.members"),
+        capability("inclusion evidence", "inclusion predictive prior posterior diagnostics source",
+                   "inclusion.source inclusion.predictive"),
+    )),
+    Domain("computation", "Run authorized custom code and package workflows for Bernoulli, Gaussian, and ordinal models.", (
+        capability("code execution", "python r script sandbox calculation compute statistical method regression gaussian ordinal bernoulli",
+                   "code.execute"),
+        capability("code jobs", "custom runs outputs logs stop status",
+                   "code.list code.read code.stop"),
+        capability("code artifacts", "plot file artifact inspect replace output",
+                   "code.artifact code.artifact.replace"),
+        capability("computed measurements", "derived variable saved code material",
+                   "code.measurements code.save_measurement"),
+    )),
+    Domain("delivery", "Create charts, save analysis products, or generate and read reports.", (
+        capability("visualization", "draw plot chart figure graph association",
+                   "workspace.visualize workspace.visualization.read chart.save", "csv visualization"),
+        capability("saved analysis", "record analysis output product",
+                   "workspace.analysis.save"),
+        capability("report", "write generate export document progress read",
+                   "workspace.report.generate workspace.report.progress workspace.report.read"),
+    )),
+    Domain("collaboration", "Read study history, organize activities, save findings, or request review.", (
+        capability("research records", "memory finding guidance objection decision reasoning",
+                   "research.memory research.record.read research.record.save"),
+        capability("research history", "conversation previous turn message discussion path",
+                   "research.history workspace.path.read"),
+        capability("activity", "organize activity history source grouping",
+                   "workspace.activity.read workspace.activity.source workspace.activity.update"),
+        capability("worker", "delegate parallel task independent reading stop",
+                   "research.worker.start research.worker.read research.worker.stop"),
+        capability("review", "reviewer critique feedback independent validation",
+                   "research.review.request research.review.resolve"),
+    )),
+)
+
+_WORD = re.compile(r"[\w]+")
+_DOMAIN_ALIASES = {"literature": "sources", "sample": "samples", "reporting": "delivery"}
+_DOMAIN_STARTERS = {
+    "sources": "literature search",
+    "computation": "code execution",
+    "samples": "sample exploration",
+    "delivery": "report",
+}
+_COMMON_WORDS = {"a", "an", "and", "for", "from", "how", "i", "of", "or", "the", "to", "with"}
+
+
+def _words(value):
+    words = set(_WORD.findall(value.casefold().replace("_", " "))) - _COMMON_WORDS
+    return {w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "is", "us"))
+            else w for w in words}
+
+
+def _domain_name(query):
+    name = " ".join(query.casefold().split())
+    return _DOMAIN_ALIASES.get(name, name)
+
+
+def matching_capabilities(query, permitted, objects=()):
+    """Find exact groups or rank purpose terms within the discoverable surface."""
+    query_words = _words(query)
+    object_readers = {tool for kind in objects for tool in OBJECT_READERS.get(kind, ())}
+    domain_name = _domain_name(query)
+    exact_domain = any(domain.name == domain_name for domain in DOMAINS)
+    exact_group = any(
+        query_words == _words(group.name) for domain in DOMAINS for group in domain.capabilities
+    )
+    matches = []
+    for domain in DOMAINS:
+        if exact_domain and domain.name != domain_name:
+            continue
+        for group in domain.capabilities:
+            available = tuple(name for name in group.tools if name in permitted)
+            if not available:
+                continue
+            title = _words(group.name)
+            if exact_domain:
+                score = 2 if group.name == _DOMAIN_STARTERS.get(domain.name) else 1
+                readers = tuple(name for name in available if name in object_readers)
+                if readers and set(group.objects).intersection(objects):
+                    available, score = readers, 3
+            elif exact_group:
+                score = int(query_words == title)
+            else:
+                terms = _words(group.terms) | set(group.objects)
+                hits = query_words & (title | terms)
+                # Distinct concepts come first. A concrete target distinguishes
+                # operations such as comparing samples and comparing fitted models.
+                related = object_readers.intersection(available) or set(group.objects).intersection(objects)
+                score = (2 * len(hits) + bool(related)) if hits else 0
+            if score:
+                matches.append((score, domain, group, available))
+    matches.sort(key=lambda entry: entry[0], reverse=True)
+    if exact_domain or len(matches) <= 4:
+        return matches
+    return [match for match in matches if match[0] >= matches[3][0]]
+
+
+def route_requests(names, permitted, objects=(), unavailable=()):
+    """Resolve navigation requests while preserving exact contract dispatch."""
+    permitted = set(permitted)
+    exact = []
+    discover = []
+    for name in names:
+        if name in permitted or ("." in name and ":" not in name):
+            exact.append(name)
+            continue
+        instruction, separator, query = name.partition(":")
+        if separator and instruction not in {"discover", "open"}:
+            exact.append(name)
+            continue
+        query = query.strip() if separator else name
+        is_discovery = instruction == "discover" and bool(separator)
+        if is_discovery:
+            discover.append(query)
+            if query.casefold() in {"all", "functions"}:
+                continue
+        matches = matching_capabilities(query, permitted, objects)
+        if matches:
+            _, domain, group, available = matches[0]
+            named_group = _words(query) == _words(group.name)
+            named_domain = _domain_name(query) == domain.name
+            clear_match = len(matches) == 1 or matches[0][0] > matches[1][0]
+            if named_group or ((is_discovery or named_domain) and clear_match):
+                exact.extend(tool for tool in available if tool not in unavailable)
+                continue
+            if not is_discovery and (named_domain or instruction == "open"):
+                discover.append(query)
+                continue
+        if not is_discovery:
+            exact.append(name)
+    return list(dict.fromkeys(exact)), {"queries": discover} if discover else None

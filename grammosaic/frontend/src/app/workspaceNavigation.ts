@@ -16,12 +16,12 @@ export type WorkspaceDestination =
   | { kind: "source"; source: WorkspaceSource }
   | { kind: "job"; id: string; resultId?: string | null }
   | { kind: "result"; original: Extract<FindingOriginal, { kind: "result" }>; preferJob?: boolean }
-  | { kind: "analysis" | "plan" | "report" | "material" | "preparation" | "comparison_group"; id: string };
+  | { kind: "analysis" | "plan" | "report" | "common_sample" | "material" | "preparation" | "comparison_group"; id: string };
 
 export function pathDestination(target: PathTarget): WorkspaceDestination {
   switch (target.kind) {
     case "code":
-      return codeDestination(target.id, target.artifact_name);
+      return codeDestination(target.id, target.artifact_name, target.selection_ids, target.row_indices);
     case "visualization":
       return {
         kind: "reading",
@@ -47,8 +47,12 @@ export function nodeDestination(node: PathNode): WorkspaceDestination | undefine
 }
 
 export function originalDestination(original: FindingOriginal): WorkspaceDestination {
+  if (original.kind === "common_sample") return original;
+  if (original.kind === "visualization") return pathDestination({
+    kind: original.kind, id: original.id, visualization_reading: original.reading,
+  });
   return original.kind === "code"
-    ? codeDestination(original.id, original.artifact_name, original.selection_ids)
+    ? codeDestination(original.id, original.artifact_name, original.selection_ids, original.row_indices)
     : { kind: "result", original };
 }
 
@@ -56,6 +60,7 @@ function codeDestination(
   runId: string,
   artifactName: string | null = null,
   selectionIds?: string[] | null,
+  rowIndices?: number[] | null,
 ): WorkspaceDestination {
   return {
     kind: "reading",
@@ -64,6 +69,7 @@ function codeDestination(
       run_id: runId,
       artifact_name: artifactName,
       ...(selectionIds !== undefined ? { selection_ids: selectionIds } : {}),
+      ...(rowIndices?.length ? { row_indices: rowIndices } : {}),
       scroll: 0,
     },
   };

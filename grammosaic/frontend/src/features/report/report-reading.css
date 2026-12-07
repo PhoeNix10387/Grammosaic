@@ -95,3 +95,14 @@ body > section:target > h2 {
   text-decoration-color: #be965d;
   text-underline-offset: .22em;
 }
+
+.workbench-evidence-link {
+  color: #69513f;
+  font-size: .86em;
+  text-underline-offset: .2em;
+}
+[data-cited-judgment]:not(:empty) {
+  display: block;
+  margin-block: .35em;
+  color: #634c3a;
+}

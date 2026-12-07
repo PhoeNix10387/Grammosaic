@@ -5,8 +5,10 @@ import time
 from copy import deepcopy
 from uuid import uuid4
 
+from grammosaic.app.evidence.references import reading_target
 from grammosaic.assistant.tools.dispatcher import ResearchTools, ToolFailure
 from grammosaic.assistant.tools.handlers.frozen_reviews import FROZEN_REVIEW_READS
+from grammosaic.assistant.tools.types import IssuedObservation
 
 
 class Journal(list):
@@ -39,7 +41,6 @@ class DurableTools(ResearchTools):
             preparations=getattr(runtime, "preparations", None),
         )
         self.runtime, self.row, self.generation, self.emit = runtime, row, generation, emit
-        self.delivered_reads = set()
         self.allowed_proposal_kinds = None
         self.delivery_binding = None
         self.delivery_plan = None
@@ -209,6 +210,9 @@ class DurableTools(ResearchTools):
 
         if result.error and result.error.code == "cancelled" and ctx.cancelled.is_set():
             raise ToolFailure("cancelled", "Task stopped; late output discarded")
+        # This invocation already committed this exact selection. The new event
+        # records another attempt without serializing or updating its artifact.
+        repeated_read = name == "evidence.result" and isinstance(ctx.results.get(result.result_ref), IssuedObservation)
         accepted = self.runtime.store.write(
             self.row["id"],
             self.generation,
@@ -218,6 +222,7 @@ class DurableTools(ResearchTools):
                 "duration_ms": round((time.monotonic() - started) * 1000),
                 "status": result.status,
                 "result_ref": result.result_ref,
+                **({"object_ref": result.object_ref} if result.object_ref else {}),
                 "error": result.error.model_dump() if result.error else None,
                 **({"workspace_changed": True} if result.status == "ok"
                    and self.tools[name].effect in {"workspace_write", "research_action"}
@@ -236,21 +241,21 @@ class DurableTools(ResearchTools):
                     else {}
                 ),
             },
-            artifact=storable_selection(result.model_dump(), ctx.results),
+            artifact=None if repeated_read else storable_selection(result.model_dump(), ctx.results),
         )
         return accepted
 
-    def on_reused_read(self, ctx, result):
-        key = (result.tool, result.result_ref, ctx.progress)
-        if key not in self.delivered_reads:
-            self.delivered_reads.add(key)
-            accepted = self.emit(
-                "evidence_reused",
-                {"result_ref": result.result_ref, "reason": "Compatible source read already saved"},
-            )
-            if accepted is False:
-                ctx.cancel()
-                raise ToolFailure("cancelled", "Task stopped; late output discarded")
+    def on_reused_read(self, ctx, result, arguments, started):
+        accepted = self.emit("evidence_reused", {
+            "tool": result.tool, "status": result.status, "arguments": arguments,
+            "duration_ms": round((time.monotonic() - started) * 1000),
+            "result_ref": result.result_ref,
+            **({"object_ref": reading_target(ctx.results[result.result_ref])} if result.status == "ok" else {}),
+            "reason": "Compatible source read already saved",
+        })
+        if accepted is False:
+            ctx.cancel()
+            raise ToolFailure("cancelled", "Task stopped; late output discarded")
 
     def propose(self, ctx, a):
         if self.allowed_proposal_kinds is not None and a.kind not in self.allowed_proposal_kinds:

@@ -613,6 +613,16 @@ def test_single_query_routes_keywords_and_complete_rerank_concept():
     ]
 
 
+def test_known_semantic_outage_only_runs_real_keyword_searches():
+    replay = Replay()
+    replay.known_unavailable = lambda ctx: {"variables.semantic": "Encoder unavailable"}
+    observed = recall(replay)
+    assert [name for name, _ in replay.calls] == ["variables.keyword"] * len(QUERIES)
+    for path in replay.ctx._discovery_batches[observed["batch"]]["paths"]:
+        assert [error["tool"] for error in path["errors"]] == ["variables.semantic"]
+        assert len(path["source_refs"]) == 1
+
+
 def test_conflicting_formulations_fail_before_any_retrieval_or_publication():
     replay = Replay()
     changed = QUERIES[0].model_copy(update={"natural_language": "another formulation"})

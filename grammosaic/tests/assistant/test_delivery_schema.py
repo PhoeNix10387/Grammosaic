@@ -228,7 +228,7 @@ def test_conversational_finish_supports_citations_and_explicit_full_contract_dis
              "evidence_refs": [], "qualification": ""}
     Draft202012Validator(brief).validate({
         "disposition": "answer", "text": "This is a hypothesis.",
-        "report": {"claims": [claim], "gaps": []}, "next_steps": [], "activity_update": None,
+        "report": {"claims": [claim], "gaps": []}, "next_steps": [],
     })
 
     def open_names(names):

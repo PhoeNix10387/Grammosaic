@@ -1026,3 +1026,15 @@ def test_background_preparation_readers_publish_and_enforce_the_same_jobs(tools)
             scoped.call(None, name, {"preparation_job_id": "source-checksum"})
     scoped.preparation_delivery_target = None
     assert "enum" not in job_schema("data.wide_summary")
+
+
+def test_scoped_material_counts_retain_study_scope_and_distinguish_absence():
+    from grammosaic.assistant.tasks.followup import scoped_state
+
+    state = {"materials": [{"id": "a", "measurement": {"id": "m1"}},
+                           {"id": "b", "measurement": {"id": "m2"}}], "bag": ["a"], "files": []}
+    scoped = scoped_state(state, {"a"})
+    assert [m["id"] for m in scoped["materials"]] == ["a"]
+    assert scoped["study_counts"] == {"materials": 2, "bag": 1, "files": 0}
+    assert scoped_state(scoped, set())["study_counts"] == scoped["study_counts"]
+    assert "study_counts" not in scoped_state({}, set())

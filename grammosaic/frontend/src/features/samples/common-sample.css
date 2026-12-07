@@ -1,0 +1,16 @@
+.common-sample-reading { display: grid; align-content: start; gap: 1rem; }
+.common-sample-controls, .common-sample-controls label, .common-sample-reading nav { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.common-sample-count { margin: 0; }
+.common-sample-count strong { font-size: 1.75em; font-variant-numeric: tabular-nums; }
+.common-sample-count small { margin-inline-start: 1rem; }
+.common-sample-reading table { border-collapse: collapse; }
+.common-sample-reading th, .common-sample-reading td { padding: .55rem .8rem; text-align: start; border-bottom: 1px solid var(--color-border); overflow-wrap: anywhere; }
+.common-sample-reading caption { text-align: start; padding-bottom: .6rem; }
+.common-sample-reading > button { justify-self: start; }
+
+.common-sample-reading .common-sample-count { grid-row: 1; }
+.common-sample-reading table { width: 100%; font-variant-numeric: tabular-nums; }
+.common-sample-reading caption { color: var(--color-text-secondary); font-size: var(--text-small); line-height: 1.5; }
+.common-sample-reading thead th { background: var(--color-surface-soft); }
+.common-sample-reading th:not(:first-child), .common-sample-reading td { text-align: center; }
+.common-sample-reading nav { justify-content: center; }

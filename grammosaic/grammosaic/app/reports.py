@@ -26,6 +26,7 @@ from grammosaic.app.report_narrative import (
 )
 from grammosaic.app.report_rendering import render_report
 from grammosaic.app.storage import (
+    MemoryRow,
     ReceiptRecord,
     RelationshipJobRow,
     RelationshipResultRow,
@@ -37,7 +38,7 @@ from grammosaic.research.memory_contracts import MemoryBinding
 
 
 def _report_projection(model):
-    fields = list(model.model_fields)
+    fields = [field for field in model.model_fields if field != "judgment_updates"]
     paths = [
         f"$.materials.{field}"
         if field in {"narrative", "results", "records", "closure_record_id"}
@@ -87,6 +88,29 @@ def read_report(researches, owner, research_id, report_id):
         return ProgressReport.model_validate(row.payload)
 
 
+def _cited_judgment_updates(session, research_id, html):
+    """Resolve only explicit saved replacements of judgments cited on this edition."""
+    pointers = {unescape(i): unescape(i) for i in re.findall(r'data-cited-judgment="([^"]+)"', html)}
+    updates = {}
+    visited = set()
+    predecessor = MemoryRow.payload["supersedes"].as_string()
+    while ids := set(pointers.values()) - visited:
+        visited.update(ids)
+        changes = {
+            prior: (current, action, summary or content or "")
+            for prior, current, action, summary, content in session.execute(select(
+                predecessor, MemoryRow.id, MemoryRow.payload["action"].as_string(),
+                MemoryRow.payload["summary"].as_string(), MemoryRow.payload["content"].as_string(),
+            ).where(MemoryRow.research_id == research_id, predecessor.in_(ids)).order_by(MemoryRow.revision))
+        }
+        for original, latest in pointers.items():
+            if latest in changes:
+                current, action, summary = changes[latest]
+                pointers[original] = current
+                updates[original] = {"current_id": current, "retired": action == "retire", "summary": summary}
+    return updates
+
+
 def read_report_preview(
     researches,
     owner,
@@ -109,6 +133,8 @@ def read_report_preview(
         if row is None:
             raise NotFoundError("研究中找不到这份报告。")
         value = dict(zip(fields, row, strict=True))
+        if model is ReportPreview:
+            value["judgment_updates"] = _cited_judgment_updates(session, research_id, value["html"])
         if discussion:
             for field in ("results", "records"):
                 if value[field] is None:

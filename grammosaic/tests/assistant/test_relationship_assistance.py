@@ -89,7 +89,8 @@ def test_repeated_operation_state_does_not_replace_requested_result_and_predicti
     messages = SessionPrompt({}, [], driver.skills).messages("guidance", [], [])
     assert "skills" not in json.loads(messages[1]["content"])
     offered = {fn["name"]: fn for fn in driver.native_surface()[0]}
-    methods = offered["skill__analysis"]["parameters"]["properties"]["part"]["enum"]
+    assert "analysis" in offered["skill"]["parameters"]["properties"]["name"]["enum"]
+    methods = driver.skills.parts("analysis")
     assert {"binary-results", "diagnostics"} <= set(methods)
     assert "analysis__start" not in offered
     driver.open_tools(["analysis.result", "analysis.predictive"])

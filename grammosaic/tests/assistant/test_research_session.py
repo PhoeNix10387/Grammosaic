@@ -237,9 +237,7 @@ def test_preparation_delivery_can_publish_question_without_scientific_write_acce
         async def respond(self, **kwargs):
             frame = json.loads(kwargs["input"][1]["content"])
             assert frame["preparation_overview"]["preparation"]["id"] == f.payload["id"]
-            discoverable = {tool["name"] for tool in frame["tools"]}
-            assert "research.ask" in discoverable
-            assert not forbidden & discoverable
+            assert "planning" in {item["name"] for item in frame["capabilities"]["domains"]}
             native = {tool["name"] for tool in kwargs["tools"]}
             assert not {name.replace(".", "__") for name in forbidden} & native
             # The execution boundary also rejects an attempted write bypassing discovery.

@@ -140,3 +140,29 @@ def test_saved_upload_citation_handoff_keeps_exact_page_without_duplicating_its_
     assert descriptor["location"]["page_start"] == 8
     assert source["data"]["value"]["text"] not in str(descriptor)
     assert not located_writing_source(root + "#/data/value/source/title", {root: source}.get)
+
+
+def test_writing_directory_identifies_pdf_passages_by_file_version_and_block():
+    from copy import deepcopy
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+
+    direct = dict(receipt(page=8), result_ref="direct")
+    value = direct["data"]["value"]
+    value.update(view="passage", passage={"text": value["text"]})
+    value["source"]["passage_id"] = "p8.1"
+    search = deepcopy(direct)
+    search["result_ref"] = "search"
+    search["data"]["value"].update(view="search", items=[{"passage_id": "p8.1", "page": 8, "text": value["text"]}])
+    selected = "search#/data/value/items/0"
+    opened = {"tool": "evidence.result", "status": "ok", "result_ref": "reopen", "object_ref": selected,
+              "data": {"value": search["data"]["value"]["items"][0]}}
+    next_block = deepcopy(direct)
+    next_block["result_ref"] = "neighbour"
+    next_block["data"]["value"]["source"]["passage_id"] = "p8.2"
+    other_version = deepcopy(direct)
+    other_version["result_ref"] = "other"
+    other_version["data"]["value"]["source"]["sha256"] = "other-hash"
+    readings = [opened, other_version, next_block, search, direct]
+    for order in (readings, reversed(readings)):
+        entries = source_entries({r["result_ref"]: r for r in order})
+        assert set(entries) == {ref + "#/data/value" for ref in ("direct", "neighbour", "other")}

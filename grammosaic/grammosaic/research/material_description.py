@@ -134,9 +134,15 @@ def material_query(request, materials):
     )
 
 
-def describe_materials(assets, catalog, request, inputs, products, *, full_population=False):
+def describe_materials(assets, catalog, request, inputs, products, *, full_population=False, save_sample=None):
     population = read_material_population(assets, catalog, request, inputs, products)
-    summary = describe(population.variables, population.observations, population.query, assets)
+    from grammosaic.data.exploration.sampling import sample_variables, select_population_sample
+
+    required = sample_variables(population.query)
+    sample = select_population_sample(assets, population, population.observations, required)
+    summary = describe(population.variables, population.observations, population.query, assets, sample=sample)
+    if save_sample and len(required) > 1:
+        summary.sample_ref = save_sample(population, sample)
     rows = [row for row in population.observations if row.column_id in request.variables]
     offset = 0 if full_population else request.offset
     limit = max(1, len(rows)) if full_population else request.limit

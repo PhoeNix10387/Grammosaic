@@ -389,7 +389,8 @@ def test_native_named_start_keeps_original_plan_target_after_title_edit(action_l
     assert len(prompts) == len(o.service.executor.calls) == 1
 
 
-def test_latest_start_requires_target_and_host_continuation_cannot_authorize(action_lab):
+@pytest.mark.parametrize("origin", ["initial_question", "user"])
+def test_latest_start_requires_target_and_host_continuation_cannot_authorize(action_lab, origin):
     from grammosaic.app.research.contracts import CreateResearch
     from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 
@@ -397,13 +398,18 @@ def test_latest_start_requires_target_and_host_continuation_cannot_authorize(act
     o.research = o.service.research.command(
         o.owner, "create", CreateResearch(**op(question="新问题"))
     )
-    row = start(o, "按当前方案开始。")
+    row = start(o, "按当前方案开始。", origin=origin)
     final, prompts = semantic_worker(o, row, "start")
     assert final["status"] == "waiting_for_input"
-    assert len(prompts) == 2
+    assert len(prompts) == 1
+    surface = {tool["name"]: tool for tool in prompts[0]["tools"]}
+    methods = str(prompts[0]["input"])
+    assert all(family in methods for family in ("Bernoulli", "Gaussian", "ordinal"))
+    assert "no saved target" in surface["start"]["description"]
     assert final["result"]["disposition"] == "wait_researcher"
     (question,) = o.actions.pending_questions(o.owner, o.research["id"], task_id=row["id"])
     assert question.blocking and question.question == final["result"]["question"]
+    assert "希望通过这项分析了解什么" in question.question
     assert not o.service.executor.calls
     tool, ctx = tools(o, row)
     try:

@@ -2,7 +2,6 @@
 # ruff: noqa: F401,F811
 
 from concurrent.futures import Future
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -12,9 +11,9 @@ from grammosaic.assistant.tasks.code_continuation import (
     after_turn,
     completed_run_reads,
     install,
-    open_completed_code_readers,
 )
 from grammosaic.assistant.tasks.store import StartTask
+from grammosaic.assistant.tools.native_bindings import direct_readers
 from grammosaic.research.code import CodeRun, read_run
 from grammosaic.research.delegations import ResearchDelegation
 from grammosaic.research.workspace import now
@@ -42,7 +41,7 @@ class PendingPool:
 
 
 @pytest.fixture
-def continuation(clients, monkeypatch):
+def continuation(clients, monkeypatch, request):
     client, _, _ = clients
     research = create(client)
     runtime = client.app.state.assistant
@@ -59,6 +58,7 @@ def continuation(clients, monkeypatch):
         StartTask(
             operation_id=uuid4().hex,
             expected_version=research["version"],
+            origin=getattr(request, "param", "user"),
             question="Inspect the existing synthetic table and explain the requested chart.",
         ),
     )
@@ -167,6 +167,7 @@ def test_multiple_ready_runs_share_one_notice_with_only_outstanding_ids(continua
         assert session.get(CodeRunRow, discarded).payload["continuation_task_id"] == source["id"]
 
 
+@pytest.mark.parametrize("continuation", ["user", "initial_question"], indirect=True)
 def test_fast_completion_and_after_turn_deduplicate_and_keep_actual_request(continuation):
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
     identity = run("failed")
@@ -198,13 +199,9 @@ def test_fast_completion_and_after_turn_deduplicate_and_keep_actual_request(cont
         assert completed_run_reads(session, research["id"], source["id"]) == []
         assert completed_run_reads(session, "another-research", child["id"]) == []
 
-    opened = []
-    open_completed_code_readers(
-        SimpleNamespace(open_tools=opened.append),
-        {"completed_code_runs": reads},
-        {"code.read", "code.execute", "evidence.result"},
-    )
-    assert opened == [{"code.read"}]
+    assert direct_readers(
+        {"code.read", "code.artifact", "code.list", "code.execute", "evidence.result"}, reads
+    ) == ["code.read"]
 
 
 @pytest.mark.parametrize("has_running_sibling", [False, True])

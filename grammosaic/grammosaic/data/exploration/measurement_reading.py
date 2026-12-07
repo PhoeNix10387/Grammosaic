@@ -58,6 +58,7 @@ def observation_value(definition, interpreted, *, interpretations=()):
 def source_code_counts(observations, definition=None, interpretations=()):
     """Count originals, preserving JSON code identity including null and repeated codes."""
     counts = {}
+    literal_counts = {}
     if definition is not None:
         from grammosaic.data.measurements.semantics import compile_interpretation
 
@@ -69,6 +70,15 @@ def source_code_counts(observations, definition=None, interpretations=()):
             counts[identity] = {"code": code, "count": 0}
         item = counts[identity]
         item["count"] += 1
+        if (definition is not None and definition.value_domain.categories
+                and "raw_value" in observation.conditions):
+            # Count the source cell before missing markers are decoded. No row is
+            # a coverage fact and does not contribute a synthetic null here.
+            literal = observation.conditions["raw_value"]
+            key = json.dumps(literal, sort_keys=True, ensure_ascii=False)
+            by_literal = literal_counts.setdefault(identity, {})
+            raw = by_literal.setdefault(key, {"value": literal, "observations": 0})
+            raw["observations"] += 1
         if definition is not None:
             meaning = interpret(observation)
             semantics = item.setdefault("semantic_counts", {})
@@ -83,6 +93,8 @@ def source_code_counts(observations, definition=None, interpretations=()):
                     support="conflicting",
                     reason="Original code has observations with distinct interpreted meanings",
                 )
+    for identity, literals in literal_counts.items():
+        counts[identity]["source_cell_counts"] = list(literals.values())
     return list(counts.values())
 
 

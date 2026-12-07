@@ -81,6 +81,7 @@ class Invocation:
     unknown_requests: dict[str, tuple] = field(default_factory=dict)
     # Lazy evidence can support a claim without becoming a tool action of this task.
     loaded_evidence_refs: set[str] = field(default_factory=set)
+    unavailable_tools: dict[str, str] = field(default_factory=dict)
 
     def cancel(self):
         with self.lock:

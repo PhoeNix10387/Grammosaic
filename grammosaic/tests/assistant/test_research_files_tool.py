@@ -203,7 +203,7 @@ def test_reader_discovery_and_worker_review_boundaries():
     register_tools(host)
     tool = host.tools["research.files"]
     assert tool.effect == "read"
-    assert "research.files" in opening_tools(host.tools)
+    assert "research.files" in opening_tools(host.tools, [{"kind": "upload"}])
     allowed = allowed_worker_tools(host.tools)
     assert "research.files" in allowed
     # Reviewers can inspect an explicitly supplied saved receipt, but cannot browse

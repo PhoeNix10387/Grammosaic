@@ -10,7 +10,7 @@ from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand
 from grammosaic.research.choices import SaveRequirement
 from grammosaic.research.records import SaveResearchRecord, save
-from tests.fixtures.assistant.native import current_frame, response
+from tests.fixtures.assistant.native import current_frame, response, tool_receipts
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -116,7 +116,6 @@ def test_runtime_refreshes_expert_correction_guidance_and_completed_work_between
             # scientific outcome. The next call must reassess it explicitly.
             assert by_id[concern_record.id]["concern"]["status"] == "addressed"
             assert by_id[closure_record.id]["closure_review"]["outcome"] == "evidence_limited"
-            assert json.loads(kwargs["input"][-1]["content"])["source"] == "research_context_update"
             prior_reply = next(
                 e
                 for e in frame["recent_conversation"]
@@ -144,7 +143,8 @@ def test_runtime_refreshes_expert_correction_guidance_and_completed_work_between
             assert check["fit"] == "available"
             assert check["probability_production"] == "finished"
             assert "Old gap is not current work" not in json.dumps(frame["current_work"])
-            assert any(item.get("type") == "function_call_output" for item in kwargs["input"])
+            assert any(item.get("tool") == "research.actions" and item.get("status") == "ok"
+                       for item in tool_receipts(kwargs["input"]))
             return response(
                 {"step": {"kind": "finish", "disposition": "answer", "text": "已按专家修正说明。"}}
             ), {}

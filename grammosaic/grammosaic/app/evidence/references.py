@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 
@@ -340,6 +341,13 @@ def saved_library_unit(artifact, pointer):
     }
 
 
+@dataclass(frozen=True)
+class LocatedValue:
+    """A domain reading and the immutable source selection it was read from."""
+    object_ref: str
+    value: object
+
+
 def saved_literature_context(service, owner, research_id, reference):
     """Resolve a retained source through ordinary saved-reading wrappers."""
     seen = set()
@@ -349,22 +357,24 @@ def saved_literature_context(service, owner, research_id, reference):
             raise ValueError("Cyclic literature reference")
         seen.add(root)
         artifact = read_saved_evidence(service, owner, research_id, root)
-        selected = (artifact.get("input") or {}).get(
-            "source_ref" if artifact["tool"] == "literature.read" else "result_ref"
-        )
-        if selected and artifact["tool"] in {"evidence.result", "literature.read"}:
+        if artifact["tool"] == "evidence.result":
+            reference = _reader_target(artifact, reference)
+            if reference is None:
+                raise ValueError("Select a saved literature passage")
+            continue
+        if artifact["tool"] == "literature.read" and (artifact.get("input") or {}).get("source_ref"):
             if pointer and pointer != "/data/value":
                 raise ValueError("Select the source reading; use evidence.result for a fragment")
-            reference = selected
+            reference = artifact.get("object_ref") or artifact["input"]["source_ref"]
             continue
         if artifact["tool"] in {"web.search", "web.fetch"}:
             value = standalone_web_reading(artifact, pointer)
             if value is None:
                 raise ValueError("Select one saved search hit or a fetched page or passage")
-            return artifact, value
+            return artifact, LocatedValue(reference, value)
         unit = saved_library_unit(artifact, pointer)
         if unit is not None:
-            return artifact, unit
+            return artifact, LocatedValue(reference, unit)
         if not artifact["tool"].startswith("literature."):
             raise ValueError("Select a saved literature source")
         try:
@@ -377,59 +387,92 @@ def saved_literature_context(service, owner, research_id, reference):
             raise ValueError("Select one source with its reading context")
         if value["source"].get("kind") == "web":
             value = {**value, "reading": web_reading_metadata(value)}
-        return artifact, value
+        return artifact, LocatedValue(reference if pointer else reference + "#/data/value", value)
 
 
-def original_evidence_location(result, lookup, reference=None):
-    """Follow only the loaded receipt envelopes and their original JSON pointers."""
-    reference = reference or result["result_ref"]
+_NO_SELECTION = object()
+
+
+def _reader_target(result, reference):
+    """Map a reader's content selection to the corresponding source selection."""
+    if result.get("tool") != "evidence.result" or result.get("status", "ok") != "ok":
+        return None
+    upstream = result.get("object_ref") or (result.get("input") or {}).get("result_ref")
+    if not upstream:
+        return None
+    return content_location(upstream, reference.partition("#")[2])
+
+
+def content_location(upstream, pointer):
+    """Translate a selection within a transparent reader; metadata belongs to the operation."""
+    if pointer in {"", "/data", "/data/value"}:
+        return upstream
+    if pointer.startswith("/data/value/"):
+        return upstream + ("" if "#" in upstream else "#") + pointer[len("/data/value"):]
+    return None
+
+
+def resolve_reading_source(result, lookup, reference, selected=_NO_SELECTION, *, describe_saved=False):
+    """Resolve the address and, when supplied, the already-authorized selected value together."""
     visited = set()
-    while result is not None and result.get("tool") == "evidence.result":
+    while result is not None and (target := _reader_target(result, reference)):
         root, _, pointer = reference.partition("#")
-        if root in visited or (
-            pointer not in {"", "/data", "/data/value"} and not pointer.startswith("/data/value/")
-        ):
-            break
-        upstream = (result.get("input") or {}).get("result_ref")
-        if not isinstance(upstream, str) or not upstream:
-            break
-        embedded = (result.get("data") or {}).get("value")
+        if root in visited:
+            raise ValueError("Cyclic evidence reader reference")
         visited.add(root)
-        reference = upstream
-        if pointer.startswith("/data/value/"):
-            reference += ("" if "#" in upstream else "#") + pointer[len("/data/value") :]
-        result = lookup(reference.partition("#")[0])
-        if (
-            result is None
-            and "#" not in upstream
-            and isinstance(embedded, dict)
-            and embedded.get("result_ref") == upstream
-            and isinstance(embedded.get("tool"), str)
-            and "status" in embedded
-            and isinstance(embedded.get("data"), dict)
-        ):
-            # Whole-receipt reads already carry their source envelope. Fragments
-            # cannot establish an absent parent receipt's identity or read scope.
+        # Only a known reader's transport envelope has these two interchangeable
+        # spellings. A source field called "value" is always part of the object.
+        if selected is not _NO_SELECTION:
+            if not pointer:
+                selected = selected["data"]["value"]
+            elif pointer == "/data":
+                selected = selected["value"]
+        upstream = result.get("object_ref") or result["input"]["result_ref"]
+        embedded = (result.get("data") or {}).get("value")
+        reference = target
+        if ((selected is not _NO_SELECTION or describe_saved) and "#" not in upstream and isinstance(embedded, dict)
+                and embedded.get("result_ref") == upstream and "status" in embedded
+                and isinstance(embedded.get("data"), dict)):
             result = embedded
-    return result, reference
+        else:
+            result = lookup(reference.partition("#")[0]) if lookup is not None else None
+    return result, reference, selected
 
 
-def original_read(reference, value):
-    """Collapse whole reads of successful, identified reader receipts after authorization.
+def original_evidence_location(result, lookup, reference=None, *, describe_saved=False):
+    """Identify the original snapshot and exact selection without reading its contents."""
+    original, target, _ = resolve_reading_source(
+        result, lookup, reference or result["result_ref"], describe_saved=describe_saved
+    )
+    return original, target
 
-    A pointer selects an exact fragment, even when its contents resemble a receipt.
-    The embedded snapshot is sufficient; resolving a broader source is unnecessary.
-    """
-    while (
-        "#" not in reference
-        and isinstance(value, dict)
-        and value.get("tool") == "evidence.result"
-        and value.get("result_ref") == reference
-        and value.get("status") == "ok"
-    ):
-        reference = value["input"]["result_ref"]
-        value = value["data"]["value"]
-    return reference, value
+
+def original_read(reference, value, lookup):
+    """The access check has already read the requested fragment. Never widen that read."""
+    _, target, selected = resolve_reading_source(lookup(reference.partition("#")[0]), lookup, reference, value)
+    return LocatedValue(target, selected)
+
+
+def reading_target(receipt, submitted=None):
+    """Address of the saved observation, independent of an invocation or its displayed view."""
+    if target := receipt.get("object_ref"):
+        return target
+    if receipt.get("tool") == "evidence.result":
+        for locator in (receipt.get("input"), receipt.get("input_overrides"), submitted):
+            if locator and (target := locator.get("result_ref")):
+                return target
+    return snapshot_location(receipt["result_ref"], receipt.get("data"))
+
+
+def snapshot_location(root, data):
+    """Keep sibling bindings, units and findings when they form part of the reading."""
+    if isinstance(data, dict):
+        for key in ("value", "items"):
+            if data.keys() == {key}:
+                return root + "#/data/" + key
+        if data:
+            return root + "#/data"
+    return root
 
 
 def storable_selection(result, results):
@@ -506,6 +549,8 @@ class EvidenceHandles:
     def __init__(self):
         self.references = {}
         self.locations = {}
+        self.sample_handles = {}
+        self.sample_addresses = {}
 
     def register(self, result):
         ref = result["result_ref"]
@@ -573,7 +618,18 @@ class EvidenceHandles:
             if isinstance(item, list):
                 return [visit(entry) for entry in item]
             if isinstance(item, dict):
-                return {key: visit(entry) for key, entry in item.items()}
+                output = {}
+                for key, entry in item.items():
+                    if key == "sample_ref" and isinstance(entry, str) and entry.startswith("sample:"):
+                        handle = self.sample_handles.get(entry)
+                        if handle is None:
+                            handle = f"sample.{len(self.sample_handles) + 1}"
+                            self.sample_handles[entry] = handle
+                            self.sample_addresses[handle] = entry
+                        output[key] = handle
+                    else:
+                        output[key] = visit(entry)
+                return output
             return item
 
         return visit(value)
@@ -590,7 +646,10 @@ class EvidenceHandles:
         if isinstance(value, list):
             return [self.decode(v) for v in value]
         if isinstance(value, dict):
-            return {k: self.decode(v) for k, v in value.items()}
+            return {
+                k: self.sample_addresses.get(v, v) if k == "sample_ref" and isinstance(v, str) else self.decode(v)
+                for k, v in value.items()
+            }
         return value
 
     def catalogue(self, result):

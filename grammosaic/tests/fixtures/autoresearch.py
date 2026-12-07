@@ -1,5 +1,6 @@
 """Synthetic persisted research work shared by delegation and automatic research tests."""
 
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -36,6 +37,7 @@ def run_observed(f, row, decisions, *, automatic, before_response=None):
     class Client:
         client = None
         discovered = False
+        browsed = False
 
         async def respond(self, **args):
             requests.append(deepcopy(args["input"]))
@@ -80,11 +82,17 @@ def run_observed(f, row, decisions, *, automatic, before_response=None):
                 if saved_plan is not None:
                     assert choices(current_plan) == choices(saved_plan)
                 assert frame["delegation"]["status"] == delegation["status"]
+            if not self.browsed:
+                self.browsed = True
+                return response({"step": {"kind": "tools", "names": ["discover:functions"]}}), {}
             if not self.discovered:
                 self.discovered = True
-                return response(
-                    {"step": {"kind": "tools", "names": [item["name"] for item in frame["tools"]]}}
-                ), {"source": "synthetic_tool_discovery"}
+                directory = next(
+                    json.loads(item["output"])["catalogue"]["results"][0]["tools"]
+                    for item in args["input"] if item.get("type") == "function_call_output"
+                    and "catalogue" in json.loads(item["output"])
+                )
+                return response({"step": {"kind": "tools", "names": [item["name"] for item in directory]}}), {}
             decision = decisions.pop(0)
             return response(decision()), {"source": "synthetic_strategy_decision"}
 

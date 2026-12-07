@@ -86,6 +86,10 @@ def coverage_stages(population, sample=None):
         units = {v.column_id: v.unit for v in population.variables}
         joint = {
             "column_ids": columns, "unit": sample["candidate_unit"],
+            "column_names": {
+                v.column_id: v.column_name or (v.measurement.name if v.measurement else v.variable_id)
+                for v in population.variables if v.column_id in columns
+            },
             "language_columns": [
                 col for col in columns if units[col] == "original_language_record"
             ],
@@ -242,6 +246,7 @@ def select_sample(
         else "society_equal"
     )
     candidates = []
+    qualifications = {}
     binding = None
 
     # Within a source, use original object keys. Across language sources only an
@@ -327,6 +332,7 @@ def select_sample(
         )
         if hasattr(assets, "connections"):
             saved = assets.connections.decisions(language_source, collection)
+            qualifications = {row["society_object_id"]: row.get("qualification") for row in saved["matches"]}
             profile_id = saved["profile"]["profile_id"]
             population = SimpleNamespace(id=profile_id)
             matching = SimpleNamespace(
@@ -519,6 +525,7 @@ def select_sample(
             for c in inspected
         ],
         members=points,
+        **({"pair_qualifications": {p["society_key"]: qualifications[p["society_key"]] for p in points}} if qualifications else {}),
         sample_sites=sample_sites,
         common_member_keys=sorted({key for p in points for key in p["object_keys"].values()}),
         counts=dict(

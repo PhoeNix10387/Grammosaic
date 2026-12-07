@@ -326,7 +326,9 @@ def test_stdout_wrapper_carries_location_without_copying_process_output():
     assert entry["reading_kind"] == "execution_log"
     assert entry["original_ref"] == run["result_ref"] + "#/data/value/stdout"
     assert "original process log" not in repr(entry)
-    assert compact(leaf, result_lookup=results.__getitem__) == leaf
+    assert compact(leaf, result_lookup=results.__getitem__) == {
+        **leaf, "input": {"result_ref": entry["original_ref"]},
+    }
     assert resolve(results, entry["original_ref"]) == log
 
 

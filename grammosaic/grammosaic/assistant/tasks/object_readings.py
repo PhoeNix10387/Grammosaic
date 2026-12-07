@@ -1,5 +1,8 @@
 """Small scientific readings of the original objects present at message send time."""
 
+import json
+
+from grammosaic.assistant.workflows.tabular_feedback import COMPLETE_TABLE_CHARACTERS, COMPLETE_TABLE_ROWS
 from grammosaic.assistant.workflows.result_reading import (
     adopted_definition,
     category_probability_chart,
@@ -7,6 +10,13 @@ from grammosaic.assistant.workflows.result_reading import (
     probability_variables,
 )
 from grammosaic.errors import GrammosaicError
+
+
+def result_origin(plan_id, input_job_id):
+    return {
+        "plan_id": plan_id,
+        "frozen_input_read": {"tool": "analysis.input", "arguments": {"input_job_id": input_job_id}},
+    }
 
 
 def result_reading(service, ctx, ref, owned):
@@ -23,23 +33,17 @@ def result_reading(service, ctx, ref, owned):
             service, ctx.owner, ctx.research_id, ResultDiscussion.model_validate(ref), {}
         )
         owned = snapshot["value"]
-    if owned and owned.get("scope") == "selection":
+    if snapshot is not None and owned.get("scope") == "selection":
         from grammosaic.assistant.workflows.result_reading import selected_result_reading
 
-        binding = owned["binding"]
         frozen = owned["value"]["input"]
         return {
             "result_handle": owned["id"],
-            "related_ids": [binding["analysis_plan"], binding["analysis_input_job"]],
             "frozen_measurements": [
                 frozen["outcome"]["variable_id"],
                 *(term["variable_id"] for term in frozen["terms"]),
             ],
-            **(
-                selected_result_reading(snapshot)
-                if snapshot is not None
-                else {"in_requested_read": True}
-            ),
+            **selected_result_reading(snapshot),
         }
     if from_screen:
         owned = service.relationships.result(
@@ -68,7 +72,7 @@ def result_reading(service, ctx, ref, owned):
     result = {
         **selected,
         "result_handle": owned["id"],
-        "related_ids": [owned["plan"]["id"], owned["input_job_id"]],
+        **result_origin(owned["plan"]["id"], owned["input_job_id"]),
         "frozen_measurements": [m["variable_id"] for m in frozen["measurements"]],
         "sample": fields(frozen["sample"], "languages", "societies", "contributions"),
         "outcome": fields(frozen["outcome"], "name", "variable_id", "event"),
@@ -118,6 +122,17 @@ def result_reading(service, ctx, ref, owned):
     return result
 
 
+def plotted_values(view):
+    """Return the complete plotted channels when compact; hidden source columns stay on demand."""
+    if len(view.rows) > COMPLETE_TABLE_ROWS:
+        return None
+    chart = view.chart
+    columns = list(dict.fromkeys(c for c in (chart.x, chart.y, chart.group, chart.lower, chart.upper) if c))
+    indices = [view.columns.index(c) for c in columns]
+    values = {"columns": columns, "rows": [[row[i] for i in indices] for row in view.rows]}
+    return values if len(json.dumps(values, ensure_ascii=False)) <= COMPLETE_TABLE_CHARACTERS else None
+
+
 def code_chart(service, ctx, ref, captured):
     from grammosaic.research.code_views import read_view, read_visual_selection
 
@@ -128,7 +143,7 @@ def code_chart(service, ctx, ref, captured):
         saved = read_visual_selection(service, ctx.owner, ctx.research_id, run_id, name, ref["selection_ids"])
         return {
             "run_id": run_id, "artifact_name": name,
-            "selected_marks": chart_selection_reading(saved.model_dump(mode="json")),
+            "selected_marks": chart_selection_reading(saved.model_dump(mode="json"), run_id=run_id, artifact_name=name),
             "read": {"tool": "code.artifact", "arguments": {
                 "run_id": run_id, "name": name, "selection_ids": ref["selection_ids"]}},
         }
@@ -171,9 +186,29 @@ def code_chart(service, ctx, ref, captured):
             },
         },
     }
-    # Extremes identify the visible rows without converting every mark into conversation.
+    reading["table_read"] = {"tool": "code.artifact", "arguments": {
+        "run_id": chart.source.run_id or run_id, "name": chart.source.artifact_name,
+    }}
+    reading["table_read"]["column_count"] = len(view.columns)
+    if len(json.dumps(view.columns, ensure_ascii=False)) <= COMPLETE_TABLE_CHARACTERS:
+        reading["table_read"]["source_columns"] = view.columns
+    if chart.row_unit:
+        reading["declared_row_unit"] = chart.row_unit
+    if chart.denominator_columns:
+        from grammosaic.assistant.workflows.tabular_feedback import column_ranges
+
+        indexes = [view.columns.index(col) for col in chart.denominator_columns]
+        _, ranges = column_ranges(chart.denominator_columns, ([row[i] for i in indexes] for row in view.rows))
+        reading["denominators"] = {"declared_columns": chart.denominator_columns, "source_ranges": ranges}
+    else:
+        reading["denominators"] = {"status": "no declared denominator columns"}
+    # When the whole encoding is supplied the reader can compare intermediate
+    # values too. Large charts retain a summary and an exact source address.
+    plotted = plotted_values(view)
     keys = [f for f in (chart.x, chart.group, chart.lower, chart.upper) if f]
-    if min(values) == max(values):
+    if plotted is not None:
+        reading["all_plotted_values"] = plotted
+    elif min(values) == max(values):
         reading["constant_y"] = values[0]
     else:
         extremes = []
@@ -198,6 +233,42 @@ def code_chart(service, ctx, ref, captured):
     return reading
 
 
+def literature_selection(service, ctx, source_ref):
+    from grammosaic.app.evidence.references import saved_literature_context
+    from grammosaic.assistant.workflows.literature_feedback import search_passage
+
+    artifact, selection = saved_literature_context(service, ctx.owner, ctx.research_id, source_ref)
+    value, origin = selection.value, selection.object_ref
+    source = value["source"]
+    release = (artifact.get("resource_versions") or {}).get("literature")
+    reading = {"read": {"tool": "literature.read", "arguments": {"source_ref": origin}}}
+    if source.get("kind") == "web":
+        reading.update(citation=fields(source, "title", "url"), reading=value["reading"])
+        content = value.get("content") or {}
+        if value["reading"]["scope"] == "search_snippet":
+            reading.update(fields(content, "summary", "snippet"))
+        elif "/passages/" in origin and len(content.get("passages", [])) == 1:
+            reading["text"] = content["passages"][0]
+        return reading
+    content = value.get("context") or value.get("content") or {}
+    if content.get("hit"):
+        item = {"context": content, "source": source}
+        passage = search_passage(item, origin, release=release)
+        reading.update(citation=passage["source"], **fields(passage, "location", "text"))
+    else:
+        reading["citation"] = {**fields(source, "work_id", "title", "authors", "year", "doi",
+                                     "document_id", "chapter"), "release": release}
+        block = content or value
+        location = {**(value.get("reading") or {}).get("location", {}),
+                    **fields(block, "id", "unit_id", "anchor", "section_path", "page",
+                             "start", "end", "precision", "quote_mode", "continuous_source", "limitations")}
+        if location:
+            reading["location"] = location
+        if text := block.get("source_text") or block.get("text"):
+            reading["text"] = text
+    return reading
+
+
 def object_readings(service, ctx, screen):
     """Attachments take precedence. A passive page remains a location, never an instruction."""
     subjects = [(item["request"], item.get("value"), "attachment") for item in ctx.references]
@@ -206,7 +277,28 @@ def object_readings(service, ctx, screen):
     readings = []
     for ref, captured, source in subjects:
         try:
-            if ref["kind"] == "result":
+            if ref["kind"] == "literature" and ref.get("source_ref"):
+                try:
+                    reading = literature_selection(service, ctx, ref["source_ref"])
+                except ValueError:
+                    reading = {"status": "unavailable"}
+            elif ref["kind"] == "common_sample" and captured is None:
+                from grammosaic.assistant.workflows.object_facts import common_sample_locator
+                from grammosaic.research.common_samples import CommonSampleRead, read_sample
+
+                value = read_sample(service, ctx.owner, ctx.research_id, CommonSampleRead(
+                    sample_ref=ref["sample_ref"]))
+                reading = common_sample_locator("exploration.sample", value)
+            elif ref["kind"] == "material":
+                material_id = ref["material_id"]
+                if not any(m["id"] == material_id for m in ctx.research.get("materials", [])):
+                    continue
+                reading = {"current_distribution_read": {
+                    "tool": "exploration.read", "arguments": {"query": {"variables": [material_id]}},
+                }}
+            elif ref["kind"] == "result":
+                if captured and captured.get("scope") == "selection":
+                    continue  # Its evidence and frozen input address are already in requested_reads.
                 reading = result_reading(service, ctx, ref, captured)
             elif ref["kind"] == "code" and (ref.get("artifact_name") or "").endswith(".view.json"):
                 if captured and captured.get("scope") == "selection":

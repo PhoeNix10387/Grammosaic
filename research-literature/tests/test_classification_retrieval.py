@@ -80,7 +80,7 @@ def library(tmp_path):
         "CREATE TABLE work_selections(work_id TEXT,canonical_work_id TEXT,"
         "selected_document_id TEXT,status TEXT);"
         "CREATE TABLE documents(document_id TEXT PRIMARY KEY,work_id TEXT,sha256 TEXT,"
-        "source_path TEXT,title TEXT,authors TEXT,year INTEGER,doi TEXT);"
+        "source_path TEXT,title TEXT,authors TEXT,year INTEGER,doi TEXT,venue TEXT);"
     )
     for ddl in DDL[:5]:
         kb.catalog.execute(ddl)
@@ -108,7 +108,7 @@ def library(tmp_path):
             ),
         )
         kb.catalog.execute(
-            "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?)",
             (
                 document_id,
                 work_id,
@@ -118,6 +118,7 @@ def library(tmp_path):
                 '["Researcher"]',
                 2026,
                 None,
+                "Example Journal",
             ),
         )
         if priority is not None:
@@ -282,6 +283,7 @@ def test_source_classification_on_hit_and_reading_preserves_text_identity(librar
             "reason": "Assessment e",
         }
         assert value["source"]["file_sha256"] == "e" * 64
+        assert value["source"]["venue"] == "Example Journal"
     assert values[0]["hit"]["text"] == values[1]["content"]["hit"]["search_text"]
     assert library.hit(6)["source"]["classification"] == {}
 

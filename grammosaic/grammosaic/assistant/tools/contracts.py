@@ -85,7 +85,7 @@ class CardInput(Model):
 
 
 class DocumentInput(Model):
-    document_id: str
+    document_id: str = Field(description="Selected document_id from a library hit or catalogue entry.")
 
 
 class ContentsInput(DocumentInput):
@@ -225,6 +225,7 @@ class ToolResult(Model):
     evidence: str | None
     resource_versions: dict[str, str] = Field(default_factory=dict)
     result_ref: str | None = None
+    object_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     data: dict[str, JsonValue] | None = None
     error: ToolError | None = None
 

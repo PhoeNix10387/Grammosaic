@@ -24,6 +24,7 @@ import { useRelationshipRead } from "../analysis/useRelationships";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { FrozenRecordMap, worldViewport } from "./FrozenRecordMap";
 import { availabilityLabel } from "./wideMap";
+import { CommonSampleDialog } from "./CommonSampleDialog";
 import { ExplorationDescription } from "./ExplorationDescription";
 import type { GroupCoverageSelection } from "./GroupCoverageView";
 import { selectedCoverageSites, spatialOverview } from "./spatialOverview";
@@ -131,6 +132,7 @@ export function SourceExploration({
   const materialFor = (id: string) =>
     selectedMaterials.find((item) => item.id === id) ??
     selectedMaterials.find((item) => item.measurement.id === id);
+  const [sampleDialog, setSampleDialog] = useState<{ ref: string; axes?: string[]; paired: boolean }>();
   const [page, setPage] = useState<{ focus: string; offset: number }>();
   const [expanded, setExpanded] = useState(false);
   const normalDisplay = useRef<HTMLDivElement>(null);
@@ -146,6 +148,7 @@ export function SourceExploration({
   }, [expanded, displayHost, readingActive, focusIdentity]);
   useEffect(() => {
     setExpanded(false);
+    setSampleDialog(undefined);
     setActive(undefined);
     setInspectedRow(null);
     setWindow(null);
@@ -349,6 +352,14 @@ export function SourceExploration({
       });
     } else if (next !== reading) setMode(next);
   };
+  const openSample = () => {
+    const d = overview?.descriptive;
+    if (!d?.sample_ref) return;
+    setSampleDialog({ref: d.sample_ref, axes: d.pair?.kind === "category_category" ? d.pair.column_ids : undefined,
+      paired: d.basis === "language_equal_paired"});
+  };
+  const selectedSample = readingReference.common_sample_ref && selectedPattern && Object.keys(selectedPattern).length === 0
+    ? {kind: "common_sample" as const, sample_ref: readingReference.common_sample_ref} : undefined;
   const selectCommonSample = () => selectObjects(
     explorationPatternObjects(overview?.descriptive?.sample_sites ?? [], {}),
     "replace", undefined, undefined, undefined, "共同有效样本", {},
@@ -421,6 +432,9 @@ export function SourceExploration({
     publish({
       ...readingReference,
       object_keys: next.length ? next : null,
+      ...(pattern && Object.keys(pattern).length === 0 && overview?.descriptive?.sample_ref
+        ? { common_sample_ref: overview.descriptive.sample_ref }
+        : readingReference.common_sample_ref ? { common_sample_ref: null } : {}),
       ...(pattern || readingReference.missing_pattern ? { missing_pattern: pattern ?? null } : {}),
       coverage: coverageSelection ?? null,
       selection_label: pattern != null ? missingPatternLabel(overview!.descriptive, pattern) : coverageSelection
@@ -590,7 +604,7 @@ export function SourceExploration({
       >
         <ResearchElement
           researchId={study.server.id}
-          reference={readingReference}
+          reference={selectedSample ?? readingReference}
           label={
             readingReference.selection_label ??
             (selectedCoverage
@@ -618,7 +632,7 @@ export function SourceExploration({
           {mode === "missing" && (usableOnly || points.length > 0 || overview.topology.languages.length > 0) && (
             <button className="text-button" onClick={() => showSpatial("split")}>查看空间分布</button>
           )}
-          <button className="text-button" onClick={() => requestResearchAttachment(study.server.id, readingReference)}>
+          <button className="text-button" onClick={() => requestResearchAttachment(study.server.id, selectedSample ?? readingReference)}>
             讨论选区
           </button>
         </div>
@@ -669,6 +683,7 @@ export function SourceExploration({
             selectObjects(keys, "replace", undefined, selection);
           }}
           onCommonSelection={selectCommonSample}
+          onOpenSample={openSample}
           onPatternSelection={(reasons) => {
             selectObjects(
               explorationPatternObjects(
@@ -1201,6 +1216,8 @@ export function SourceExploration({
           />
         </Modal>
       )}
+      {sampleDialog && <CommonSampleDialog research={study.server.id} sampleRef={sampleDialog.ref}
+        paired={sampleDialog.paired} axes={sampleDialog.axes ?? undefined} close={() => setSampleDialog(undefined)} />}
       {window === "selected" && (
         <Modal
           discussionReference={readingReference}

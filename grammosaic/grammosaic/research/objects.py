@@ -135,6 +135,7 @@ class RecordTarget(Model):
         "job",
         "preparation",
         "reduction",
+        "common_sample",
     ]
     id: str = Field(min_length=1)
     artifact_name: str | None = None
@@ -143,12 +144,18 @@ class RecordTarget(Model):
         description="Optional exact mark IDs in this original native chart, from code.artifact(mark_query).",
     )
 
+    row_indices: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None,
+    )
+
     def overlaps(self, other: "RecordTarget") -> bool:
         """Whether two references share an addressed research object or part of it."""
         if (self.kind, self.id) != (other.kind, other.id):
             return False
         if self.artifact_name and other.artifact_name and self.artifact_name != other.artifact_name:
             return False
+        if self.row_indices and other.row_indices:
+            return not set(self.row_indices).isdisjoint(other.row_indices)
         return (
             not self.selection_ids or not other.selection_ids
             or not set(self.selection_ids).isdisjoint(other.selection_ids)
@@ -158,12 +165,24 @@ class RecordTarget(Model):
         """A citation to a container cannot identify a particular file or mark inside it."""
         if requested.artifact_name and self.artifact_name != requested.artifact_name:
             return False
+        if requested.row_indices and not self.row_indices:
+            return False
         if requested.selection_ids and not self.selection_ids:
             return False
         return self.overlaps(requested)
 
+    def covers(self, target: "RecordTarget") -> bool:
+        return (self.evidence_for(target)
+                and set(target.selection_ids or ()).issubset(self.selection_ids or ())
+                and set(target.row_indices or ()).issubset(self.row_indices or ()))
+
     @model_validator(mode="after")
     def selected_marks(self):
+        if self.row_indices is not None and (
+            self.kind != "code" or not (self.artifact_name or "").lower().endswith(".csv")
+            or len(set(self.row_indices)) != len(self.row_indices)
+        ):
+            raise ValueError("Selected rows require distinct indices in the original CSV")
         if self.selection_ids is not None:
             if self.kind != "code" or not (self.artifact_name or "").endswith(".view.json"):
                 raise ValueError("Selected marks require the original native chart file")
@@ -524,6 +543,7 @@ class ExplorationReading(Model):
 
 
 class ExplorationReference(Model):
+    common_sample_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     kind: Literal["exploration"] = "exploration"
     coverage: CoverageSelection | None = None
     missing_pattern: dict[str, str] | None = Field(default=None, exclude_if=lambda v: v is None)

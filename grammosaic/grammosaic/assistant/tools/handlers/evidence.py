@@ -1,7 +1,7 @@
 """Host-injected ownership, frozen inputs, validated dispatch and reusable result identities."""
 
-from grammosaic.app.evidence.references import resolve, resolve_owned
-from grammosaic.assistant.tools.types import ToolFailure
+from grammosaic.app.evidence.references import original_evidence_location, resolve, resolve_owned
+from grammosaic.assistant.tools.types import IssuedObservation, ToolFailure
 from grammosaic.errors import NotFoundError
 
 
@@ -10,11 +10,12 @@ class EvidenceTools:
 
     def source_directory(self, ctx, _):
         from grammosaic.assistant.tasks.writing_sources import (
-            mark_retained_sources, saved_source_entries, source_entries,
+            distinct_passages, mark_retained_sources, saved_source_entries, source_entries,
         )
 
         entries = saved_source_entries(self.service, ctx.owner, ctx.research_id)
         entries.update(source_entries(ctx.results))
+        entries = distinct_passages(entries)
         mark_retained_sources(entries.values(), ctx.research.get("literature", []))
         return {"items": list(entries.values())}
 
@@ -34,14 +35,10 @@ class EvidenceTools:
                 review_saved_source_allowed,
             )
 
-            original = artifact
-            seen = {root}
-            while original["tool"] == "evidence.result":
-                source = original["input"]["result_ref"].partition("#")[0]
-                if source in seen:
-                    raise ToolFailure("invalid_reference", "Cyclic evidence reader reference")
-                seen.add(source)
-                original = load(source)
+            try:
+                original, _ = original_evidence_location(artifact, load, root)
+            except ValueError as exc:
+                raise ToolFailure("invalid_reference", str(exc)) from exc
             source_tool = original["tool"]
             if source_tool == "workspace.reference":
                 # Discussion attachments may wrap the same restricted author readers.
@@ -79,6 +76,14 @@ class EvidenceTools:
             ]
             if scope.get("review_stage") == "informed":
                 supplied.extend(scope.get("informed_evidence_refs", []))
+            # The canonical address of a selection already issued by a permitted
+            # reader grants access to that selection and its descendants only.
+            supplied.extend(
+                reading["object_ref"] for key, reading in ctx.results.items()
+                if isinstance(reading, IssuedObservation) and key not in ctx.loaded_evidence_refs
+                and reading.get("status") == "ok"
+                and reading.get("object_ref") and reading.get("tool") in {"literature.read", "evidence.result"}
+            )
             issued_here = root in ctx.results and root not in ctx.loaded_evidence_refs
             if not issued_here and not any(
                 ref == reference or ref.startswith(reference + ("/" if "#" in reference else "#/"))

@@ -15,6 +15,8 @@ def code_run_feedback(result, name, data, value):
     # Execution is a receipt, not another copy of the files supplied to code.
     # Preserve errors immediately; stdout can contain entire printed datasets.
     view = dict(value)
+    csv_files = [item["name"] for item in value.get("artifacts", [])
+                 if str(item.get("name", "")).lower().endswith(".csv")]
     details = {}
     deferred_fields = (
         ("inputs", "input_manifest", "stdout", "code", "resolved_operation_basis")
@@ -42,6 +44,21 @@ def code_run_feedback(result, name, data, value):
             view["input_names"] = [item["name"] for item in original]
     if name == "code.execute" and (result.get("input") or {}).get("code"):
         details["code"] = evidence_read(result["result_ref"] + "#/input/code")
+    if value.get("id") and name == "code.read":
+        view["other_saved_runs"] = {"tool": "code.list", "arguments": {"view": "runs"}}
+        if value.get("files"):
+            view["files"] = []
+            for item in value["files"]:
+                source = dict(item)
+                origin = item.get("run_id")
+                if origin and item.get("kind") == "artifact" and item.get("artifact_name"):
+                    source["source_read"] = {
+                        "tool": "code.artifact",
+                        "arguments": {"run_id": origin, "name": item["artifact_name"]},
+                    }
+                elif origin and item.get("kind") == "run_input":
+                    source["source_read"] = {"tool": "code.read", "arguments": {"run_id": origin}}
+                view["files"].append(source)
     base = result["result_ref"] + "#/data/value"
     if "resolved_files" in view:
         view["resolved_files"] = [
@@ -73,6 +90,9 @@ def code_run_feedback(result, name, data, value):
                     if value.get("id") and item.get("name") and item.get("sha256")
                     else {}
                 ),
+                **({"sample_ref": item["provenance"]["sample_ref"],
+                    "weighting": item["provenance"]["weighting"]}
+                   if item.get("kind") == "common_sample" else {}),
                 **({"assignment_read": matching_input_read(
                     value["id"], item["name"], item.get("provenance") or {}
                 )} if value.get("id") and item.get("kind") == "matching" else {}),
@@ -105,16 +125,9 @@ def code_run_feedback(result, name, data, value):
         ),
         **(
             {
-                "figure_from_table": "For a requested visualization from this run and CSV, use "
-                "chart.save. Open its contract with tools(names=['chart.save']) if needed."
+                "chart_source": {"tool": "chart.save", "run_id": value["id"], "csv_files": csv_files}
             }
-            if name == "code.execute"
-            and view.get("status") == "succeeded"
-            and any(
-                str(item.get("name", "")).lower().endswith(".csv")
-                for item in view.get("artifacts", [])
-            )
-            and not any(item.get("view") for item in view.get("artifacts", []))
+            if value.get("id") and view.get("status") == "succeeded" and csv_files
             else {}
         ),
         **(
@@ -132,7 +145,7 @@ def code_run_feedback(result, name, data, value):
     }
 
 
-def chart_selection_reading(selection, root=None):
+def chart_selection_reading(selection, root=None, *, run_id=None, artifact_name=None):
     """The same plotted values for a selected screen object and its saved citation."""
     from grammosaic.modeling.methods.result_semantics import fields
 
@@ -153,9 +166,10 @@ def chart_selection_reading(selection, root=None):
                 )
                 axes = list(
                     dict.fromkeys(
-                        encoding[k]
-                        for k in ("x", "y", "group", "lower", "upper")
-                        if encoding.get(k) in table["columns"]
+                        column for column in (
+                            *(encoding.get(k) for k in ("x", "y", "group", "lower", "upper")),
+                            *encoding.get("denominator_columns", []),
+                        ) if column in table["columns"]
                     )
                 )
                 positions = [table["columns"].index(k) for k in axes]
@@ -204,4 +218,12 @@ def chart_selection_reading(selection, root=None):
             for j, group in enumerate(item.get("members", []))
         ]
         items.append({**item, "members": members, "sources": sources})
-    return {**selection, "items": items}
+    reading = {**selection, "items": items}
+    if run_id and artifact_name and items and all(
+        any(source.get("sample_members") for source in item["sources"]) for item in items
+    ):
+        reading["member_input"] = {
+            "kind": "chart_members", "name": "members.json", "run_id": run_id,
+            "artifact_name": artifact_name, "selection_ids": [item["id"] for item in items],
+        }
+    return reading

@@ -154,6 +154,9 @@ def test_worker_runtime_uses_fresh_context_and_same_configured_reasoning(worker_
         def activate(self, skill, part):
             observed["skill"] = (skill, part)
 
+        def open_tools(self, names):
+            observed["direct_readers"] = list(names)
+
         async def run(self, client, frame, *, history, thinking):
             observed.update(frame=frame, history=history, thinking=thinking, client=client)
             return {"text": structured["summary"], "worker_output": structured}
@@ -173,6 +176,7 @@ def test_worker_runtime_uses_fresh_context_and_same_configured_reasoning(worker_
     assert observed["client"] is client
     assert observed["skill"] == ("research", "worker")
     assert observed["requirements"].allowed_tools == []
+    assert observed["direct_readers"] == []
     assert observed["requirements"].discoverable_tools == ["variables.read"]
 
 

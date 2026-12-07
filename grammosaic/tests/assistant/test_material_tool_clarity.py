@@ -5,8 +5,8 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.data.exploration.types import CoverageSelection
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.data.exploration.types import CoverageSelection
 from tests.fixtures.assistant.advice import driver
 
 
@@ -70,12 +70,9 @@ def test_opening_surface_keeps_permissions_and_discovers_full_contracts():
     permitted = set(agent.tools.tools)
     opening = opening_tools(permitted)
     assert set(opening) <= permitted
-    assert {
-        "workspace.read", "evidence.result", "research.history", "research.actions", "variables.read"
-    } <= set(opening)
+    assert opening == []
     code_readers = {"code.list", "code.read", "code.artifact"}
     assert not code_readers & set(opening)
-    assert set(opening_tools(permitted, saved_code=True)) - set(opening) == code_readers
     assert not {"code.execute", "materials.transform", "research.record.save", "chart.save"} & set(
         opening
     )
@@ -86,13 +83,107 @@ def test_opening_surface_keeps_permissions_and_discovers_full_contracts():
     opened = {item["name"]: item for item in agent.native_surface()[0]}
     for name in ("code__execute", "materials__transform", "research__record__save", "chart__save"):
         assert name in opened and name not in initial
-    assert {name.replace(".", "__") for name in code_readers} <= opened.keys()
+    assert not {name.replace(".", "__") for name in code_readers} & opened.keys()
     assert initial["finish"] == opened["finish"]
     assert opening_tools({"evidence.result", "workspace.report.read"}, [{"kind": "report"}]) == [
-        "evidence.result",
         "workspace.report.read",
     ]
     assert "workspace.report.read" not in opening_tools({"evidence.result"}, [{"kind": "report"}])
+
+
+def test_direct_readers_only_open_permitted_read_contracts_from_object_receipts():
+    from grammosaic.assistant.tools.native_bindings import direct_readers
+
+    completed = {
+        "tool": "code.execute",
+        "result_ref": "receipt",
+        "data": {
+            "run_read": {"tool": "code.read", "arguments": {"run_id": "run"}},
+            "artifacts": [
+                {"read": {"tool": "code.artifact", "arguments": {"run_id": "run", "name": "view"}}},
+            ],
+            "operation": {"tool": "code.execute", "arguments": {"source": "model generated"}},
+            "raw": {"tool": "analysis.job"},
+        },
+    }
+    work = [{"read": {"tool": "analysis.job", "arguments": {"job_id": "job"}}}]
+    allowed = {"code.read", "code.execute", "evidence.result", "analysis.job", "code.list"}
+    assert direct_readers(allowed, completed) == ["code.read", "evidence.result"]
+    assert direct_readers(allowed, completed, work) == [
+        "analysis.job", "code.read", "evidence.result",
+    ]
+    assert direct_readers(allowed | {"code.artifact"}, completed) == [
+        "code.artifact", "code.read", "evidence.result",
+    ]
+    job = {
+        "tool": "analysis.job",
+        "data": {"value": {
+            "version": "owned-wide-relationship-job-v1",
+            "id": "input-job",
+            "input_id": "frozen-input",
+            "run_job_id": "run-job",
+        }},
+    }
+    assert direct_readers(allowed | {"analysis.input", "analysis.result"}, job) == [
+        "analysis.input", "analysis.job",
+    ]
+
+    prepared = {
+        "id": "preparation",
+        "status": "queued",
+        "phase": "queued",
+        "analysis_requested": False,
+    }
+    assert direct_readers(allowed, {"preparations": [prepared]}) == ["analysis.job"]
+
+
+@pytest.mark.parametrize("tool", ["literature.keyword", "literature.hybrid"])
+def test_projected_search_matches_open_context_reader(tool):
+    from grammosaic.assistant.tools.native_bindings import direct_readers
+
+    permitted = {"evidence.result", "literature.read", "literature.contents"}
+    data = {"items": []}
+    raw = {"tool": tool, "status": "ok", "result_ref": "search", "data": data}
+    assert direct_readers(permitted, compact(raw)) == ["evidence.result"]
+    hit = {"text": "Published wording about kinship.", "pages": [5]}
+    data["items"].append({"hit": hit, "context": {"hit": hit}})
+    assert direct_readers(permitted, compact(raw)) == ["evidence.result", "literature.read"]
+
+
+@pytest.mark.parametrize("tool", ["literature.contents", "web.fetch"])
+def test_projected_source_wording_opens_passage_locator(tool):
+    from grammosaic.assistant.tools.native_bindings import direct_readers
+
+    permitted = {"evidence.result", "evidence.find_passages", "literature.read"}
+    value = (
+        {"units": [{"text": "Published wording."}]}
+        if tool == "literature.contents"
+        else {
+            "title": "Published page",
+            "url": "https://example.org/page",
+            "reading_scope": "returned_page_text",
+            "passages": ["Published wording. " * 200],
+        }
+    )
+    receipt = {"tool": tool, "status": "ok", "result_ref": "source", "data": {"value": value}}
+    assert direct_readers(permitted, compact(receipt)) == [
+        "evidence.find_passages", "evidence.result",
+    ]
+    if tool == "web.fetch":
+        value["passages"] = ["All available wording."]
+        assert direct_readers(permitted, compact(receipt)) == ["evidence.result"]
+
+
+def test_opening_comparison_does_not_expose_unrelated_readers():
+    from grammosaic.assistant.tools.native_bindings import opening_tools
+
+    known = {
+        "analysis.model_comparison", "analysis.result", "analysis.job",
+        "code.read", "research.history", "workspace.report.read",
+    }
+    assert opening_tools(known, [{"kind": "comparison"}]) == [
+        "analysis.model_comparison", "analysis.result",
+    ]
 
 
 def test_each_explicit_attachment_keeps_its_reader_available():
@@ -112,7 +203,7 @@ def test_each_explicit_attachment_keeps_its_reader_available():
         "exploration": "exploration.read",
         "trial": "exploration.read",
         "wide": "data.wide_page",
-        "code": "code.artifact",
+        "code": "code.read",
         "research_path": "workspace.path.read",
         "visualization": "workspace.visualization.read",
         "result": "analysis.result",
@@ -121,6 +212,10 @@ def test_each_explicit_attachment_keeps_its_reader_available():
     }.items():
         assert reader in permitted
         assert reader in opening_tools(permitted, [{"kind": kind}])
+    assert "code.artifact" not in opening_tools(permitted, [{"kind": "code"}])
+    assert "code.artifact" in opening_tools(
+        permitted, [{"kind": "code", "request": {"artifact_name": "selection.csv"}}]
+    )
 
 
 def test_empty_pairing_output_directory_points_to_frozen_run_inputs():

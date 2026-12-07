@@ -12,7 +12,7 @@ from grammosaic.assistant.schema import strict_schema
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.runner import Decision, Report, TaskRequirements
 from tests.fixtures.assistant.advice import driver
-from tests.fixtures.assistant.native import current_frame, native_parameters
+from tests.fixtures.assistant.native import current_frame, native_parameters, tool_receipts, user_text
 from tests.fixtures.assistant.native import response as native_response
 
 
@@ -99,12 +99,12 @@ def test_skill_materials_keep_identity_and_full_knowledge_without_replacing_syst
     assert current_frame(messages)["active_skills"] == [
         {key: material[key] for key in ("id", "part", "content")}
     ]
-    assert [m["content"] for m in messages if m.get("role") == "user"] == ["Explain this choice"]
+    assert user_text(messages) == "Explain this choice"
     assert d.requirements.allowed_tools == ["research.context"]
     assert "workspace.plan.save" not in d.requirements.allowed_tools
     if not preloaded:
-        feedback = next(m for m in messages if m.get("type") == "function_call_output")
-        assert json.loads(feedback["output"])["part"] == "binary-results"
+        [feedback] = tool_receipts(messages)
+        assert feedback["part"] == "binary-results"
 
 
 @pytest.mark.parametrize("code", ["internal_error", "cancelled", "stale_version"])

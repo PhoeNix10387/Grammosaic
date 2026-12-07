@@ -95,8 +95,15 @@ class ProgressReport(ReportSummary):
     _checked_caption_changes: dict | None = PrivateAttr(default=None)
 
 
+class ReportJudgmentUpdate(BaseModel):
+    current_id: str
+    retired: bool
+    summary: str
+
+
 class ReportPreview(ReportSummary):
     html: str
+    judgment_updates: dict[str, ReportJudgmentUpdate] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
 
 class ReportDiscussion(ReportSummary):

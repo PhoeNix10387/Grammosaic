@@ -7,7 +7,7 @@ from pathlib import Path
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.assistant.tools.contracts import ToolResult
 from grammosaic.assistant.tools.dispatcher import ResearchTools
-from grammosaic.assistant.tools.registry import tool_catalogue
+from grammosaic.assistant.tools.registry import capability_navigation, tool_catalogue
 from grammosaic.assistant.variables.batch import Screening
 from grammosaic.assistant.workflows.runner import Decision, Report, TaskRequirements
 from grammosaic.config import ResourceConfig
@@ -26,6 +26,7 @@ if __name__ == "__main__":
     value = {
         "schema": "research-tools-v2",
         "tools": tools.descriptors(),
+        "navigation": capability_navigation(tools.tools, set(tools.tools)),
         "discovery": tool_catalogue(tools.tools, set(tools.tools)),
         "skills": skills.catalogue(),
         "artifacts": {

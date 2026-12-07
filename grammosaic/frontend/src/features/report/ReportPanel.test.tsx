@@ -9,6 +9,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { reportDeliveryHtml, SavedReportPreview } from "./SavedReportPreview";
+import { reportOriginal } from "./reportOriginals";
+import { originalDestination } from "../../app/workspaceNavigation";
 import { ReportPanel } from "./ReportPanel";
 import { currentReportWork, reportRequest } from "./reportWork";
 import type { Task } from "../assistant/taskState";
@@ -79,6 +81,23 @@ it("opens a cited private PDF page outside the sandboxed report document", () =>
   expect(original?.target).toBe("_blank");
   expect(original?.rel).toContain("noopener");
   expect(frame.getAttribute("sandbox")).toContain("allow-popups-to-escape-sandbox");
+});
+it("reopens cited selections and shows later corrections without changing the saved edition", () => {
+  const mark = {kind: "code", id: "run", artifact_name: "groups.view.json", selection_ids: ["A"]};
+  const map = {kind: "visualization", visualization_id: "places", reading: "map", object_keys: ["language:a"]};
+  const result = {kind: "result", id: "saved-fit"};
+  const html = '<html><head></head><body><p>原判断</p><span data-cited-judgment="record"></span>' +
+    [mark, map, result].map(item => "<span hidden data-workbench-object='" + JSON.stringify(item) + "'>查看原件</span>").join("") +
+    "</body></html>";
+  const report = {...saved("edition"), html, judgment_updates: {record: {current_id: "revised", retired: false, summary: "新判断"}}};
+  render(<SavedReportPreview report={report}/>);
+  const preview = new DOMParser().parseFromString(screen.getByTitle("研究报告预览").getAttribute("srcdoc")!, "text/html");
+  expect(preview.querySelector(".qualification")?.textContent).toContain("新判断");
+  expect(preview.querySelectorAll("a.workbench-evidence-link")).toHaveLength(3);
+  expect(reportOriginal(report, 0)).toEqual(mark);
+  expect(originalDestination(reportOriginal(report, 1))).toMatchObject({position: map});
+  expect(originalDestination(reportOriginal(report, 2))).toEqual({kind: "result", original: result});
+  expect(reportDeliveryHtml(report)).toBe(html);
 });
 it("opens public source pages separately and keeps in-report citations in place", () => {
   const html = '<html><head></head><body><a href="#source">文献 1</a>' +

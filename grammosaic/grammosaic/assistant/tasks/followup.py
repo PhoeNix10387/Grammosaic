@@ -20,7 +20,66 @@ def ordinary_turn(frame):
     )
 
 
-def conversation_index(history, parent_id=None):
+def _turn_samples(turn):
+    return [
+        *turn.get("question", {}).get("common_samples", []),
+        *turn.get("index", {}).get("common_samples", []),
+    ]
+
+
+def _last_event(turn):
+    return max(
+        (entry.get("last_event", entry["event_id"]) for role, entry in turn.items()
+         if role in {"question", "answer", "index"}),
+        default=0,
+    )
+
+
+def _focused_samples(by_turn, latest, adjacent, parent_id, references):
+    # Only identical frozen memberships can share readings. For a branch, use
+    # knowledge available by the end of its parent exchange.
+    branch_end = _last_event(by_turn[latest]) if latest and latest[0] == parent_id else None
+    observed = {
+        key: readings for key, turn in by_turn.items()
+        if (readings := _turn_samples(turn)) and (branch_end is None or _last_event(turn) <= branch_end)
+    }
+    if references:
+        selected = {r["sample_ref"] for r in references if r.get("kind") == "common_sample"}
+    else:
+        selected = {s["sample_ref"] for key in adjacent for s in observed.get(key, [])}
+        if not selected and latest:
+            # A turn spent reading a paper may have no sample of its own.
+            before = _last_event(by_turn[latest])
+            prior = [
+                key for key in observed if key not in adjacent and _last_event(by_turn[key]) < before
+                and (not parent_id or by_turn[key].get("index", {}).get("task_context", {}).get("explicit_predecessor"))
+            ]
+            if prior:
+                last = max(prior, key=lambda key: _last_event(by_turn[key]))
+                selected = {s["sample_ref"] for s in observed[last]}
+
+    samples = {}
+    last_seen = {}
+    for key, readings in observed.items():
+        for sample in readings:
+            ref = sample["sample_ref"]
+            if ref not in selected:
+                continue
+            current = samples.setdefault(ref, {})
+            current.update({k: v for k, v in sample.items() if k != "tables"})
+            for table in sample.get("tables", []):
+                tables = current.setdefault("tables", [])
+                if table not in tables:
+                    tables.append(table)
+            if key in adjacent or last_seen.get(ref) not in adjacent:
+                last_seen[ref] = key
+    by_origin = {}
+    for ref, sample in samples.items():
+        by_origin.setdefault(last_seen[ref], []).append(sample)
+    return by_origin
+
+
+def conversation_index(history, parent_id=None, references=()):
     """Keep adjacent wording; index earlier exchanges by original event, including branches."""
     by_turn = {}
     extra = []
@@ -69,6 +128,7 @@ def conversation_index(history, parent_id=None):
         ]
         if earlier:
             adjacent_keys.add(max(earlier)[1])
+    sample_readings = _focused_samples(by_turn, latest, adjacent_keys, parent_id, references)
     directory = []
     for key, turn in by_turn.items():
         fields = {
@@ -76,11 +136,14 @@ def conversation_index(history, parent_id=None):
         }
         index = turn.get("index", {})
         if fields or index:
+            passages = turn.get("question", {}).get("selected_passages", [])
             directory.append(
                 {
                     "task_id": key[0],
                     "generation": key[1],
                     **fields,
+                    **({"selected_passages": passages} if passages and key in adjacent_keys and not references else {}),
+                    **({"common_samples": sample_readings[key]} if key in sample_readings else {}),
                     **(
                         {"other_user_events": turn["user_events"][:-1]}
                         if len(turn.get("user_events", [])) > 1
@@ -155,6 +218,8 @@ def focus_ids(refs):
     identities = set()
     for ref in refs:
         for k in (
+            "sample_ref",
+            "source_ref",
             "material_id",
             "variable_id",
             "plan_id",
@@ -180,6 +245,7 @@ def focus_ids(refs):
                 )
         if isinstance(ref.get("measurement"), dict) and ref["measurement"].get("id"):
             identities.add(ref["measurement"]["id"])
+        identities.update(m for m in (ref.get("measurement_ids") or []) if isinstance(m, str))
         query = ref.get("query") or {}
         if not isinstance(query, dict):
             continue
@@ -281,27 +347,66 @@ def relevant_memory(entries, identities, record_ids, task_ids, scoped_requiremen
     return [row for row in entries if row["id"] in selected]
 
 
+def _current_sample_readings(frame):
+    for receipt in frame.get("requested_reads", []):
+        data = receipt.get("data") or {}
+        value = data.get("value") or {}
+        if data.get("kind") == "common_sample" and value.get("sample_ref"):
+            yield value
+    for reading in frame.get("object_readings", []):
+        if reading.get("kind") == "common_sample" and reading.get("sample_ref"):
+            yield reading
+
+
 def object_ids(frame, *, include_frozen=False):
     references = [item.get("request", item) for item in frame.get("references", [])]
     screen = frame["current_request"].get("screen_focus_at_send")
     if not references and screen:
         references = [screen]
     identities = focus_ids(references)
+    samples = [s for turn in frame.get("previous_turns", []) for s in turn.get("common_samples", [])]
+    for sample in [*samples, *_current_sample_readings(frame)]:
+        identities.add(sample["sample_ref"])
+        identities.update(sample.get("column_ids", []))
     trial = (frame["current_request"].get("original_message") or {}).get("trial_focus") or {}
     if trial:
         identities.update(focus_ids([{"query": trial["read_query"]}]))
     identities.update(frame.get("current_measurements", []))
-    for context in frame.get("object_readings", []):
+    contexts = list(frame.get("object_readings", []))
+    for receipt in frame.get("requested_reads", []):
+        value = (receipt.get("data") or {}).get("value")
+        if isinstance(value, dict) and value.get("kind") == "result" and value.get("selection"):
+            selection = value["selection"]
+            contexts.append(selection)
+            if include_frozen:
+                identities.update(item["variable_id"] for item in
+                                  (selection.get("outcome") or {}, selection.get("predictor") or {})
+                                  if item.get("variable_id"))
+    for context in contexts:
         if include_frozen:
             identities.update(context.get("frozen_measurements", []))
-        identities.update(context.get("related_ids", []))
+        if plan_id := context.get("plan_id"):
+            identities.add(plan_id)
+        if input_read := context.get("frozen_input_read"):
+            identities.add(input_read["arguments"]["input_job_id"])
     return identities
+
+
+def study_counts(state):
+    if "study_counts" in state:
+        return state["study_counts"]
+    return {
+        key: len(state[key]) for key in ("materials", "bag", "files")
+        if isinstance(state.get(key), list)
+    }
 
 
 def scoped_state(state, identities, requested=()):
     scoped = {
         k: state[k] for k in ("question", "requirements", "goal_origin", "version") if k in state
     }
+    if counts := study_counts(state):
+        scoped["study_counts"] = counts
     if "requirements" in scoped:
         # Attachments locate the original discussion. Declared targets govern
         # which views get the rule, including its wording and source selection.
@@ -351,23 +456,38 @@ def scoped_state(state, identities, requested=()):
 def followup_frame(frame, history, parent_id=None):
     """Only the model-facing view changes. All readers retain their normal owned scope."""
     frame = dict(frame)
-    dialogue, turns, latest = conversation_index(history, parent_id)
-    frame["recent_conversation"] = dialogue
-    frame["previous_turns"] = turns
-    frame["on_demand"] = (
-        "Use the current message and its attached readings first. The send-time page is "
-        "reading context, not an explicit selection or authorization. Earlier dialogue: "
-        "research.history(task_id, after=event_id-1, limit=1). Other materials, plans and "
-        "products: workspace.read. Other judgments and their scope: research.memory. "
-        "Study organization: workspace.activity.read. Each saved_evidence result_ref opens its "
-        "original receipt with evidence.result; append #/input for its full arguments. "
-        "The opening is scoped; absence here does not mean absence from the study."
-    )
-    from grammosaic.assistant.tasks.memory import discussion_targets
-
     references = frame.get("references") or []
     if not references and frame["current_request"].get("screen_focus_at_send"):
         references = [frame["current_request"]["screen_focus_at_send"]]
+    dialogue, turns, latest = conversation_index(
+        history, parent_id, [r.get("request", r) for r in references]
+    )
+    # Keep the attachment as the observation actually sent. Put only additional
+    # historical facts (e.g. per-source coverage) alongside their original turn.
+    current_by_ref = {s["sample_ref"]: s for s in _current_sample_readings(frame)}
+    if current_by_ref:
+        for turn in turns:
+            readings = []
+            for sample in turn.pop("common_samples", []):
+                known = current_by_ref.get(sample["sample_ref"], {})
+                extra = {k: v for k, v in sample.items() if k != "sample_ref" and known.get(k) != v}
+                if extra:
+                    readings.append({"sample_ref": sample["sample_ref"], **extra})
+            if readings:
+                turn["common_samples"] = readings
+    frame["recent_conversation"] = dialogue
+    frame["previous_turns"] = turns
+    frame["on_demand"] = (
+        "The send-time page locates the discussion. The attached reading is an observation; "
+        "linked readers give additional detail if needed. Study counts cover the whole research. "
+        "Objects from previous turns describe the saved scope at the time. Reuse a matching "
+        "object for a follow-up; distinguish alternative populations by columns, conditions "
+        "and counting unit. Use its own reader for more detail. Earlier wording: research.history. "
+        "Other study objects: workspace.read. Each saved_evidence result_ref reopens its "
+        "original observation with evidence.result; append #/input for its full arguments."
+    )
+    from grammosaic.assistant.tasks.memory import discussion_targets
+
     targets, explicit_records = discussion_targets(
         references, object_readings=frame.get("object_readings", []), requested_reads=frame.get("requested_reads", [])
     )
@@ -523,7 +643,7 @@ def followup_frame(frame, history, parent_id=None):
             source = entry.get("source") or {}
             # Artifact and study IDs are stable. Compare literal identities, never
             # infer that two results belong together from a shared label.
-            owners = focus_ids([args, entry.get("artifact") or {}, source])
+            owners = focus_ids([args, entry.get("artifact") or {}, source, entry.get("common_sample") or {}])
             if isinstance(args.get("result_id"), str):
                 owners.add(args["result_id"])
             root = entry["result_ref"].partition("#")[0]
@@ -593,16 +713,5 @@ def followup_frame(frame, history, parent_id=None):
                     }
             entries.append(entry)
         frame["saved_evidence"] = entries
-    if "tools" in frame:
-        # Native functions already describe their parameters and effects. Other
-        # registered names can be exposed together in one discovery call.
-        frame["tool_discovery"] = (
-            "Use exposed functions directly. The tools index lists additional permitted names. "
-            "Open related names together with tools(names=[...]) for descriptions and parameters. "
-            "Skill functions describe their individual parts. Opening tools grants no authority."
-        )
-        frame["tools"] = [
-            {"name": item["name"]} for item in frame["tools"] if item.get("description")
-        ]
     frame.pop("current_measurements", None)
     return frame

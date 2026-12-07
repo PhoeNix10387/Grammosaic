@@ -449,6 +449,7 @@ def test_predictive_selection_uses_actual_saved_check_without_dummy_variable(mon
         predictive_figures={"result": {"posterior": saved}},
     )
     assert "0–100 km" in html and "Saved weighted disagreement" in html
+    assert "打开原分析结果" in html
     assert "Unselected category" not in html and "[15, 30]" in html and "[10, 50]" in html
     revised_caption = "Saved spatial check for 0–100 km"
     draft.findings[0].figures[0].caption = revised_caption

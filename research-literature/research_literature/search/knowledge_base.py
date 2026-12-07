@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from research_literature.catalog.curation import CATEGORIES, PRIORITIES
-from research_literature.errors import LiteratureUnavailableError
+from research_literature.errors import LiteratureDocumentNotFound, LiteratureUnavailableError
 from research_literature.reading.chunks import ChunkReader, located_block, located_content
 from research_literature.reading.identity import sha256, text_hash
 from research_literature.reading.validation import (
@@ -223,7 +223,7 @@ class LiteratureKnowledgeBase:
             (document_id,),
         ).fetchone()
         if row is None:
-            raise KeyError("Document is not selected in the catalogue")
+            raise LiteratureDocumentNotFound("Document is not selected in the catalogue")
         return self._source({"document_id": document_id, "file_sha256": row["sha256"]})
 
     def check(self):
@@ -408,7 +408,7 @@ class LiteratureKnowledgeBase:
 
     def _source(self, hit: dict, *, location: dict | None = None) -> dict:
         row = self.catalog.execute(
-            "SELECT d.work_id,d.sha256,d.source_path,d.title,d.authors,d.year,d.doi,c.record "
+            "SELECT d.work_id,d.sha256,d.source_path,d.title,d.authors,d.year,d.doi,d.venue,c.record "
             "FROM documents d LEFT JOIN work_classifications c USING(work_id) "
             "WHERE d.document_id=?",
             (hit["document_id"],),
@@ -431,6 +431,7 @@ class LiteratureKnowledgeBase:
             "authors": json.loads(row["authors"]),
             "year": row["year"],
             "doi": row["doi"],
+            "venue": row["venue"],
             "classification": {
                 key: value
                 for key, value in (json.loads(row["record"]) if row["record"] else {}).items()

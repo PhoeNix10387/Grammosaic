@@ -224,7 +224,9 @@ def test_evidence_parent_rereads_keep_overview_and_detail_pointers_exact(tool):
     exact_refs.append(root["result_ref"] + "#/data/value" + exact_pointers[0][1:])
     for reference in exact_refs:
         located = reread(reference)
-        assert compact(located, candidate_read=True, result_lookup=stored.__getitem__) == located
+        view = compact(located, candidate_read=True, result_lookup=stored.__getitem__)
+        expected_ref = reference.replace(root["result_ref"] + "#/data/value/", original_ref + "#/")
+        assert view == {**located, "input": {"result_ref": expected_ref}}
     assert original == saved
 
 

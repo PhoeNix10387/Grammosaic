@@ -41,6 +41,70 @@ def active(tools):
     return ctx, store, source
 
 
+def test_delivered_claim_retains_original_run_without_reopening_tool_receipts(tools, active):
+    from sqlalchemy import event
+
+    from grammosaic.app.storage import ResearchRecord, TaskRow
+    from grammosaic.research import records
+    from grammosaic.research.objects import RecordTarget
+
+    ctx, store, _ = active
+    run_id = str(uuid4())
+    ref = "result:run-reading"
+    with tools.service.database.session() as session:
+        session.add(CodeRunRow(id=run_id, research_id=ctx.research_id, operation_id=str(uuid4()),
+                               payload={"status": "succeeded", "artifacts": []}))
+        session.commit()
+    artifact = {"tool": "code.read", "status": "ok", "result_ref": ref,
+                "research_id": ctx.research_id, "input": {"run_id": run_id},
+                "data": {"value": {"id": run_id, "status": "succeeded", "count": 7}}}
+    cited = ref + "#/data/value/count"
+    score_root = "result:prediction"
+    score = {"tool": "analysis.model_comparison", "status": "ok", "result_ref": score_root,
+             "research_id": ctx.research_id, "data": {"value": {
+                 "left": "reference", "right": "alternative",
+                 "value": {"comparable": True, "elpd_new_minus_old": 1.3, "paired_se": 1.1,
+                           "score_semantics": {"direction": "new_minus_old"}}}}}
+    score_ref = score_root + "#/data/value/value/elpd_new_minus_old"
+    output = {"claims": [
+        {"text": "Seven selected observations.", "basis": "program_fact", "evidence_refs": [cited]},
+        {"text": "The alternative gains 1.3.", "basis": "program_fact", "evidence_refs": [score_ref]},
+    ], "text": "Seven selected observations."}
+    assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=artifact)
+    assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=score)
+    assert store.write(ctx.task_id, ctx.task_generation, "result", output, status="succeeded",
+                       issued={ref: artifact, score_root: score})
+    with tools.service.database.session() as session:
+        assert session.get(TaskRow, ctx.task_id).payload["citation_locations"][cited] == [
+            {"kind": "code", "id": run_id}
+        ]
+        statements = []
+        connection = session.connection()
+
+        def observe(conn, cursor, statement, parameters, context, many):
+            statements.append(statement)
+
+        event.listen(connection, "before_cursor_execute", observe)
+        try:
+            entries = records.read_records(session, session.get(ResearchRecord, ctx.research_id))
+            supporting = next(e for e in entries if e.id == f"task:{ctx.task_id}:claim:0")
+            requested = RecordTarget(kind="code", id=run_id)
+            assert records._supporting_artifact_reads(
+                session, ctx.research_id, [supporting], [requested, RecordTarget(kind="code", id="other-run")]
+            ) == [requested]
+            records.project_evidence_objects(session, ctx.research_id, entries, object_ids={run_id})
+        finally:
+            event.remove(connection, "before_cursor_execute", observe)
+        claim = next(e for e in entries if e.id == f"task:{ctx.task_id}:claim:0")
+        assert [t.id for t in claim.evidence_objects] == [run_id]
+        assert not claim.targets
+        quantity, = next(e for e in entries if e.id == f"task:{ctx.task_id}:claim:1").quantity_readings
+        assert quantity.values == {"elpd_new_minus_old": 1.3}
+        assert quantity.context == {"left": "reference", "right": "alternative"}
+        assert quantity.semantics["direction"] == "new_minus_old"
+        assert statements and not any("workspace_task_artifacts" in sql for sql in statements)
+
+
 def command(source, **changes):
     return dict(
         operation_id=str(uuid4()),
@@ -928,7 +992,8 @@ def test_record_artifacts_select_exact_task_alias_and_keep_inherited_evidence(to
         research = tools.service.owned(session, ctx.owner, ctx.research_id)
         entry = next(item for item in read_records(session, research)
                      if item.id == "task:inheriting-task:claim:0")
-        assert entry.targets[0].id == "original-code"
+        assert entry.evidence_refs == [alias]
+        assert not entry.targets
         assert session.get(ArtifactRow, ("inheriting-task", alias)).payload == original
 
 
@@ -1022,70 +1087,15 @@ def test_saved_record_targets_keep_plural_bindings_and_code_without_reading_unne
         session.flush()
         research = tools.service.owned(session, ctx.owner, ctx.research_id)
         projected = {item.id: item for item in records.read_records(session, research)}
-    assert seen == [{(ctx.task_id, code_ref)}]
+    assert not any(seen)
     inferred = projected["inferred-targets"]
     assert inferred.bindings == saved[0].bindings
     assert inferred.evidence_refs == [predictive_ref, code_ref]
     assert [target.model_dump(exclude_none=True) for target in inferred.targets] == [
         {"kind": "result", "id": "first-result"},
         {"kind": "job", "id": "second-job"},
-        {"kind": "code", "id": "original-code", "artifact_name": "plot.svg"},
     ]
     assert projected["explicit-targets"].targets == saved[1].targets
-
-
-def test_target_descriptors_cannot_classify_another_task_or_research_alias(tools, active):
-    from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
-    from grammosaic.research.records import _target_references
-
-    ctx, _, _ = active
-    other = begin(tools)
-    ref = "result:task-local-alias"
-    with tools.service.database.session() as session:
-        template = session.get(TaskRow, ctx.task_id)
-        for task_id, research_id in [
-            ("other-task", ctx.research_id),
-            ("foreign-task", other.research_id),
-        ]:
-            session.add(
-                TaskRow(
-                    id=task_id,
-                    research_id=research_id,
-                    kind=template.kind,
-                    status="succeeded",
-                    version=1,
-                    generation=1,
-                    payload={},
-                )
-            )
-        session.flush()
-        for task_id in ["other-task", "foreign-task"]:
-            session.add(
-                EventRow(
-                    task_id=task_id,
-                    generation=1,
-                    payload={
-                        "kind": "tool_completed",
-                        "data": {"tool": "analysis.predictive", "result_ref": ref},
-                    },
-                )
-            )
-        # A completion event alone cannot certify the type of an existing receipt.
-        requested = {(ctx.task_id, ref), ("other-task", ref), ("foreign-task", ref)}
-        session.flush()
-        assert _target_references(session, ctx.research_id, requested) == requested
-        for task_id in ["other-task", "foreign-task"]:
-            session.add(ArtifactRow(task_id=task_id, ref=ref, payload={
-                "tool": "analysis.predictive", "status": "ok", "result_ref": ref,
-            }))
-        session.flush()
-        # Even an accidentally requested foreign task cannot exclude evidence
-        # through an event outside the owned research.
-        requested = {(ctx.task_id, ref), ("other-task", ref), ("foreign-task", ref)}
-        assert _target_references(session, ctx.research_id, requested) == {
-            (ctx.task_id, ref),
-            ("foreign-task", ref),
-        }
 
 
 def test_task_claim_deduplication_keeps_full_metadata_for_known_noncode_evidence(

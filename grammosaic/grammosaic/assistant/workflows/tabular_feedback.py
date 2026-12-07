@@ -2,6 +2,50 @@
 
 import csv
 import io
+from decimal import Decimal, InvalidOperation
+
+
+# One display policy for complete small tables in the model-facing readings.
+COMPLETE_TABLE_ROWS = 30
+COMPLETE_TABLE_CHARACTERS = 16_384
+
+
+def column_ranges(columns, rows):
+    """Profile complete scalar numeric columns in a single pass, preserving exact cell text."""
+    bounds = [None] * len(columns)
+    numeric = set(range(len(columns)))
+    count = 0
+    for row in rows:
+        count += 1
+        if len(row) != len(columns):
+            numeric.clear()
+        for index in tuple(numeric):
+            cell = row[index]
+            if not cell.strip():
+                continue
+            try:
+                value = Decimal(cell)
+            except InvalidOperation:
+                numeric.remove(index)
+                continue
+            if not value.is_finite():
+                numeric.remove(index)
+                continue
+            entry = bounds[index]
+            if entry is None:
+                bounds[index] = [value, value, cell, cell, 1]
+            else:
+                entry[4] += 1
+                if value < entry[0]:
+                    entry[0], entry[2] = value, cell
+                if value > entry[1]:
+                    entry[1], entry[3] = value, cell
+    if len(columns) != len(set(columns)):
+        return count, {}
+    return count, {
+        columns[i]: {"min": bounds[i][2], "max": bounds[i][3], "nonblank_rows": bounds[i][4]}
+        for i in sorted(numeric) if bounds[i] is not None
+    }
 
 
 def page_boolean_literals(columns, rows):
@@ -61,16 +105,18 @@ def tabular_overview(receipt):
     reader = csv.reader(io.StringIO(content, newline=""))
     try:
         columns = next(reader, [])
-        count = sum(1 for _ in reader)
+        count, ranges = column_ranges(columns, reader)
     except csv.Error:
         # Even an oversized or malformed CSV field can be read from the exact file.
         columns = count = None
-    if count is not None and count <= 30 and len(content) <= 16_384:
+        ranges = {}
+    if count is not None and count <= COMPLETE_TABLE_ROWS and len(content) <= COMPLETE_TABLE_CHARACTERS:
         return None
     return {
         **{k: v for k, v in value.items() if k != "content"},
         "columns": columns,
         "row_count": count,
+        "numeric_column_ranges": ranges,
         "content_ref": base + "/content",
         "complete_file": {
             "kind": "artifact",

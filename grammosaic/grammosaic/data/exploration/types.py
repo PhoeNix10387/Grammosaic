@@ -389,6 +389,7 @@ class SampleMatchingBinding(Model):
 
 
 class DescriptiveSummary(Model):
+    sample_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     variables: list[DescriptiveDistribution]
     sample_variables: list[str]
     sample_column_ids: list[str] = Field(default_factory=list)

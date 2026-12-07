@@ -222,6 +222,13 @@ class MemoryEntry(Model):
     material_dependencies: list[MaterialDependency] = Field(default_factory=list)
     pending_impacts: list[JudgmentImpact] = Field(default_factory=list)
 
+    @classmethod
+    def from_saved(cls, payload):
+        # A projected read is disposable. Only locations resolved at write time persist.
+        data = dict(payload)
+        data["evidence_objects"] = data.pop("cited_locations", [])
+        return cls.model_validate(data)
+
 
 class ResearchMemory(Model):
     version: int

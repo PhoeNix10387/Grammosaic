@@ -17,6 +17,39 @@ def retrieval(tmp_path):
     )
 
 
+def test_routing_separates_device_availability_from_the_variable_index(tmp_path, monkeypatch):
+    service = retrieval(tmp_path)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    assert service.known_unavailable() == {}
+    service._semantic_state = "unavailable"
+    assert set(service.known_unavailable()) == {"variables.semantic"}
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
+    assert set(service.known_unavailable()) == {"variables.semantic", "literature.hybrid"}
+    assert service.manifest is None and service._encoder is None
+
+
+def test_only_consumers_of_a_failed_encoder_see_the_outage_and_exact_retry_recovers(tmp_path, monkeypatch):
+    from research_literature.errors import SemanticRetrievalUnavailable
+    from research_literature.search import qwen
+
+    service = retrieval(tmp_path)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    def unavailable(*args, **kwargs):
+        raise SemanticRetrievalUnavailable("Test encoder unavailable")
+    monkeypatch.setattr(qwen, "QwenEncoder", unavailable)
+    with pytest.raises(SemanticRetrievalUnavailable):
+        service.encoder(reranker=True)
+    assert set(service.known_unavailable()) == {"variables.semantic"}
+    with pytest.raises(SemanticRetrievalUnavailable):
+        service.encoder()
+    assert set(service.known_unavailable()) == {"variables.semantic", "literature.hybrid"}
+    monkeypatch.setattr(qwen, "QwenEncoder", lambda *args, **kwargs: object())
+    service.encoder()
+    assert set(service.known_unavailable()) == {"variables.semantic"}
+    service.encoder(reranker=True)
+    assert service.known_unavailable() == {}
+
+
 def test_warmup_loads_existing_resources_once_and_reports_stages(tmp_path, monkeypatch):
     service = retrieval(tmp_path)
     assert service.status() == {

@@ -1,0 +1,222 @@
+"""Scientific facts that remain useful when a detailed reading leaves the current turn."""
+
+import json
+
+from .tabular_feedback import COMPLETE_TABLE_CHARACTERS, COMPLETE_TABLE_ROWS
+
+
+def fields(value, *names):
+    return {name: value[name] for name in names if value.get(name) is not None}
+
+
+def compact_table(rows):
+    return (
+        len(rows) <= COMPLETE_TABLE_ROWS
+        and len(json.dumps(rows, ensure_ascii=False)) <= COMPLETE_TABLE_CHARACTERS
+    )
+
+
+def condition_value(value):
+    if isinstance(value, list) and not compact_table(value):
+        return {"item_count": len(value), "detail_view": "overview"}
+    return value
+
+
+def sample_scope(selection):
+    return {k: condition_value(v) for k, v in (selection or {}).items() if v not in (None, [], {})}
+
+
+def common_sample_locator(tool, value):
+    """The frozen population is shared. A table also identifies its axes and weighting."""
+    if not isinstance(value, dict):
+        return None
+    if tool == "data.connections":
+        sample = (value.get("summary") or {}).get("matched_sample") or {}
+        columns = sample.get("column_ids") or []
+        names = sample.get("column_names", {})
+        variables = []
+        unit = sample.get("unit")
+        selection = {}
+    elif tool == "exploration.read":
+        sample = value.get("descriptive") or {}
+        columns = sample.get("sample_column_ids") or []
+        variables = value.get("variables") or []
+        names = {
+            v.get("column_id", v.get("variable_id")): v.get("column_name")
+            or (v.get("measurement") or {}).get("name")
+            for v in variables
+        }
+        unit = sample.get("candidate_unit")
+        selection = fields(
+            value.get("query") or {},
+            "family_roots",
+            "excluded_family_roots",
+            "society_areas",
+            "excluded_society_areas",
+            "glottocodes",
+            "society_collection_id",
+            "matching_language_source",
+        )
+    elif tool == "exploration.sample":
+        sample = value
+        columns = list(sample.get("columns") or {})
+        variables = [dict(v, column_id=k) for k, v in sample.get("columns", {}).items()]
+        names = {v["column_id"]: v["name"] for v in variables}
+        unit = sample.get("unit")
+        selection = sample.get("selection")
+    else:
+        return None
+    if not sample.get("sample_ref"):
+        return None
+    result = {
+        "sample_ref": sample["sample_ref"],
+        "count": sample.get("count", sample.get("common_units")),
+        "unit": "language_society_pair" if sample.get("matching") else unit,
+        "column_ids": columns,
+        "column_names": [names.get(c) or c for c in columns],
+        "reader": "exploration.sample",
+    }
+    for unit_count, source_count in (
+        ("language_count", "languages"),
+        ("society_count", "societies"),
+    ):
+        count = sample.get(unit_count, sample.get(source_count))
+        if count is not None:
+            result[unit_count] = count
+    if match := sample.get("matching"):
+        result["matching"] = fields(
+            match, "society_collection_id", "language_source", "matching_id"
+        )
+    if scope := sample_scope(selection):
+        result["selection"] = scope
+    for v in variables:
+        key = v.get("column_id", v.get("variable_id"))
+        if key not in columns:
+            continue
+        conditions = {}
+        if v.get("included_codes") is not None:
+            conditions["included_codes"] = condition_value(v["included_codes"])
+        if scope := sample_scope(v.get("scope")):
+            conditions["scope"] = scope
+        if conditions:
+            result.setdefault("column_conditions", {})[key] = conditions
+    result.update(fields(sample, "match_filter"))
+    if tool == "data.connections":
+        result["source_coverage"] = column_coverage(value["summary"])
+    if table := sample.get("table"):
+        axes = table["axes"]
+        weighting = sample["weighting"]
+        cells = table["cells"]
+        reading = {"axes": axes, "weighting": weighting, "cell_count": len(cells)}
+        if compact_table(cells) and compact_table([table["row_labels"], table["column_labels"]]):
+            reading.update(fields(table, "row_labels", "column_labels"))
+            reading["cells"] = [
+                fields(cell, "row", "column", "members", "weight") for cell in cells
+            ]
+        result["tables"] = [reading]
+    return result
+
+
+def column_coverage(summary):
+    return [
+        fields(
+            col,
+            "column_id",
+            "unit",
+            "usable_objects",
+            "source_observed_objects",
+            "usable_objects_with_glottocode",
+            "distinct_usable_glottocodes",
+        )
+        for col in summary.get("columns", [])
+    ]
+
+
+def measurement_meaning(item, *, include_codes):
+    definition = item["definition"]
+    meaning = fields(definition, "id", "name", "observation_unit", "object_kind")
+    domain = definition.get("value_domain") or {}
+    meaning.update(fields(domain, "unit", "missing_markers"))
+    categories = domain.get("categories", [])
+    if include_codes and categories:
+        coding = [fields(c, "code", "label", "description") for c in categories]
+        for c in coding:
+            if c.get("label") == c.get("description"):
+                c.pop("description", None)
+        if compact_table(coding):
+            meaning["coding"] = coding
+    if item.get("definition_ref"):
+        meaning["definition_ref"] = item["definition_ref"]
+    return meaning
+
+
+def connection_facts(value):
+    summary = value.get("summary") or {}
+    if value.get("kind") == "coverage" and "columns" in summary:
+        facts = {"source_coverage": column_coverage(summary)}
+        joint = summary.get("matched_sample")
+        if joint is None:
+            facts["joint_sample_evaluated"] = False
+        else:
+            # A historical observation may have counts but no saved member identity.
+            facts["joint_sample"] = fields(
+                joint, "column_ids", "common_units", "languages", "societies", "unit", "sample_ref"
+            )
+            if match := joint.get("matching"):
+                facts["joint_sample"].update(
+                    unit="language_society_pair",
+                    matching=fields(
+                        match, "society_collection_id", "language_source", "matching_id"
+                    ),
+                )
+        return facts
+    if value.get("kind") == "object_features" and summary.get("object"):
+        return {
+            "source_object": fields(summary["object"], "name", "object_id", "collection_id"),
+            **fields(summary, "feature_counts"),
+        }
+    return None
+
+
+def scientific_facts(receipt):
+    """Only recognized producer shapes contribute facts. Reopening a locator need not copy them."""
+    tool = receipt.get("tool")
+    data = receipt.get("data") or {}
+    value = data.get("value") or {}
+    if tool == "data.connections":
+        if sample := common_sample_locator(tool, value):
+            return {"common_sample": sample}
+        if value.get("kind") in {"classification", "phylogeny", "edge_matches", "objects"}:
+            args = receipt.get("input") or {}
+            scope = {}
+            for key, selected in args.items():
+                if key in {"kind", "offset", "limit"} or selected is None or selected is False:
+                    continue
+                field = condition_value(selected)
+                if isinstance(selected, list) and isinstance(field, dict) and receipt.get("result_ref"):
+                    field["detail_ref"] = receipt["result_ref"] + "#/input/" + key
+                scope[key] = field
+            scope.update(fields(value.get("summary") or {}, "glottocode", "scope", "unit"))
+            return {"connection_reading": {"kind": value["kind"], **scope,
+                    **fields(value, "total", "offset")}}
+        return connection_facts(value)
+    if tool == "research.files" and isinstance(value, dict) and value.get("file"):
+        source = value.get("source") or {}
+        return {"uploaded_source": {**fields(value["file"], "id", "filename", "purpose"),
+                **fields(source, "sha256", "passage_id", "page_start", "page_end"),
+                **fields(value, "view", "sheet", "page")}}
+    if tool == "evidence.result" and receipt.get("projection") == "selected_measurement_definition":
+        return {"measurement": measurement_meaning(value, include_codes=True)}
+    if tool == "variables.read":
+        items = data.get("items", [])
+        if items and all(isinstance(item.get("definition"), dict) for item in items):
+            return {
+                "source_measurements": [
+                    measurement_meaning(item, include_codes=len(items) == 1) for item in items
+                ]
+            }
+    if tool in {"exploration.sample", "exploration.read"}:
+        sample = common_sample_locator(tool, value)
+        if sample:
+            return {"common_sample": sample}
+    return None

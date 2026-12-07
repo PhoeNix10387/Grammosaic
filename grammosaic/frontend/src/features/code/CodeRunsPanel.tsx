@@ -21,6 +21,7 @@ import "./code.css";
 import { FigureTools } from "./FigureTools";
 import { NativeChartPreview, NativeCodeView } from "./NativeCodeView";
 import { Icon } from "../../shared/Icon";
+import { CommonSampleDialog } from "../samples/CommonSampleDialog";
 const statuses: Record<CodeRun["status"], string> = {
   queued: "等待计算",
   running: "运行中",
@@ -40,7 +41,9 @@ const inputKinds: Record<
   source_table: "公开数据库原表与目录",
   attributes: "原对象属性",
   context: "材料的领域属性",
-  sample: "共同样本",
+  sample: "从材料生成的样本",
+  common_sample: "已选共同样本",
+  chart_members: "图中选区的成员",
   matching: "固定配对",
   phylogeny: "数值谱系参照",
   preparation: "已准备资料",
@@ -310,6 +313,7 @@ export function CodeRunReading({
   const readingExecution = !artifactName && !figureReading;
   const readingMeasurements = readingExecution || !!requested?.name.endsWith(".measurement.json");
   const [inspectExecution, setInspectExecution] = useState(false);
+  const [originalSample, setOriginalSample] = useState<{ ref: string; paired: boolean }>();
   const [execution, setExecution] = useState<CodeRun>();
   const [executionError, setExecutionError] = useState("");
   useEffect(() => {
@@ -621,7 +625,11 @@ export function CodeRunReading({
                         ` · ${file.rows}${file.kind === "materials" || file.kind === "observations" ? " 行观察" : " 项"}`}
                       {` · ${file.size} 字节`}
                       <p>
-                        {inputKinds[file.kind]}
+                        {file.kind === "common_sample" && typeof file.provenance.sample_ref === "string" ? (
+                          <button className="text-button" onClick={() => setOriginalSample({
+                            ref: String(file.provenance.sample_ref), paired: file.provenance.unit === "language_society_pair",
+                          })}>查看本次使用的共同样本</button>
+                        ) : inputKinds[file.kind]}
                         {names.length ? `：${names.join("、")}` : ""}
                         {artifactName ? `：${artifactName}` : ""}
                       </p>
@@ -658,6 +666,8 @@ export function CodeRunReading({
           </>
         )}
       </details>}
+      {originalSample && <CommonSampleDialog research={run.research_id} sampleRef={originalSample.ref}
+        paired={originalSample.paired} close={() => setOriginalSample(undefined)} />}
       {selected && (
         <Modal
           title={selected.name}

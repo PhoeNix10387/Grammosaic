@@ -4690,6 +4690,9 @@
                     "$ref": "#/components/schemas/ActivityReference"
                   },
                   {
+                    "$ref": "#/components/schemas/CommonSampleReference"
+                  },
+                  {
                     "$ref": "#/components/schemas/ResearchPathReference"
                   },
                   {
@@ -4748,6 +4751,7 @@
                   "propertyName": "kind",
                   "mapping": {
                     "activity": "#/components/schemas/ActivityReference",
+                    "common_sample": "#/components/schemas/CommonSampleReference",
                     "research_path": "#/components/schemas/ResearchPathReference",
                     "visualization": "#/components/schemas/VisualizationReference",
                     "code": "#/components/schemas/CodeReference",
@@ -4782,6 +4786,9 @@
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/ActivitySnapshot"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonSampleSnapshot"
                     },
                     {
                       "$ref": "#/components/schemas/ResearchPathSnapshot"
@@ -4842,6 +4849,7 @@
                     "propertyName": "kind",
                     "mapping": {
                       "activity": "#/components/schemas/ActivitySnapshot",
+                      "common_sample": "#/components/schemas/CommonSampleSnapshot",
                       "research_path": "#/components/schemas/ResearchPathSnapshot",
                       "visualization": "#/components/schemas/VisualizationSnapshot",
                       "code": "#/components/schemas/CodeSnapshot",
@@ -9121,6 +9129,55 @@
         }
       }
     },
+    "/api/researches/{research_id}/samples/read": {
+      "post": {
+        "summary": "Sample Read",
+        "operationId": "sample_read_api_researches__research_id__samples_read_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommonSampleRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommonSampleView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/exploration/read": {
       "post": {
         "summary": "Explore",
@@ -12333,6 +12390,49 @@
         ],
         "title": "CenteredPrior"
       },
+      "ChartMembersInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "const": "chart_members",
+            "title": "Kind"
+          },
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Artifact Name"
+          },
+          "selection_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Selection Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "run_id",
+          "artifact_name",
+          "selection_ids"
+        ],
+        "title": "ChartMembersInput",
+        "description": "Union of declared member rows per original table, with mark and group membership retained."
+      },
       "ChartSource": {
         "properties": {
           "run_id": {
@@ -12547,6 +12647,9 @@
                   "$ref": "#/components/schemas/ActivitySnapshot"
                 },
                 {
+                  "$ref": "#/components/schemas/CommonSampleSnapshot"
+                },
+                {
                   "$ref": "#/components/schemas/ResearchPathSnapshot"
                 },
                 {
@@ -12606,6 +12709,7 @@
                 "mapping": {
                   "activity": "#/components/schemas/ActivitySnapshot",
                   "code": "#/components/schemas/CodeSnapshot",
+                  "common_sample": "#/components/schemas/CommonSampleSnapshot",
                   "comparison": "#/components/schemas/ComparisonSnapshot",
                   "exploration": "#/components/schemas/ExplorationSnapshot",
                   "inclusion": "#/components/schemas/InclusionDiscussionSnapshot",
@@ -13288,6 +13392,9 @@
                   "$ref": "#/components/schemas/SourceTableInput"
                 },
                 {
+                  "$ref": "#/components/schemas/CommonSampleInput"
+                },
+                {
                   "$ref": "#/components/schemas/AttributesInput"
                 },
                 {
@@ -13301,6 +13408,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ArtifactInput"
+                },
+                {
+                  "$ref": "#/components/schemas/ChartMembersInput"
                 },
                 {
                   "$ref": "#/components/schemas/FrozenRunInput"
@@ -13320,6 +13430,8 @@
                 "mapping": {
                   "artifact": "#/components/schemas/ArtifactInput",
                   "attributes": "#/components/schemas/AttributesInput",
+                  "chart_members": "#/components/schemas/ChartMembersInput",
+                  "common_sample": "#/components/schemas/CommonSampleInput",
                   "context": "#/components/schemas/MaterialsInput",
                   "matching": "#/components/schemas/MatchingInput",
                   "materials": "#/components/schemas/MaterialsInput",
@@ -14163,6 +14275,9 @@
                   "$ref": "#/components/schemas/SourceTableInput"
                 },
                 {
+                  "$ref": "#/components/schemas/CommonSampleInput"
+                },
+                {
                   "$ref": "#/components/schemas/AttributesInput"
                 },
                 {
@@ -14176,6 +14291,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ArtifactInput"
+                },
+                {
+                  "$ref": "#/components/schemas/ChartMembersInput"
                 },
                 {
                   "$ref": "#/components/schemas/FrozenRunInput"
@@ -14195,6 +14313,8 @@
                 "mapping": {
                   "artifact": "#/components/schemas/ArtifactInput",
                   "attributes": "#/components/schemas/AttributesInput",
+                  "chart_members": "#/components/schemas/ChartMembersInput",
+                  "common_sample": "#/components/schemas/CommonSampleInput",
                   "context": "#/components/schemas/MaterialsInput",
                   "matching": "#/components/schemas/MatchingInput",
                   "materials": "#/components/schemas/MaterialsInput",
@@ -14912,6 +15032,43 @@
         ],
         "title": "CommonSampleBranch"
       },
+      "CommonSampleInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "const": "common_sample",
+            "title": "Kind"
+          },
+          "sample_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Sample Ref",
+            "description": "Mount exact previously evaluated members, with original identities and values."
+          },
+          "weighting": {
+            "type": "string",
+            "enum": [
+              "members",
+              "equal_language"
+            ],
+            "title": "Weighting",
+            "default": "members"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "sample_ref"
+        ],
+        "title": "CommonSampleInput"
+      },
       "CommonSamplePlan": {
         "properties": {
           "plan_id": {
@@ -14931,6 +15088,77 @@
           "expected_version"
         ],
         "title": "CommonSamplePlan"
+      },
+      "CommonSampleRead": {
+        "properties": {
+          "sample_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Sample Ref",
+            "description": "Exact common sample returned by coverage, exploration or an attachment."
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "overview",
+              "members",
+              "table"
+            ],
+            "title": "View",
+            "default": "overview"
+          },
+          "column_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Ids",
+            "description": "Row and column for a categorical table. Optional for a two-column sample."
+          },
+          "exact_only": {
+            "type": "boolean",
+            "title": "Exact Only",
+            "description": "Restrict a paired sample to its already assigned exact Glottocode matches.",
+            "default": false
+          },
+          "weighting": {
+            "type": "string",
+            "enum": [
+              "members",
+              "equal_language"
+            ],
+            "title": "Weighting",
+            "default": "members"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 50
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sample_ref"
+        ],
+        "title": "CommonSampleRead"
       },
       "CommonSampleReading": {
         "properties": {
@@ -15012,6 +15240,50 @@
         ],
         "title": "CommonSampleReading"
       },
+      "CommonSampleReference": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "common_sample",
+            "title": "Kind",
+            "default": "common_sample"
+          },
+          "sample_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Sample Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sample_ref"
+        ],
+        "title": "CommonSampleReference"
+      },
+      "CommonSampleSnapshot": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "common_sample",
+            "title": "Kind",
+            "default": "common_sample"
+          },
+          "request": {
+            "$ref": "#/components/schemas/CommonSampleReference"
+          },
+          "value": {
+            "$ref": "#/components/schemas/CommonSampleView"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request",
+          "value"
+        ],
+        "title": "CommonSampleSnapshot"
+      },
       "CommonSampleStartOut": {
         "properties": {
           "preparation": {
@@ -15031,6 +15303,137 @@
           "preparation"
         ],
         "title": "CommonSampleStartOut"
+      },
+      "CommonSampleView": {
+        "properties": {
+          "sample_ref": {
+            "type": "string",
+            "title": "Sample Ref"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "original_language",
+              "original_society",
+              "language_society_pair"
+            ],
+            "title": "Unit"
+          },
+          "read_assets_id": {
+            "type": "string",
+            "title": "Read Assets Id"
+          },
+          "selection": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Selection"
+          },
+          "matching": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleMatchingBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "match_filter": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "exact_glottocode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Filter"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "language_count": {
+            "type": "integer",
+            "title": "Language Count"
+          },
+          "society_count": {
+            "type": "integer",
+            "title": "Society Count"
+          },
+          "weighting": {
+            "type": "string",
+            "enum": [
+              "members",
+              "equal_language"
+            ],
+            "title": "Weighting"
+          },
+          "columns": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SampleColumn"
+            },
+            "type": "object",
+            "title": "Columns"
+          },
+          "members": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/JsonValue"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Members"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleTable"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sample_ref",
+          "unit",
+          "read_assets_id",
+          "selection",
+          "matching",
+          "match_filter",
+          "count",
+          "language_count",
+          "society_count",
+          "weighting",
+          "columns"
+        ],
+        "title": "CommonSampleView"
       },
       "CompareExplorationSamples": {
         "properties": {
@@ -19424,6 +19827,17 @@
       },
       "DescriptiveSummary": {
         "properties": {
+          "sample_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Ref"
+          },
           "variables": {
             "items": {
               "$ref": "#/components/schemas/DescriptiveDistribution"
@@ -21198,6 +21612,17 @@
       },
       "ExplorationReference": {
         "properties": {
+          "common_sample_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Common Sample Ref"
+          },
           "kind": {
             "type": "string",
             "const": "exploration",
@@ -28655,6 +29080,9 @@
                   "$ref": "#/components/schemas/ActivityReference"
                 },
                 {
+                  "$ref": "#/components/schemas/CommonSampleReference"
+                },
+                {
                   "$ref": "#/components/schemas/ResearchPathReference"
                 },
                 {
@@ -28714,6 +29142,7 @@
                 "mapping": {
                   "activity": "#/components/schemas/ActivityReference",
                   "code": "#/components/schemas/CodeReference",
+                  "common_sample": "#/components/schemas/CommonSampleReference",
                   "comparison": "#/components/schemas/ComparisonReference",
                   "exploration": "#/components/schemas/ExplorationReference",
                   "inclusion": "#/components/schemas/InclusionDiscussion",
@@ -29033,6 +29462,7 @@
           "reason": {
             "type": "string",
             "title": "Reason",
+            "description": "Why this operation is appropriate for the researcher's request.",
             "default": ""
           },
           "guidance_ids": {
@@ -29040,14 +29470,16 @@
               "type": "string"
             },
             "type": "array",
-            "title": "Guidance Ids"
+            "title": "Guidance Ids",
+            "description": "Exact saved requirement:<id>:<version> references for expert guidance applied here. Leave empty when none is cited."
           },
           "record_ids": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "title": "Record Ids"
+            "title": "Record Ids",
+            "description": "IDs of saved study findings or reasons applied here. Tool receipts identify observations separately. Leave empty when no such record is cited."
           }
         },
         "additionalProperties": false,
@@ -30612,7 +31044,8 @@
               "task",
               "job",
               "preparation",
-              "comparison_group"
+              "comparison_group",
+              "common_sample"
             ],
             "title": "Kind"
           },
@@ -30630,6 +31063,34 @@
               }
             ],
             "title": "Artifact Name"
+          },
+          "selection_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Ids"
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices"
           },
           "result_id": {
             "anyOf": [
@@ -34017,7 +34478,8 @@
               "report",
               "job",
               "preparation",
-              "reduction"
+              "reduction",
+              "common_sample"
             ],
             "title": "Kind"
           },
@@ -34053,6 +34515,22 @@
             ],
             "title": "Selection Ids",
             "description": "Optional exact mark IDs in this original native chart, from code.artifact(mark_query)."
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices"
           }
         },
         "additionalProperties": false,
@@ -35194,6 +35672,29 @@
         ],
         "title": "ReportDiscussion"
       },
+      "ReportJudgmentUpdate": {
+        "properties": {
+          "current_id": {
+            "type": "string",
+            "title": "Current Id"
+          },
+          "retired": {
+            "type": "boolean",
+            "title": "Retired"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current_id",
+          "retired",
+          "summary"
+        ],
+        "title": "ReportJudgmentUpdate"
+      },
       "ReportPreview": {
         "properties": {
           "id": {
@@ -35282,6 +35783,13 @@
           "html": {
             "type": "string",
             "title": "Html"
+          },
+          "judgment_updates": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReportJudgmentUpdate"
+            },
+            "type": "object",
+            "title": "Judgment Updates"
           }
         },
         "type": "object",
@@ -37235,6 +37743,7 @@
               "materials",
               "context",
               "sample",
+              "common_sample",
               "observations",
               "source_table",
               "attributes",
@@ -37242,6 +37751,7 @@
               "phylogeny",
               "preparation",
               "artifact",
+              "chart_members",
               "upload",
               "model_input",
               "posterior"
@@ -38203,6 +38713,186 @@
         "type": "object",
         "title": "RunPredictiveProgress"
       },
+      "SampleCell": {
+        "properties": {
+          "row": {
+            "type": "string",
+            "title": "Row"
+          },
+          "column": {
+            "type": "string",
+            "title": "Column"
+          },
+          "weight": {
+            "type": "number",
+            "title": "Weight"
+          },
+          "joint_proportion": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Joint Proportion"
+          },
+          "row_proportion": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Proportion"
+          },
+          "column_proportion": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Proportion"
+          },
+          "members": {
+            "type": "integer",
+            "title": "Members"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "row",
+          "column",
+          "weight",
+          "joint_proportion",
+          "row_proportion",
+          "column_proportion",
+          "members"
+        ],
+        "title": "SampleCell"
+      },
+      "SampleColumn": {
+        "properties": {
+          "measurement_id": {
+            "type": "string",
+            "title": "Measurement Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "source_measurement": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Measurement"
+          },
+          "definition": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Definition"
+          },
+          "interpretations": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Interpretations"
+          },
+          "adoption": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adoption"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "included_codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Included Codes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "measurement_id",
+          "name",
+          "kind",
+          "unit",
+          "source_measurement",
+          "definition",
+          "interpretations",
+          "adoption",
+          "scope",
+          "included_codes"
+        ],
+        "title": "SampleColumn"
+      },
       "SampleComparison": {
         "properties": {
           "read_assets_id": {
@@ -38632,6 +39322,47 @@
           "counts"
         ],
         "title": "SampleSupport"
+      },
+      "SampleTable": {
+        "properties": {
+          "axes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Axes"
+          },
+          "row_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Row Labels"
+          },
+          "column_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Column Labels"
+          },
+          "cells": {
+            "items": {
+              "$ref": "#/components/schemas/SampleCell"
+            },
+            "type": "array",
+            "title": "Cells"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "axes",
+          "row_labels",
+          "column_labels",
+          "cells"
+        ],
+        "title": "SampleTable"
       },
       "SaveActivity": {
         "properties": {
@@ -41105,6 +41836,9 @@
                     "$ref": "#/components/schemas/ActivityReference"
                   },
                   {
+                    "$ref": "#/components/schemas/CommonSampleReference"
+                  },
+                  {
                     "$ref": "#/components/schemas/ResearchPathReference"
                   },
                   {
@@ -41164,6 +41898,7 @@
                   "mapping": {
                     "activity": "#/components/schemas/ActivityReference",
                     "code": "#/components/schemas/CodeReference",
+                    "common_sample": "#/components/schemas/CommonSampleReference",
                     "comparison": "#/components/schemas/ComparisonReference",
                     "exploration": "#/components/schemas/ExplorationReference",
                     "inclusion": "#/components/schemas/InclusionDiscussion",
@@ -41195,6 +41930,9 @@
               "oneOf": [
                 {
                   "$ref": "#/components/schemas/ActivityReference"
+                },
+                {
+                  "$ref": "#/components/schemas/CommonSampleReference"
                 },
                 {
                   "$ref": "#/components/schemas/ResearchPathReference"
@@ -41256,6 +41994,7 @@
                 "mapping": {
                   "activity": "#/components/schemas/ActivityReference",
                   "code": "#/components/schemas/CodeReference",
+                  "common_sample": "#/components/schemas/CommonSampleReference",
                   "comparison": "#/components/schemas/ComparisonReference",
                   "exploration": "#/components/schemas/ExplorationReference",
                   "inclusion": "#/components/schemas/InclusionDiscussion",
@@ -41758,6 +42497,9 @@
                     "$ref": "#/components/schemas/ActivityReference"
                   },
                   {
+                    "$ref": "#/components/schemas/CommonSampleReference"
+                  },
+                  {
                     "$ref": "#/components/schemas/ResearchPathReference"
                   },
                   {
@@ -41817,6 +42559,7 @@
                   "mapping": {
                     "activity": "#/components/schemas/ActivityReference",
                     "code": "#/components/schemas/CodeReference",
+                    "common_sample": "#/components/schemas/CommonSampleReference",
                     "comparison": "#/components/schemas/ComparisonReference",
                     "exploration": "#/components/schemas/ExplorationReference",
                     "inclusion": "#/components/schemas/InclusionDiscussion",
@@ -41850,6 +42593,9 @@
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/ActivityReference"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonSampleReference"
                     },
                     {
                       "$ref": "#/components/schemas/ResearchPathReference"
@@ -41911,6 +42657,7 @@
                     "mapping": {
                       "activity": "#/components/schemas/ActivityReference",
                       "code": "#/components/schemas/CodeReference",
+                      "common_sample": "#/components/schemas/CommonSampleReference",
                       "comparison": "#/components/schemas/ComparisonReference",
                       "exploration": "#/components/schemas/ExplorationReference",
                       "inclusion": "#/components/schemas/InclusionDiscussion",
@@ -42272,6 +43019,9 @@
                   "$ref": "#/components/schemas/ActivitySnapshot"
                 },
                 {
+                  "$ref": "#/components/schemas/CommonSampleSnapshot"
+                },
+                {
                   "$ref": "#/components/schemas/ResearchPathSnapshot"
                 },
                 {
@@ -42331,6 +43081,7 @@
                 "mapping": {
                   "activity": "#/components/schemas/ActivitySnapshot",
                   "code": "#/components/schemas/CodeSnapshot",
+                  "common_sample": "#/components/schemas/CommonSampleSnapshot",
                   "comparison": "#/components/schemas/ComparisonSnapshot",
                   "exploration": "#/components/schemas/ExplorationSnapshot",
                   "inclusion": "#/components/schemas/InclusionDiscussionSnapshot",
@@ -42414,6 +43165,9 @@
                 "$ref": "#/components/schemas/ActivityReference"
               },
               {
+                "$ref": "#/components/schemas/CommonSampleReference"
+              },
+              {
                 "$ref": "#/components/schemas/ResearchPathReference"
               },
               {
@@ -42474,6 +43228,7 @@
               "mapping": {
                 "activity": "#/components/schemas/ActivityReference",
                 "code": "#/components/schemas/CodeReference",
+                "common_sample": "#/components/schemas/CommonSampleReference",
                 "comparison": "#/components/schemas/ComparisonReference",
                 "exploration": "#/components/schemas/ExplorationReference",
                 "inclusion": "#/components/schemas/InclusionDiscussion",
@@ -43261,6 +44016,17 @@
               }
             ],
             "title": "Result Ref"
+          },
+          "object_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Ref"
           },
           "data": {
             "anyOf": [
@@ -44544,6 +45310,9 @@
                       "$ref": "#/components/schemas/ActivityReference"
                     },
                     {
+                      "$ref": "#/components/schemas/CommonSampleReference"
+                    },
+                    {
                       "$ref": "#/components/schemas/ResearchPathReference"
                     },
                     {
@@ -44603,6 +45372,7 @@
                     "mapping": {
                       "activity": "#/components/schemas/ActivityReference",
                       "code": "#/components/schemas/CodeReference",
+                      "common_sample": "#/components/schemas/CommonSampleReference",
                       "comparison": "#/components/schemas/ComparisonReference",
                       "exploration": "#/components/schemas/ExplorationReference",
                       "inclusion": "#/components/schemas/InclusionDiscussion",
@@ -44703,6 +45473,9 @@
                   "$ref": "#/components/schemas/ActivitySnapshot"
                 },
                 {
+                  "$ref": "#/components/schemas/CommonSampleSnapshot"
+                },
+                {
                   "$ref": "#/components/schemas/ResearchPathSnapshot"
                 },
                 {
@@ -44762,6 +45535,7 @@
                 "mapping": {
                   "activity": "#/components/schemas/ActivitySnapshot",
                   "code": "#/components/schemas/CodeSnapshot",
+                  "common_sample": "#/components/schemas/CommonSampleSnapshot",
                   "comparison": "#/components/schemas/ComparisonSnapshot",
                   "exploration": "#/components/schemas/ExplorationSnapshot",
                   "inclusion": "#/components/schemas/InclusionDiscussionSnapshot",
@@ -45565,6 +46339,27 @@
             "type": "string",
             "minLength": 1,
             "title": "Y"
+          },
+          "row_unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Unit",
+            "description": "What one source row represents, when known."
+          },
+          "denominator_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Denominator Columns",
+            "description": "Original CSV columns explicitly defining row-specific denominators, when applicable."
           },
           "x_scale": {
             "anyOf": [

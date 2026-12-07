@@ -243,22 +243,7 @@ def model_result_feedback(result, data, value):
             base + "/input/specification",
         )
         detail_reads["/input/specification"] = evidence_read(base + "/input/specification")
-    for index, term in enumerate(frozen.get("terms", [])):
-        pointer = f"/input/terms/{index}"
-        if "levels" in term:
-            term["levels"] = [
-                {key: level[key] for key in ("code_id", "label") if key in level}
-                for level in term["levels"]
-            ]
-            detail_reads[pointer + "/levels"] = evidence_read(base + pointer + "/levels")
-        for support_index, support in enumerate(term.get("category_support", [])):
-            defer(
-                support,
-                "contribution_indices",
-                pointer + f"/category_support/{support_index}/contribution_indices",
-            )
-        defer(term.get("centered_prior", {}), "covariance", pointer + "/centered_prior/covariance")
-        defer(term.get("distribution", {}), "points", pointer + "/distribution/points")
+    _term_overview(frozen, "/input", base, detail_reads, defer)
 
     # Point-level numerical arrays are original evidence, not useful default
     # overview context. Preserve their scope/count and exact expansion paths.
@@ -395,6 +380,24 @@ def model_plan_feedback(result, value):
     }
 
 
+def _term_overview(frozen, prefix, base, detail_reads, defer):
+    for index, term in enumerate(frozen.get("terms", [])):
+        pointer = f"{prefix}/terms/{index}"
+        if isinstance(term.get("levels"), list):
+            term["levels"] = [
+                {key: level[key] for key in ("code_id", "label") if key in level}
+                for level in term["levels"]
+            ]
+            detail_reads[pointer + "/levels"] = evidence_read(base + pointer + "/levels")
+        for support_index, support in enumerate(term.get("category_support") or []):
+            defer(
+                support,
+                "contribution_indices",
+                pointer + f"/category_support/{support_index}/contribution_indices",
+            )
+        defer(term.get("centered_prior") or {}, "covariance", pointer + "/centered_prior/covariance")
+        defer(term.get("distribution") or {}, "points", pointer + "/distribution/points")
+
 def model_input_feedback(result, name, data, value):
     from copy import deepcopy
 
@@ -415,6 +418,27 @@ def model_input_feedback(result, name, data, value):
             "tool": "evidence.result",
             "arguments": {"result_ref": reference},
         }
+
+    source_reads = {}
+    if name == "analysis.input":
+        base = result["result_ref"] + "#/data/value"
+        plan = owned.get("plan") or {}
+        source_reads = _analysis_source_reads(
+            view, (owned.get("job") or {}).get("id"), preparation=plan.get("preparation")
+        )
+        for field in ("specification", "workspace_plan"):
+            if field in plan:
+                # The plan is a separate, editable object. Its full specification
+                # can differ from the frozen specification used for this input.
+                plan[field] = evidence_read(base + "/plan/" + field)
+        specification = view.get("specification")
+        if isinstance(specification, dict):
+            spec_ref = base + "/value/specification"
+            overview = execution_receipt_view(specification, spec_ref)
+            if "terms" in overview:
+                overview["terms"] = evidence_read(spec_ref + "/terms")
+            view["specification"] = overview
+        _term_overview(view, "", base + "/value", detail_reads, defer)
 
     # Support decisions need the actual counts, ranks, priors and limitations,
     # not every row of the unchanged design or every possible contrast at once.
@@ -437,13 +461,7 @@ def model_input_feedback(result, name, data, value):
         "data": owned if name == "analysis.input" else {**data, "value": owned},
         "projection": "analysis_input_overview",
         "detail_reads": detail_reads,
-        "source_reads": _analysis_source_reads(
-            view,
-            owned.get("job", {}).get("id"),
-            preparation=owned.get("plan", {}).get("preparation"),
-        )
-        if name == "analysis.input"
-        else {},
+        "source_reads": source_reads,
     }
 
 

@@ -172,7 +172,7 @@ def review_feedback(result, *, result_lookup=None):
             )
     else:
         view = compact(result, candidate_read=True, result_lookup=result_lookup)
-        return fields(view, "tool", "status", "result_ref", "data")
+        return fields(view, "tool", "status", "result_ref", "object_ref", "data")
     return {**fields(result, "tool", "status", "result_ref"), "data": overview}
 
 
@@ -383,7 +383,7 @@ def _saved_passage_index(original):
     }
 
 
-def _evidence_parent(reference, raw_value, result_lookup):
+def _evidence_parent(reference, raw_value, result_lookup, original=None):
     """Apply the original reader's view at named containers, keeping deep reads exact."""
     root, _, pointer = reference.partition("#")
     if not pointer:
@@ -393,7 +393,7 @@ def _evidence_parent(reference, raw_value, result_lookup):
         ):
             return compact(raw_value, result_lookup=result_lookup), {}
         return None
-    original = result_lookup(root)
+    original = original if original is not None else result_lookup(root)
     name = original["tool"]
     if name in {"analysis.result", "analysis.model_comparison", "workspace.reference"}:
         from grammosaic.research.quantity_readings import cited_quantities
@@ -406,6 +406,8 @@ def _evidence_parent(reference, raw_value, result_lookup):
         return bulk_parent(name, original, pointer, raw_value, reference), {}
     if name in {"code.read", "code.execute"} and pointer.startswith("/data/value/"):
         return raw_value, {}
+    if name == "variables.read" and pointer.startswith("/data/items/") and pointer[len("/data/items/"):].isdecimal():
+        return raw_value, {"projection": "selected_measurement_definition"}
     if name == "analysis.measurement":
         if pointer in {"/data", "/data/value"}:
             view = _measurement_view(original["data"]["value"], root + "#/data/value")
@@ -423,22 +425,6 @@ def _evidence_parent(reference, raw_value, result_lookup):
             return view, context
         projected = {**attachment, "value": view}
         return ({"value": projected} if pointer == "/data" else projected), context
-    if name == "evidence.result":
-        upstream = original["input"]["result_ref"]
-        if pointer == "/data":
-            reading = _evidence_parent(upstream, raw_value["value"], result_lookup)
-            if reading is not None:
-                value, context = reading
-                return {**raw_value, "value": value}, context
-        elif pointer == "/data/value" or pointer.startswith("/data/value/"):
-            upstream_root, _, upstream_pointer = upstream.partition("#")
-            return _evidence_parent(
-                upstream_root + "#" + upstream_pointer + pointer[len("/data/value") :],
-                raw_value,
-                result_lookup,
-            )
-        return None
-
     if name in {"literature.contents", "web.fetch"} and pointer in {"/data", "/data/value"}:
         index = _saved_passage_index(original)
         if index is not None:
@@ -449,7 +435,8 @@ def _evidence_parent(reference, raw_value, result_lookup):
             return literature_search_view(original), {}
         parts = pointer.split("/")
         if len(parts) == 4 and parts[1:3] == ["data", "items"] and parts[3].isdecimal():
-            return search_passage(raw_value, reference), {}
+            release = (original.get("resource_versions") or {}).get("literature")
+            return search_passage(raw_value, reference, release=release), {"projection": "selected_search_passage"}
 
     if name == "literature.catalogue" and pointer in {"/data", "/data/items"}:
         # Collection reads retain their semantic view; selected item paths stay exact.
@@ -730,7 +717,8 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     if name == "code.artifact" and (data.get("value") or {}).get("visual_selection"):
         value = data["value"]
         return {**result, "data": {**data, "value": {**value, "visual_selection":
-            chart_selection_reading(value["visual_selection"], result["result_ref"] + "#/data/value/visual_selection")
+            chart_selection_reading(value["visual_selection"], result["result_ref"] + "#/data/value/visual_selection",
+                                    run_id=value.get("run_id"), artifact_name=value.get("name"))
         }}}
     if name == "analysis.measurement":
         return {
@@ -875,26 +863,34 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     if name == "exploration.read":
         return exploration_feedback(result, data, value)
     if name == "evidence.result":
-        from grammosaic.app.evidence.references import original_read
+        from grammosaic.app.evidence.references import resolve_reading_source
 
         requested = (result.get("input") or {}).get("result_ref", "")
-        canonical, selected = original_read(requested, value)
-        if canonical != requested:
-            return compact(
-                {**result, "input": {"result_ref": canonical}, "data": {"value": selected}},
-                candidate_read=candidate_read, result_lookup=result_lookup,
-            )
-        if isinstance(value, dict) and value.get("tool") in {"literature.contents", "web.fetch"} and value.get("result_ref"):
+        root, _, pointer = requested.partition("#")
+        # Whole snapshots already contain the authorized source. A selected field
+        # can only be interpreted using the identity of its stored parent.
+        parent = None
+        if not pointer and isinstance(value, dict) and value.get("result_ref") == root:
+            parent = value
+        elif pointer and result_lookup is not None:
+            parent = result_lookup(root)
+        reference = requested
+        if not result.get("object_ref"):
+            parent, reference, value = resolve_reading_source(parent, result_lookup, requested, value)
+        if reference != requested:
+            result = {**result, "input": {"result_ref": reference}, "data": {**data, "value": value}}
+            data = result["data"]
+        whole = not reference.partition("#")[2] and isinstance(value, dict) and value.get("result_ref") == reference
+        if whole and value.get("tool") in {"literature.contents", "web.fetch"}:
             index = _saved_passage_index(value)
             if index is not None:
                 return {**result, "data": {**data, "value": index}}
-        reference = result.get("input", {}).get("result_ref", "")
-        if result_lookup is not None and reference.partition("#")[2]:
-            reading = _evidence_parent(reference, value, result_lookup)
+        if result_lookup is not None and (reference.partition("#")[2] or reference != requested):
+            reading = _evidence_parent(reference, value, result_lookup, parent)
             if reading is not None:
                 selected, context = reading
                 return {**result, "data": {**data, "value": selected}, **context}
-        if isinstance(value, dict) and value.get("tool") in BULK_READS and value.get("result_ref"):
+        if whole and value.get("tool") in BULK_READS:
             return {**result, "data": {**data, "value": bulk_feedback(value)}}
         if attachment_kind(value) in {"predictive", "reduction"}:
             return {**result, "data": {**data, "value": compact(value)}}
@@ -905,9 +901,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             "definition, codes and source context."
         )
         if (
-            isinstance(value, dict)
-            and value.get("tool") == "variables.read"
-            and value.get("result_ref")
+            whole and value.get("tool") == "variables.read"
         ):
             original = value["data"]
             summaries = candidate_definition_summaries(
@@ -1011,6 +1005,12 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 },
             },
         }
+    if name == "workspace.reference" and value.get("kind") == "common_sample":
+        from .object_facts import common_sample_locator
+
+        located = common_sample_locator("exploration.sample", value["value"])
+        return {**result, "data": {"kind": "common_sample", "value": located},
+                "original_read": evidence_read(result["result_ref"] + "#/data/value")}
     if name in {"workspace.reference", "workspace.visualization.read"} and value.get("kind") in {"exploration", "visualization"}:
         if value.get("members") is not None:
             from .sample_feedback import selected_exploration_reading
@@ -1073,7 +1073,10 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     if name == "workspace.reference" and value.get("kind") == "reduction":
         view, context = _reduction_view(value["value"], result["result_ref"] + "#/data/value/value")
         return {**result, "data": {"value": {**value, "value": view}}, **context}
-    if name == "workspace.reference" and value.get("kind") in {"report", "comparison"}:
+    if name == "workspace.reference" and value.get("kind") == "report":
+        view = report_feedback(result, value["value"], value_ref=result["result_ref"] + "#/data/value/value")
+        return {**result, "data": {"value": {**value, "value": view["data"]["value"]}}}
+    if name == "workspace.reference" and value.get("kind") == "comparison":
         return {
             **result,
             "data": {"value": {"kind": value["kind"], "request": value["request"]}},
@@ -1187,6 +1190,8 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                     "visual_selection": chart_selection_reading(
                         value.get("visual_selection"),
                         result["result_ref"] + "#/data/value/visual_selection",
+                        run_id=value["request"].get("run_id"),
+                        artifact_name=value["request"].get("artifact_name"),
                     ),
                     "execution": execution,
                 }
