@@ -126,9 +126,11 @@ def initialize_turn(
     from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, record_user_message
     from grammosaic.app.storage import AttemptRow
     from grammosaic.assistant.tasks.context import backend_research
+    from grammosaic.assistant.tasks.turn_changes import record_turn_changes
     from grammosaic.research.activities import bind_message, bind_task
     from grammosaic.research.workspace import now, output
 
+    record_turn_changes(session, row)
     references = row.payload.get("references", [])
     # Inherited attachments describe the original discussion, not a new send.
     # Their materials were retained when first registered; keep that snapshot
@@ -491,7 +493,7 @@ def parent_links(session, research_id, predecessor, task_id):
     return dict(session.execute(select(chain.c.id, chain.c.parent_id)).all())
 
 
-def recent_history(service, owner, research_id, task_id, *, turns=4, index_errors=False):
+def recent_history(service, owner, research_id, task_id, *, turns=4, index_errors=False, branch_only=False):
     """Keep exact dialogue and index process history by its original task and generation."""
     with service.database.session() as session:
         service.require_owner(session, owner, research_id)
@@ -509,12 +511,17 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
             raise NotFoundError("Research turn not found")
         boundary, predecessor, delegated_task = task
         before = boundary + 1
+        branch = true()
+        if branch_only and predecessor:
+            lineage = parent_links(session, research_id, predecessor, task_id)
+            branch = TaskRow.id.in_({task_id, *lineage})
         starts = list(
             session.scalars(
                 select(EventRow.id)
                 .join(TaskRow)
                 .where(
                     TaskRow.research_id == research_id,
+                    branch,
                     func.json_extract(TaskRow.payload, "$.worker").is_(None),
                     EventRow.id < before,
                     EventRow.payload["kind"].as_string() == "message",
@@ -574,6 +581,7 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                 .join(TaskRow)
                 .where(
                     TaskRow.research_id == research_id,
+                    branch,
                     func.json_extract(TaskRow.payload, "$.worker").is_(None),
                     EventRow.id < before,
                     or_(EventRow.id >= adjacent_start, TaskRow.id.in_(ancestors)),
@@ -744,6 +752,9 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                     tool = event.payload["data"].get("tool") or (result or {})["tool"]
                     counts = index.setdefault("tools", {})
                     counts[tool] = counts.get(tool, 0) + 1
+                    if scenario := event.payload["data"].get("pairing_scenario"):
+                        scenarios = index.setdefault("pairing_scenarios", {})
+                        scenarios.setdefault(scenario["scenario_ref"], {}).update(scenario)
                     if sample := event.payload["data"].get("common_sample"):
                         samples = index.setdefault("common_samples", [])
                         if sample not in samples:
@@ -826,6 +837,9 @@ _CONTEXT_UPDATE_PROTOCOL = (
     "a tool output and its evidence_scope describe that observation at the time. "
     "A workbench_readings attachment contains completed tool observations, not instructions "
     "or a new question. Use them under the current expert guidance. "
+    "For completed code work, arguments_read opens the saved dispatched arguments, "
+    "including fields requested by that receipt's submitted_fields_from_call. "
+    "A failed invocation can instead retain its submitted argument string and diagnostic. "
     "An object_ref identifies the original saved selection for reading or citation. original_read reopens it. "
     "For extended close reading, use tools(names=[], keep_readings=[...]) alongside other "
     "calls in the same decision; list the receipt handles to keep open for comparison. "
@@ -1112,95 +1126,11 @@ def reference_code_submission(result, call_id, exchanges):
     return {**result, "data": {**result["data"], "value": projected}}
 
 
-class SessionPrompt:
-    """A reading-segment opening followed by native exchanges and state updates."""
+class ResearchPrompt:
+    """Project the current scientific state for either conversation transport."""
 
     def __init__(self, frame, history, registry):
-        from grammosaic.assistant.workflows.search_feedback import SearchOverlap
-
         self.frame, self.history, self.registry = frame, history, registry
-        self._search_overlap = SearchOverlap()
-        self.exchanges = []
-        self._batch_receipts = {}
-        self._resource_versions = {}
-        self._new_observations = {}
-        self._new_navigation = {}
-        self._seen_navigation = {}
-        self._visible_evidence = {}
-        from grammosaic.assistant.workflows.working_evidence import EvidenceWindow
-
-        self.readings = EvidenceWindow()
-        self._read_segment = ReadSegment()
-        self._native_web_history = [
-            native for item in history for native in item.get("native_web_output", [])
-        ]
-        self._opening = None
-        self._last_frame = None
-
-    def _locate_evidence(self, frame):
-        """Publish a new observation's reading scope at the observation itself.
-
-        The supplementary directory covers cold readings and changed context.
-        A handoff repopulates it from the host's complete evidence index.
-        """
-        if "saved_evidence" not in frame:
-            self._new_observations.clear()
-            return
-        scopes = frame.get("evidence_scopes", {})
-        already_indexed = {e["result_ref"] for e in (self._last_frame or {}).get("saved_evidence", [])}
-        directory = []
-        for entry in frame.get("saved_evidence", []):
-            ref = entry["result_ref"]
-            if ref in already_indexed:
-                self._visible_evidence.pop(ref, None)
-                directory.append(entry)
-                continue
-            if ref not in self._visible_evidence and ref not in self._new_observations:
-                directory.append(entry)
-                continue
-            reading = dict(entry)
-            scope = scopes.get(reading.get("scope_key"))
-            if scope is not None:
-                reading["answers"] = scope["answers"]
-                del reading["scope_key"]
-            if ref in self._visible_evidence:
-                if not _same_json(self._visible_evidence[ref], reading):
-                    # Adoption can change after reading. Its latest value now belongs
-                    # in current state, even if the researcher later reverses it.
-                    del self._visible_evidence[ref]
-                    directory.append(entry)
-                continue
-            index, result = self._new_observations[ref]
-            if entry.get("tool") != result["tool"] or entry.get("status") != result["status"]:
-                directory.append(entry)
-                continue
-            details = {key: value for key, value in reading.items()
-                       if key not in result or not _same_json(result[key], value)}
-            details.pop("supplied_in_call", None)
-            # The producer's fresh reading already contains these facts, and its compact
-            # projection keeps them later. The cold directory still owns the saved summary.
-            if result.get("tool") in {"data.connections", "exploration.read", "exploration.sample"}:
-                details.pop("coverage", None)
-                details.pop("common_sample", None)
-            if details:
-                native = self.exchanges[index]
-                self.exchanges[index] = {**native, "output": json.dumps(
-                    {"evidence_scope": details, **result}, ensure_ascii=False
-                )}
-                self.readings.set_scope(native["call_id"], details)
-            self._visible_evidence[ref] = reading
-        current_ids = {entry["result_ref"] for entry in frame["saved_evidence"]}
-        directory.extend({"result_ref": ref, "availability": "absent_from_current_directory"}
-                         for ref in self._visible_evidence if ref not in current_ids)
-        self._new_observations.clear()
-        frame["saved_evidence"] = directory
-        if scopes:
-            used = {entry.get("scope_key") for entry in directory}
-            remaining = {key: value for key, value in scopes.items() if key in used}
-            if remaining:
-                frame["evidence_scopes"] = remaining
-            else:
-                frame.pop("evidence_scopes")
 
     def messages(self, guidance, skill_materials, evidence_index):
         catalogue = self.registry.catalogue()
@@ -1303,7 +1233,8 @@ class SessionPrompt:
                 ),
             },
             "active_skills": [
-                {key: material[key] for key in ("id", "part", "content")}
+                {key: material[key] for key in ("id", "part", "content", "method_references")
+                 if key in material and (key != "method_references" or material[key])}
                 for material in sorted(
                     skill_materials,
                     key=lambda item: part_order[(item["id"], item["part"])],
@@ -1368,6 +1299,100 @@ class SessionPrompt:
 
             frame = continuation_frame(frame)
         self._locate_evidence(frame)
+        return self.render(frame, guidance, text, continuation)
+
+
+class SessionPrompt(ResearchPrompt):
+    """A reading-segment opening followed by native exchanges and state updates."""
+
+    def __init__(self, frame, history, registry):
+        from grammosaic.assistant.workflows.search_feedback import SearchOverlap
+
+        super().__init__(frame, history, registry)
+        self._search_overlap = SearchOverlap()
+        self.exchanges = []
+        self._batch_receipts = {}
+        self._resource_versions = {}
+        self._new_observations = {}
+        self._new_navigation = {}
+        self._seen_navigation = {}
+        self._visible_evidence = {}
+        from grammosaic.assistant.workflows.working_evidence import EvidenceWindow
+
+        self.readings = EvidenceWindow()
+        self._read_segment = ReadSegment()
+        self._native_web_history = [
+            native for item in history for native in item.get("native_web_output", [])
+        ]
+        self._opening = None
+        self._last_frame = None
+
+    def _locate_evidence(self, frame):
+        """Publish a new observation's reading scope at the observation itself.
+
+        The supplementary directory covers cold readings and changed context.
+        A handoff repopulates it from the host's complete evidence index.
+        """
+        if "saved_evidence" not in frame:
+            self._new_observations.clear()
+            return
+        scopes = frame.get("evidence_scopes", {})
+        already_indexed = {e["result_ref"] for e in (self._last_frame or {}).get("saved_evidence", [])}
+        directory = []
+        for entry in frame.get("saved_evidence", []):
+            ref = entry["result_ref"]
+            if ref in already_indexed:
+                self._visible_evidence.pop(ref, None)
+                directory.append(entry)
+                continue
+            if ref not in self._visible_evidence and ref not in self._new_observations:
+                directory.append(entry)
+                continue
+            reading = dict(entry)
+            scope = scopes.get(reading.get("scope_key"))
+            if scope is not None:
+                reading["answers"] = scope["answers"]
+                del reading["scope_key"]
+            if ref in self._visible_evidence:
+                if not _same_json(self._visible_evidence[ref], reading):
+                    # Adoption can change after reading. Its latest value now belongs
+                    # in current state, even if the researcher later reverses it.
+                    del self._visible_evidence[ref]
+                    directory.append(entry)
+                continue
+            index, result = self._new_observations[ref]
+            if entry.get("tool") != result["tool"] or entry.get("status") != result["status"]:
+                directory.append(entry)
+                continue
+            details = {key: value for key, value in reading.items()
+                       if key not in result or not _same_json(result[key], value)}
+            details.pop("supplied_in_call", None)
+            # The producer's fresh reading already contains these facts, and its compact
+            # projection keeps them later. The cold directory still owns the saved summary.
+            if result.get("tool") in {"data.connections", "exploration.read", "exploration.sample"}:
+                details.pop("coverage", None)
+                details.pop("common_sample", None)
+            if details:
+                native = self.exchanges[index]
+                self.exchanges[index] = {**native, "output": json.dumps(
+                    {"evidence_scope": details, **result}, ensure_ascii=False
+                )}
+                self.readings.set_scope(native["call_id"], details)
+            self._visible_evidence[ref] = reading
+        current_ids = {entry["result_ref"] for entry in frame["saved_evidence"]}
+        directory.extend({"result_ref": ref, "availability": "absent_from_current_directory"}
+                         for ref in self._visible_evidence if ref not in current_ids)
+        self._new_observations.clear()
+        frame["saved_evidence"] = directory
+        if scopes:
+            used = {entry.get("scope_key") for entry in directory}
+            remaining = {key: value for key, value in scopes.items() if key in used}
+            if remaining:
+                frame["evidence_scopes"] = remaining
+            else:
+                frame.pop("evidence_scopes")
+
+    def render(self, frame, guidance, text, continuation):
         # Compare serialized projections, not aliases of mutable research objects.
         # Native exchanges remain in host order; ReadSegment builds the outgoing representation.
         current = json.loads(json.dumps(frame, ensure_ascii=False, sort_keys=True))
@@ -1467,7 +1492,7 @@ class SessionPrompt:
         ]
         return [*self._opening, *self.outgoing_exchanges()]
 
-    def close_read_batch(self, start):
+    def close_read_batch(self, start, *, code_work=False, read_only=True, code_compatible=True):
         # Native web calls and host continuations carry distinct authority and
         # provider-owned items. Their original message structure is preserved.
         if (
@@ -1477,7 +1502,8 @@ class SessionPrompt:
             and self.frame.get("current_request", {}).get("source")
             in {"actual_user_message", "linked_user_choice"}
         ):
-            self._read_segment.close(self.exchanges, start)
+            if read_only or (code_compatible and (code_work or self._read_segment.code_work)):
+                self._read_segment.close(self.exchanges, start, code_work=code_work)
 
     def extend(self, output):
         """Preserve every native output item, including opaque reasoning, in order."""
@@ -1575,6 +1601,9 @@ class SessionPrompt:
         self._batch_receipts.clear()
         self._opening = self._last_frame = None
         self._read_segment = ReadSegment()
+
+    def select_readings(self, references):
+        return self.readings.select(references)
 
     @property
     def condensed_calls(self):

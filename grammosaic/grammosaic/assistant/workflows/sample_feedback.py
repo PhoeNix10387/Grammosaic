@@ -33,6 +33,25 @@ def candidate_card_summary(card):
     }
 
 
+def variable_read_view(receipt, *, directory=False):
+    data, root = receipt["data"], receipt["result_ref"]
+    view = {**data, "items": candidate_definition_summaries(
+        data["items"], root + "#/data/items", directory=directory,
+    )}
+    if "source_tables" in data:
+        tables = []
+        for index, table in enumerate(data["source_tables"]):
+            lookup = table.get("object_lookup")
+            if isinstance(lookup, dict) and isinstance(lookup.get("objects"), list):
+                pointer = f"{root}#/data/source_tables/{index}/object_lookup/objects"
+                table = {**table, "object_lookup": {**lookup, "objects_ref": pointer}}
+            tables.append(table)
+        view["source_tables"] = tables
+    if receipt.get("object_ref") != root + "#/data/items":
+        view["items_ref"] = root + "#/data/items"
+    return view
+
+
 def candidate_definition_summaries(items, items_ref, *, directory=False):
     summaries = []
     for index, item in enumerate(items):
@@ -49,6 +68,8 @@ def candidate_definition_summaries(items, items_ref, *, directory=False):
             )
             if key in definition
         }
+        domain_ref = ({"value_domain_ref": items_ref + f"/{index}/definition/value_domain"}
+                      if isinstance(shown.get("value_domain"), dict) else {})
         if directory:
             summaries.append(
                 {
@@ -58,6 +79,7 @@ def candidate_definition_summaries(items, items_ref, *, directory=False):
                         for k in ("id", "name", "object_kind", "observation_unit")
                         if k in shown
                     },
+                    **domain_ref,
                     "definition_ref": items_ref + f"/{index}",
                 }
             )
@@ -75,6 +97,7 @@ def candidate_definition_summaries(items, items_ref, *, directory=False):
             {
                 "measurement": item["measurement"],
                 "definition": shown,
+                **domain_ref,
                 **(
                     {
                         "source_directory_read": {
@@ -240,6 +263,9 @@ def exploration_feedback(result, data, value):
                 "arguments": {"result_ref": result["result_ref"] + "#/data/value" + pointer},
             }
     base = result["result_ref"] + "#/data/value"
+    view["descriptive_ref"] = base + "/descriptive"
+    if "matching" in descriptive:
+        descriptive["matching_ref"] = base + "/descriptive/matching"
     if "variables" in value:
         view["variables"] = [
             exploration_column(variable, base + f"/variables/{i}")
@@ -255,13 +281,14 @@ def exploration_feedback(result, data, value):
     if len(columns) > 1:
         for column in columns:
             column.pop("source_code_counts", None)
-        for index, distribution in enumerate(descriptive.get("variables", [])):
-            for field in ("categories", "histogram"):
-                if distribution.get(field):
+    for index, distribution in enumerate(descriptive.get("variables", [])):
+        for field in ("categories", "histogram"):
+            if distribution.get(field):
+                if len(columns) > 1:
                     distribution.pop(field)
-                    distribution[field + "_read"] = evidence_read(
-                        base + f"/descriptive/variables/{index}/{field}"
-                    )
+                distribution[field + "_read"] = evidence_read(
+                    base + f"/descriptive/variables/{index}/{field}"
+                )
     if "cells" in (descriptive.get("pair") or {}):
         pointer = "/descriptive/pair/cells"
         details[pointer] = {
@@ -366,7 +393,50 @@ def variable_search_feedback(result, data):
     }
 
 
-def selected_exploration_reading(snapshot):
+def _missing_diagnosis_reading(diagnosis, members_ref):
+    """Surface the directly relevant groups; the entire denominator table stays addressable."""
+    from collections import defaultdict
+
+    groups = defaultdict(list)
+    for row in diagnosis["distributions"]:
+        if row["selected"]:
+            groups[(row["dimension"], row["unit"])].append(row)
+    highlights = []
+    for rows in groups.values():
+        # Compare numbers of affected members, not unqualified percentages in tiny groups.
+        rows.sort(key=lambda r: (-r["selected"], -r["eligible"], r["label"]))
+        highlights.extend(rows[:2])
+    reading = {k: v for k, v in diagnosis.items() if k not in {"distributions", "causes"}}
+    causes = diagnosis["causes"]
+    reading.update(
+        causes=causes[:6],
+        cause_entries=len(causes),
+        groups_with_most_selected_members=highlights,
+        total_group_rows=len(diagnosis["distributions"]),
+    )
+    if members_ref:
+        read = {"selection_ref": members_ref}
+        reading["original_records_read"] = {
+            "tool": "exploration.missing_records",
+            "arguments": read,
+        }
+        reading["member_names_read"] = {
+            "tool": "exploration.missing_records",
+            "arguments": {**read, "view": "members", "limit": 50},
+        }
+        reading["all_groups_read"] = {
+            "tool": "exploration.missing_records",
+            "arguments": {**read, "view": "groups", "limit": 20},
+        }
+        if len(causes) > 6:
+            reading["all_causes_read"] = {
+                "tool": "evidence.result",
+                "arguments": {"result_ref": members_ref + "/missing_diagnosis/causes"},
+            }
+    return reading
+
+
+def selected_exploration_reading(snapshot, members_ref=None):
     """Count actual selected source objects and observations with their own units."""
     from collections import Counter
 
@@ -399,6 +469,12 @@ def selected_exploration_reading(snapshot):
             selected_missing_pattern=members["missing_pattern"],
             unit=sample.get("missing_pattern_unit"),
         )
+    if (diagnosis := members.get("missing_diagnosis")) is not None:
+        reading["missing_diagnosis"] = _missing_diagnosis_reading(diagnosis, members_ref)
+        reading["member_examples"] = [
+            {k: site[k] for k in ("language_key", "society_key", "name") if site.get(k)}
+            for site in (members.get("sample_sites") or [])[:3]
+        ]
     if members.get("coverage") is not None:
         reading["selected_coverage"] = members["coverage"]
     observations = members["observations"]
@@ -429,3 +505,76 @@ def selected_exploration_reading(snapshot):
             key: dict(count) for key, count in counts.items()
         }
     return reading
+
+
+def missing_records_reading(page, base):
+    """Expose exact source addresses while keeping full row payloads in their receipt."""
+    if "members" not in page:
+        return page
+    members = []
+    for i, member in enumerate(page["members"][:3]):
+        site = member["site"]
+        columns = []
+        for j, column in enumerate(member["columns"]):
+            records = column["observations"]
+            ref = f"{base}/members/{i}/columns/{j}/observations"
+            examples = []
+            for k, record in enumerate(records[:2]):
+                row = record["observation"]
+                examples.append(
+                    {
+                        "record_kind": record["record_kind"],
+                        **{
+                            field: row[field]
+                            for field in (
+                                "name",
+                                "observation_id",
+                                "ordinal",
+                                "status",
+                                "semantic_reason",
+                                "physical_state",
+                                "source",
+                                "source_version",
+                                "raw_code",
+                            )
+                            if row.get(field) is not None
+                            and isinstance(row[field], (str, int, float))
+                        },
+                        "original_read": {
+                            "tool": "evidence.result",
+                            "arguments": {"result_ref": f"{ref}/{k}"},
+                        },
+                    }
+                )
+            columns.append(
+                {
+                    **{
+                        key: column[key]
+                        for key in ("column_id", "variable_id", "name", "reason", "cause")
+                        if column.get(key) is not None
+                    },
+                    **({"exclusions": column["exclusions"]}
+                       if set(column.get("exclusions", ())) - {column["reason"]} else {}),
+                    "record_count": len(records),
+                    "examples": examples,
+                    **({"records_ref": ref} if records else {}),
+                }
+            )
+        members.append(
+            {
+                "site": {
+                    k: site[k] for k in ("language_key", "society_key", "name") if site.get(k)
+                },
+                "columns": columns,
+            }
+        )
+    if len(page["members"]) > len(members):
+        return {
+            **page,
+            "members": members,
+            "page_member_count": len(page["members"]),
+            "member_ref_template": base + "/members/INDEX",
+            "reading_note": "Three example members. Open the exact member or column by page "
+            "index. Use view=members for the list of all selected names.",
+        }
+    return {**page, "members": members}

@@ -249,6 +249,15 @@ def test_owned_v3_reads_keep_original_terms_units_sources_and_permissions(additi
     assert page.status_code == 200, page.text
     assert page.json()["total"] == 8
     assert {row["weight"] for row in page.json()["rows"]} == {1 / 2}
+    sample_url = o.root + "/inputs/input-job/sample-membership"
+    params = {"input_id": o.input_id, "stage": "included", "offset": 1, "limit": 2}
+    assert o.b.get(sample_url, params=params).status_code == 404
+    membership = o.a.get(sample_url, params=params)
+    assert membership.status_code == 200, membership.text
+    saved_sample = membership.json()
+    assert saved_sample["denominator"] == value["input"]["sample_formation"]["stages"][-1]
+    assert saved_sample["next_offset"] == 3
+    assert {row["weight"] for row in saved_sample["rows"]} == {1 / 2}
     empty = o.a.post(
         o.root + "/inputs/input-job/contributions",
         json={"input_id": o.input_id, "scope": {"family_roots": [], "society_areas": None}},

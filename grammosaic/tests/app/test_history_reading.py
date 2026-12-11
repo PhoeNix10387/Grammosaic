@@ -139,6 +139,7 @@ def seed(client, research_id, *, activity_id=None):
                 research_id=research_id,
                 revision=1,
                 payload={
+                    "id": "saved-judgment", "kind": "evidence",
                     "title": "测量定义",
                     "summary": "只保留已核对的科学判断。",
                     "text": "独立保存的判断关键词 phonology。",
@@ -332,9 +333,12 @@ def test_progress_uses_frozen_run_and_explicit_interpretation(clients):
     assert progress()[0]["status"] == "正在拟合"
     with db.session() as session:
         first = session.get(RelationshipJobRow, "first")
-        first.payload = {**first.payload, "result_handle": "published"}
+        binding = {"input_job_id": "input", "input_id": "frozen-id", "content_result_id": "sealed"}
+        session.add(RelationshipJobRow(id="input", plan_id="frozen", research_id=rid, kind="input",
+                                       status="ready", generation=1, binding={}, payload={"input_id": "frozen-id"}))
+        first.payload = {**first.payload, **binding, "result_handle": "published"}
         session.add(
-            RelationshipResultRow(id="published", run_id="first", payload={"generation": 1})
+            RelationshipResultRow(id="published", run_id="first", payload={"generation": 1, **binding})
         )
         session.add(
             RelationshipJobRow(
@@ -360,6 +364,7 @@ def test_progress_uses_frozen_run_and_explicit_interpretation(clients):
                 payload={
                     "status": "active",
                     "record_type": "finding",
+                    "id": "finding", "kind": "evidence", "text": "各组仍有重叠",
                     "judgment_kind": "observation",
                     "title": "各组仍有重叠",
                     "targets": [{"kind": "result", "id": "published"}],
@@ -391,12 +396,15 @@ def test_method_catalog_uses_each_runs_original_working_version(clients):
             db.add(RelationshipPlanRow(id=pid, revision=1, research_id=rid, payload=frozen))
             db.flush()
             db.add(RelationshipRevisionRow(plan_id=pid, revision=1, payload=frozen))
+            binding = {"input_job_id": "input-" + jid, "input_id": "content-" + jid, "content_result_id": "sealed-" + jid}
+            db.add(RelationshipJobRow(id=binding["input_job_id"], plan_id=pid, research_id=rid, kind="input",
+                                      status="ready", generation=1, binding={}, payload={"input_id": binding["input_id"]}))
             db.add(RelationshipJobRow(id=jid, plan_id=pid, research_id=rid, status="succeeded",
                                       kind="run", generation=1, binding={},
                                       payload={"revision": 1, "created_at": f"2026-12-0{n}",
-                                               "result_handle": result_id}))
+                                               "result_handle": result_id, **binding}))
             db.flush()
-            db.add(RelationshipResultRow(id=result_id, run_id=jid, payload={"generation":1}))
+            db.add(RelationshipResultRow(id=result_id, run_id=jid, payload={"generation":1, **binding}))
         db.commit()
     endpoint = f"/api/researches/{rid}/history/work"
     catalog = ok(a.get(endpoint))
@@ -441,3 +449,91 @@ def test_history_retains_distinct_delivered_readings_of_one_visualization(client
         ("地图", "map"), ("谱系", "phylogeny")]
     assert all(item["activity_ids"] == [activity["id"]] for item in items)
     assert all(item["target"]["visualization_reading"]["object_keys"] == ["original-language"] for item in items)
+
+
+def test_overview_and_focused_memory_share_original_finding_and_selected_evidence(clients):
+    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.assistant.tasks.memory import current_memory
+
+    client, _, _ = clients
+    study = create(client)
+    rid = study["id"]
+    service = client.app.state.relationships.research
+    chart = {"kind": "code", "id": "proportions", "artifact_name": "comparison.view.json"}
+    selected = {**chart, "selection_ids": ["group-A"]}
+    with service.database.session() as session:
+        record = session.get(ResearchRecord, rid)
+        owner = record.owner_id
+        record.payload = {**record.payload, "question": "Which group has the larger proportion?"}
+        session.add(
+            CodeRunRow(
+                id="proportions",
+                research_id=rid,
+                operation_id=uuid4().hex,
+                payload={
+                    "status": "succeeded",
+                    "title": "Group comparison",
+                    "artifacts": [
+                        {"name": chart["artifact_name"], "view": {"title": "两组比例"}},
+                        {"name": "other.view.json", "view": {"title": "同一运行里的无关图"}},
+                    ],
+                },
+            )
+        )
+        for revision, (identity, extra) in enumerate(
+            [
+                ("old", {}),
+                (
+                    "current",
+                    {
+                        "supersedes": "old",
+                        "cited_locations": [chart, selected],
+                        "qualification": "只适用于有记录的语言。",
+                    },
+                ),
+                ("pending", {"status": "needs_review", "cited_locations": [chart]}),
+            ],
+            start=1,
+        ):
+            session.add(
+                MemoryRow(
+                    id=identity,
+                    research_id=rid,
+                    revision=revision,
+                    payload={
+                        "id": identity,
+                        "record_type": "finding",
+                        "kind": "evidence",
+                        "status": "active",
+                        "title": identity,
+                        "text": "有可比记录的语言",
+                        "targets": [chart],
+                        **extra,
+                    },
+                )
+            )
+        session.commit()
+    path = ok(client.get(f"/api/researches/{rid}/history/work"))["research_path"]
+    assert path["question"] == "Which group has the larger proportion?"
+    (finding,) = path["findings"]
+    assert (finding["id"], finding["activity_ids"], finding["qualification"]) == (
+        "current",
+        [],
+        "只适用于有记录的语言。",
+    )
+    assert [e["title"] for e in finding["evidence"]] == ["两组比例", "两组比例"]
+    assert [e["target"] for e in finding["evidence"]] == [chart, selected]
+    ref = {
+        "kind": "code",
+        "request": {
+            "kind": "code",
+            "run_id": chart["id"],
+            "artifact_name": chart["artifact_name"],
+            "selection_ids": ["group-A"],
+        },
+    }
+    frame = current_memory(service, owner, rid, None, [ref])
+    (current,) = (item for item in frame["entries"] if item["reading_role"] == "current")
+    assert current["id"] == finding["id"]
+    assert current["qualification"] == finding["qualification"]
+    assert current["evidence_objects"] == [e["target"] for e in finding["evidence"]]

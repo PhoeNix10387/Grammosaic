@@ -417,12 +417,22 @@ class LanguageSocietyReader:
                 return row
         raise ValueError(f"Unknown profile {profile_id!r}; inspect profiles()")
 
-    def objects(self, profile_id, side=None):
+    def objects(self, profile_id, side=None, *, object_ids=None):
         profile = self._profile(profile_id)
         if side not in (None, "language", "society"):
             raise ValueError("side must be 'language', 'society', or None")
         conditions, parameters = self._object_scope(profile, side)
-        return [self._decode_object(r) for r in self._rows("objects", conditions, parameters)]
+        selected = None if object_ids is None else _ids(object_ids)
+        if selected == []:
+            return []
+        if selected is not None:
+            placeholders = ",".join("?" for _ in selected)
+            conditions = f"({conditions}) AND object_id IN ({placeholders})"
+            parameters.extend(selected)
+        rows = self._rows("objects", conditions, parameters)
+        if selected is not None and (unknown := set(selected) - {r["object_id"] for r in rows}):
+            raise ValueError(f"Unknown object IDs for {profile_id}/{side}: {sorted(unknown)}")
+        return [self._decode_object(r) for r in rows]
 
     @staticmethod
     def _decode_object(row):

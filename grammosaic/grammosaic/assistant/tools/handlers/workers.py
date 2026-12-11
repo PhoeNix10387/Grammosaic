@@ -98,3 +98,86 @@ def review(tools, ctx, args, action):
     if action == "request":
         return {"value": {"reviews": reviewers.refresh(runtime, ctx, request=args)}}
     return {"value": reviewers.resolve(runtime, ctx, args)}
+
+
+def tool_specs(tools):
+    return (
+        (
+            "research.review.request",
+            (
+                "Request independent review of a consequential scientific choice, study "
+                "coherence or saved report."
+            ),
+            "Consult an independent reviewer about a consequential scientific choice or "
+            "the coherence of the study. Supply report_id when reviewing a saved report: "
+            "this selects that document and its evidence instead of the whole study. "
+            "Use the coordinator or a bounded worker for "
+            "detailed verification. The host also reviews changed scientific scope, findings "
+            "and closure without requiring this request. State the question and author rationale; "
+            "the reviewer reads facts first, reasoning second. Read status and opinions with "
+            "research.worker.read. Continue unrelated work or wait_background.",
+            ReviewRequest,
+            lambda ctx, args: review(tools, ctx, args, "request"),
+            "workspace_write",
+        ),
+        (
+            "research.review.resolve",
+            (
+                "Record evidence-linked treatment of independent review concerns, including "
+                "disagreement or limits."
+            ),
+            "Record actual treatment of each independent review concern by zero-based index. "
+            "Link current shared records containing checks, corrections, evidence-based "
+            "disagreement or acknowledged limits. A failed review is a failure, not approval. "
+            "No reviewer veto or additional user approval is needed. This cannot replace "
+            "the scientific work described in the response.",
+            ReviewResolve,
+            lambda ctx, args: review(tools, ctx, args, "resolve"),
+            "workspace_write",
+        ),
+        (
+            "research.worker.start",
+            (
+                "Assign an independent source reading or authorized calculation when a second "
+                "interpretation matters or another research question can proceed in parallel. "
+                "Also supports report comprehension checks."
+            ),
+            "Delegate a bounded, reading-heavy question or authorized computation to an "
+            "independent worker. Specify the question, why it matters, useful output and "
+            "actual source references, without prescribing the conclusion. The worker "
+            "can search original sources and return contrary findings or a flawed premise. "
+            "It has no parent conversation and cannot change expert guidance or adopt "
+            "research conclusions. Continue unrelated work; use wait_background when "
+            "waiting on it. Use purpose=readability with the actual report or displayed figures "
+            "for an independent reader's comprehension check; author reasoning and hidden "
+            "expert guidance are withheld. Use the feedback to revise the document, not as "
+            "scientific validation. Read research/worker for task design and synthesis.",
+            WorkerStart,
+            lambda ctx, args: invoke(tools, ctx, args, "start"),
+            "workspace_write",
+        ),
+        (
+            "research.worker.read",
+            (
+                "Read a worker's status, candidate findings, contrary evidence, gaps and "
+                "original references."
+            ),
+            "Read a child task's actual status, candidate findings, inspected scope, "
+            "contrary evidence, gaps and original evidence or artifact references. "
+            "Failed or stopped work may have partial outputs. Check consequential "
+            "sources before adopting findings; this is not independent corroboration "
+            "when it uses evidence already read by the main assistant.",
+            WorkerRead,
+            lambda ctx, args: invoke(tools, ctx, args, "read"),
+            "read",
+        ),
+        (
+            "research.worker.stop",
+            "Stop a child task and unfinished computation while preserving its saved work.",
+            "Stop a child task and its unfinished computation. Saved work remains "
+            "readable; stopping does not adopt any candidate finding.",
+            WorkerStop,
+            lambda ctx, args: invoke(tools, ctx, args, "stop"),
+            "workspace_write",
+        ),
+    )

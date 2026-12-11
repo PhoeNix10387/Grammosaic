@@ -1,5 +1,6 @@
 """Actual compact source reader using the existing isolated source fixture."""
 
+import json
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -104,6 +105,15 @@ def test_selected_read_save_open_and_zero_are_preserved(sources, tmp_path, monke
     assert {r["language_id"] for r in t.rows} == {"l1", "l3"}
     assert next(r for r in t.rows if r["language_id"] == "l1")["grambank:GB059"] == "GB059-0"
     assert next(r for r in t.rows if r["language_id"] == "l3")["dplace:EA066__status"] == "no_pair"
+    paired = next(r for r in t.rows if r["language_id"] == "l1")
+    assert paired["grambank:GB059__observation_ordinal"] == 1
+    assert paired["dplace:EA066__observation_ordinal"] == 1
+    assert json.loads(paired["correspondence_ids"]) == [
+        candidate.correspondence_id
+        for assigned in match.societies
+        for candidate in assigned.candidates
+        if candidate.selected
+    ]
     output = tmp_path / "compact"
     write_analysis_wide(h, t, output)
     import grammosaic.data.samples.analysis_wide_reader as module

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -10,6 +9,7 @@ from openai import RateLimitError
 from openai.types.responses import Response
 
 from grammosaic.platform.deepseek import DeepSeekClient, DeepSeekResponseError
+from tests.fixtures.provider import stub_responses_client
 
 
 def response():
@@ -56,9 +56,7 @@ def test_four_users_overlap_and_one_users_waiter_does_not_hold_global_capacity()
             return response()
 
         await client.close()
-        client.client = SimpleNamespace(
-            responses=SimpleNamespace(create=create),
-        )
+        client.client = stub_responses_client(create)
 
         async def call(owner):
             messages = [{"role": "user", "content": f"Private request for {owner}"}]
@@ -108,7 +106,7 @@ def test_global_capacity_and_cancelled_waiter_release_slots():
             finally:
                 active -= 1
 
-        client.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        client.client = stub_responses_client(create)
         tasks = [
             asyncio.create_task(
                 client.structured(owner_id="alice", messages=[], schema={}, name="Test")
@@ -150,9 +148,7 @@ def test_provider_rate_limit_is_local_and_capacity_is_reusable():
                 )
             return response()
 
-        client.client = SimpleNamespace(
-            responses=SimpleNamespace(create=create),
-        )
+        client.client = stub_responses_client(create)
 
         async def call(owner):
             return await client.structured(owner_id=owner, messages=[], schema={}, name="Test")

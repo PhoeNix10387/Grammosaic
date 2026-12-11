@@ -1,0 +1,62 @@
+{
+  "methods": [
+    "glm-link",
+    "inla",
+    "ordinal-logit",
+    "phylogenetic-bm",
+    "spde",
+    "factor-methods",
+    "famd",
+    "rubin-pooling",
+    "loo",
+    "ppc-discrepancy",
+    "empirical-quantile",
+    "chained-equations",
+    "predictive-mean-matching"
+  ],
+  "binary-design": [
+    "glm-link",
+    "inla",
+    "phylogenetic-bm",
+    "spde",
+    "within-between"
+  ],
+  "binary-settings": [
+    "phylogenetic-bm",
+    "phylogenetic-covariance",
+    "spde",
+    "pc-prior",
+    "matern-prior",
+    "spatial-example",
+    "spde-parameters",
+    "typology-spatial",
+    "typology-erratum",
+    "typology-settings"
+  ],
+  "binary-results": [
+    "within-between",
+    "phylogenetic-bm",
+    "spde",
+    "loo"
+  ],
+  "diagnostics": [
+    "ppc-discrepancy",
+    "predictive-check",
+    "ppc-statistics",
+    "ppc-errors",
+    "loo",
+    "psis",
+    "blocked-validation",
+    "probability-score"
+  ],
+  "inclusion": [
+    "missing-mechanism",
+    "phylogenetic-bm",
+    "spde",
+    "inla"
+  ],
+  "review": [
+    "ppc-discrepancy",
+    "loo"
+  ]
+}

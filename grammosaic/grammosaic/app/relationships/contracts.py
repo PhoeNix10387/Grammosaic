@@ -236,5 +236,6 @@ class OwnedPredictiveOverview(OwnedPredictiveReview):
     """Bound assistant summary; exact scientific detail belongs to the pinned review."""
     edition: str = Field(pattern=r"^[0-9a-f]{64}$")
     value: dict
+    method_references: list[dict[str, str]] = Field(default_factory=list)
     deferred_evidence_refs: list[str]
     reading_note: str

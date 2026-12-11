@@ -55,3 +55,11 @@ The independent reference removes cross-language covariances and retains all nui
 Each zero-sum factor block uses orthonormal coordinates T, giving X = X_L T and c = Tᵀ c_full. Evaluate the dependence hyperparameters at their saved posterior medians. The BM contribution is σ² B_L B_Lᵀ. For spatial precision Q, constraint H and language-level projection A, the spatial contribution is A [Q⁻¹ − Q⁻¹Hᵀ(HQ⁻¹Hᵀ)⁻¹HQ⁻¹] Aᵀ. Average the original society projection rows within each language before evaluating this expression. Continuous contrasts retain the frozen increment.
 
 The solver uses the constrained positive-definite system without jitter. A reciprocal condition number at or below the square root of machine precision after column scaling yields an unavailable estimate. The local approximation conditions on the fitted hyperparameters and does not propagate their uncertainty.
+
+## Method references
+
+The binary executor uses INLA. Family centering separates within- and between-family comparisons. [Rue, Martino & Chopin (2009)](https://doi.org/10.1111/j.1467-9868.2008.00700.x), [van de Pol & Wright (2009)](https://doi.org/10.1016/j.anbehav.2008.11.006).
+
+Sources for the tree basis, spatial field and their priors are given in [dependence structures](dependence.md#method-references). Sources for replicated-observation checks and PSIS-LOO are given in [prediction and evaluation](prediction.md#method-references).
+
+The conditional information-equivalent sample size is defined by the contrast-specific variance ratio above. Cite that implementation and the saved contrast for this quantity. A reference about MCMC sampling efficiency would describe a different estimand.

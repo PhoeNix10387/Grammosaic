@@ -4,6 +4,8 @@ For a posterior predictive check, choose an observable feature that could change
 
 For out-of-sample prediction, specify what is held out and what information remains available. In R, source `Sys.getenv("RESEARCH_VALIDATION_R")` and call `psis_loo(log_lik, observation_keys, chain_id=...)` for MCMC or explicitly supply `r_eff` when justified by the draw mechanism. Use the fitted likelihood contributions for the intended holdout scheme. Inspect Pareto k before interpreting scores. If the approximation is unreliable, consider direct refits or grouped cross-validation where the predictive question warrants it. Compare scores only for the same outcome, units and predictive task.
 
+For held-out categorical outcomes, distinguish the split design from the choice of probability score. If recommending both, cite the source for each choice. The Brier score evaluates predicted probabilities on the held-out cases.
+
 ## Reading a saved workbench binary check
 
 Read saved checks through `analysis.predictive` or `inclusion.predictive` according to the question. Distinguish prior and posterior prediction, original runs, statistics, grouping units, and denominators. complete, not_performed, and failed are actual states; an unperformed check has not passed. Checks are neither correctness certification nor mandatory stages of every study.

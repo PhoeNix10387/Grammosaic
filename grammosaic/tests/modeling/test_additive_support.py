@@ -77,14 +77,19 @@ def test_true_shared_support_all_combinations_no_r_and_separate_review_identity(
     )
 
 
-def test_joint_exclusions_reweights_then_scales_and_retains_all_missing_reasons():
+def test_joint_exclusions_reweights_then_scales_and_retains_all_missing_reasons(tmp_path):
+    from grammosaic.modeling.methods.sample_formation import (
+        MEMBERSHIP_FILE, SampleFormationSummary, read_membership_page
+    )
+
     source, catalog, spec, _ = fixture(["nominal", "continuous", "continuous"])
     source.variables[1].records[0].value = "missing data"
     source.variables[1].records[0].code = "NA"
     source.rows[0]["X1"] = "missing data"
     source.variables[2].records[0].value = None
     source.rows[0]["X2"] = None
-    facts = collect_support(*prepared(source, catalog, spec))
+    reader, spec = prepared(source, catalog, spec)
+    facts = collect_support(reader, spec)
     assert facts["counts"].contributions == 15
     assert facts["counts"].all_missing_reasons == {"X1:source_missing": 1, "X2:undetermined": 1}
     assert sorted({r["weight"] for r in facts["rows"]}) == [1 / 2, 1]
@@ -97,6 +102,44 @@ def test_joint_exclusions_reweights_then_scales_and_retains_all_missing_reasons(
         np.sqrt(weights @ ((values - expected) ** 2) / weights.sum())
     )
     assert sum(p.language_weight for p in term.distribution.points) == pytest.approx(8)
+    n = len(facts["rows"])
+    bm = dict(shape=[n, 1], entries=[(i, 0, 1.0) for i in range(n)], method="synthetic")
+    metadata = service._freeze_files(tmp_path, reader, facts, bm, {})
+    stages = metadata["sample_formation"]["stages"]
+    assert [(stage["stage"], stage["count"]) for stage in stages] == [
+        ("wide_rows", 16), ("candidates", 16), ("included", 15)
+    ]
+    assert stages[1]["exclusion_counts"] == facts["counts"].all_missing_reasons
+    assert stages[2]["total_weight"] == 8
+    members = {
+        stage: [
+            row.model_dump(mode="json")
+            for row in read_membership_page(
+                tmp_path / MEMBERSHIP_FILE,
+                input_id="synthetic",
+                summary=SampleFormationSummary.model_validate(metadata["sample_formation"]),
+                stage=stage,
+                offset=0,
+                limit=20,
+            ).rows
+        ]
+        for stage in ("candidates", "included")
+    }
+    excluded = next(row for row in members["candidates"] if row["exclusions"])
+    assert excluded["original_society_id"] == "s1"
+    assert excluded["weight"] is None
+    assert excluded["exclusions"] == [
+        {"variable_id": "X1", "reason": "source_missing"},
+        {"variable_id": "X2", "reason": "undetermined"},
+    ]
+    surviving = [
+        row for row in members["included"]
+        if row["language_object_key"] == excluded["language_object_key"]
+    ]
+    assert len(surviving) == 1 and surviving[0]["weight"] == 1
+    for row in members["included"]:
+        [origin] = row["origin_rows"]
+        assert reader.read_location(origin)["row_id"] in row["wide_record_ids"]
 
 
 @pytest.mark.parametrize(

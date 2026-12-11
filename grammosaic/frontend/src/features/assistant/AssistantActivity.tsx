@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "../../shared/api/client";
+import type { components } from "../../shared/api/generated";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 import { labels, type Event, type Task } from "./taskState";
@@ -142,6 +143,8 @@ const toolLabels: Record<string, string> = {
   "literature.read": "阅读文献",
   "literature.quote": "核对文献原文",
   "code.execute": "运行分析",
+  "code.edit": "编辑研究脚本",
+  "code.workspace": "查看研究脚本",
   "code.read": "查看分析进展",
   "code.artifact": "读取分析产物",
   "code.measurements": "核查新测量",
@@ -175,7 +178,16 @@ const toolLabels: Record<string, string> = {
   "workspace.reduction.read": "读取降维结果",
   "workspace.transform.read": "核查加工前后资料",
   "exploration.read": "探索资料分布",
+  "exploration.sample": "核查共同样本",
+  "exploration.missing_records": "核查缺失记录",
+  "exploration.pairing": "核查语言与社会配对",
+  "exploration.pairing_compare": "比较备选配对",
+  "exploration.sensitivity": "比较样本敏感性",
+  "exploration.imputation": "开展多重插补分析",
+  "exploration.masked_prediction": "检验遮蔽预测",
   "data.assets": "读取原始资料",
+  "data.source_schema": "核查原始资料的表和字段",
+  "data.wide_measurement": "核查宽表中的测量定义",
   "data.wide_schema": "核查资料结构",
   "data.wide_summary": "核查资料概况",
   "data.wide_page": "读取资料记录",
@@ -206,6 +218,7 @@ const recordOnly = new Set([
   "code.list",
   "analysis.job",
   "workspace.delegation.start",
+  "research.worker.read",
   "workspace.goal.save",
   "workspace.analysis.save",
   "workspace.requirement.save",
@@ -239,11 +252,88 @@ export type ActivityNames = {
   variables?: Record<string, string>;
   materials?: Record<string, string>;
 };
-function toolLabel(event: Event, names: ActivityNames) {
+const searchCollections: Record<string, string> = {
+  "variables.semantic": "变量", "variables.keyword": "变量",
+  "literature.catalogue": "文献", "literature.keyword": "文献", "literature.hybrid": "文献",
+  "web.search": "网页",
+};
+
+function namedSelection(names: string[], total: number) {
+  if (!names.length) return "";
+  return names.length === total && total <= 2 ? names.join("、") : `${names.slice(0, 2).join("、")}等 ${total} 项`;
+}
+
+// Official spellings for researcher-facing activity labels.
+const publicSourceLabels = {
+  wals: "WALS", grambank: "Grambank", dplace: "D-PLACE",
+  glottolog: "Glottolog", autotyp: "AUTOTYP", edge: "EDGE",
+} satisfies Record<components["schemas"]["SourceTableInput"]["source"], string>;
+
+function publicSourceLabel(source: unknown) {
+  if (typeof source !== "string" || !Object.hasOwn(publicSourceLabels, source)) return;
+  return publicSourceLabels[source as keyof typeof publicSourceLabels];
+}
+
+function operationTopic(event: Event, names: ActivityNames, task?: Task) {
   const tool = String(event.data.tool ?? "");
   const args = record(event.data.arguments);
+  const collection = searchCollections[tool];
+  if (collection) {
+    const topic = (args.rerank !== false && readable(args.rerank_query)) || readable(args.query);
+    if (topic) return {
+      active: `正在查找与“${topic}”有关的${collection}`,
+      done: `已检索与“${topic}”有关的${collection}`,
+      topic,
+    };
+  }
+  if (["variables.read", "variables.source"].includes(tool) && Array.isArray(args.ids)) {
+    const ids = args.ids.flatMap((id: unknown) => {
+      if (typeof id !== "string") return [];
+      const name = readable(names.variables?.[id]);
+      if (name) return [name];
+      const key = /^([a-z][a-z0-9-]{0,24}):([\w.-]{1,45})$/i.exec(id);
+      const source = key && publicSourceLabel(key[1].toLowerCase());
+      return key && source ? [`${source} ${key[2]}`] : [];
+    });
+    const selection = namedSelection(ids, args.ids.length);
+    if (selection) {
+      const subject = `${selection}的${tool === "variables.read" ? "测量定义" : "来源资料"}`;
+      return { active: `正在核查${subject}`, done: `已读取${subject}` };
+    }
+  }
+  if (tool === "data.source_schema") {
+    if (!args.source) return {active: "正在查看可用数据来源", done: "已读取可用数据来源"};
+    const source = publicSourceLabel(args.source) ?? "原始资料";
+    const table = readable(args.table);
+    const subject = args.table == null ? `${source} 的表和字段目录`
+      : table ? `${source} 的 ${table} 表字段定义` : `${source} 的字段定义`;
+    return { active: `正在查看 ${subject}`, done: `已读取 ${subject}` };
+  }
+  if (tool === "exploration.read") {
+    const variables = record(args.query).variables;
+    if (Array.isArray(variables)) {
+      const selected = variables.map(id => readable(names.materials?.[String(id)])).filter(Boolean);
+      const selection = namedSelection(selected, variables.length);
+      if (selection) return { active: `正在查看${selection}的分布`, done: `已读取${selection}的分布` };
+    }
+  }
+  if (tool === "code.artifact") {
+    const target = task?.products?.find(({ target }) => target.kind === "code" &&
+      target.id === args.run_id && target.artifact_name === args.name);
+    if (target) {
+      const format = target.artifact_category === "table" ? "数表" : "";
+      return { active: `正在核查${format}《${target.label}》`, done: `已读取${format}《${target.label}》` };
+    }
+  }
+}
+
+function toolLabel(event: Event, names: ActivityNames, task?: Task) {
+  const tool = String(event.data.tool ?? "");
+  const args = record(event.data.arguments);
+  const topic = operationTopic(event, names, task);
+  if (topic) return { tool, label: topic.active, quiet: false };
   const base =
-    toolLabels[tool] ??
+    operationDetail(tool, args) ?? toolLabels[tool] ??
     (recordOnly.has(tool)
       ? "查看研究记录"
       : tool.startsWith("workspace.trial.")
@@ -279,6 +369,38 @@ function toolLabel(event: Event, names: ActivityNames) {
     quiet: recordOnly.has(tool),
   };
 }
+
+function operationDetail(tool: string, args: Record<string, unknown>) {
+  if (tool === "exploration.sample") {
+    if (args.view === "formation") return "核查共同样本形成过程";
+    if (args.view === "members") return "核查共同样本成员";
+    if (args.view === "table") return "计算共同样本交叉表";
+  }
+  if (tool === "exploration.imputation" && args.mode === "coverage")
+    return "核查插补辅助变量覆盖";
+  if (tool === "code.workspace") {
+    if (args.action === "create" || args.action === "fork") return "保存研究脚本";
+    if (args.action === "search") return "查找研究脚本内容";
+  }
+}
+
+const completedOperationLabels: Record<string, string> = {
+  "data.assets": "已读取资料库可用状态",
+  "data.wide_schema": "已读取宽表的列和来源",
+  "data.wide_measurement": "已读取宽表中的测量定义",
+  "data.wide_summary": "已读取样本准备时的覆盖统计",
+  "data.wide_page": "已读取一页宽表记录",
+  "data.availability": "已读取记录的可用性说明",
+  "code.artifact": "已读取分析产物",
+  "code.edit": "脚本修订已保存",
+  "exploration.sample": "共同样本读取完成",
+  "exploration.missing_records": "缺失记录读取完成",
+  "exploration.pairing": "配对读取完成",
+  "exploration.pairing_compare": "备选配对比较完成",
+  "exploration.sensitivity": "样本敏感性比较完成",
+  "exploration.imputation": "插补检查完成",
+  "exploration.masked_prediction": "遮蔽预测检验完成",
+};
 
 type Operation = {
   id: number;
@@ -404,6 +526,33 @@ function operationState(item: Operation) {
   if (item.tool === "code.execute") return "已返回执行反馈";
   return "已完成";
 }
+
+export function AssistantOperationHistory({ task, events }: { task: Task; events: Event[] }) {
+  const operationsForRound = groupedOperations(operations(
+    events.filter((event) => event.generation === task.generation ||
+      (task.status === "stopped" && event.generation <= task.generation)),
+    {},
+    false,
+  )).filter((item) => item.tool === "code.workspace" || completedOperationLabels[item.tool]);
+  if (!operationsForRound.length) return null;
+  return (
+    <details className="assistant-research-operations">
+      <summary>样本与脚本操作</summary>
+      <ul className="assistant-recent-activity">
+        {operationsForRound.map((item) => (
+          <li key={item.id} data-state={item.state}>
+            <span>
+              {operationState(item)}：{item.label}
+              {item.count > 1 ? `（${item.count} 次）` : ""}
+            </span>
+            {timestamp(item.end ?? item.at)}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 function normalize(text: string) {
   return text.trim().replace(/\s+/g, " ");
 }
@@ -519,6 +668,7 @@ export function AssistantWebSources({ events }: { events: Event[] }) {
 
 const phaseEvents = new Set([
   "progress",
+  "model_progress",
   "model_started",
   "model_completed",
   "model_failed",
@@ -543,7 +693,9 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
         ? "等待补充回答"
         : undefined;
   const current = {
-    label: task.status === "succeeded" && waiting ? waiting : labels[task.status],
+    label: task.status === "queued" && task.interrupted_work
+      ? "已收到，当前这一步保存后先回答你"
+      : task.status === "succeeded" && waiting ? waiting : labels[task.status],
     event,
     active: pollingStatuses.has(task.status),
   };
@@ -579,22 +731,44 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
       return label(pending.has("code.execute") ? "助手正在检查代码执行问题" : "助手正在检查操作反馈");
     }
   }
-  const figureReady = currentStageEvents(events.filter(e => e.generation === task.generation))
-    .some(e => e.kind === "tool_completed" && e.data.tool === "chart.save" && e.data.status === "ok");
-  if (figureReady && (event.kind === "model_started" || event.kind === "model_completed" ||
-      (event.kind === "tool_completed" && event.data.tool === "chart.save" && status === "ok")))
-    return label("研究图已就绪，助手正在整理回复");
+  const stage = currentStageEvents(events.filter(e => e.generation === task.generation)).reverse();
+  const lastOperation = stage.find(e => e.kind === "tool_started" || e.kind === "tool_completed" ||
+    e.kind === "code_work" || e.kind === "result");
+  const started = lastOperation?.kind === "tool_completed"
+    ? stage.find(e => e.id < lastOperation.id && e.kind === "tool_started" &&
+        e.data.tool === lastOperation.data.tool)
+    : lastOperation?.kind === "tool_started" ? lastOperation : undefined;
+  const topic = started && operationTopic(started, names, task);
+  const receipt = lastOperation?.kind === "tool_completed" && lastOperation.data.status === "ok"
+    && !lastOperation.data.error ? lastOperation.data : undefined;
+  const execution = record(receipt?.execution);
+  const title = readable(execution.title);
+  let confirmed = receipt && (topic?.done ?? completedOperationLabels[String(receipt.tool)]);
+  if (receipt?.tool === "code.execute" && execution.status === "succeeded" && title)
+    confirmed = `已完成计算《${title}》`;
+  const preparing = confirmed && `${confirmed}，正在准备下一步`;
   switch (event.kind) {
+    case "model_progress":
+      if (event.data.state === "queued") return label("正在排队，等待助手");
+      if (event.data.state === "retrying") {
+        const reason = event.data.code === "provider_rate_limit" ? "模型服务请求受限"
+          : event.data.code === "provider_overloaded" ? "模型服务繁忙"
+          : event.data.code === "provider_connection" ? "模型连接中断"
+          : "模型请求暂遇问题";
+        return label(`${reason}，正在自动重试`);
+      }
+      if (event.data.state === "resumed") return label("助手已恢复响应");
+      return label(preparing ?? "助手正在工作");
     case "model_started":
-      return label("助手正在工作");
+      return label(preparing ?? (event.data.source === "surrogate" ? "正在连接助手" : "助手正在工作"));
     case "model_completed":
       if (Array.isArray(event.data.web_sources) && event.data.web_sources.length > 0)
         return label("已保存网页来源");
-      return label("助手正在工作");
+      return label(confirmed ?? "助手正在工作");
     case "model_failed":
       return label("模型请求失败，正在确认任务状态", false);
     case "tool_started":
-      return label(toolLabel(event, names).label);
+      return label(toolLabel(event, names, task).label);
     case "tool_completed": {
       const execution = record(event.data.execution).status;
       if (record(event.data.error).code === "invalid_input")
@@ -615,9 +789,13 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
               : "已保存网页读取记录",
         );
       }
-      return label("助手正在整理研究资料");
+      return label(confirmed ?? "助手正在整理研究资料");
     }
     case "code_work":
+      if (readable(event.data.title) && ["queued", "running", "succeeded"].includes(String(status))) {
+        const action = status === "running" ? "正在计算" : status === "queued" ? "排队等待计算" : "已完成计算";
+        return label(`${action}《${readable(event.data.title)}》`);
+      }
       if (status === "queued") return label(event.data.background ? "后台代码排队中" : "代码排队中");
       if (status === "running") return label(event.data.background ? "正在执行后台代码" : "正在执行代码");
       if (status === "succeeded") return label("代码执行完成，结果已保存", false);
@@ -639,6 +817,9 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
     case "stopped":
       return label("研究任务已停止", false);
     default:
+      if (lastOperation?.kind === "tool_started" && topic?.topic &&
+          /^(正在准备查找|正在等待查找|正在查找)(变量|文献)$/.test(String(event.data.text)))
+        return label(`${event.data.text}“${topic.topic}”`);
       return label(
         event.data.disposition === "continue"
           ? "本阶段已完成，正在接续"
@@ -691,22 +872,101 @@ export function AssistantMessages({
   );
 }
 
+const terminalStatuses = new Set<Task["status"]>([
+  "failed",
+  "interrupted",
+  "stale",
+  "stopped",
+]);
+
+export function showAssistantActivity(
+  task: Task,
+  events: Event[],
+  answerText: string | undefined,
+  eventsError: boolean,
+  connectionError?: string,
+) {
+  if (terminalStatuses.has(task.status)) return true;
+  if (answerText?.trim()) return false;
+  const receipt = [...events].reverse().find(
+    (event) => event.generation === task.generation && event.kind === "result",
+  )?.data;
+  if (receipt?.disposition === "deliver" && !receipt.report_review_wait) return false;
+  return (
+    pollingStatuses.has(task.status) ||
+    task.status === "waiting_for_input" ||
+    task.result?.disposition === "wait_background" ||
+    task.result?.disposition === "wait_researcher" ||
+    !!task.result?.report_review_wait ||
+    eventsError ||
+    !!connectionError
+  );
+}
+
+function TaskRetry({
+  retry,
+  disabled,
+}: {
+  retry: () => Promise<unknown>;
+  disabled?: boolean;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const tryAgain = async () => {
+    setPending(true);
+    setError("");
+    try {
+      await retry();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <>
+      <button type="button" disabled={disabled || pending} onClick={() => void tryAgain()}>
+        {pending ? "正在提交重试" : "重试本轮"}
+      </button>
+      {error && (
+        <p className="assistant-activity-error" role="alert">
+          重试未确认。{error}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function AssistantActivity({
   task,
   events,
   error,
   names = {},
   onRetry,
+  connectionError,
+  onRefreshStatus,
+  onRetryTask,
+  retryTaskDisabled,
 }: {
   task: Task;
   events: Event[];
   error: boolean;
   names?: ActivityNames;
   onRetry?: () => void;
+  connectionError?: string;
+  onRefreshStatus?: () => void;
+  onRetryTask?: () => Promise<unknown>;
+  retryTaskDisabled?: boolean;
 }) {
   const phase = assistantPhase(task, events, names);
-  const live = phase.active && !error;
-  const items = operations(currentStageEvents(events), names, live);
+  const intent = task.status === "running" && events.find(
+    event => event.generation === task.generation && event.kind === "work_intent",
+  )?.data.text;
+  const terminal = terminalStatuses.has(task.status);
+  const transportError = error || !!connectionError;
+  const live = phase.active && !transportError;
+  const phaseLabel = task.status === "failed" ? "本轮任务失败" : phase.label;
+  const items = operations(currentStageEvents(events), names, phase.active);
   // The audit trail keeps both attempts. Only unresolved questions belong in the status.
   const savedQuestions = new Set<string>();
   const outstanding = items.slice().reverse().filter(item => {
@@ -715,12 +975,13 @@ export function AssistantActivity({
     if (item.state === "completed") savedQuestions.add(key);
     return item.state !== "failed" || !savedQuestions.has(key);
   }).reverse();
-  const groups = task.status === "running" ? [] : groupedOperations(outstanding);
+  const groups = pollingStatuses.has(task.status) ? [] : groupedOperations(outstanding);
   const recent = groups
     .filter((item) => item.state !== "running" && item.state !== "completed")
     .slice(-2);
   return (
     <section className="assistant-activity" aria-label="助手工作进展">
+      {typeof intent === "string" && <p className="assistant-work-intent" role="note">{intent}</p>}
       <div
         className="assistant-current-action"
         role="status"
@@ -731,26 +992,50 @@ export function AssistantActivity({
           data-state={task.status}
           data-active={live || undefined}
         />
-        <strong>{phase.label}</strong>
+        <strong>
+          {transportError && !terminal ? `上次确认的状态：${phaseLabel}` : phaseLabel}
+        </strong>
         {timestamp(phase.event?.at)}
       </div>
+      {terminal && task.error && (
+        <p className="assistant-activity-error" role="alert">{task.error}</p>
+      )}
       {error && (
-        <p className="assistant-activity-error" role="alert">
-          暂时无法读取工作进展；已收到的记录仍保留。
+        <div>
+          <p className="assistant-activity-error" role="alert">
+            暂时无法读取工作进展，已收到的记录仍保留。
+          </p>
           {onRetry && (
             <button type="button" onClick={onRetry}>
               重试读取进展
             </button>
           )}
-        </p>
+        </div>
+      )}
+      {connectionError && (
+        <div>
+          <p className="assistant-activity-error" role="alert">{connectionError}</p>
+          {onRefreshStatus && (
+            <button type="button" onClick={onRefreshStatus}>
+              重试读取任务状态
+            </button>
+          )}
+        </div>
+      )}
+      {task.status === "failed" && onRetryTask && (
+        <TaskRetry
+          key={`${task.research_id}:${task.id}:${task.generation}`}
+          retry={onRetryTask}
+          disabled={retryTaskDisabled}
+        />
       )}
       {!!recent.length && (
         <ul className="assistant-recent-activity" aria-label="需留意的操作">
           {recent.map((item) => (
             <li key={item.id} data-state={item.state}>
               <span>
-                {operationState(item)} · {item.label}
-                {item.count > 1 ? ` · ${item.count} 次` : ""}
+                {operationState(item)}：{item.label}
+                {item.count > 1 ? `（${item.count} 次）` : ""}
               </span>
               {timestamp(item.end ?? item.at)}
             </li>

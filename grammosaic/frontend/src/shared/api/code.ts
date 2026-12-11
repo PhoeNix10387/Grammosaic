@@ -29,6 +29,8 @@ export const codeApi = {
     request<CodeRunSummary[]>(root(research), { signal }),
   read: (research: string, id: string, signal?: AbortSignal) =>
     request<CodeRun>(`${root(research)}/${encodeURIComponent(id)}`, { signal }),
+  script: (research: string, id: string, name: string, signal?: AbortSignal) =>
+    request<string>(`${root(research)}/${encodeURIComponent(id)}/scripts/${encodeURIComponent(name)}`, { signal }),
   findings: (
     research: string,
     id: string,

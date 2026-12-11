@@ -17,7 +17,7 @@ export function useAssistant(
 ) {
   const id = study.server.id;
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [pausedResearch, setPausedResearch] = useState<string>();
+  const [pausedResearch, setPausedResearch] = useState<{ id: string; reason: string }>();
   const [error, setError] = useState("");
   const [connectionError, setConnectionError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -39,6 +39,7 @@ export function useAssistant(
   const synchronizing = useRef<{ id: string; promise: Promise<void> } | null>(
     null,
   );
+  const [loadedTaskScope, setLoadedTaskScope] = useState<string>();
   const [pollTag, setPollTag] = useState<string>();
   const requests = useRef(0);
   const pollSnapshot = useRef<{ id: string; tag: string; tasks: Task[] } | undefined>(undefined);
@@ -95,7 +96,7 @@ export function useAssistant(
   );
   const refresh = useCallback(async (conditional = false) => {
     const sequence = ++requests.current;
-    let paused = false;
+    let pauseReason: string | null = null;
     const cached = conditional && pollSnapshot.current?.id === id ? pollSnapshot.current : undefined;
     let tag: string | null = null;
     let unchanged = false;
@@ -106,7 +107,7 @@ export function useAssistant(
         return cached.tasks;
       }
       tag = response.headers.get("ETag");
-      paused = response.headers.get("X-Grammosaic-Assistant-Paused") === "usage-limit";
+      pauseReason = response.headers.get("X-Grammosaic-Assistant-Paused");
       return response.json();
     });
     if (
@@ -118,8 +119,9 @@ export function useAssistant(
         setConnectionError("");
         return values;
       }
-      setPausedResearch(paused ? id : undefined);
+      setPausedResearch(pauseReason ? { id, reason: pauseReason } : undefined);
       setTasks(values.sort((a, b) => a.created_at.localeCompare(b.created_at)));
+      setLoadedTaskScope(id);
       const state = JSON.stringify(
         values.map(({ id, generation, version, status }) => [
           id,
@@ -181,6 +183,7 @@ export function useAssistant(
   useEffect(() => {
     live.current = true;
     setTasks([]);
+    setLoadedTaskScope(undefined);
     setConnectionError("");
     setFollowedTaskId(undefined);
     synchronizedTasks.current = "";
@@ -234,7 +237,10 @@ export function useAssistant(
     references: ResearchObjectReference[] = [],
     viewing?: ResearchObjectReference,
   ) => {
-    const key = JSON.stringify([id, task.id, action, reply, references]);
+    const key = JSON.stringify([
+      id, task.id, action, reply, references,
+      action === "continue" ? task.generation : undefined,
+    ]);
     if (!commands.current.has(key)) {
       if (action === "reply") {
         await beforeSend?.(references);
@@ -242,6 +248,11 @@ export function useAssistant(
       }
       const current = await request<Task>(`/researches/${id}/tasks/${task.id}`);
       if (action === "stop" && !activeTask(current)) return current;
+      if (
+        action === "continue" &&
+        (current.generation !== task.generation || current.status !== task.status)
+      )
+        throw new Error("原讨论已变化，请核对最新状态后重试。");
       if (
         action === "reply" &&
         (current.generation !== task.generation ||
@@ -334,8 +345,10 @@ export function useAssistant(
     try {
       return await fn();
     } catch (e) {
-      if (e instanceof ApiError && e.code === "research_token_limit" && ownerScope.current === id)
-        setPausedResearch(id);
+      if (e instanceof ApiError && ownerScope.current === id) {
+        if (e.code === "research_token_limit") setPausedResearch({ id, reason: "usage-limit" });
+        if (e.code === "research_usage_unavailable") setPausedResearch({ id, reason: "usage-unavailable" });
+      }
       if (
         !operationInFlight.current ||
         confirmedDuringRequest.current !== operationInFlight.current
@@ -425,8 +438,31 @@ export function useAssistant(
         throw e;
       }
     }, true);
+  const replaceMessage = (
+    eventId: number,
+    text: string,
+    references: ResearchObjectReference[],
+  ) => perform(async () => {
+    const key = JSON.stringify([id, "replace-message", eventId, text, references]);
+    if (!commands.current.has(key)) {
+      await beforeSend?.(references);
+      await study.flush();
+      commands.current.set(key, {
+        operation_id: operationId(), event_id: eventId, text, references,
+      });
+    }
+    const value = await request<Task>(`/researches/${id}/messages/replace`, {
+      method: "POST",
+      body: JSON.stringify(commands.current.get(key)),
+    });
+    commands.current.delete(key);
+    acceptTask(value);
+    return value;
+  }, true);
   return {
-    usagePaused: pausedResearch === id,
+    loadingTasks: loadedTaskScope !== id,
+    usagePaused: pausedResearch?.id === id,
+    usagePauseReason: pausedResearch?.id === id ? pausedResearch.reason : undefined,
     pollTag,
     tasks: tasks.filter((task) => !task.worker),
     workerTasks: tasks.filter(
@@ -497,6 +533,7 @@ export function useAssistant(
       return value.id;
     },
     send,
+    replaceMessage,
     stopAll,
     command: (
       task: Task,
@@ -512,4 +549,6 @@ export function useAssistant(
   };
 }
 
-export type Assistance = ReturnType<typeof useAssistant>;
+type AssistantController = ReturnType<typeof useAssistant>;
+export type Assistance = Omit<AssistantController, "replaceMessage"> &
+  Partial<Pick<AssistantController, "replaceMessage">>;

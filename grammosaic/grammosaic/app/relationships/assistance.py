@@ -1,5 +1,6 @@
 """Application-owned result/focus bridge for the M/A version dispatcher."""
 
+from grammosaic.app.relationships.published import published_result_matches
 from grammosaic.app.storage import (
     RelationshipJobRow,
     RelationshipPlanRow,
@@ -11,7 +12,6 @@ from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.modeling.methods.additive_contracts import CONTRACT as ADDITIVE_CONTRACT
 
 CONTRACTS = (ADDITIVE_CONTRACT,)
-PUBLISHED_RESULT_STATUSES = {"running", "succeeded", "failed", "stopped", "interrupted"}
 
 
 def validate_focus_shape(view):
@@ -89,12 +89,7 @@ def freeze_focus(session, research_id, view):
             raise NotFoundError
         if (
             run.plan_id != plan.id
-            or run.status not in PUBLISHED_RESULT_STATUSES
-            or run.generation != result.payload["generation"]
-            or run.payload["result_handle"] != result.id
-            or run.payload["input_job_id"] != result.payload["input_job_id"]
-            or run.payload["input_id"] != result.payload["input_id"]
-            or run.payload["content_result_id"] != result.payload["content_result_id"]
+            or not published_result_matches(session, run, result)
             or run.payload["revision"] != view["analysis_revision"]
             or result.payload["input_job_id"] != view.get("analysis_input_job")
             or result.payload["input_id"] != view.get("analysis_input_id")

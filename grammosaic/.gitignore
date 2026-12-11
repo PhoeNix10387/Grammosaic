@@ -23,4 +23,6 @@ var/
 /frontend/dist/
 /frontend/public/snapshot/
 /frontend/tsconfig.tsbuildinfo
+/.playwright-cli/
+/output/playwright/
 scripts/dev/env.local.sh

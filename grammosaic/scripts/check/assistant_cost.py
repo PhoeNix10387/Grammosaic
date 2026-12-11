@@ -12,17 +12,18 @@ from itertools import pairwise
 from os.path import commonprefix
 from pathlib import Path
 
+from grammosaic.assistant.tasks.usage import codex_step_usage, is_codex_receipt, weighted_receipt
 from grammosaic.platform.deepseek import reported_input_cache
 
 CANONICAL_REQUEST_FIELDS = ("tools", "schema", "input")
 
 
-def read_tasks(database, users):
+def read_tasks(database, users, *, codex_steps=None):
     # Extract diagnostic fields in SQLite. Research text, model prompts and responses stay local.
     filters = "WHERE u.username COLLATE NOCASE IN (" + ",".join("?" for _ in users) + ")"
     rows = database.execute(
         f"""
-        SELECT t.id, e.generation, json_extract(e.payload,'$.kind'),
+        SELECT t.research_id, t.id, e.generation, json_extract(e.payload,'$.kind'),
           json_extract(e.payload,'$.data.call_id'), json_extract(e.payload,'$.data.model_call_id'),
           json_extract(e.payload,'$.data.metrics'), json_extract(e.payload,'$.data.response.usage'),
           json_extract(e.payload,'$.data.decision.step.kind'),
@@ -34,14 +35,23 @@ def read_tasks(database, users):
         {filters if users else ""}
         {"AND" if users else "WHERE"} json_extract(e.payload,'$.kind') IN
           ('model_started','model_completed','late_model_completed','model_failed','late_model_failed',
-           'tool_completed','decision','message','result')
+           'external_call_unknown','tool_completed','decision','message','result')
+        AND (json_extract(e.payload,'$.kind') <> 'external_call_unknown' OR NOT EXISTS (
+          SELECT 1 FROM workspace_task_events terminal
+          WHERE terminal.task_id=e.task_id AND terminal.generation=e.generation
+            AND json_extract(terminal.payload,'$.data.call_id')=json_extract(e.payload,'$.data.call_id')
+            AND json_extract(terminal.payload,'$.kind') IN
+              ('model_completed','late_model_completed','model_failed','late_model_failed')
+        ))
         ORDER BY e.id
         """,
         users,
     )
     tasks = defaultdict(lambda: (Counter(), defaultdict(set), {}))
+    threads = defaultdict(dict)
     first_message = {}
     for (
+        research,
         task,
         generation,
         kind,
@@ -84,12 +94,39 @@ def read_tasks(database, users):
         else:
             metrics = json.loads(raw or "{}")
             usage = json.loads(used or "{}")
+            if kind == "external_call_unknown" and not is_codex_receipt(metrics):
+                continue
             stats["model_terminal_events"] += 1
-            if call:
-                inputs[call] = metrics.get("input_tokens", usage.get("input_tokens"))
             if kind.endswith("failed"):
                 stats["model_failed"] += 1
-            for key in ("input_tokens", "output_tokens", "latency_ms", "queue_ms"):
+            for key in ("latency_ms", "queue_ms"):
+                value = metrics.get(key)
+                if value is None:
+                    value = usage.get(key)
+                if value is not None:
+                    stats[key] += value
+                    stats[key + "_observations"] += 1
+            if is_codex_receipt(metrics):
+                if metrics.get("codex_not_sent"):
+                    stats["not_sent"] += 1
+                    continue
+                receipt = codex_step_usage(metrics, threads[research])
+                if receipt is None:
+                    stats["codex_usage_unavailable"] += 1
+                else:
+                    stats["codex_usage_observations"] += 1
+                    for key, value in receipt.items():
+                        stats["codex_" + key] += value
+                    stats["codex_weighted_tokens"] += weighted_receipt(receipt, None)
+                if codex_steps is not None:
+                    codex_steps.append({
+                        "task": task, "generation": generation, "call": call, "kind": kind,
+                        "usage": receipt, "weighted_tokens": weighted_receipt(receipt, None),
+                    })
+                continue
+            if call:
+                inputs[call] = metrics.get("input_tokens", usage.get("input_tokens"))
+            for key in ("input_tokens", "output_tokens"):
                 value = metrics.get(key)
                 if value is None:
                     value = usage.get(key)
@@ -283,6 +320,9 @@ def main(argv=None):
         "--tasks", action="store_true", help="Include totals by task and generation"
     )
     parser.add_argument(
+        "--codex-steps", action="store_true", help="Include individually attributable CLI receipts"
+    )
+    parser.add_argument(
         "--wire",
         action="store_true",
         help=(
@@ -291,8 +331,9 @@ def main(argv=None):
         ),
     )
     args = parser.parse_args(argv)
+    codex_steps = [] if args.codex_steps else None
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        tasks = read_tasks(db, args.user)
+        tasks = read_tasks(db, args.user, codex_steps=codex_steps)
         wire = request_carryover(db, args.user) if args.wire else None
     total = Counter()
     for stats in tasks.values():
@@ -302,6 +343,8 @@ def main(argv=None):
         report["wire"] = wire
     if args.tasks:
         report["tasks"] = tasks
+    if codex_steps is not None:
+        report["codex_steps"] = codex_steps
     print(json.dumps(report, indent=2, sort_keys=True))
 
 

@@ -376,3 +376,49 @@ def test_retained_plan_shares_exact_fields_while_versions_and_scopes_stay_inline
     assert (plan["id"], plan["version"], plan["scope"]) == ("p", 2, {"families": ["changed"]})
     assert plan["definition"]["parameters"]["phylogeny"] == {"sigma": 1.0}
     assert second["data"]["value"]["choice_reasons"] == reasons
+
+
+@pytest.mark.parametrize("status", ["queued", "running", "failed", "timed_out"])
+def test_seen_code_status_keeps_repair_and_frozen_input_readers(status):
+    import json
+
+    from grammosaic.assistant.workflows.working_evidence import EvidenceWindow
+
+    reader = {"tool": "code.read", "arguments": {"run_id": "r", "input_file": "observations"}}
+    value = {"id": "r", "status": status, "background": True, "resolved_files": [{
+        "kind": "run_input", "name": "observations", "preview": ["first row"] * 150,
+        "preview_read": reader,
+    }]}
+    if status in {"failed", "timed_out"}:
+        value.update(error="Execution failed", failure={"retry": {"tool": "code.execute"}})
+    record = receipt("code.read", value, "result:run")
+    original = json.dumps(record)
+    window = EvidenceWindow()
+    window.observe("call", record)
+    assert window.project("call", original) == original
+    window.begin_batch()
+    projected = json.loads(window.project("call", original))
+    window.select(["result:run"])
+    assert window.project("call", original) == original
+    kept = projected["data"]["value"]
+    assert kept["status"] == status
+    assert kept["files"][0]["preview_read"] == reader
+    assert "preview" not in kept["files"][0]
+    assert kept.get("failure") == value.get("failure")
+    assert projected["original_read"]["arguments"]["result_ref"] == "result:run"
+
+
+@pytest.mark.parametrize("tool", ["code.workspace", "code.edit"])
+def test_previous_script_change_keeps_its_pinned_reader(tool):
+    import json
+    from grammosaic.assistant.workflows.working_evidence import EvidenceWindow
+
+    pin = {"name": "analysis.R", "revision": "r1"}
+    value = {**pin, "read": {"tool": "code.workspace", "arguments": {"action": "read", **pin}},
+             "notes": "saved metadata " * 80}
+    record = receipt(tool, value, "result:edit")
+    window = EvidenceWindow()
+    window.observe("write", record, is_read=False)
+    window.begin_batch()
+    carried = json.loads(window.project("write", json.dumps(record)))["data"]["value"]
+    assert carried == {**pin, "read": value["read"]}

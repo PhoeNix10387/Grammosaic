@@ -1,6 +1,8 @@
 """Build row selections and column definitions from the prepared sources."""
 
-SUPPLEMENTAL = {"autotyp", "glottolog", "edge"}
+from .source_catalog import MEASUREMENT_SOURCES, PUBLIC_SOURCES
+
+SUPPLEMENTAL = set(PUBLIC_SOURCES).difference(MEASUREMENT_SOURCES)
 
 LONG_COLUMNS = [
     "observation_id",

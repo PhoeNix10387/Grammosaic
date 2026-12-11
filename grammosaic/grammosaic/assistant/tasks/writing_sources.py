@@ -97,10 +97,29 @@ def located_writing_source(reference, load):
     }
 
 
-def source_entries(results):
-    """Only actual returned source content is supplied as a writing basis."""
+def source_entries(results, *, cache=None):
+    # A direct source receipt is immutable. A selected passage may acquire its
+    # parent later, so resolve those receipts against the current collection.
     entries = {}
     for ref, receipt in results.items():
+        if receipt["tool"] not in _DIRECT and receipt["tool"] != "evidence.result":
+            continue
+        if cache is None or receipt["tool"] == "evidence.result":
+            projected = _source_entries(results, [(ref, receipt)])
+        else:
+            cached = cache.get(ref)
+            if cached is None or cached[0] is not receipt:
+                cached = cache[ref] = (receipt, _source_entries(results, [(ref, receipt)]))
+            projected = cached[1]
+        entries.update(projected)
+    # Retention is a mutable research property; callers decorate their own copies.
+    return {ref: dict(item) for ref, item in distinct_passages(entries).items()}
+
+
+def _source_entries(results, receipts):
+    """Only actual returned source content is supplied as a writing basis."""
+    entries = {}
+    for ref, receipt in receipts:
         if receipt["status"] != "ok":
             continue
         tool = receipt["tool"]
@@ -190,7 +209,7 @@ def source_entries(results):
                     continue
                 reading.update(reading_kind=kind, answers=answers)
             entries[target] = _entry(target, tool, reading)
-    return distinct_passages(entries)
+    return entries
 
 
 def distinct_passages(entries):

@@ -121,3 +121,88 @@ def test_same_research_stops_concurrent_reader_after_crossing_even_after_restart
     with pytest.raises(DeepSeekResponseError, match="Incomplete provider usage"):
         asyncio.run(caller("other", "b").respond(name="unmetered", input=[]))
     assert len(calls) == 2
+
+
+def test_codex_differences_cross_tasks_and_exclude_legacy_usage(tmp_path, monkeypatch):
+    db = Database("sqlite+pysqlite:///" + str(tmp_path / "events.sqlite"))
+    with db.session() as session:
+        session.execute(text("create table workspace_tasks(id text primary key,research_id text)"))
+        session.execute(text("create table workspace_task_events(id integer primary key,task_id text,payload json)"))
+        session.execute(text("insert into workspace_tasks values ('main','r'),('review','r')"))
+        session.commit()
+
+    def save(task, metrics, kind="model_completed"):
+        return journal(task, kind, {"metrics": metrics})
+
+    def journal(task, kind, data):
+        with db.session() as session:
+            session.execute(
+                text("insert into workspace_task_events(task_id,payload) values (:t,:p)"),
+                {"t": task, "p": json.dumps({"kind": kind, "data": data})},
+            )
+            session.commit()
+        return True
+
+    def read():
+        ledger = accounting.ResearchUsage(db)
+        ledger.provider = "codex"
+        return ledger
+
+    def cli(thread, total, resumed=True, **flags):
+        return {
+            "codex_thread_id": thread,
+            "codex_resumed": resumed,
+            "codex_thread_usage": dict(zip(accounting.CODEX_FIELDS, total)),
+            **flags,
+        }
+
+    ledger = read()
+    save("main", {"cache_miss_tokens": 6_000_000, "output_tokens": 1_000_001})
+    save("main", cli("original", (9646, 0, 103), resumed=False))
+    assert ledger.total("r") == (10058, False)
+    save("review", cli("other", (100, 90, 12), resumed=False))
+    save("review", cli("original", (28194, 9472, 1205)), "late_model_failed")
+    save("main", cli("original", (), codex_not_sent=True), "model_failed")
+    save("review", cli("original", (53446, 28928, 1473)))
+    assert ledger.total("r") == read().total("r") == (30468, False)
+
+    sent = []
+
+    class Provider:
+        async def respond(self, **kwargs):
+            sent.append(kwargs["name"])
+            await asyncio.sleep(0.05)
+            return {}, cli("original", (53457, 28929, 1474))
+
+    async def concurrently():
+        clients = [
+            LoggedClient(Provider(), lambda kind, data, task=task: journal(task, kind, data),
+                         threading.Event(), usage=read(), research_id="r")
+            for task in ("main", "review")
+        ]
+        return await asyncio.gather(
+            *(client.respond(name="research_step", input=[]) for client in clients),
+            return_exceptions=True,
+        )
+
+    monkeypatch.setattr(accounting, "RESEARCH_TOKEN_LIMIT", 30480)
+    assert all(isinstance(result, DeepSeekResponseError) and result.code == "research_token_limit"
+               for result in asyncio.run(concurrently()))
+    assert sent == ["research_step"] and ledger.total("r") == read().total("r") == (30482, False)
+    monkeypatch.setattr(accounting, "RESEARCH_TOKEN_LIMIT", 10_000_000)
+    save("review", cli("original", (), codex_usage_incomplete=True), "model_failed")
+    save("review", cli("original", (70000, 30000, 1500)))
+    save("review", cli("original", (71000, 30500, 1500)))
+    assert ledger.total("r") == read().total("r") == (30982, True)
+    with pytest.raises(accounting.ResearchUsageUnavailable):
+        ledger.admit("r")
+
+
+@pytest.mark.parametrize("totals", [(50, 20, 3), (150, 110, 3), (150, 20, 0), (99, 110, 3)])
+def test_codex_rejects_inconsistent_counter_differences(totals):
+    threads = {"t": (100, 20, 2)}
+    assert accounting.codex_step_usage({
+        "codex_thread_id": "t",
+        "codex_resumed": True,
+        "codex_thread_usage": dict(zip(accounting.CODEX_FIELDS, totals)),
+    }, threads) is None

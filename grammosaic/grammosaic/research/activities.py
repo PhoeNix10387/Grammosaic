@@ -9,6 +9,7 @@ from pydantic import Field
 from sqlalchemy import func, select
 
 from grammosaic.app import storage as s
+from grammosaic.app.relationships.published import published_result_binding
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import Operation
@@ -52,6 +53,7 @@ class ActivityRelation(Model):
 
 class ReviewedChange(Model):
     record_id: str | None = None
+    needs_review: bool = False
     previous_title: str | None = None
     title: str
     previous: str
@@ -351,6 +353,7 @@ def record_operation_sources(
         task = session.get(s.TaskRow, task_id)
         if task is None or task.research_id != record.id:
             raise NotFoundError("操作任务不属于本研究。")
+        origin = {**origin, "generation": task.generation}
         ids, primary = task_memberships(session, record.id).get(task_id, ([], None))
     target_refs = [t.model_dump(mode="json") if isinstance(t, Model) else t for t in targets or []]
     if not task_id:
@@ -497,21 +500,23 @@ def _summary(
     )
 
 
-def _task_source_rows(session, research_id, *, include_parents=False):
+def _task_source_rows(session, research_id):
     task = s.TaskRow
     columns = [
         task.id,
         task.status,
         task.payload["question"].as_string().label("title"),
         task.payload["created_at"].as_string().label("created"),
+        task.payload["parent_id"].as_string().label("parent_id"),
+        task.payload["withdrawn"].as_boolean().label("withdrawn"),
     ]
-    if include_parents:
-        columns.append(task.payload["parent_id"].as_string().label("parent_id"))
     return session.execute(select(*columns).where(task.research_id == research_id))
 
 
 def _task_sources(record, tasks):
     for task in tasks:
+        if task.withdrawn:
+            continue
         yield _summary(
             record,
             "task",
@@ -523,6 +528,22 @@ def _task_sources(record, tasks):
         )
 
 
+def _source_title(model):
+    return func.coalesce(model.payload["title"].as_string(), model.payload["name"].as_string(),
+                         model.payload["definition"]["name"].as_string())
+
+
+def _source_task(model):
+    return func.coalesce(model.payload["source_task"].as_string(), model.payload["source_task_id"].as_string(),
+                         model.payload["origin"]["task_id"].as_string(), model.payload["execution_origin"]["task_id"].as_string(),
+                         model.payload["task_context"]["task_id"].as_string())
+
+
+def _result_task(job):
+    return func.coalesce(job.payload["execution_origin"]["task_id"].as_string(),
+                         job.payload["origin"]["task_id"].as_string())
+
+
 def _stored_sources(session, record, kinds):
     from grammosaic.app.reports import visible_report
 
@@ -531,11 +552,7 @@ def _stored_sources(session, record, kinds):
         for row in session.execute(
             select(
                 identity.label("id"),
-                func.coalesce(
-                    model.payload["title"].as_string(),
-                    model.payload["name"].as_string(),
-                    model.payload["definition"]["name"].as_string(),
-                ).label("title"),
+                _source_title(model).label("title"),
                 func.coalesce(
                     model.payload["created_at"].as_string(),
                     model.payload["updated_at"].as_string(),
@@ -546,13 +563,7 @@ def _stored_sources(session, record, kinds):
                     if hasattr(model, "status")
                     else model.payload["status"].as_string()
                 ).label("status"),
-                func.coalesce(
-                    model.payload["source_task"].as_string(),
-                    model.payload["source_task_id"].as_string(),
-                    model.payload["origin"]["task_id"].as_string(),
-                    model.payload["execution_origin"]["task_id"].as_string(),
-                    model.payload["task_context"]["task_id"].as_string(),
-                ).label("task_id"),
+                _source_task(model).label("task_id"),
             ).where(
                 model.research_id == record.id,
                 *([visible_report()] if kind == "report" else []),
@@ -584,7 +595,7 @@ def _guidance_sources(record):
         )
 
 
-def _catalog(session, record, *, links=None, messages=None, include_operations=True):
+def _catalog(session, record, *, links=None, messages=None, include_operations=True, work_runs=None, tasks=None):
     """Read identity projections, not code, source rows or full task receipts."""
     values = {}
 
@@ -641,7 +652,7 @@ def _catalog(session, record, *, links=None, messages=None, include_operations=T
             )
         )
 
-    for item in _task_sources(record, _task_source_rows(session, record.id)):
+    for item in _task_sources(record, tasks if tasks is not None else _task_source_rows(session, record.id)):
         add(item)
     if messages is None:
         messages = session.execute(
@@ -674,7 +685,12 @@ def _catalog(session, record, *, links=None, messages=None, include_operations=T
                 details={"source": event.source, "event_kind": event.kind},
             )
         )
-    for item in _stored_sources(session, record, ROW_SOURCES):
+    # The work catalog needs navigable objects, their owners and judgments.
+    # A method run already supplies its job and the bound, readable result.
+    stored = ROW_SOURCES if work_runs is None else {
+        kind: ROW_SOURCES[kind] for kind in ("code", "visualization", "report", "preparation", "record")
+    }
+    for item in _stored_sources(session, record, stored):
         add(item)
     for key, kind in [
         ("materials", "material"),
@@ -682,6 +698,8 @@ def _catalog(session, record, *, links=None, messages=None, include_operations=T
         ("files", "file"),
         ("literature", "literature"),
     ]:
+        if work_runs is not None and kind in {"file", "literature"}:
+            continue
         for item in record.payload.get(key, []):
             add(
                 _summary(
@@ -693,31 +711,38 @@ def _catalog(session, record, *, links=None, messages=None, include_operations=T
             )
     for item in _guidance_sources(record):
         add(item)
-    for row in session.execute(
-        select(
-            s.RelationshipResultRow.id,
-            s.RelationshipResultRow.run_id,
-            s.RelationshipResultRow.payload["created_at"].as_string().label("created"),
-            func.coalesce(
-                s.RelationshipJobRow.payload["execution_origin"]["task_id"].as_string(),
-                s.RelationshipJobRow.payload["origin"]["task_id"].as_string(),
-            ).label("task_id"),
-        )
-        .join(s.RelationshipJobRow, s.RelationshipJobRow.id == s.RelationshipResultRow.run_id)
-        .where(s.RelationshipJobRow.research_id == record.id)
-    ):
-        add(
-            _summary(
-                record,
-                "result",
-                row.id,
-                "分析结果",
-                status="saved",
-                created=row.created,
-                task_id=row.task_id,
-                details={"job_id": row.run_id},
+    if work_runs is not None:
+        for row in work_runs:
+            add(_summary(record, "job", row.id, row.job_title or "job", status=row.status,
+                         created=row.created_at, task_id=row.task_id))
+            if row.result_id:
+                add(_summary(record, "result", row.result_id, "分析结果", status="saved",
+                             created=row.result_created, task_id=row.result_task,
+                             details={"job_id": row.id}))
+    else:
+        for row in session.execute(
+            select(
+                s.RelationshipResultRow.id,
+                s.RelationshipResultRow.run_id,
+                s.RelationshipResultRow.payload["created_at"].as_string().label("created"),
+                _result_task(s.RelationshipJobRow).label("task_id"),
             )
-        )
+            .select_from(s.RelationshipResultRow)
+            .join(s.RelationshipJobRow, published_result_binding())
+            .where(s.RelationshipJobRow.research_id == record.id)
+        ):
+            add(
+                _summary(
+                    record,
+                    "result",
+                    row.id,
+                    "分析结果",
+                    status="saved",
+                    created=row.created,
+                    task_id=row.task_id,
+                    details={"job_id": row.run_id},
+                )
+            )
     if links is None:
         links = _links(session, record.id)
     if include_operations:
@@ -774,7 +799,22 @@ def _stored_activities(session, research_id):
     }
 
 
-def activity_readings(session, research_id):
+def judgment_activity_sources(entry, by_id):
+    """Look for the affected activity through prior revisions, then the review itself."""
+    seen = {entry.id}
+    prior = by_id.get(entry.supersedes)
+    while prior is not None and prior.id not in seen:
+        seen.add(prior.id)
+        yield "record", prior.id
+        if prior.source_task:
+            yield "task", prior.source_task
+        prior = by_id.get(prior.supersedes)
+    yield "record", entry.id
+    if entry.source_task:
+        yield "task", entry.source_task
+
+
+def activity_readings(session, research_id, *, entries=None):
     """Project a treated review onto the activity that owns the affected interpretation."""
     activities = _stored_activities(session, research_id)
     if not activities:
@@ -789,26 +829,21 @@ def activity_readings(session, research_id):
             for identity in resolution.get("record_ids", []):
                 reviewed.setdefault(identity, resolution.get("summary") or "")
 
-    # Read the small fields of real replacement pairs, including author corrections.
-    from sqlalchemy.orm import aliased
+    from grammosaic.research.memory_contracts import record_reading
+    from grammosaic.research.records import read_records
 
-    new, old = s.MemoryRow, aliased(s.MemoryRow)
-    def field(row, name):
-        return row.payload[name].as_string()
-
-    candidates = session.execute(select(
-        new.id, old.id, field(old, "source_task"), field(new, "source_task"),
-        field(new, "title"), field(old, "title"),
-        func.coalesce(field(old, "summary"), field(old, "text")),
-        func.coalesce(field(new, "summary"), field(new, "text")),
-    ).join(old, (old.id == field(new, "supersedes")) & (old.research_id == new.research_id))
-      .where(new.research_id == research_id, field(new, "status") == "active",
-             field(new, "superseded_by").is_(None),
-             ((field(new, "record_type") == "finding") & field(new, "closure_review").is_(None))
-             | new.id.in_(reviewed))
-      .order_by(field(new, "created_at").desc(), new.revision.desc(), new.id)).all()
+    if entries is None:
+        entries = read_records(session, session.get(s.ResearchRecord, research_id))
+    by_id = {entry.id: entry for entry in entries}
+    candidates = sorted(
+        (entry for entry in entries if entry.supersedes in by_id
+         and record_reading(entry) != "history"
+         and (record_reading(entry) in {"current", "pending"} or entry.id in reviewed)),
+        key=lambda entry: (entry.created_at or "", entry.source_revision or 0, entry.id),
+        reverse=True,
+    )
     if candidates:
-        keys = {key for row in candidates for key in row[:4] if key}
+        keys = {key for entry in candidates for _, key in judgment_activity_sources(entry, by_id)}
         memberships = {}
         for link in session.execute(
             select(s.ActivitySourceRow.kind, s.ActivitySourceRow.source_id,
@@ -822,26 +857,40 @@ def activity_readings(session, research_id):
         for key, links in memberships.items():
             ids, primary = _membership([link for link in links if link.explicit] or links)
             owners[key] = primary or (ids[0] if len(ids) == 1 else None)
-        for identity, previous, old_task, new_task, title, old_title, before, after in candidates:
-            for key in (("record", previous), ("task", old_task), ("record", identity), ("task", new_task)):
+        for entry in candidates:
+            prior = by_id[entry.supersedes]
+            for key in judgment_activity_sources(entry, by_id):
                 activity = activities.get(owners.get(key))
                 if activity:
-                    if activity.reviewed_change is None and before and after:
+                    if activity.reviewed_change is None:
                         activity.reviewed_change = ReviewedChange(
-                            record_id=identity, previous_title=old_title, title=title or after,
-                            previous=before, current=after, reason=reviewed.get(identity) or "",
+                            record_id=entry.id, previous_title=prior.title,
+                            title=entry.title or entry.summary or entry.text,
+                            previous=prior.summary or prior.text, current=entry.summary or entry.text,
+                            reason=reviewed.get(entry.id) or "",
+                            needs_review=record_reading(entry) == "pending",
                         )
                     break
     return list(activities.values())
 
 
+def _has_judgments(session, research_id):
+    record = s.MemoryRow
+    return session.scalar(select(record.id).where(
+        record.research_id == research_id,
+        (record.payload["record_type"].as_string() == "finding")
+        | record.payload["supersedes"].as_string().is_not(None),
+    ).limit(1)) is not None
+
+
 def _overview(
     session, record, *, activity_id=None, offset=0, limit=100, ungrouped=False,
-    messages=None, include_operations=True, turn_records_only=False,
+    messages=None, include_operations=True, turn_records_only=False, entries=None, work_runs=None,
 ):
     if activity_id is not None:
         _activity(session, record.id, activity_id)
-    parents = None
+    tasks = _task_source_rows(session, record.id).all()
+    parents = {row.id: row.parent_id for row in tasks}
     if turn_records_only:
         activities = list(_stored_activities(session, record.id).values())
         links = list(session.scalars(select(s.ActivitySourceRow).where(
@@ -849,18 +898,25 @@ def _overview(
             s.ActivitySourceRow.kind.in_(("task", "record")),
         )))
         # Only turn membership and record links select the current scientific judgments.
-        tasks = _task_source_rows(session, record.id, include_parents=True).all()
-        parents = {row.id: row.parent_id for row in tasks}
         sources = (*_task_sources(record, tasks),
                    *_stored_sources(session, record, {"record": s.MemoryRow}),
                    *_guidance_sources(record))
         values = {(item.ref.kind, item.ref.id): item for item in sources}
     else:
-        activities = activity_readings(session, record.id)
+        if entries is None:
+            from grammosaic.research.records import read_records
+
+            entries = read_records(session, record) if _has_judgments(session, record.id) else []
+        activities = activity_readings(session, record.id, entries=entries)
         links = _links(session, record.id)
         values = _catalog(
-            session, record, links=links, messages=messages, include_operations=include_operations
+            session, record, links=links, messages=messages, include_operations=include_operations,
+            work_runs=work_runs, tasks=tasks,
         )
+    if entries is not None:
+        for entry in entries:
+            if source := values.get(("record", entry.id)):
+                source.status = entry.status
     by_source = {}
     for row in links:
         by_source.setdefault((row.kind, row.source_id), []).append(row)
@@ -957,17 +1013,28 @@ def read_source(service, owner, research_id, kind, identity):
 
         return read(service, owner, research_id, identity).model_dump(mode="json")
     with service.database.session() as session:
-        record = service.owned(session, owner, research_id)
-        source = _catalog(session, record).get((kind, identity))
-        if source is None:
-            raise NotFoundError(f"研究来源不存在或不属于本研究：{kind}/{identity}。")
+        if kind in ROW_SOURCES or kind in {"task", "operation", "result"}:
+            service.require_owner(session, owner, research_id)
+        else:
+            record = service.owned(session, owner, research_id)
+        missing = NotFoundError(f"研究来源不存在或不属于本研究：{kind}/{identity}。")
         if kind == "message":
             from grammosaic.research.history_reading import _read_message
 
-            return _read_message(session, record, identity)
+            try:
+                message = _read_message(session, record, identity)
+            except NotFoundError as error:
+                raise missing from error
+            return message
         if kind == "task":
             from grammosaic.assistant.tasks.session import HistoryRead, read_history
 
+            task = s.TaskRow
+            if session.scalar(select(task.id).where(
+                task.research_id == research_id, task.id == identity,
+                func.coalesce(task.payload["withdrawn"].as_boolean(), False).is_(False),
+            )) is None:
+                raise missing
             return {
                 "task_id": identity,
                 "discussion": read_history(
@@ -978,24 +1045,41 @@ def read_source(service, owner, research_id, kind, identity):
                 ),
             }
         if kind == "operation":
-            return _links(session, research_id, kind, identity)[0].payload
-        if kind == "plan":
-            if source.details["plan_type"] == "working":
-                return service.plan_from_record(record, identity)
-            return session.get(s.RelationshipPlanRow, identity).payload
-        if kind in ROW_SOURCES:
-            return session.get(ROW_SOURCES[kind], identity).payload
+            links = _links(session, research_id, kind, identity)
+            if not links:
+                raise missing
+            return links[0].payload
         if kind == "result":
-            return session.get(s.RelationshipResultRow, identity).payload
-        key = {
-            "material": "materials",
-            "analysis": "analyses",
-            "file": "files",
-            "literature": "literature",
-        }[kind]
-        item = next(
-            item for item in record.payload[key] if item.get("id", item.get("work_id")) == identity
-        )
+            result = s.RelationshipResultRow
+            payload = session.scalar(select(result.payload)
+                .select_from(result).join(s.RelationshipJobRow, published_result_binding())
+                .where(s.RelationshipJobRow.research_id == research_id, result.id == identity))
+            if payload is None:
+                raise missing
+            return payload
+        if kind == "plan" or kind in ROW_SOURCES:
+            from grammosaic.app.reports import visible_report
+
+            model = s.RelationshipPlanRow if kind == "plan" else ROW_SOURCES[kind]
+            key = model.variable_id if kind == "transform" else model.id
+            payload = session.scalar(select(model.payload).where(
+                model.research_id == research_id, key == identity,
+                *([visible_report()] if kind == "report" else []),
+            ))
+            if payload is not None:
+                return payload
+            if kind == "plan":
+                try:
+                    return service.plan_from_record(record, identity)
+                except NotFoundError as error:
+                    raise missing from error
+            raise missing
+        collection = {"material": "materials", "analysis": "analyses",
+                      "file": "files", "literature": "literature"}.get(kind)
+        item = next((item for item in record.payload.get(collection, [])
+                     if item.get("id", item.get("work_id")) == identity), None)
+        if item is None:
+            raise missing
         if kind == "literature" and item.get("origin") == "web" and item.get("source_ref"):
             from grammosaic.app.evidence.references import saved_literature_context
 

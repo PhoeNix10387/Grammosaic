@@ -1243,6 +1243,9 @@ class ResearchService:
             or task.status != "running"
         ):
             raise StaleVersionError("助手任务已停止，不能继续修改研究。")
+        from grammosaic.assistant.tasks.turn_changes import record_turn_changes
+
+        record_turn_changes(session, task)
         return task
 
     def prepare_plan(self, owner, research_id, plan_id, command, *, task_context=None):

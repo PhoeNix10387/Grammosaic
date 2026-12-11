@@ -148,6 +148,14 @@ export function selectResearchFollowingTargets({
   ) => analyses.find((analysis) => analysis[field]?.includes(id))?.id;
   const codeKey = (run: string, artifact: string) =>
     `code:${JSON.stringify([run, artifact])}`;
+  const tableLinks = new Map<string, string>();
+  for (const task of tasks) {
+    if (task.research_id !== researchId || task.worker) continue;
+    for (const { label, target } of task.products ?? []) {
+      if (target.kind === "code" && target.artifact_name)
+        tableLinks.set(codeKey(target.id, target.artifact_name), label);
+    }
+  }
 
   for (const run of codeRuns) {
     if (run.research_id !== researchId || run.status !== "succeeded") continue;
@@ -155,18 +163,25 @@ export function selectResearchFollowingTargets({
     // view metadata is attached by the server only after validating the saved
     // manifest and its real sources. Raw JSON/CSV/HTML is not a native view.
     const views = artifacts.filter((artifact) => artifact.view);
-    const readable = views.length
+    let readable = views.length
       ? views
       : artifacts.filter((artifact) =>
           artifact.media_type.startsWith("image/") || !!artifact.pairing_counts,
         );
+    if (!readable.length) {
+      // Multiple saved tables have no declared primary. Leave their choices in the discussion.
+      const tables = artifacts.filter(artifact =>
+        artifact.media_type === "text/csv" && tableLinks.has(codeKey(run.id, artifact.name)),
+      );
+      if (tables.length === 1) readable = tables;
+    }
     for (const artifact of readable) {
       const replaces = artifact.view?.replaces;
       saved.push({
         target: {
           kind: "code",
           key: codeKey(run.id, artifact.name),
-          title: artifact.view?.title || run.title,
+          title: artifact.view?.title || tableLinks.get(codeKey(run.id, artifact.name)) || run.title,
           presentedAt: artifact.created_at ?? run.finished_at ?? run.created_at,
           analysisId: run.analysis_id ?? owner("code_run_ids", run.id),
           position: {

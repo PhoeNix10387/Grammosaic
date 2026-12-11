@@ -116,6 +116,13 @@ def bind_predictive_readers(item, root):
 
 def predictive_overview(value, base):
     """Compact one bound PPC reader, with paths into its original saved artifact."""
+    if (value.get("value") or {}).get("status") == "replicated_data_check":
+        from research_methods.method_references import method_references
+
+        refs = ["predictive-check"]
+        if value.get("kind") == "posterior":
+            refs.append("ppc-discrepancy")
+        value = {**value, "method_references": method_references(*refs)}
     if value.get("edition"):
         root = base.partition("#")[0]
         view = bind_predictive_readers(value, root)

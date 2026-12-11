@@ -2,6 +2,11 @@
 
 import hashlib
 import json
+import os
+import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import shutil
 import sqlite3
 import subprocess
@@ -11,9 +16,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import httpx
 
 from grammosaic.config import ResourceConfig
-from scripts.ops import publish_internal
+from scripts.ops import codex_surrogate, publish_internal
 
 
 @pytest.fixture
@@ -23,13 +29,14 @@ def publication(tmp_path, monkeypatch):
     for directory in ("grammosaic", "scripts", "frontend", "tests/fixtures", "data"):
         (project / directory).mkdir(parents=True)
     for name in ("scripts/__init__.py", "scripts/ops/__init__.py", "scripts/dev/env.sh",
-                 "scripts/ops/serve_workspace.py", "scripts/ops/codex_surrogate.py"):
+                 "scripts/ops/serve_workspace.py", "scripts/ops/codex_surrogate.py", "scripts/ops/Caddyfile"):
         (project / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(publish_internal.PROJECT_ROOT / name, project / name)
     style = Path("grammosaic/research/visual_style.json")
     (project / style).parent.mkdir(parents=True)
     shutil.copy2(publish_internal.PROJECT_ROOT / style, project / style)
     (project / "frontend/package.json").write_text("{}")
+    (project / "scripts/dev/env.local.sh").write_text("export LOCAL_ONLY_TOKEN=local-secret\n")
     skills = Path("grammosaic/assistant/skills/packages")
     shutil.copytree(publish_internal.PROJECT_ROOT / skills, project / skills)
     (project / "pyproject.toml").write_text('[project]\nname = "test"\n')
@@ -39,6 +46,7 @@ def publication(tmp_path, monkeypatch):
         database_url_override=None,
         model_provider="deepseek",
         deepseek_native_web=False,
+        deepseek_base_url="https://dev:provider-url-secret@example.test/",
         DEEPSEEK_API_KEY="deepseek-test-key",
         PARATERA_API_KEY="paratera-test-key",
     )
@@ -55,7 +63,18 @@ def publication(tmp_path, monkeypatch):
     monkeypatch.setattr(publish_internal, "PROJECT_ROOT", project)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     monkeypatch.setattr(publish_internal, "ResourceConfig", lambda: config)
-    monkeypatch.setattr(publish_internal.shutil, "which", lambda _: "pm2")
+    monkeypatch.setattr(publish_internal.shutil, "which", lambda name: name)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr(
+        codex_surrogate,
+        "cli_runtime_info",
+        lambda *, codex_home: {
+            "model": codex_surrogate.MODEL,
+            "cli_version": "codex-cli test",
+            "codex_home": str(codex_home or tmp_path / "codex"),
+        },
+        raising=False,
+    )
     commands = []
 
     def run(command, **kwargs):
@@ -86,12 +105,27 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
     publish_internal.main()
 
     release = (config.runtime_root / "current-release").resolve()
-    assert json.loads((release / "manifest.json").read_text())["release"] == release.name
+    manifest = json.loads((release / "manifest.json").read_text())
+    assert manifest["release"] == release.name
+    assert manifest["assistant_runtime"] == {
+        "model": "gpt-6.2-sol",
+        "transport": "codex_cli",
+        "cli_version": "codex-cli test",
+        "codex_home": str(config.runtime_root / "cli-state/production"),
+        "persistent_threads": True,
+        "runtime_root": str(config.runtime_root),
+        "api_workers": 1,
+        "research_task_workers": 4,
+    }
     deployment = json.loads((release / "deployment.json").read_text())
-    assert deployment["model_provider"] == "deepseek"
-    assert deployment["deepseek_native_web"] is False
+    assert {
+        "model_provider", "deepseek_model", "deepseek_native_web", "paratera_model",
+    }.isdisjoint(deployment)
     assert "deepseek_api_key" not in deployment
+    assert "deepseek_base_url" not in deployment
     assert "paratera_api_key" not in deployment
+    assert "scripts/dev/env.local.sh" not in manifest["files"]
+    assert not (release / "scripts/dev/env.local.sh").exists()
     assert (release / "frontend/dist/index.html").read_text() == "<main>Current UI</main>"
     assert {p.name for p in (release / "frontend").iterdir()} == {"dist", "public"}
     map_name = "world-reference.topo.json"
@@ -105,7 +139,17 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
         b"installed asset owned by the data installer"
     )
     service = json.loads((config.runtime_root / "internal-service.json").read_text())
-    assert service["apps"][0]["env"] == {"CUDA_VISIBLE_DEVICES": "0"}
+    assert service["apps"][0]["env"] == {
+        "CUDA_VISIBLE_DEVICES": "0", "CODEX_HOME": str(config.runtime_root / "cli-state/production"),
+    }
+    frontend = service["apps"][1]
+    assert frontend["name"] == publish_internal.FRONTEND
+    assert Path(frontend["env"]["XDG_CONFIG_HOME"]).is_relative_to(config.runtime_root)
+    assert frontend["script"] == "caddy" and frontend["cwd"] == str(config.runtime_root / "current-release")
+    launcher = (release / "launch.sh").read_text()
+    assert "--host 127.0.0.1 --port 9020" in launcher
+    assert "export GRAMMOSAIC_CODEX_SOL=continuous" in launcher
+    assert commands[-1] == ["pm2", "save"]
     for path in (database, release / "accounts-before.sqlite3"):
         with sqlite3.connect(path) as connection:
             assert connection.execute("SELECT input_id FROM preserved_research").fetchall() == [
@@ -209,7 +253,7 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
     def existing(command, **kwargs):
         result = run(command, **kwargs)
         if command[:2] == ["pm2", "describe"]:
-            result.returncode = 0
+            result.returncode = int(command[-1] != publish_internal.NAME)
         return result
 
     monkeypatch.setattr(publish_internal.subprocess, "run", existing)
@@ -276,14 +320,22 @@ def test_publication_resolves_external_foundation_paths(publication, monkeypatch
     assert not (release / "research_literature/search/query_encoder.py").exists()
 
 
-def test_publication_preserves_selected_gpu_when_shell_has_no_override(publication, monkeypatch):
+def test_publication_preserves_gpu_but_isolates_cli_from_shell_and_previous_release(publication, monkeypatch):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    monkeypatch.setenv("CODEX_HOME", "/desktop/codex")
     definition = publication.config.runtime_root / "internal-service.json"
     definition.write_text(json.dumps({"apps": [
-        {"name": publish_internal.NAME, "env": {"CUDA_VISIBLE_DEVICES": "1"}}
+        {"name": publish_internal.NAME,
+         "env": {"CUDA_VISIBLE_DEVICES": "1", "CODEX_HOME": "/previous/codex"}}
     ]}))
     publish_internal.main()
-    assert json.loads(definition.read_text())["apps"][0]["env"] == {"CUDA_VISIBLE_DEVICES": "1"}
+    assert json.loads(definition.read_text())["apps"][0]["env"] == {
+        "CUDA_VISIBLE_DEVICES": "1", "CODEX_HOME": str(publication.config.runtime_root / "cli-state/production"),
+    }
+    release = (publication.config.runtime_root / "current-release").resolve()
+    launcher = (release / "launch.sh").read_text()
+    assert "/desktop/codex" not in launcher and "/previous/codex" not in launcher
+    assert json.loads((release / "deployment.json").read_text())["cli_scope"] == "production"
 
 
 def test_idle_release_waits_for_preparation_and_independent_checks(tmp_path):
@@ -346,11 +398,71 @@ def test_build_only_preserves_offline_baseline_until_promotion(publication, monk
     assert definition.read_bytes() == b"stopped service"
     assert not any(command[0] == "pm2" for command in publication.commands)
 
-def test_open_tab_can_fetch_old_hashed_assets_after_switch(tmp_path):
-    from grammosaic.app.http import create_app
-    from fastapi.testclient import TestClient
-    from scripts.ops.serve_workspace import mount_workbench
 
+def test_verification_build_uses_fresh_sqlite_and_alternate_loopback_ports(publication, monkeypatch):
+    root = publication.config.runtime_root
+    project = publication.config.data_root.parent
+    isolated = root / "development" / "verification"
+    codex_home = isolated.parent / "codex"
+    local_env = project / "scripts/dev/env.local.sh"
+    local_env.write_text("export GRAMMOSAIC_SECRETS_FILE=/production/secrets.env\n")
+    (project / "scripts/dev/env.sh").write_text(
+        'printf "%s\\n" "$GRAMMOSAIC_SECRETS_FILE"\nexit 0\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("GRAMMOSAIC_DATABASE_URL_OVERRIDE", publication.config.database_url)
+    monkeypatch.setattr(sys, "argv", [
+        "publish_internal", "--build-only", "--verification-root", str(isolated),
+        "--frontend-port", "19019", "--backend-port", "19020",
+    ])
+    publish_internal.main()
+
+    release, = (isolated / "releases").iterdir()
+    deployment = json.loads((release / "deployment.json").read_text())
+    assert deployment["runtime_root"] == str(isolated)
+    assert deployment["database_url_override"] is None
+    assert deployment["extra_browser_origins"] == ["http://127.0.0.1:19019", "http://localhost:19019"]
+    backend_launcher = (release / "launch.sh").read_text()
+    assert str(codex_home) not in backend_launcher
+    assert str(isolated / "cli-state/test") in backend_launcher
+    assert deployment["cli_scope"] == "test"
+    assert "--port 19020" in backend_launcher
+    frontend_launcher = (release / "launch-frontend.sh").read_text()
+    assert "export GRAMMOSAIC_FRONTEND_PORT=19019\n" in frontend_launcher
+    assert "export GRAMMOSAIC_BACKEND_PORT=19020\n" in frontend_launcher
+    caddy_config = (release / "scripts/ops/Caddyfile").read_text()
+    assert ":19019 {\n\tbind 127.0.0.1" in caddy_config
+    assert "reverse_proxy 127.0.0.1:19020" in caddy_config
+    assert ":9019" not in caddy_config
+    assert ":9020" not in caddy_config
+    with subprocess.Popen(
+        ["/bin/bash", str(release / "launch.sh")],
+        env={
+            **os.environ,
+            "GRAMMOSAIC_INSTALL_ENV": str(local_env),
+            "GRAMMOSAIC_SECRETS_FILE": str(isolated / "secrets.env"),
+        },
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as process:
+        stdout, _ = process.communicate(timeout=5)
+    assert process.returncode == 0
+    assert stdout.strip() == str(isolated / "secrets.env")
+    assert not (root / "current-release").exists()
+    assert not (isolated / "current-release").exists()
+    assert not any(command[0] == "pm2" for command in publication.commands)
+    for path in (isolated / "state/accounts.sqlite3", release / "accounts-before.sqlite3"):
+        with sqlite3.connect(path) as connection:
+            tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+            assert "workspace_tasks" in tables
+            assert "preserved_research" not in tables
+    with sqlite3.connect(publication.database) as connection:
+        assert connection.execute("SELECT input_id FROM preserved_research").fetchone() == ("original-input",)
+
+def test_open_tab_can_fetch_old_hashed_assets_after_switch(tmp_path):
+    caddy = shutil.which("caddy")
+    if not caddy:
+        pytest.skip("requires Caddy 2")
     shared = tmp_path / "web-assets"
     previous, current = (tmp_path / version for version in ("one", "two"))
     for release, tag in ((previous, "11111111"), (current, "22222222")):
@@ -361,20 +473,47 @@ def test_open_tab_can_fetch_old_hashed_assets_after_switch(tmp_path):
         (assets / "draft.txt").write_text(tag)
         (assets.parent / "index.html").write_text(tag)
         publish_internal.retain_frontend_assets(release, shared)
-    app = create_app(ResourceConfig(runtime_root=tmp_path / "runtime", database_url_override=None))
-    mount_workbench(app, current / "frontend/dist", shared)
-    client = TestClient(app)
-    assert client.get("/").text == "22222222"
-    assert client.get("/").headers["cache-control"] == "no-store"
-    assert not (shared / "draft.txt").exists()
-    for tag in ("11111111", "22222222"):
-        asset = client.get(f"/assets/ReportPanel-{tag}.js")
-        assert asset.text == tag
-        assert "immutable" in asset.headers["cache-control"]
-    assert client.get("/assets/missing-aaaaaaaa.js").status_code == 404
-    assert client.get("/api/missing").status_code == 404
+    class Api(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps([self.path, self.headers["Host"], self.headers["Origin"],
+                                         self.headers["Cookie"], self.rfile.read(3).decode()]).encode())
+
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        frontend_port = free.getsockname()[1]
+    with ThreadingHTTPServer(("127.0.0.1", 0), Api) as api:
+        threading.Thread(target=api.serve_forever, daemon=True).start()
+        env = {**os.environ, "GRAMMOSAIC_FRONTEND_PORT": str(frontend_port),
+               "GRAMMOSAIC_BACKEND_PORT": str(api.server_port), "GRAMMOSAIC_RETAINED_ASSETS": str(shared)}
+        origin = f"http://127.0.0.1:{frontend_port}"
+        with subprocess.Popen([caddy, "run", "--config", str(publish_internal.PROJECT_ROOT / "scripts/ops/Caddyfile")],
+                              cwd=current, env=env) as server, httpx.Client(base_url=origin, trust_env=False) as client:
+            try:
+                for _ in range(100):
+                    try:
+                        document = client.get("/")
+                        break
+                    except httpx.ConnectError:
+                        time.sleep(0.05)
+                else:
+                    pytest.fail("Frontend did not start")
+                assert document.text == "22222222"
+                assert document.headers["cache-control"] == "no-store"
+                assert not (shared / "draft.txt").exists()
+                for tag in ("11111111", "22222222"):
+                    asset = client.get(f"/assets/ReportPanel-{tag}.js")
+                    assert asset.text == tag
+                    assert "immutable" in asset.headers["cache-control"]
+                missing = client.get("/assets/missing-aaaaaaaa.js")
+                assert missing.status_code == 404
+                assert missing.headers["cache-control"] == "no-store"
+                response = client.post("/api/check", headers={"Origin": origin, "Cookie": "testsession=abc"}, content="abc")
+                assert response.json() == ["/api/check", f"127.0.0.1:{frontend_port}", origin, "testsession=abc", "abc"]
+            finally:
+                server.terminate()
+                api.shutdown()
     (current / "frontend/dist/assets/ReportPanel-11111111.js").write_text("different")
-    client.close()
-    app.state.database.dispose()
     with pytest.raises(RuntimeError, match="Conflicting content"):
         publish_internal.retain_frontend_assets(current, shared)

@@ -228,6 +228,10 @@ Path('outputs/identity.json').write_text(json.dumps(b['identity']))
         )["value"]
         assert run["status"] == "succeeded", run
         assert {f["kind"] for f in run["resolved_files"]} == {"model_input", "posterior"}
-        assert all("linear_predictors" not in json.dumps(f) for f in run["resolved_files"])
+        posterior = next(f for f in run["resolved_files"] if f["kind"] == "posterior")
+        structure = posterior["preview"]["structure"]["objects"]["posterior"]
+        assert "linear_predictors" in structure["fields"]
+        assert "linear_predictors" not in structure["example_fields"]
+        assert posterior["rows"] == 2000
     finally:
         tools.close()

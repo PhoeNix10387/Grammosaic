@@ -11,27 +11,28 @@ export function NativeSourceTable({
   runId: chartRun,
   name: chartName,
   rowIndices,
-  members = [],
+  member,
 }: {
   researchId: string;
   runId: string;
   name: string;
   rowIndices: number[];
-  members?: { key: string; runId: string; name: string; rows: number[]; glottocodeColumn?: string }[];
+  member?: { key: string; runId: string; name: string; rows: number[]; glottocodeColumn?: string | null; label?: string; memberUnit?: string | null };
 }) {
   const id = useId();
   const region = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [chosen, setChosen] = useState<string>();
-  const target = chosen === "plot" ? undefined :
-    members.find(item => item.key === chosen) ?? (members.length === 1 ? members[0] : undefined);
+  const [plotForMember, setPlotForMember] = useState<string>();
+  const target = plotForMember === member?.key ? undefined : member;
   const runId = target?.runId ?? chartRun;
   const name = target?.name ?? chartName;
   const [source, setSource] = useState<{ runId: string; artifact: CodeArtifact; text: string }>();
   const [error, setError] = useState("");
   useEffect(() => {
+    if (open) region.current?.focus({ preventScroll: true });
+  }, [open]);
+  useEffect(() => {
     if (!open) return;
-    region.current?.focus({ preventScroll: true });
     const controller = new AbortController();
     const signal = controller.signal;
     setSource(undefined);
@@ -59,6 +60,7 @@ export function NativeSourceTable({
           expanded={open}
           onOpen={() => setOpen((value) => !value)}
         />
+        {target?.memberUnit && <span>记录单位为{target.memberUnit}</span>}
         <button
           type="button"
           title={target ? "所选成员记录" : "整表"}
@@ -75,11 +77,9 @@ export function NativeSourceTable({
         tabIndex={-1}
         hidden={!open}
       >
-        {open && members.length > 0 && (
-          <select aria-label="核对的数表" value={target?.key ?? "plot"} onChange={event => setChosen(event.target.value)}>
-            {members.map(item => <option key={item.key} value={item.key}>
-              {members.length === 1 ? "所选成员" : item.name} · {item.rows.length} 条
-            </option>)}
+        {open && member && (
+          <select aria-label="核对的数表" value={target ? "member" : "plot"} onChange={event => setPlotForMember(event.target.value === "plot" ? member.key : undefined)}>
+            <option value="member">{member.label ?? "所选成员"}（{member.name}，{member.rows.length} 条记录）</option>
             <option value="plot">绘图原表</option>
           </select>
         )}
@@ -96,6 +96,7 @@ export function NativeSourceTable({
             rowIndices={target ? undefined : rowIndices}
             visibleRowIndices={target?.rows}
             glottocodeColumn={target?.glottocodeColumn}
+            memberUnit={target?.memberUnit ?? undefined}
             locateSelection
           />
         ) : (

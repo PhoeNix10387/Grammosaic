@@ -1,3 +1,6 @@
+import { SamplingResultView } from "./SamplingResultView";
+import { memberFile, samplingTableTitle } from "../../shared/samplingArtifacts";
+import { RunScripts } from "./RunScripts";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import {
   applicationDescription,
@@ -43,6 +46,7 @@ const inputKinds: Record<
   context: "材料的领域属性",
   sample: "从材料生成的样本",
   common_sample: "已选共同样本",
+  pairing_scenario: "配对对照样本",
   chart_members: "图中选区的成员",
   matching: "固定配对",
   phylogeny: "数值谱系参照",
@@ -127,6 +131,7 @@ export function SavedCodeArtifact({
   researchId,
   runId,
   rowIndices,
+  siblings,
   onChartSaved,
   onReference,
   figureNavigation,
@@ -137,6 +142,7 @@ export function SavedCodeArtifact({
   onChartSaved?: (artifact: CodeArtifact) => Promise<void> | void;
   onReference?: (reference: ResearchObjectReference | null) => void;
   artifact: CodeArtifact;
+  siblings?: CodeArtifact[];
   researchId?: string;
   runId?: string;
   rowIndices?: number[] | null;
@@ -144,6 +150,8 @@ export function SavedCodeArtifact({
   const [chartEditor, setChartEditor] = useState(false);
   const [text, setText] = useState<string>();
   const [error, setError] = useState("");
+  const sampleMembers = siblings?.find(item => item.name === memberFile(artifact.name));
+  const sampling = sampleMembers && researchId && runId;
   const readable =
     (artifact.media_type.startsWith("text/") &&
       artifact.media_type !== "text/html") ||
@@ -151,7 +159,7 @@ export function SavedCodeArtifact({
   useEffect(() => {
     setText(undefined);
     setError("");
-    if (!readable) return;
+    if (!readable || sampling) return;
     const controller = new AbortController();
     codeApi
       .text(artifact.url, controller.signal)
@@ -163,7 +171,9 @@ export function SavedCodeArtifact({
           setError(cause instanceof Error ? cause.message : "产物读取失败");
       });
     return () => controller.abort();
-  }, [artifact.url, artifact.sha256, readable]);
+  }, [artifact.url, artifact.sha256, readable, sampling]);
+  if (sampleMembers && researchId && runId) return <SamplingResultView researchId={researchId} runId={runId}
+    artifact={artifact} members={sampleMembers} rowIndices={rowIndices} onReference={onReference} />;
   return (
     <>
       {artifact.media_type.startsWith("image/") ? (
@@ -308,9 +318,9 @@ export function CodeRunReading({
     ? artifacts.find((item) => item.name === artifactName)
     : runOverview ? null : (currentViews.find((item) => item.view?.primary) ??
       currentViews.find((item) => item.view) ??
-      null);
+      currentViews.find(item => artifacts.some(other => other.name === memberFile(item.name))) ?? null);
   const figureReading = !!requested?.view || !!requested?.media_type.startsWith("image/");
-  const readingExecution = !artifactName && !figureReading;
+  const readingExecution = !artifactName && !requested;
   const readingMeasurements = readingExecution || !!requested?.name.endsWith(".measurement.json");
   const [inspectExecution, setInspectExecution] = useState(false);
   const [originalSample, setOriginalSample] = useState<{ ref: string; paired: boolean }>();
@@ -415,10 +425,10 @@ export function CodeRunReading({
     </>
   );
   return (
-    <section className={figureReading && figureFindings ? "code-reading-with-findings" : undefined} aria-label="代码执行与原产物">
+    <section className={requested && figureFindings ? "code-reading-with-findings" : undefined} aria-label="代码执行与原产物">
       {!figureReading && artifactName && onOpenArtifact && artifacts.length > 1 && (
         <select aria-label="选择本次产物" value={artifactName} onChange={e => onOpenArtifact(e.target.value)}>
-          {artifacts.map(item => <option key={item.name} value={item.name}>{item.view?.title ?? item.name}</option>)}
+          {artifacts.map(item => <option key={item.name} value={item.name}>{item.view?.title ?? samplingTableTitle(item.name, artifacts) ?? item.name}</option>)}
         </select>
       )}
       {measurementError && <p role="alert">{measurementError}</p>}
@@ -530,6 +540,7 @@ export function CodeRunReading({
             figureNavigation={figureNavigation}
             figureToolbar={figureToolbar}
             artifact={requested}
+            siblings={artifacts}
             onReference={onReference}
             researchId={run.research_id}
             runId={run.id}
@@ -542,7 +553,7 @@ export function CodeRunReading({
         )
       )}
       </div>
-      {figureReading && figureFindings}
+      {requested && figureFindings}
       {!readingExecution && run.error && <p role="alert">{run.error}</p>}
       {readingExecution && <details
         className="code-run-details"
@@ -595,7 +606,7 @@ export function CodeRunReading({
         {execution && (
           <>
             <h4>原代码</h4>
-            <pre>{execution.code}</pre>
+            <RunScripts run={execution} />
             <h4>输入与来源</h4>
             {!!execution.resolved_files?.length && (
               <ul aria-label="执行使用的文件输入">
@@ -694,6 +705,7 @@ export function CodeRunReading({
             <SavedCodeArtifact
               key={`${run.id}:${selected.name}:${selected.sha256}`}
               artifact={selected}
+              siblings={artifacts}
               researchId={run.research_id}
               runId={run.id}
               onChartSaved={async (artifact) => {
@@ -811,6 +823,7 @@ export function CodeRunsPanel({
     run?.artifacts?.find((item) => item.view?.primary)?.name ??
     run?.artifacts?.find((item) => item.view)?.name ??
     figures.find((item) => item.run.id === run?.id)?.artifact.name ??
+    run?.artifacts?.find(item => run.artifacts?.some(other => other.name === memberFile(item.name)))?.name ??
     run?.artifacts?.[0]?.name;
   const figureIndex = figures.findIndex(
     (item) => item.run.id === run?.id && item.artifact.name === artifactName,

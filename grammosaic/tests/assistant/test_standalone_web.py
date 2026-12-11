@@ -34,6 +34,19 @@ def test_fetch_preserves_all_passages_and_points_to_saved_text(monkeypatch):
     assert view["returned_text_ref"].endswith("/passages")
 
 
+def test_short_page_displays_addressable_original_passages():
+    from grammosaic.app.evidence.references import resolve
+
+    original = receipt("web.fetch", {"value": {
+        "url": "https://example.org", "title": "Title", "passages": ["First.", "Second."],
+    }})
+    refs = {original["result_ref"]: original}
+    shown = compact(original)["data"]["value"]["passages"]
+    assert [p["text"] for p in shown] == ["First.", "Second."]
+    for passage in shown:
+        assert resolve(refs, passage["passage_ref"]) == passage["text"]
+
+
 @pytest.mark.parametrize("url", ["http://127.0.0.1", "http://localhost", "https://user:password@example.org", "file:///etc/hosts"])
 def test_fetch_rejects_nonpublic_inputs(url):
     with pytest.raises(ToolFailure):

@@ -200,7 +200,11 @@ def test_result_overview_locates_frozen_detail_and_each_original_probability_dir
     probabilities = result["category_probabilities"]["result"]
     assert probabilities["categories"][0]["posterior"] == saved_probability
     directions = probabilities["differences"]
-    assert directions["directions"] == [["X", "X-2", "X-1"], ["X", "X-1", "X-2"]]
+    assert directions["direction_fields"] == ["variable_id", "from_code_id", "to_code_id", "estimate_ref"]
+    assert [d[:3] for d in directions["directions"]] == [["X", "X-2", "X-1"], ["X", "X-1", "X-2"]]
+    for row in directions["directions"]:
+        estimate = resolve(results, row[3])
+        assert [estimate[k] for k in directions["direction_fields"][:3]] == row[:3]
     assert "category_probabilities" not in result["category_comparisons"][0]
 
     base = ref + "#/data/value"

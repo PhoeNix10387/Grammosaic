@@ -1,4 +1,4 @@
-import { savedMeasurementReason as reasonLabel } from "../samples/sampleReasons";
+import { sampleReason as reasonLabel } from "../samples/sampleReasons";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../../shared/api/generated";

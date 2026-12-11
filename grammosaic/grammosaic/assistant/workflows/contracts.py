@@ -13,8 +13,25 @@ from grammosaic.data.measurements.models import (
 )
 
 
+class LookupObject(Model):
+    field: Literal["name", "iso639_3", "glottocode", "source_id"]
+    value: str = Field(min_length=1)
+
+
 class VariableRead(Model):
     ids: list[str] = Field(min_length=1)
+    lookup_objects: list[LookupObject] = Field(
+        default_factory=list,
+        description="For a named sample, resolve each requested name (source spelling) or supplied "
+        "ISO/Glottocode to candidate source row keys alongside the table layout. ISO resolution "
+        "uses linked source identities even when the native ISO field is empty. Keep ambiguous "
+        "and unmatched objects distinct. Implies for_table.",
+    )
+    for_table: bool = Field(
+        default=False,
+        description="For a source-row lookup or saved table, request the native table directory "
+        "together with the definitions and open the available table execution contract.",
+    )
 
 
 class DeliveryItem(Model):
@@ -34,7 +51,7 @@ class Delivery(Model):
 
 class NextStepText(Model):
     title: str = Field(min_length=1, description="Short name of the research choice")
-    reason: str = Field(min_length=1, description="Which uncertainty this choice would resolve, in terms meaningful to the researcher")
+    reason: str = Field(min_length=1, description="Why this choice is useful now and how its outcome could change the interpretation or subsequent research decision")
     message: str = Field(
         min_length=1,
         max_length=20000,

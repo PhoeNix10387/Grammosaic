@@ -23,10 +23,8 @@ const stateLabels = {
 };
 
 function observationReason(row: Observation) {
-  if (row.unit_observation_count > 1) return "多条原观察";
+  if (row.unit_observation_count > 1) return sampleReason("multiple_original_observations");
   switch (row.status) {
-    case "no_observation":
-      return "无记录";
     case "usable":
       return stateLabels[observationAvailability(row)];
     default:

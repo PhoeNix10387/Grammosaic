@@ -199,7 +199,7 @@ def test_operation_uses_explicit_source_associations(clients, source):
         activities.read_source(
             service, owner, research["id"], operation.ref.kind, operation.ref.id
         )["origin"]
-        == origin
+        == ({**origin, "generation": 1} if source == "source_task" else origin)
     )
 
 

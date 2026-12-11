@@ -105,7 +105,7 @@ def default_interpretation(definition: MeasurementDefinition) -> Interpretation:
             for value in meanings
             if _normalized(value) not in _DECLARATIONS
             and not _numeric(value)
-            and _normalized(value) not in {"n/a", "?", "-"}
+            and _normalized(value) not in {"na", "n/a", "?", "-"}
         ]
         if declarations and substantive:
             declarations.add("substantive")
@@ -260,10 +260,37 @@ def compile_interpretation(definition: MeasurementDefinition, interpretations=()
     """Compile one exact source reading and retain its original observation identity."""
     reference = content_reference(definition)
     read_value = compile_value_interpretation(definition, interpretations)
+    # Grambank's Basics of coding defines the original CLDF Value '?' as an
+    # unknown answer. CSVW decodes the cell to null while retaining its token.
+    grambank_bindings = {
+        (binding.source.version, binding.table, tuple(binding.value_path))
+        for binding in definition.bindings
+        if binding.source.source == "grambank"
+        and binding.table == "observations"
+        and binding.value_path == ["value_raw"]
+        and binding.code_path == ["code_id"]
+        and "?" in definition.value_domain.missing_markers
+    }
 
     def read(observation: Observation) -> InterpretedObservation:
         if observation.measurement != reference:
             raise ValueError("Observation refers to different measurement content")
+        location = observation.location
+        if (
+            location.source.source == "grambank"
+            and (location.source.version, location.table, tuple(location.path)) in grambank_bindings
+            and observation.value is None
+            and observation.code is None
+            and observation.physical_state == "null"
+            and observation.conditions.get("raw_value") == "?"
+            and observation.conditions.get("source_missing") is True
+        ):
+            return InterpretedObservation(
+                observation=observation,
+                semantic="unknown",
+                support="source_declared",
+                reason="Grambank coding guide defines the original '?' value as unclear or unknown",
+            )
         meaning = read_value(
             value=observation.value,
             code=observation.code,

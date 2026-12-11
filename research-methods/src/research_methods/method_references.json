@@ -1,0 +1,202 @@
+{
+  "sampling-diversity": {
+    "citation": "Miestamo, Bakker & Arppe (2016). Sampling for variety.",
+    "url": "https://doi.org/10.1515/lingty-2016-0006",
+    "supports": "Genealogical and geographic representation in typological sampling. Quotas, seeds and observed stability belong to the study."
+  },
+  "bootstrap": {
+    "citation": "Davison & Hinkley (1997). Bootstrap Methods and their Application.",
+    "url": "https://doi.org/10.1017/CBO9780511802843",
+    "supports": "Resampling and bootstrap uncertainty. The study specifies which units are exchangeable and which comparisons are paired."
+  },
+  "blocked-validation": {
+    "citation": "Roberts et al. (2017). Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic structure.",
+    "url": "https://doi.org/10.1111/ecog.02881",
+    "supports": "Choose holdouts to match dependence and the intended prediction task, including transfer to unseen groups."
+  },
+  "probability-score": {
+    "citation": "Gneiting & Raftery (2007). Strictly Proper Scoring Rules, Prediction, and Estimation.",
+    "url": "https://doi.org/10.1198/016214506000001437",
+    "supports": "Proper probability scoring, including the quadratic score for categorical forecasts."
+  },
+  "missing-mechanism": {
+    "citation": "Rubin (1976). Inference and missing data.",
+    "url": "https://doi.org/10.1093/biomet/63.3.581",
+    "supports": "Conditions under which the missingness mechanism can be ignored for inference. Coverage counts alone cannot establish those conditions."
+  },
+  "hot-deck": {
+    "citation": "Andridge & Little (2010). A Review of Hot Deck Imputation for Survey Non-response.",
+    "url": "https://doi.org/10.1111/j.1751-5823.2010.00103.x",
+    "supports": "Donor-based imputation, donor selection and uncertainty. The study must justify its donor groups."
+  },
+  "imputation-practice": {
+    "citation": "Sterne et al. (2009). Multiple imputation for missing data in epidemiological and clinical research: potential and pitfalls.",
+    "url": "https://doi.org/10.1136/bmj.b2393",
+    "supports": "Choosing auxiliary variables and communicating assumptions and sensitivity in multiple imputation."
+  },
+  "rubin-pooling": {
+    "citation": "Rubin (1987). Multiple Imputation for Nonresponse in Surveys.",
+    "url": "https://doi.org/10.1002/9780470316696",
+    "supports": "Pooling estimates of the same quantity and combining within- and between-imputation variance."
+  },
+  "finite-mi-df": {
+    "citation": "Barnard & Rubin (1999). Small-sample degrees of freedom with multiple imputation.",
+    "url": "https://doi.org/10.1093/biomet/86.4.948",
+    "supports": "Finite complete-data degrees-of-freedom adjustment for scalar pooled intervals."
+  },
+  "factor-methods": {
+    "citation": "Lê, Josse & Husson (2008). FactoMineR: An R Package for Multivariate Analysis.",
+    "url": "https://doi.org/10.18637/jss.v025.i01",
+    "supports": "Factor methods for quantitative, categorical and mixed measurements. Grammosaic uses its own implementation."
+  },
+  "inla": {
+    "citation": "Rue, Martino & Chopin (2009). Approximate Bayesian inference for latent Gaussian models by using integrated nested Laplace approximations.",
+    "url": "https://doi.org/10.1111/j.1467-9868.2008.00700.x",
+    "supports": "Approximate Bayesian inference for latent Gaussian models using INLA."
+  },
+  "ordinal-logit": {
+    "citation": "McCullagh (1980). Regression Models for Ordinal Data.",
+    "url": "https://doi.org/10.1111/j.2517-6161.1980.tb01109.x",
+    "supports": "Cumulative-link ordinal regression and the proportional-odds assumption."
+  },
+  "phylogenetic-bm": {
+    "citation": "Felsenstein (1985). Phylogenies and the Comparative Method.",
+    "url": "https://doi.org/10.1086/284325",
+    "supports": "Brownian evolution along a tree and covariance through shared ancestry."
+  },
+  "phylogenetic-covariance": {
+    "citation": "Freckleton (2012). Fast likelihood calculations for comparative analyses.",
+    "url": "https://doi.org/10.1111/j.2041-210X.2012.00220.x",
+    "supports": "Tree-based evaluation of comparative model covariance. The frozen branch normalization is a project choice."
+  },
+  "spde": {
+    "citation": "Lindgren, Rue & Lindström (2011). An explicit link between Gaussian fields and Gaussian Markov random fields: the stochastic partial differential equation approach.",
+    "url": "https://doi.org/10.1111/j.1467-9868.2011.00777.x",
+    "supports": "Representing a spatial Matérn field using an SPDE and a mesh."
+  },
+  "pc-prior": {
+    "citation": "Simpson et al. (2017). Penalising Model Component Complexity: A Principled, Practical Approach to Constructing Priors.",
+    "url": "https://doi.org/10.1214/16-STS576",
+    "supports": "Penalised-complexity priors for model components, including shrinkage toward a simpler base model."
+  },
+  "matern-prior": {
+    "citation": "Fuglstad et al. (2019). Constructing Priors that Penalize the Complexity of Gaussian Random Fields.",
+    "url": "https://doi.org/10.1080/01621459.2017.1415907",
+    "supports": "Tail-probability calibration of range and scale for Matérn fields. Numerical thresholds are study choices."
+  },
+  "spatial-example": {
+    "citation": "Lindgren & Rue (2015). Bayesian Spatial Modelling with R-INLA.",
+    "url": "https://doi.org/10.18637/jss.v063.i19",
+    "supports": "Worked spatial example relating a prior range choice to the study domain, p. 12."
+  },
+  "typology-spatial": {
+    "citation": "Shcherbakova et al. (2023). Societies of strangers do not speak less complex languages.",
+    "url": "https://doi.org/10.1126/sciadv.adf7704",
+    "supports": "Applied linguistic precedent for comparing spatial scales. Read with the 2024 correction when discussing distances."
+  },
+  "typology-erratum": {
+    "citation": "Science Advances (2024). Editor’s note and erratum for “Societies of strangers do not speak less complex languages”.",
+    "url": "https://doi.org/10.1126/sciadv.adn6113",
+    "supports": "Correction to geographic distance calculation in the cited application."
+  },
+  "typology-settings": {
+    "citation": "Shcherbakova et al. R-INLA analysis setup.",
+    "url": "https://github.com/OlenaShcherbakova/Sociodemographic_factors_complexity/blob/main/set_up_inla.R",
+    "supports": "Original spatial settings in the published linguistic application."
+  },
+  "spde-parameters": {
+    "citation": "R-INLA. inla.spde2.pcmatern.",
+    "url": "https://www.r-inla.org/learnmore/docs/reference/inla.spde2.pcmatern.html",
+    "supports": "Parameter meanings and tail probabilities for the R-INLA Matérn PC-prior constructor."
+  },
+  "loo": {
+    "citation": "Vehtari, Gelman & Gabry (2017). Practical Bayesian model evaluation using leave-one-out cross-validation and WAIC.",
+    "url": "https://doi.org/10.1007/s11222-016-9696-4",
+    "supports": "Expected predictive accuracy, pointwise log likelihoods, PSIS-LOO and paired predictive comparisons."
+  },
+  "predictive-check": {
+    "citation": "Stan User’s Guide. Posterior and Prior Predictive Checks.",
+    "url": "https://mc-stan.org/docs/stan-users-guide/posterior-predictive-checks.html",
+    "supports": "Compare relevant features of replicated and observed outcomes under an explicit replication design."
+  },
+  "ppc-statistics": {
+    "citation": "bayesplot. PPC test statistics.",
+    "url": "https://mc-stan.org/bayesplot/reference/PPC-test-statistics.html",
+    "supports": "Overall and grouped test-statistic comparisons for predictive checks."
+  },
+  "ppc-errors": {
+    "citation": "bayesplot. PPC errors.",
+    "url": "https://mc-stan.org/bayesplot/reference/PPC-errors.html",
+    "supports": "Binned error checks for binary observations and predictor-specific error checks."
+  },
+  "bayesian-bootstrap": {
+    "citation": "Rubin (1981). The Bayesian Bootstrap.",
+    "url": "https://doi.org/10.1214/aos/1176345338",
+    "supports": "Dirichlet weights on observed donors in a cell. Cell construction and eligibility are study decisions."
+  },
+  "mixed-distance": {
+    "citation": "Gower (1971). A General Coefficient of Similarity and Some of Its Properties.",
+    "url": "https://doi.org/10.2307/2528823",
+    "supports": "Mixed numeric and categorical dissimilarities averaged over comparable features. Neighbor cutoff and out-of-range handling are implementation choices."
+  },
+  "within-between": {
+    "citation": "van de Pol & Wright (2009). A simple method for distinguishing within- versus between-subject effects using mixed models.",
+    "url": "https://doi.org/10.1016/j.anbehav.2008.11.006",
+    "supports": "Separating a group mean from within-group deviations. The language-family grouping and categorical contrasts are study-specific."
+  },
+  "psis": {
+    "citation": "Vehtari et al. (2024). Pareto Smoothed Importance Sampling.",
+    "url": "https://www.jmlr.org/papers/v25/19-556.html",
+    "supports": "Pareto smoothing and its tail diagnostic for importance sampling."
+  },
+  "famd": {
+    "citation": "Pagès (2004). Analyse factorielle de données mixtes.",
+    "url": "https://numdam.org/item/RSA_2004__52_4_93_0/",
+    "supports": "Joint factor analysis and standardization of quantitative and qualitative variables."
+  },
+  "ppc-discrepancy": {
+    "citation": "Gelman, Meng & Stern (1996). Posterior predictive assessment of model fitness via realized discrepancies.",
+    "url": "https://www3.stat.sinica.edu.tw/statistica/j6n4/j6n41/j6n41.htm",
+    "supports": "Comparing observed discrepancies to their posterior predictive replications."
+  },
+  "feature-dependence": {
+    "citation": "Graff et al. (2025). Curating global datasets of structural linguistic features for independence.",
+    "url": "https://doi.org/10.1038/s41597-024-04319-4",
+    "supports": "Dependence and overlap between feature definitions within and across typological databases. Inspect definitions before treating measures as independent evidence or predictors."
+  },
+  "stratified-design": {
+    "citation": "Statistics Canada. Probability sampling.",
+    "url": "https://www150.statcan.gc.ca/n1/edu/power-pouvoir/ch13/prob/5214899-eng.htm",
+    "supports": "Stratifying a probability sample and selecting units within strata. The sampling frame and allocation determine representation."
+  },
+  "cluster-variance": {
+    "citation": "Cameron & Miller (2015). A Practitioner’s Guide to Cluster-Robust Inference.",
+    "url": "https://doi.org/10.3368/jhr.50.2.317",
+    "supports": "Aggregate score contributions by independent clusters for variance estimation. The donor and variance groups need separate justifications."
+  },
+  "imputation-shift": {
+    "citation": "Cro et al. (2020). Sensitivity analysis for clinical trials with missing continuous outcome data using controlled multiple imputation: A practical guide.",
+    "url": "https://doi.org/10.1002/sim.8569",
+    "supports": "Vary assumptions about missing continuous outcomes by a specified shift. The project’s categorical donor tilt and shift sizes need separate justification."
+  },
+  "empirical-quantile": {
+    "citation": "Hyndman & Fan (1996). Sample Quantiles in Statistical Packages.",
+    "url": "https://doi.org/10.1080/00031305.1996.10473566",
+    "supports": "Inverse empirical distribution (type 1) for unweighted data. The package explicitly extends this convention to a weighted empirical distribution."
+  },
+  "chained-equations": {
+    "citation": "White, Royston & Wood (2011). Multiple imputation using chained equations: Issues and guidance for practice.",
+    "url": "https://doi.org/10.1002/sim.4067",
+    "supports": "Choosing and assessing conditional equations for chained-equation imputation in an open-code analysis."
+  },
+  "predictive-mean-matching": {
+    "citation": "Morris, White & Royston (2014). Tuning multiple imputation by predictive mean matching and local residual draws.",
+    "url": "https://doi.org/10.1186/1471-2288-14-75",
+    "supports": "Selecting donors by similarity of predicted means under predictive mean matching. The built-in conditional-cell donor method uses a different matching rule."
+  },
+  "glm-link": {
+    "citation": "Nelder & Wedderburn (1972). Generalized Linear Models.",
+    "url": "https://doi.org/10.2307/2344614",
+    "supports": "Specifying a response family and a link from its mean to the linear predictor, including the Gaussian identity and binomial logit cases."
+  }
+}

@@ -51,6 +51,7 @@ from grammosaic.modeling.methods.relationship_types import (
 
 from .local_ess_types import ConditionalLocalESS
 from .loo import LOOAvailability
+from .sample_formation import SampleFormationSummary
 
 CONTRACT = "wide-additive-binary-relationship-v3"
 INPUT_VERSION = "wide-relationship-numeric-input-v3"
@@ -421,6 +422,7 @@ class InputView(ReviewModel):
     measurements: list[MeasurementIdentity] = Field(min_length=1)
     terms: list[TermView]
     sample: Eligibility
+    sample_formation: SampleFormationSummary | None = None
     design: DesignReview
     planned_contrasts: list[ContrastDefinition]
     phylogeny: Literal["normalized_global_root_bm"] | None = None
@@ -442,6 +444,19 @@ class InputView(ReviewModel):
             or len(self.design.fixed_part_prior_predictive) != self.sample.contributions
         ):
             raise ValueError("Input view differs from its specification/common sample")
+        if self.sample_formation is not None:
+            wide, candidates, included = self.sample_formation.stages
+            if (
+                self.sample_formation.source_preparation_id != spec.source_preparation_id
+                or wide.count != self.sample.wide_rows
+                or candidates.count != self.sample.original_pairs
+                or included.count != self.sample.contributions
+                or included.language_count != self.sample.languages
+                or included.society_count != self.sample.societies
+                or included.total_weight is None
+                or not math.isclose(included.total_weight, self.sample.weight_sum, abs_tol=1e-10)
+            ):
+                raise ValueError("Sample formation differs from its frozen input denominators")
         terms = {t.variable_id: t for t in self.terms}
         if set(terms) != {t.variable_id for t in spec.terms} or len(terms) != len(self.terms):
             raise ValueError("Input view must contain every specified term exactly once")

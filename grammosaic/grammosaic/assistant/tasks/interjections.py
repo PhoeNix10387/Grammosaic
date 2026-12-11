@@ -1,0 +1,161 @@
+"""Bind foreground questions to the precise turn whose remaining work they affect."""
+
+from typing import Literal
+
+from pydantic import Field
+from sqlalchemy import func, select
+
+from grammosaic.app.research.action_contracts import ActionContext
+from grammosaic.app.storage import ResearchRecord, TaskRow
+from grammosaic.platform.contracts import Model
+
+
+InterruptionDisposition = Literal["continue", "fulfilled", "superseded", "stopped"]
+
+
+class WorkResolution(Model):
+    generation: int = Field(ge=1)
+    disposition: Literal["fulfilled", "superseded", "stopped"]
+    by: ActionContext
+
+
+def work_ended(row):
+    return (row.payload.get("work_resolution") or {}).get("generation") == row.generation
+
+
+def foreground_target(session, research_id, parent):
+    if parent is None:
+        # Several questions can arrive before the executor starts the first one.
+        # Bind them to the original work, even when previous questions are queued.
+        parent = session.scalar(
+            select(TaskRow)
+            .where(
+                TaskRow.research_id == research_id,
+                TaskRow.status.in_(("queued", "running")),
+                func.json_extract(TaskRow.payload, "$.worker").is_(None),
+                func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False),
+            )
+            .order_by(
+                (TaskRow.status == "running").desc(),
+                func.json_extract(TaskRow.payload, "$.interrupted_work").is_not(None),
+                TaskRow.payload["created_at"].as_string(),
+                TaskRow.id,
+            )
+            .limit(1)
+        )
+    if (
+        parent
+        and parent.status in {"queued", "running"}
+        and (linked := parent.payload.get("interrupted_work"))
+    ):
+        original = session.get(TaskRow, linked["task_id"])
+        if (
+            original
+            and original.generation == linked["generation"]
+            and original.status in {"queued", "running"}
+        ):
+            parent = original
+    if (
+        parent
+        and parent.research_id == research_id
+        and parent.status in {"queued", "running"}
+        and not parent.payload.get("worker")
+        and not parent.payload.get("withdrawn")
+    ):
+        return parent
+    return None
+
+
+def resolve(store, session, question, disposition):
+    """Apply a saved follow-up decision once, under the writer lock."""
+    from grammosaic.assistant.tasks.session import preserve_user_request
+    from grammosaic.research import background_work
+    from grammosaic.research.delegations import put
+    from grammosaic.research.workspace import now
+
+    link = question.payload.get("interrupted_work")
+    if not link or disposition not in {"fulfilled", "superseded", "stopped"}:
+        return
+    original = session.get(TaskRow, link["task_id"])
+    if (
+        not original
+        or original.research_id != question.research_id
+        or original.generation != link["generation"]
+        or original.payload.get("withdrawn")
+    ):
+        return
+    waiting_on_background = (
+        original.status == "succeeded"
+        and (original.payload.get("result") or {}).get("disposition") == "wait_background"
+    )
+    if work_ended(original) or (
+        original.status not in {"queued", "running", "waiting_for_input", "stopping"}
+        and not waiting_on_background
+    ):
+        return
+    fulfilled = disposition == "fulfilled"
+    research = session.get(ResearchRecord, question.research_id)
+    message_id = original.payload.get("user_message_event_id")
+    for delegation in list(research.payload.get("delegations", [])):
+        if delegation["status"] in {"completed", "stopped"}:
+            continue
+        if not (
+            delegation["id"] == original.payload.get("delegation_id")
+            or (
+                message_id
+                and delegation.get("source_task_id") == original.id
+                and delegation.get("message_event_id") == message_id
+            )
+        ):
+            continue
+        if fulfilled and delegation["task_id"] != original.id:
+            continue
+        if fulfilled and delegation["deliverable"] == "research":
+            # This turn has an answer. The wider mandate follows its own closure workflow.
+            put(research, {**delegation, "status": "active", "waiting": None,
+                           "feedback": "本轮已在追问中交付，研究委托仍有效。"})
+            continue
+        put(
+            research,
+            {
+                **delegation,
+                "status": "completed" if fulfilled else "stopped",
+                "waiting": None,
+                "feedback": "本次交付已在追问中完成。" if fulfilled else "研究者已结束这项工作的后续步骤。",
+            },
+        )
+        if not fulfilled:
+            background_work.stop(session, store.service, research, delegation["id"])
+    if not fulfilled:
+        background_work.stop_for_task(
+            session, store.service, research, original.id, original.generation
+        )
+    event_kind = "remaining_work_ended"
+    original.payload = {
+        **original.payload,
+        "updated_at": now(),
+        "work_resolution": WorkResolution(
+            generation=link["generation"], disposition=disposition,
+            by=ActionContext(task_id=question.id, generation=question.generation),
+        ).model_dump(),
+    }
+    original.version += 1
+    if not waiting_on_background:
+        if fulfilled:
+            original.status = "succeeded"
+            event_kind = "work_fulfilled"
+        else:
+            preserve_user_request(session, original)
+            original.generation += 1
+            original.status = "stopped"
+            event_kind = "stopped"
+    store.event(
+        session,
+        original,
+        event_kind,
+        {
+            "reason": "interrupted_work_" + disposition,
+            "question_id": question.id,
+            "question_generation": question.generation,
+        },
+    )

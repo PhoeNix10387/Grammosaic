@@ -11,6 +11,9 @@ from grammosaic.data.measurements.store import content_reference
 
 def direct_input_record(row):
     """Keep direct observation facts; ancestors remain in their saved input products."""
+    if row.source == "uploaded" and row.raw_record and "file" in row.raw_record:
+        # The uploaded row supplies the original cells and exact file locator.
+        return row.model_dump(mode="json")
     return row.model_dump(mode="json", exclude={"raw_record"})
 
 

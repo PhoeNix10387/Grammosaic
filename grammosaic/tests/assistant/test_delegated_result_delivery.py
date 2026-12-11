@@ -18,6 +18,7 @@ from tests.fixtures.assistant.actions import (
     action_lab,
     artifact,
     clients,
+    finish,
     owned,
     run_script,
     start,
@@ -117,6 +118,8 @@ def test_saved_result_delivery_survives_a_progress_reply(
         )
         session.commit()
 
+    # The submission turn already handed off the run. Its delegation still awaits delivery.
+    finish(o, original)
     progress = start(o, "How is the original work going?")
     try:
         reply = run_script(

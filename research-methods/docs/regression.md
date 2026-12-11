@@ -17,3 +17,11 @@ Source `dependence/components.R` and `models/bayesian_regression/regression_inpu
 ### Summarize fitted outcomes and paired profile differences
 
 `regression_responses(r, profiles=list(observed=NULL), reference=NULL, n=1000L, seed=1L)` summarizes the mean response across the fitted languages from joint INLA posterior draws. Use a named list of replacement fixed-design matrices for comparisons. Keep the exact axes of `r$observed_design`, the original units after their declared scaling, and valid joint coding of category indicators. For each draw, the function retains the fitted dependence effects. It averages event probabilities, Gaussian conditional means, or each ordered category probability across languages. Supply a profile name as the reference to obtain within-draw differences. The returned tables use posterior medians and 95% equal-tail credible intervals. Probabilities and probability differences are fractions in the methods package. Marginal posterior medians of different category probabilities may sum to a value slightly different from one.
+
+## Method references
+
+The outcome family and link define how a linear predictor maps to the response mean for the Gaussian identity and Bernoulli logit cases. [Nelder & Wedderburn (1972)](https://doi.org/10.2307/2344614).
+
+The common fitter uses integrated nested Laplace approximations. The ordinal family assumes proportional odds. The sign and response coding used by the implementation are defined above. [Rue, Martino & Chopin (2009)](https://doi.org/10.1111/j.1467-9868.2008.00700.x), [McCullagh (1980)](https://doi.org/10.1111/j.2517-6161.1980.tb01109.x).
+
+For within- and between-family effects, group centering gives the two comparisons distinct interpretations. [van de Pol & Wright (2009)](https://doi.org/10.1016/j.anbehav.2008.11.006). For sources on optional tree and spatial components, see [dependence structures](dependence.md#method-references).

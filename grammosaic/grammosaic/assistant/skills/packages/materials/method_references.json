@@ -1,0 +1,34 @@
+{
+  "sample-formation": [
+    "sampling-diversity",
+    "feature-dependence"
+  ],
+  "sample-validation": [
+    "sampling-diversity",
+    "bootstrap",
+    "blocked-validation",
+    "mixed-distance",
+    "probability-score",
+    "stratified-design"
+  ],
+  "missingness": [
+    "missing-mechanism"
+  ],
+  "imputation": [
+    "hot-deck",
+    "bayesian-bootstrap",
+    "imputation-practice",
+    "rubin-pooling",
+    "finite-mi-df",
+    "blocked-validation",
+    "probability-score",
+    "feature-dependence",
+    "cluster-variance",
+    "imputation-shift"
+  ],
+  "transforms": [
+    "factor-methods",
+    "famd",
+    "feature-dependence"
+  ]
+}

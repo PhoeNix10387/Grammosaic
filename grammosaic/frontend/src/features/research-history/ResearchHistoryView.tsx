@@ -19,6 +19,7 @@ import { literatureAuthors, webReadingLabel } from "../../shared/literature";
 import { PendingReferenceReading } from "../assistant/ReferenceReading";
 import { ActivityCanvas, type HistoryGraphPlace } from "./ActivityCanvas";
 import { Icon } from "../../shared/Icon";
+import { ResearchQuestionPath } from "./ResearchQuestionPath";
 import { ResearchRecordDetail } from "./ResearchRecordDetail";
 import {
   layoutResearchPath,
@@ -55,6 +56,8 @@ type Props = {
   research: string;
   version: string;
   path: ResearchPath | undefined;
+  catalog: Awaited<ReturnType<typeof workspaceApi.activityWork>> | undefined;
+  requestSavedWork?: () => void;
   active: boolean;
   selection?: HistorySelection;
   arrival?: ActivityArrival;
@@ -124,6 +127,8 @@ function HistoryView({
   directory,
   onOpenLatest,
   path,
+  catalog,
+  requestSavedWork,
   active,
   selection,
   arrival,
@@ -133,7 +138,6 @@ function HistoryView({
   onOpenSource,
   onDiscuss,
 }: Props) {
-  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof workspaceApi.activityWork>>>();
   const [reading, setReading] = useState<HistoryReading>();
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -192,6 +196,7 @@ function HistoryView({
     searching ||
     !!selection?.activity_id ||
     selectedSource?.kind === "message";
+  const directRecord = !sourceListVisible && selectedSource?.kind === "record";
   const requestOptions = () => ({
     ...(mode === "overview" && !searching && selection?.activity_id
       ? { activity_id: selection.activity_id }
@@ -200,20 +205,6 @@ function HistoryView({
     ...historyDateBounds(submitted.after, submitted.before),
     limit: 50,
   });
-
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    workspaceApi.activityWork(research, controller.signal).then(
-      (value) => {
-        if (!controller.signal.aborted) setCatalog(value);
-      },
-      (reason: Error) => {
-        if (!controller.signal.aborted) setError(reason.message);
-      },
-    );
-    return () => controller.abort();
-  }, [research, version, active, retry]);
 
   useEffect(() => {
     pageRequest.current?.abort();
@@ -334,10 +325,20 @@ function HistoryView({
     }
     return byActivity;
   }, [catalog, path]);
+  const researchPath = catalog?.research_path;
+  const showQuestionPath = Boolean(researchPath && (researchPath.question || researchPath.findings.length || researchPath.pending_judgments));
+  const additionalWork = useMemo(() => {
+    if (!researchPath) return [];
+    const cited = researchPath.findings.flatMap(finding => finding.evidence.map(item => item.target));
+    return [...(methodsByActivity.get(ungroupedId) ?? []), ...(workByActivity.get(ungroupedId) ?? [])]
+      .filter(node => !cited.some(target => target.id === node.target?.id && target.kind === node.target.kind &&
+        target.artifact_name === node.target.artifact_name && target.result_id === node.target.result_id));
+  }, [researchPath, methodsByActivity, workByActivity]);
   const displayActivities = useMemo(() => {
+    if (showQuestionPath) return activities;
     if (!methodsByActivity.has(ungroupedId) && !workByActivity.has(ungroupedId)) return activities;
     return [...activities, { id: ungroupedId, title: "研究中的分析与成果", question: "", created_at: "~", updated_at: "" }];
-  }, [activities, methodsByActivity, workByActivity]);
+  }, [activities, methodsByActivity, workByActivity, showQuestionPath]);
   const products = sources.filter(
     (source) =>
       objects.has(source.ref.kind) &&
@@ -355,9 +356,8 @@ function HistoryView({
     (source) =>
       selectedSource && sourceKey(source.ref) === sourceKey(selectedSource),
   );
-  const selectedNode = selectedSource
-    ? sourceNode(selectedSource, path)
-    : undefined;
+  const selectedNode = selectedSummary ? productNode(selectedSummary, path)
+    : selectedSource ? sourceNode(selectedSource, path) : undefined;
   const renderOriginals = onOpenFinding
     ? (entry: MemoryEntry) => <FindingOriginals entry={entry} work={catalog?.items} open={onOpenFinding} />
     : undefined;
@@ -413,7 +413,7 @@ function HistoryView({
       source: source.ref,
     });
   }
-  function readRelation(activityId: string, recordId: string) {
+  function readRelation(activityId: string | null, recordId: string) {
     focusOriginal.current = true;
     recordReading.current = undefined;
     setFallbackId(undefined);
@@ -491,7 +491,7 @@ function HistoryView({
     </div>
   );
   const showGraph = mode === "overview" && !searching;
-  const showReader = sourceListVisible || !!fallbackNode;
+  const showReader = sourceListVisible || directRecord || !!fallbackNode;
   const [readerLeft, setReaderLeft] = useState(false);
   useLayoutEffect(() => {
     if (!active || !showGraph || !showReader) return;
@@ -622,7 +622,10 @@ function HistoryView({
       >
         {showGraph && (
           <div className="history-overview" aria-label="研究总览画布">
-            {!catalog && bookmark?.current && !error ? <div aria-busy="true" /> : displayActivities.length > 0 ? (
+            <div className={showQuestionPath ? "history-path-scroll" : "history-canvas-container"}>
+            {showQuestionPath && researchPath && <ResearchQuestionPath path={researchPath} onOpen={onOpen}
+              onRead={id => readRelation(null, id)} additional={additionalWork} />}
+            {!catalog && !path && !error ? <div aria-busy="true" /> : displayActivities.length > 0 ? (
               <ActivityCanvas
                 research={research}
                 bookmark={bookmark}
@@ -638,7 +641,7 @@ function HistoryView({
                 onClearReading={overview}
                 onReadRelation={readRelation}
               />
-            ) : work?.nodes.length ? (
+            ) : showQuestionPath ? null : work?.nodes.length ? (
               <SavedWorkCanvas
                 value={work}
                 selected={fallbackId}
@@ -647,8 +650,10 @@ function HistoryView({
             ) : (
               <div className="history-empty">
                 {question ? <div className="history-origin"><span>研究问题</span><blockquote>{question}</blockquote></div> : <p>暂无研究活动</p>}
+                {catalog && !path && requestSavedWork && <button onClick={requestSavedWork}>查看已保存的工作关系</button>}
               </div>
             )}
+            </div>
             {progressAction}
           </div>
         )}
@@ -726,7 +731,7 @@ function HistoryView({
                 {chosenActivity.reviewed_change && (
                   <section className="history-reviewed-change" aria-label="修订后的解释">
                     <h4>{chosenActivity.reviewed_change.title}</h4>
-                    <p><strong>现判断</strong> {chosenActivity.reviewed_change.current}</p>
+                    <p><strong>{chosenActivity.reviewed_change.needs_review ? "待复核判断" : "现判断"}</strong> {chosenActivity.reviewed_change.current}</p>
                     {chosenActivity.reviewed_change.reason && <p><strong>修订依据</strong> {chosenActivity.reviewed_change.reason}</p>}
                     <details><summary>查看原判断</summary><p>{chosenActivity.reviewed_change.previous}</p></details>
                   </section>
@@ -948,8 +953,12 @@ function HistoryView({
             </button>
           </section>
         )}
-        {!sourceListVisible && selectedSource?.kind === "record" && (
-          <section className="history-local">
+        {directRecord && (
+          <section className="history-local" aria-label="研究判断">
+            {!fallbackNode && <header className="history-local-heading">
+              <h3 ref={localHeading}>研究判断</h3>
+              <button className="history-close-reader" onClick={closeReading} aria-label="关闭判断阅读" title="关闭判断阅读"><Icon name="close" size={16} /></button>
+            </header>}
             <ResearchRecordDetail
               research={research}
               id={recordBase!}

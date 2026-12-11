@@ -1,6 +1,7 @@
+import type { Study } from "../../shared/study";
 import type { ComponentProps } from "react";
 import type { PathTarget, ResearchObjectReference } from "../../shared/api/workspace";
-import { AssistantMessages, interimActivityEvents, useAssistantEvents } from "./AssistantActivity";
+import { AssistantMessages, AssistantOperationHistory, interimActivityEvents, useAssistantEvents } from "./AssistantActivity";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 import { AssistantPageLinks } from "./AssistantPageLinks";
 import { DiscussionContext } from "./DiscussionContext";
@@ -10,21 +11,33 @@ import {
   userDiscussionMessage,
 } from "./discussionMessages";
 import { ResearchMarkdown } from "./ResearchMarkdown";
-import type { Task } from "./taskState";
+import { AssistantSources } from "./AssistantSources";
+import type { EvidenceNavigation } from "../sources/evidenceNavigation";
+import { deliveredAnswerText, type Task } from "./taskState";
 
 export type DiscussionRound = { request: Task; answer: Task };
 type Discuss = (task: Task, text: string, references: ResearchObjectReference[]) => void;
 
 export function AssistantHistoryRound({
   round: { request, answer },
+  fulfillmentTask, onFocusTask,
   onDiscuss,
   onReturn,
   onOpenDelivery,
+  onOpenCoverage,
+  onOpenCandidates,
+  onNavigate,
   ...context
 }: {
   round: DiscussionRound;
+  fulfillmentTask?: Task;
+  onFocusTask?: (id: string) => void;
+  study: Study;
   onDiscuss: Discuss;
   onReturn: () => void;
+  onNavigate?: EvidenceNavigation;
+  onOpenCandidates?: (task: Task) => void;
+  onOpenCoverage?: (taskId: string) => void;
   onOpenDelivery?: (target: PathTarget) => void;
 } & Omit<ComponentProps<typeof DiscussionContext>, "task">) {
   const activity = useAssistantEvents(answer.research_id, answer);
@@ -36,6 +49,7 @@ export function AssistantHistoryRound({
     request.question,
   );
   const result = answer.result;
+  const answerText = deliveredAnswerText(answer, activity.events);
   const interim = interimActivityEvents(answer, activity.events);
   return (
     <section className="assistant-history-round" tabIndex={-1} aria-label="此前讨论">
@@ -56,18 +70,23 @@ export function AssistantHistoryRound({
       {interim.length > 0 && (
         <AssistantMessages
           events={interim}
-          finalText={result?.text}
+          finalText={answerText}
           onDiscuss={(text) => onDiscuss(answer, text, taskMessageReferences(answer))}
         />
       )}
-      {result?.text && (
+      {answerText && (
         <div className="assistant-answer assistant-message">
-          <ResearchMarkdown text={result.text} />
+          <ResearchMarkdown text={answerText} task={answer} onOpenDelivery={onOpenDelivery} />
           <AssistantMessageActions
-            text={result.text}
+            text={answerText}
             onDiscuss={(excerpt) => onDiscuss(answer, excerpt, assistantDiscussionReferences(answer))}
           />
         </div>
+      )}
+      {fulfillmentTask && onFocusTask && (
+        <button type="button" className="text-button" onClick={() => onFocusTask(fulfillmentTask.id)}>
+          查看完成原请求的追问答复
+        </button>
       )}
       {result?.question && (
         <div className="clarification assistant-message">
@@ -79,8 +98,11 @@ export function AssistantHistoryRound({
           />
         </div>
       )}
+      <AssistantSources study={context.study} task={answer.id} sources={result?.sources ?? answer.partial_sources ?? []}
+        openSource={context.openSource} onNavigate={onNavigate} />
+      <AssistantOperationHistory task={answer} events={activity.events} />
       <DiscussionContext {...context} task={answer} />
-      <AssistantPageLinks task={answer} onOpenDelivery={onOpenDelivery} historical />
+      <AssistantPageLinks task={answer} onOpenDelivery={onOpenDelivery} onOpenCandidates={onOpenCandidates} onOpenCoverage={onOpenCoverage} historical />
     </section>
   );
 }

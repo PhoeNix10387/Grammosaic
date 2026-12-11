@@ -991,3 +991,62 @@
   text-overflow: ellipsis;
   color: var(--color-text-secondary);
 }
+
+.history-canvas-container {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.history-overview > .history-path-scroll,
+.research-path-window .history-overview > .history-path-scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  min-height: 0;
+  background: var(--color-surface-soft);
+}
+.history-question-path {
+  max-width: 72ch;
+  margin: 0 auto;
+  padding: clamp(22px, 3vw, 46px) clamp(20px, 3.5vw, 58px);
+  overflow-wrap: anywhere;
+}
+.history-question-path header { margin-bottom: 28px; }
+.history-question-path .history-path-label {
+  margin-bottom: 8px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.history-question-path h3 {
+  margin: 0;
+  font-size: clamp(18px, 1.5vw, 23px);
+  font-weight: 600;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.history-finding-path {
+  border-inline-start: 3px solid var(--color-primary);
+  padding-inline-start: 19px;
+}
+.history-finding-path article + article { border-top: 1px solid var(--color-decoration-line); padding-top: 16px; margin-top: 18px; }
+.history-finding-path h4 { margin: 0; font-size: 17px; line-height: 1.55; }
+.history-finding-path h4 button { text-align: start; border: 0; background: transparent; font: inherit; color: inherit; padding: 0; }
+.history-finding-path h4 button:hover { text-decoration: underline; text-underline-offset: .2em; }
+.history-finding-path p { margin: 6px 0 12px; font-size: 15px; line-height: 1.7; }
+.history-finding-evidence { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+.history-question-path summary { cursor: pointer; color: var(--color-text-secondary); font-size: 13px; padding-block: 6px; }
+.history-finding-evidence details[open] { flex-basis: 100%; }
+.history-finding-evidence details > div { display: flex; flex-wrap: wrap; gap: 4px; }
+.history-finding-evidence .history-evidence-link, .history-other-work button {
+  display: inline-flex; gap: 8px; align-items: center; max-width: 100%; padding: 6px 9px;
+  text-align: start; border: 1px solid var(--color-decoration-line); border-radius: 6px;
+  background: var(--color-surface); color: var(--color-primary); line-height: 1.5;
+}
+.history-evidence-link svg { flex: none; }
+.history-question-path button:hover, .history-question-path summary:hover { color: var(--color-primary); }
+.history-other-work { margin-top: 22px; border-top: 1px solid var(--color-decoration-line); padding-block: 8px; }
+.history-other-work button { margin: 3px 6px 3px 0; }
+.history-path-scroll .history-activity-canvas { min-height: 440px; }
+.research-path-window:has(.history-question-path header) .history-study-question { display: none; }
+.modal.research-path-window:has(.history-question-path header) .modal-heading h2 { flex: 1; }

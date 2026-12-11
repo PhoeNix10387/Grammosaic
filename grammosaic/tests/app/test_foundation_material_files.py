@@ -272,3 +272,54 @@ def test_native_source_filter_accepts_an_explicit_absence():
 
     fields = {"name": "languages", "kind": "source_table", "source": "grambank", "table": "languages"}
     assert SourceTableInput(**fields, filters=None) == SourceTableInput(**fields)
+
+def test_table_lookup_resolves_source_objects_before_reading_values(foundation_app):
+    from grammosaic.assistant.tools.handlers.variables import VariablesTools
+    from grammosaic.assistant.workflows.contracts import VariableRead
+
+    reader = VariablesTools()
+    _, reader.service = foundation_app
+    reader.evidence = reader.service.evidence
+    value = reader.read_variables(None, VariableRead(
+        ids=["grambank:GB020", "grambank:GB021", "wals:49A"],
+        lookup_objects=[{"field": "iso639_3", "value": iso} for iso in ("jpn", "cym", "epo")],
+    ))
+    sources = {v["source"]: v for v in value["source_tables"]}
+    assert list(sources) == ["grambank", "wals"]
+    japanese, welsh, absent = sources["grambank"]["object_lookup"]["objects"]
+    assert japanese["candidates"][0]["source_id"] == "nucl1643"
+    assert japanese["candidates"][0]["iso639_3_candidates"]["glottolog"] == ["jpn"]
+    assert welsh["candidate_count"] == 1 and absent["candidate_count"] == 0
+    assert sources["wals"]["object_lookup"]["objects"][1]["candidate_count"] > 1
+    assert any(t["table"] == "observations" for t in sources["grambank"]["tables"])
+
+
+def test_lookup_collection_reference_mounts_original_rows_for_each_source(foundation_app):
+    from grammosaic.app.evidence.references import resolve
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+    from grammosaic.assistant.workflows.tool_feedback import compact
+
+    client, service = foundation_app
+    rid = client.post("/api/researches", json={"operation_id": str(uuid4())}).json()["id"]
+    tools = ResearchTools(service, service.config)
+    ctx = tools.begin(client.get("/api/auth/me").json()["id"], rid)
+    result = tools.call(ctx, "variables.read", {
+        "ids": ["grambank:GB020", "wals:49A"],
+        "lookup_objects": [{"field": "iso639_3", "value": iso} for iso in ("cym", "epo")],
+    })
+    assert result.status == "ok"
+    original = ctx.results[result.result_ref]
+    handles = EvidenceHandles()
+    handles.register(original)
+    first = handles.encode(compact(original))["data"]["source_tables"]
+    reread = tools.call(ctx, "evidence.result", {"result_ref": result.result_ref})
+    directory = handles.encode(compact(ctx.results[reread.result_ref]))["data"]["value"]["data"]["source_tables"]
+    for index, table in enumerate(first):
+        lookup = table["object_lookup"]
+        ref = handles.decode(lookup["objects_ref"])
+        assert directory[index]["object_lookup"]["objects_ref"] == lookup["objects_ref"]
+        saved = original["data"]["source_tables"][index]["object_lookup"]
+        assert "objects_ref" not in saved
+        assert resolve(ctx.results, ref) == saved["objects"] == lookup["objects"]
+        assert ref.startswith(result.result_ref + "#/")

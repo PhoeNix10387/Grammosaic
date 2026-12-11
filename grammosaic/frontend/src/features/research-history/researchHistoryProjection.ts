@@ -18,6 +18,7 @@ export type HistorySelection = {
 };
 export const sourceKey = (source: SourceRef) => `${source.kind}:${source.id}`;
 export function activityJudgment(activity: Activity, findings?: Record<string, string> | null) {
+  if (activity.reviewed_change?.needs_review) return "依据已变化，判断待复核";
   return activity.reviewed_change?.title?.trim() || findings?.[activity.id]?.trim() || "";
 }
 
@@ -232,7 +233,7 @@ export function productNode(
             : undefined
           : { kind: "plan" as const, id: source.ref.id }
         : kind === "result" && typeof source.details?.job_id === "string"
-          ? { kind: "job" as const, id: source.details.job_id }
+          ? { kind: "job" as const, id: source.details.job_id, result_id: source.ref.id }
           : undefined;
   if (!target) return undefined;
   return {

@@ -4,6 +4,7 @@ from collections import Counter
 from typing import Literal
 
 from pydantic import Field, model_validator
+from research_data.source_catalog import OBJECT_SOURCES, ObjectSource
 
 from grammosaic.errors import AssetUnavailableError, InvalidInputError
 from grammosaic.platform.contracts import Model
@@ -31,7 +32,7 @@ class ConnectionQuery(Model):
                                   "optional for measurement coverage.",
     )
     object_ids: list[str] | None = None
-    source: Literal["grambank", "wals", "dplace", "autotyp"] | None = None
+    source: ObjectSource | None = None
     source_id: str | None = None
     name: str | None = None
     glottocode: str | None = None
@@ -127,6 +128,36 @@ class ConnectionQuery(Model):
         return self
 
 
+def _object_matches(row, field, value):
+    if field == "iso639_3":
+        return any(value in codes for codes in row["iso639_3_candidates"].values())
+    return row[field] == value
+
+
+def lookup_object_keys(foundation, source, selectors):
+    """Resolve requested identities without conflating a key match with an observation."""
+    if source not in OBJECT_SOURCES:
+        return {"available": False, "reason": "Use the native source table for this database."}
+    rows = foundation.connections.objects(source=source)
+    results = []
+    for item in selectors:
+        matches = [row for row in rows if _object_matches(row, item.field, item.value)]
+        query = {"kind": "objects", "source": source, item.field: item.value}
+        results.append({
+            **item.model_dump(), "candidate_count": len(matches),
+            "candidates": [
+                {key: row[key] for key in (
+                    "source_id", "name", "glottocode", "object_id", "iso639_3_candidates",
+                    "iso639_3_conflict",
+                )} for row in matches[:8]
+            ],
+            **({"all_matches": {"tool": "data.connections", "arguments": query}}
+               if len(matches) > 8 else {}),
+        })
+    return {"available": True, "objects": results,
+            "scope": "Exact source identities. Read the observation table for recorded values."}
+
+
 def read_connections(service, query, *, owner=None, research_id=None):
     foundation = getattr(service.evidence, "foundation", None)
     if foundation is None:
@@ -220,12 +251,10 @@ def read_connections(service, query, *, owner=None, research_id=None):
                 rows = [
                     row
                     for row in rows
-                    if all(row[field] == value for field, value in fields.items())
+                    if all(_object_matches(row, field, value) for field, value in fields.items())
                     and (
                         query.iso639_3 is None
-                        or any(
-                            query.iso639_3 in codes for codes in row["iso639_3_candidates"].values()
-                        )
+                        or _object_matches(row, "iso639_3", query.iso639_3)
                     )
                 ]
         elif query.kind == "classification":

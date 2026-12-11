@@ -4,6 +4,8 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from pathlib import Path
 
+from research_data.source_catalog import MEASUREMENT_SOURCES
+
 from grammosaic.data.exploration.descriptive import describe
 from grammosaic.data.exploration.measurement_reading import (
     measurement_value,
@@ -20,6 +22,7 @@ from grammosaic.data.exploration.types import (
     ExplorationQuery,
     ExplorationResult,
     ExplorationVariable,
+    InputObservationSource,
     ObservationPopulation,
 )
 from grammosaic.data.measurements.derived import (
@@ -35,8 +38,8 @@ from grammosaic.data.measurements.semantics import (
     default_interpretation,
 )
 from grammosaic.data.measurements.source import MeasurementSource
-from grammosaic.data.samples.coordinates import valid_area_point
 from grammosaic.data.samples.classification_topology import classification_closure
+from grammosaic.data.samples.coordinates import valid_area_point
 from grammosaic.data.samples.preparation import _identity, _key, _object_facts
 from grammosaic.data.samples.preparation_decisions import classification_summary
 from grammosaic.data.samples.preparation_selection import society_collection
@@ -174,9 +177,9 @@ def read_observations(
     root = Path(read_assets.manifest["data_root"])
     read_assets.bind_root(root)
     for identifier in requested:
-        if identifier.split(":", 1)[0] not in {"grambank", "wals", "dplace"}:
+        if identifier.split(":", 1)[0] not in MEASUREMENT_SOURCES:
             raise InvalidInputError(
-                "Exploration currently reads Grambank, WALS and D-PLACE assets; "
+                f"Exploration reads {', '.join(MEASUREMENT_SOURCES)} assets; "
                 f"unsupported variable source: {identifier}"
             )
         if identifier not in catalog.cards:
@@ -647,6 +650,15 @@ def _project_products(
                         "column_id": identifier,
                         "definition": None,
                         "measurement": definition,
+                        "input_sources": {
+                            item.id: InputObservationSource(
+                                bindings=item.bindings,
+                                execution_ref=item.derivation.execution_ref
+                                if item.derivation
+                                else None,
+                            )
+                            for item in product.input_definitions
+                        },
                         "source_measurement": {
                             "id": identifier,
                             "sha256": product_sha256(product.model_dump(mode="json")),

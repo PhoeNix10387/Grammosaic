@@ -1,6 +1,5 @@
 """Synthetic persisted research work shared by delegation and automatic research tests."""
 
-import json
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -10,7 +9,7 @@ from grammosaic.app.storage import PreparationRow, ResearchRecord, TaskRow
 from grammosaic.research import delegations as d
 from grammosaic.research.objects import SaveWorkspacePlan
 from tests.fixtures.assistant.frozen_reviews import specification
-from tests.fixtures.assistant.native import current_frame, response
+from tests.fixtures.assistant.native import current_frame, response, tool_receipts
 from tests.fixtures.measurements import bind_frozen_preparation
 from tests.fixtures.requested_analysis import design_from_specification
 from tests.fixtures.workspace import op
@@ -87,12 +86,14 @@ def run_observed(f, row, decisions, *, automatic, before_response=None):
                 return response({"step": {"kind": "tools", "names": ["discover:functions"]}}), {}
             if not self.discovered:
                 self.discovered = True
-                directory = next(
-                    json.loads(item["output"])["catalogue"]["results"][0]["tools"]
-                    for item in args["input"] if item.get("type") == "function_call_output"
-                    and "catalogue" in json.loads(item["output"])
-                )
-                return response({"step": {"kind": "tools", "names": [item["name"] for item in directory]}}), {}
+                replies = list(tool_receipts(args["input"]))
+                directories = [
+                    item["catalogue"]["results"][0]["tools"]
+                    for item in replies if "catalogue" in item
+                ]
+                assert directories, replies
+                names = [item["name"] for item in directories[0]]
+                return response({"step": {"kind": "tools", "names": names}}), {}
             decision = decisions.pop(0)
             return response(decision()), {"source": "synthetic_strategy_decision"}
 
@@ -102,7 +103,11 @@ def run_observed(f, row, decisions, *, automatic, before_response=None):
     f.runtime.client_factory = Client
     f.runtime._execute(f.owner, f.research["id"], row)
     result = f.runtime.store.get(f.owner, f.research["id"], row["id"])
-    assert result["status"] == "succeeded", result.get("error")
+    assert result["status"] == "succeeded", [
+        event["data"]
+        for event in f.runtime.store.events(f.owner, f.research["id"], row["id"])
+        if event["kind"] == "error"
+    ]
     assert not decisions
     assert frames
     return result, frames, requests

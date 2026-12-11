@@ -242,7 +242,18 @@
 .native-code-source tr[data-row-index] {
   scroll-margin-block-start: 2rem;
 }
+.native-member-choice {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  max-width: 100%;
+}
+.native-member-choice select {
+  max-width: min(48ch, 100%);
+}
 .native-code-view .code-table-selection {
+  flex-wrap: wrap;
   padding: 0 0 6px;
 }
 .native-code-view .code-table-selection .research-element {

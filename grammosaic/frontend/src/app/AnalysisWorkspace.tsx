@@ -1,3 +1,4 @@
+import { RunScripts } from "../features/code/RunScripts";
 import { progressFor, useGroupProgress } from "../features/analysis/groupProgress";
 import {
   useCallback,
@@ -59,7 +60,7 @@ function CodeMethod({ run }: { run: CodeRunSummary }) {
                 ))}
               </ul>
             )}
-            <pre>{detail.code}</pre>
+            <RunScripts run={detail} />
           </>
         ) : (
           <p role="status">正在读取原代码…</p>

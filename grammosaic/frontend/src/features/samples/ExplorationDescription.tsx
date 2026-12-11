@@ -1,7 +1,6 @@
 import { explorationColumnId } from "./explorationColumns";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
 import { categoryColor, plotColors, sequentialColor } from "../../shared/scientificVisuals";
-import { sampleReason as reasonLabel } from "./sampleReasons";
 import { Children, isValidElement, useState, type ReactNode } from "react";
 import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
@@ -485,8 +484,8 @@ export function ExplorationDescription({
       ? "main"
       : reading;
   const paired = value.basis === "language_equal_paired";
-  const hasGroupSample =
-    (value.sample_column_ids ?? value.sample_variables).length > 1;
+  const sampleColumnCount = (value.sample_column_ids ?? value.sample_variables).length;
+  const hasGroupSample = sampleColumnCount > 1;
   const pair = value.pair;
   const pairColumns = pair?.column_ids ?? pair?.variables ?? [];
   const originalRows =
@@ -611,6 +610,9 @@ export function ExplorationDescription({
                 有效 <strong>{singleReading.valid_units}</strong> /{" "}
                 {singleReading.valid_units + singleReading.excluded_units}{" "}
                 {recordUnit(explorationColumnId(singleReading))}
+                {sampleColumnCount === 1 && value.sample_ref && onOpenSample && (
+                  <>{" "}<button className="text-button" onClick={onOpenSample}>样本形成</button></>
+                )}
               </>
             ) : onOpenSample && value.sample_ref ? (
               <button className="text-button" onClick={onOpenSample}>
@@ -709,7 +711,6 @@ export function ExplorationDescription({
         <MissingPatternView
           value={value}
           name={name}
-          reasonLabel={reasonLabel}
           unitLabel={unitLabel}
           recordUnit={recordUnit}
           onCommonSelection={onCommonSelection}

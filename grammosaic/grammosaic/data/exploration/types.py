@@ -97,7 +97,17 @@ class ColumnIdentity(Model):
         return self
 
 
+class InputObservationSource(Model):
+    """Frozen source bindings or generating execution for one direct input measurement."""
+
+    bindings: list[SourceBinding] = Field(default_factory=list, exclude_if=lambda value: not value)
+    execution_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class ExplorationVariable(ColumnIdentity):
+    input_sources: dict[str, InputObservationSource] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
     column_name: str | None = None
     adoption: ContentReference | None = None
     scope: dict[str, Any] | None = None
@@ -199,6 +209,9 @@ class ObservationPopulation(Model):
     scope_basis: str
     variables: list[ExplorationVariable]
     observations: list[ExplorationObservation]
+    formation_source_rows: dict[str, list[ExplorationObservation]] = Field(
+        default_factory=dict, exclude=True
+    )
     topology: ExplorationClassificationTopology
     conditions: list[str]
 
@@ -295,6 +308,10 @@ class MissingCauseGroup(Model):
 class DescriptiveMissingPattern(MissingCauseGroup):
     # Disjoint subgroups, each candidate contributes once irrespective of column count.
     cause_groups: list[MissingCauseGroup] | None = None
+    # Counts within this exact pattern can overlap across columns and causes.
+    additional_exclusions: dict[str, dict[str, int]] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
 
 class DescriptiveFamily(Model):

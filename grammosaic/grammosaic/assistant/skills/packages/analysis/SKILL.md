@@ -4,7 +4,7 @@ Select methods from the scientific question, estimand, design, and actual data. 
 
 Use the measurement's original definition, relevant expert guidance and available substantive or methodological knowledge when deciding what the analysis can answer. If an uncertain assumption or competing explanation would change the comparison, resolve it through targeted reading or an informative check before interpreting the result. The frozen design determines which contrasts are identifiable. A prediction score measures predictive performance. Reuse already established reasoning when it remains applicable; consult `literature` for a knowledge gap that warrants source reading.
 
-Choose the operation before discovering tools. Explore sources and overlap with `exploration.read`; use `code.execute` with actual materials for open Python/R analysis. The independent methods library supplies reusable dependence structures, predictive checks and same-task comparisons. Read `analysis/methods` for inputs. For a saved workbench fit, `analysis.result` locates its estimates and predictive records. Discover additional tools for a concrete analytical need.
+Choose the operation before discovering tools. Explore sources and overlap with `exploration.read`, and use `code.execute` with actual materials for open Python/R analysis. When continuing earlier computation, continue its working copy with `code.workspace`, `code.edit`, and `code.execute.workspace_entry`. The independent methods library supplies reusable dependence structures, predictive checks and same-task comparisons. Read `analysis/methods` for inputs. For a saved workbench fit, `analysis.result` locates its estimates and predictive records. Discover additional tools for a concrete analytical need.
 
 Read as needed:
 

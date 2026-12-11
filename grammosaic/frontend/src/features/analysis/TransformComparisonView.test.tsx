@@ -280,7 +280,7 @@ it("shows readable unresolved status labels in the diagram and raw observation d
   render(<TransformComparisonView value={value} />);
   expect(
     screen.getByRole("button", {
-      name: "语言身份不明确 → 尚未确定：1 条社会记录",
+      name: "语言身份不唯一 → 语义未定：1 条社会记录",
     }),
   ).toBeTruthy();
   fireEvent.click(screen.getByText("逐个对象对照"));

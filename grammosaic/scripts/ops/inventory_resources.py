@@ -9,12 +9,13 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
+from research_data.source_catalog import PUBLIC_SOURCES
+from research_data.source_tools import ASSOCIATIONS
+
 from grammosaic.assistant.variables.search import foundation_lexical_path
 from grammosaic.config import ResourceConfig
 from grammosaic.data.variables.catalog import FoundationCatalog
 
-DATABASES = ("grambank", "wals", "dplace", "autotyp", "glottolog", "edge")
-CONNECTIONS = ("geographic-areas", "language-references", "language-society")
 VARIABLE_TABLES = ("measurements", "entries", "source_entries", "links", "source_links")
 
 
@@ -65,13 +66,13 @@ def inventory(config: ResourceConfig | None = None):
         name: prepared_metadata(
             config.research_data_root / "databases" / name / "prepared/data.sqlite"
         )
-        for name in DATABASES
+        for name in PUBLIC_SOURCES
     }
     connections = {
         name: prepared_metadata(
             config.research_data_root / "associations" / name / "prepared/data.sqlite"
         )
-        for name in CONNECTIONS
+        for name in ASSOCIATIONS
     }
     literature_pointer = json.loads((config.literature_root / "current.json").read_text())
     literature_path, literature = selected_metadata(

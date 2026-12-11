@@ -5,6 +5,7 @@ import json
 from sqlalchemy import select, text
 
 from grammosaic.app.storage import TaskRow
+from grammosaic.assistant.tasks.interjections import work_ended
 from grammosaic.assistant.tasks.workers import completion_consumed
 from grammosaic.research.background_work import _origin_turns, background_parent, describe
 
@@ -42,6 +43,7 @@ def after_turn(runtime, owner, research_id, task_id, generation):
             if (
                 parent.payload.get("worker")
                 or parent.status != "succeeded"
+                or work_ended(parent)
                 or (parent.payload.get("result") or {}).get("disposition") != "wait_background"
             ):
                 continue
@@ -117,7 +119,8 @@ def after_turn(runtime, owner, research_id, task_id, generation):
                     continue
                 origin = (context.get("parent_task_id"), context.get("parent_generation"))
                 source = session.get(TaskRow, origin[0]) if origin[0] else None
-                if not source or source.generation != origin[1] or source.status != "succeeded":
+                if (not source or source.generation != origin[1] or source.status != "succeeded"
+                        or work_ended(source)):
                     continue
                 if delegation_id:
                     if context.get("delegation_id") != delegation_id:
@@ -159,6 +162,7 @@ def after_turn(runtime, owner, research_id, task_id, generation):
                 scope = worker.payload["worker"]
                 parent = session.get(TaskRow, scope["parent_task_id"])
                 if (not parent or parent.research_id != research_id or parent.generation != scope["parent_generation"]
+                        or work_ended(parent)
                         or parent.status != "succeeded" or (parent.payload.get("result") or {}).get("disposition") not in {"answer", "deliver"}):
                     continue
                 mandate = next((d for d in research.payload.get("delegations", [])

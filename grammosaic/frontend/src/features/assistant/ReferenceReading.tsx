@@ -25,7 +25,7 @@ import {
 import { PredictiveCheckDetail } from "../results/PredictiveStatistics";
 import { SavedPrediction } from "../results/PredictiveChecks";
 import { savedPredictionGroupLabels } from "../results/PredictiveGroups";
-import { availabilityLabel } from "../samples/wideMap";
+import { availabilityLabel } from "../samples/sampleReasons";
 import { literatureAuthors, webReadingLabel } from "../../shared/literature";
 import "./reference-reading.css";
 import { MarkdownReading } from "../../shared/MarkdownReading";

@@ -3,9 +3,28 @@ import pytest
 from scipy.stats import t
 
 from research_methods.missing import (
+    auxiliary_coverage,
     compare_complete_and_imputed,
     pool_scalar_estimates,
 )
+
+
+def test_auxiliary_coverage_uses_separate_target_denominators_and_unique_units():
+    summary = auxiliary_coverage(
+        ["a", "b", "c"], ["d", "e"],
+        {"first": ["a", "b", "d", "d", "out_of_scope"], "second": ["c", "e"], "empty": []},
+    )
+    assert summary == {
+        "observed_target_units": 3, "eligible_missing_target_units": 2,
+        "by_auxiliary": {
+            "first": {"with_observed_target": 2, "with_missing_target": 1},
+            "second": {"with_observed_target": 1, "with_missing_target": 1},
+            "empty": {"with_observed_target": 0, "with_missing_target": 0},
+        },
+    }
+    assert auxiliary_coverage([], [], {"none": []})["eligible_missing_target_units"] == 0
+    with pytest.raises(ValueError, match="both observed"):
+        auxiliary_coverage(["a"], ["a"], {})
 
 
 def test_rubin_variance_preserves_between_imputation_uncertainty():

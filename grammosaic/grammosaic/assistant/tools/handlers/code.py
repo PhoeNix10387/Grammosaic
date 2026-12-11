@@ -13,13 +13,14 @@ from grammosaic.errors import GrammosaicError, InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.code import CodeCommand, CodeScienceChoices, ReplaceArtifact, SYNC_TIMEOUT_SECONDS
 from grammosaic.research.code_inputs import CodeFileInput
+from grammosaic.research.code_workspace import WorkspaceReplacement
 from grammosaic.research.objects import CodeReference
 from grammosaic.research.operation_basis import OperationBasis
 from grammosaic.research.shelf_delivery import ExistingShelfItem
 
 
 class SourceSchemaRead(Model):
-    source: PublicSource
+    source: PublicSource | None = Field(default=None, description="Leave null to list public sources and their reading capabilities.")
     table: str | None = Field(
         default=None, min_length=1,
         description="Exact installed table name for its original field definitions. Null lists "
@@ -34,7 +35,17 @@ class InlineCodeInput(Model):
 
 class EvidenceCodeInput(Model):
     name: str = Field(min_length=1)
-    reference: str = Field(min_length=1)
+    reference: str = Field(min_length=1, description="Use the evidence reference issued beside the exact value to mount in input.json.")
+
+
+class CodeWorkspaceFileVersion(Model):
+    name: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+
+
+class CodeWorkspaceSelection(Model):
+    entry: str = Field(min_length=1)
+    files: list[CodeWorkspaceFileVersion] = Field(min_length=1)
 
 
 class CodeExecute(Model):
@@ -45,12 +56,31 @@ class CodeExecute(Model):
         "null creates an analysis for this work without a separate planning step.",
     )
     title: str = Field(min_length=1)
-    language: Literal["python", "r"]
-    code: str = Field(
+    language: Literal["python", "r"] | None = Field(
+        default=None, description="Required for inline code. A saved script's extension sets its language.",
+    )
+    code: str | None = Field(
+        default=None,
         min_length=1,
         description="The script runs in /work. Write files to keep directly under /work/outputs/ "
         "(relative outputs/); other working files are temporary. The receipt lists saved "
         "artifacts.",
+    )
+    workspace_entry: str | None = Field(
+        default=None, min_length=1,
+        description="Run this saved working filename. Its current source, original helpers and "
+        "source run's frozen inputs are bound at submission. Named inputs can be added or overridden.",
+    )
+    workspace_snapshot: CodeWorkspaceSelection | None = Field(
+        default=None,
+        description="Use instead of inline code. Pin every source file by its name and revision "
+        "from code.workspace, including the entry file.",
+    )
+    inherit_inputs_from_run_id: str | None = Field(
+        default=None, min_length=1,
+        description="Reuse the saved run's frozen values and mounted files. Explicit inputs, "
+        "input_refs or files override inherited bindings with the same name or add new bindings. "
+        "For workspace_entry the working copy's source run is the default.",
     )
     inputs: list[InlineCodeInput] = Field(default_factory=list)
     input_refs: list[EvidenceCodeInput] = Field(default_factory=list)
@@ -70,8 +100,8 @@ class CodeExecute(Model):
     background: bool = False
     return_stdout: bool = Field(
         default=False,
-        description="Show the complete printed answer on return. With saved products, later "
-        "requests carry the exact stdout reader. Use code.read for a queued run "
+        description="Show concise printed output on return. Longer output stays saved "
+        "behind the exact stdout reader. Use code.read for a queued run "
         "after completion.",
     )
 
@@ -80,15 +110,63 @@ class CodeList(Model):
     view: Literal["runs", "pairings"] = "runs"
 
 
+class CodeWorkspace(Model):
+    action: Literal["list", "read", "search", "create", "fork"]
+    name: str | None = Field(default=None, min_length=1, description="Flat Python or R script filename.")
+    revision: str | None = Field(default=None, min_length=1, description="Exact revision to read.")
+    start_line: int | None = Field(default=None, ge=1, description="First line to read, one-based.")
+    line_count: int | None = Field(default=None, ge=1, le=200, description="Lines to read; default 80.")
+    query: str | None = Field(
+        default=None, min_length=1, max_length=200, description="Case-sensitive literal text to find.",
+    )
+    limit: int | None = Field(default=None, ge=1, le=100, description="Maximum matching lines.")
+    text: str | None = Field(default=None, description="Source text for a new file.")
+    from_run_id: str | None = Field(
+        default=None, min_length=1, description="Fork source from this saved run.",
+    )
+    from_name: str | None = Field(
+        default=None, min_length=1,
+        description="Workspace filename when forking a revision. Use in place of from_run_id.",
+    )
+    from_revision: str | None = Field(default=None, min_length=1)
+
+
+class CodeEdit(Model):
+    name: str = Field(
+        min_length=1, description="Filename of the working script.",
+    )
+    base_revision: str | None = Field(
+        default=None, min_length=1,
+        description="Exact revision from the source receipt used to prepare these edits, including "
+        "a receipt from an earlier turn. Null uses the latest revision read or saved in this task.",
+    )
+    edits: list[WorkspaceReplacement] = Field(
+        min_length=1, max_length=20,
+        description="Exact unique replacements in order. Each sees the previous edits. An empty "
+        "new_text removes the matched text. All replacements save together as one revision.",
+    )
+
+
 class CodeRead(Model):
     run_id: str = Field(min_length=1)
 
 
+class CodeRunTextRead(Model):
+    field: Literal["code", "stdout", "stderr"]
+    start_line: int = Field(default=1, ge=1)
+    line_count: int = Field(default=80, ge=1, le=200)
+
+
 class CodeRunRead(CodeRead):
+    text: CodeRunTextRead | None = Field(
+        default=None,
+        description="Page through the frozen script or current saved logs by line. "
+        "Omit for the run overview.",
+    )
     return_stdout: bool = Field(
         default=False,
-        description="Include the complete stored stdout in this read. The default overview "
-        "provides an exact reader for it.",
+        description="Include concise stored stdout in this read. The overview provides "
+        "an exact reader for the complete output.",
     )
     matching_file: str | None = Field(
         default=None, description="Exact name of a frozen matching input. Returns record and "
@@ -97,6 +175,10 @@ class CodeRunRead(CodeRead):
     society_object_id: str | None = Field(
         default=None, description="Optional society object key to inspect "
         "one exact decision and its alternative candidates."
+    )
+    input_file: str | None = Field(
+        default=None, min_length=1,
+        description="Exact name of a frozen resolved file. Read its format, preview and remount reference.",
     )
 
 
@@ -152,8 +234,98 @@ class CodeTableRead(CodeArtifactRead):
 
 
 class CodeTools:
+    def code_workspace(self, ctx, args):
+        from grammosaic.research.code_workspace import list_files, read_file, save_file, search_file
+
+        scope = (self.service, ctx.owner, ctx.research_id)
+        supplied = args.model_dump(exclude={"action"}, exclude_none=True)
+        allowed = {
+            "list": set(),
+            "read": {"name", "revision", "start_line", "line_count"},
+            "search": {"name", "revision", "query", "start_line", "limit"},
+            "create": {"name", "text"},
+            "fork": {"name", "from_run_id", "from_name", "from_revision"},
+        }[args.action]
+        if supplied.keys() - allowed:
+            raise InvalidInputError("Unexpected fields for this workspace action")
+        if args.action == "list":
+            return {"value": {"files": list_files(*scope)}}
+        if args.name is None:
+            raise InvalidInputError("Supply the workspace file name")
+        supplied.pop("name")
+        if args.action == "search":
+            if args.query is None:
+                raise InvalidInputError("Supply a literal script search query")
+            value = search_file(*scope, args.name, **supplied)
+            selector = {"name": args.name, "revision": value["revision"]}
+            if lines := value["line_numbers"]:
+                value["read_match"] = {"tool": "code.workspace", "arguments": {
+                    "action": "read", **selector, "start_line": lines[0], "line_count": 20,
+                }}
+            if next_line := value.pop("next_start_line"):
+                value["next_search"] = {"tool": "code.workspace", "arguments": {
+                    **supplied, **selector, "action": "search", "start_line": next_line,
+                }}
+            return {"value": value}
+        if args.action == "read":
+            supplied.setdefault("line_count", 80)
+            value = read_file(*scope, args.name, **supplied)
+            next_line = value["start_line"] + supplied["line_count"]
+            if next_line <= value["total_lines"]:
+                value["next_read"] = {
+                    "tool": "code.workspace",
+                    "arguments": {
+                        "action": "read", "name": args.name, "revision": value["revision"],
+                        "start_line": next_line, "line_count": supplied["line_count"],
+                    },
+                }
+            return {"value": value}
+        if args.action == "create" and args.text is None:
+            raise InvalidInputError("Supply source text to create a script.")
+        task = {"task_id": ctx.task_id, "generation": ctx.task_generation} if ctx.task_id else None
+        value = self._script_receipt(save_file(*scope, args.name, task_context=task, **supplied))
+        if args.from_run_id is not None:
+            value["source_run_read"] = {
+                "tool": "code.read", "arguments": {"run_id": args.from_run_id},
+            }
+        return {"value": value}
+
+    def code_edit(self, ctx, args):
+        from grammosaic.research.code_workspace import save_file
+
+        base_revision = args.base_revision
+        if base_revision is None:
+            with ctx.lock:
+                base_revision = ctx.observed_script_revisions.get(args.name)
+        if base_revision is None:
+            raise InvalidInputError(
+                f"Read {args.name} before editing or supply base_revision from a prior receipt. Call "
+                f"code.workspace(action='read', name='{args.name}') without a revision."
+            )
+        task = {"task_id": ctx.task_id, "generation": ctx.task_generation} if ctx.task_id else None
+        value = save_file(
+            self.service, ctx.owner, ctx.research_id, args.name,
+            base_revision=base_revision, replacements=args.edits, task_context=task,
+        )
+        return {"value": self._script_receipt(value)}
+
+    @staticmethod
+    def _script_receipt(value):
+        value["read"] = {
+            "tool": "code.workspace",
+            "arguments": {"action": "read", "name": value["name"], "revision": value["revision"]},
+        }
+        value["execute"] = {
+            "tool": "code.execute",
+            "arguments": {
+                "workspace_entry": value["name"], "title": value["name"],
+                "language": value["language"],
+            },
+        }
+        return value
+
     def code_execute(self, ctx, args):
-        from grammosaic.research.code import CodeCommand, execute
+        from grammosaic.research.code import CodeCommand, execute, working_copy_source
 
         inputs = {}
         for item in args.inputs:
@@ -192,14 +364,36 @@ class CodeTools:
                     for key in ("id", "version", "text", "references")
                     if key in guidance
                 }
+        workspace_snapshot = None
+        input_origin = args.inherit_inputs_from_run_id
+        if args.workspace_entry:
+            if args.code is not None or args.workspace_snapshot is not None:
+                raise InvalidInputError("Choose a working filename, an explicit snapshot, or inline code.")
+            workspace_snapshot, origin = working_copy_source(
+                self.service, ctx.owner, ctx.research_id, args.workspace_entry,
+            )
+            input_origin = input_origin or origin
+        if selection := args.workspace_snapshot:
+            revisions = {item.name: item.revision for item in selection.files}
+            if len(revisions) != len(selection.files):
+                raise InvalidInputError("Workspace snapshot file names must be unique")
+            workspace_snapshot = {"entry": selection.entry, "files": revisions}
+        entry = args.workspace_entry or (args.workspace_snapshot.entry if args.workspace_snapshot else None)
+        language = args.language
+        if language is None and entry:
+            language = "python" if entry.endswith(".py") else "r"
+        if language is None:
+            raise InvalidInputError("Specify python or r for inline code.")
         try:
             command = CodeCommand(
                 operation_id=str(uuid4()),
                 operation_basis=args.operation_basis,
                 analysis_id=args.analysis_id,
                 title=args.title,
-                language=args.language,
+                language=language,
                 code=args.code,
+                workspace_snapshot=workspace_snapshot,
+                inherit_inputs_from_run_id=input_origin,
                 inputs=inputs,
                 source_refs=sources,
                 files=args.files,
@@ -217,10 +411,32 @@ class CodeTools:
         return {
             "value": {
                 **value.model_dump(mode="json", exclude={"code", "inputs", "source_refs"}),
+                **self._saved_tables(ctx, value),
                 "science_choices_declared": value.science_choices is not None,
                 "analysis": self._code_analysis(ctx, value.id),
             }
         }
+
+    def _saved_tables(self, ctx, run):
+        from grammosaic.research.code import read_artifact, read_table_selection
+
+        if run.status != "succeeded":
+            return {}
+        tables = []
+        remaining_bytes = 8192
+        for artifact in run.artifacts:
+            if not artifact.name.lower().endswith(".csv") or not 0 < artifact.size <= remaining_bytes:
+                continue
+            path, _ = read_artifact(self.service, ctx.owner, ctx.research_id, run.id, artifact.name)
+            try:
+                selection = read_table_selection(path, None)
+            except InvalidInputError:
+                continue
+            if len(selection.rows) > 24:
+                continue
+            tables.append({"name": artifact.name, "sha256": artifact.sha256, **selection.model_dump()})
+            remaining_bytes -= artifact.size
+        return {"saved_tables": tables} if tables else {}
 
     def _code_analysis(self, ctx, run_id):
         from grammosaic.research.analyses import analysis_for_object
@@ -262,7 +478,34 @@ class CodeTools:
         return value
 
     def code_read(self, ctx, args):
-        from grammosaic.research.code import artifact_replacements, read_bound_assignment, read_run
+        from grammosaic.research.code import (
+            artifact_replacements, read_bound_assignment, read_bound_input, read_run, read_run_fields,
+        )
+
+        if args.text is not None:
+            if args.input_file is not None or args.matching_file or args.society_object_id:
+                raise InvalidInputError("Choose either run text, an input file or a matching assignment")
+            selection = args.text
+            saved = read_run_fields(
+                self.service, ctx.owner, ctx.research_id, args.run_id, "status", selection.field
+            )
+            lines = (saved[selection.field] or "").splitlines(keepends=True)
+            start = selection.start_line - 1
+            end = start + selection.line_count
+            value = {
+                "run_id": args.run_id, "run_status": saved["status"],
+                "text_field": selection.field, "start_line": selection.start_line,
+                "total_lines": len(lines), "text": "".join(lines[start:end]),
+            }
+            if end < len(lines):
+                value["next_read"] = {
+                    "tool": "code.read",
+                    "arguments": {
+                        "run_id": args.run_id,
+                        "text": {**selection.model_dump(), "start_line": end + 1},
+                    },
+                }
+            return {"value": value}
 
         value = read_run(self.service, ctx.owner, ctx.research_id, args.run_id)
         name = args.matching_file
@@ -270,6 +513,10 @@ class CodeTools:
         # called "null" still takes precedence over that overview shorthand.
         if name == "null" and not any(f.name == name for f in (*value.resolved_files, *value.artifacts)):
             name = None
+        if args.input_file is not None:
+            if name or args.society_object_id:
+                raise InvalidInputError("Choose either an input file preview or a matching assignment")
+            return {"value": read_bound_input(self.service, value, args.input_file)}
         if name:
             return {"value": read_bound_assignment(
                 self.service, value, name, args.society_object_id or None,
@@ -288,6 +535,7 @@ class CodeTools:
         return {
             "value": {
                 **view,
+                **(self._saved_tables(ctx, value) if value.background else {}),
                 "science_choices_declared": value.science_choices is not None,
                 "analysis": self._code_analysis(ctx, value.id),
             }
@@ -309,7 +557,10 @@ class CodeTools:
         path, media = read_artifact(
             self.service, ctx.owner, ctx.research_id, args.run_id, args.name
         )
-        value = {"run_id": args.run_id, "name": args.name, "media_type": media}
+        value = {
+            "run_id": args.run_id, "name": args.name, "media_type": media,
+            "run_read": {"tool": "code.read", "arguments": {"run_id": args.run_id}},
+        }
         replacement = artifact_replacements(
             self.service, ctx.owner, ctx.research_id, [args.run_id]
         ).get((args.run_id, args.name))

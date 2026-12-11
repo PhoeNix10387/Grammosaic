@@ -33,7 +33,7 @@ from grammosaic.assistant.tools.handlers.variables import VariablesTools
 from grammosaic.assistant.tools.handlers.wide_inclusion import WideInclusionTools
 from grammosaic.assistant.tools.handlers.workspace import WorkspaceTools
 from grammosaic.assistant.tools.registry import register_tools
-from grammosaic.assistant.tools.types import Invocation, IssuedObservation, ToolFailure, digest, public
+from grammosaic.assistant.tools.types import Invocation, IssuedObservation, ToolFailure, digest, public, tool_effect
 from grammosaic.assistant.tools.worker_scope import check_worker_call
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import (
@@ -228,7 +228,7 @@ class ResearchTools(
                 from grammosaic.assistant.variables.search import candidate_identity
 
                 if any(not candidate_identity(item["card"]["id"]) for item in result.data["items"]):
-                    # Keep historical results saved; current discovery uses three sources.
+                    # Saved readings are retained independently of current discovery capabilities.
                     continue
             if result.result_ref:
                 if name == "variables.read":
@@ -330,6 +330,7 @@ class ResearchTools(
             tool = self.tools.get(name)
             if tool is None:
                 raise ToolFailure("unknown_tool", "Tool is not registered")
+            effect = tool_effect(tool, arguments)
             validating_arguments = True
             parsed = tool.input.model_validate(arguments, strict=True)
             validating_arguments = False
@@ -350,7 +351,7 @@ class ResearchTools(
                     ctx.trace.append({"arguments": arguments, "result": reused.model_dump()})
                     return reused
             raw = self.execute_handler(ctx, name, arguments, tool.handler, parsed)
-            if tool.effect == "read" and ctx.cancelled.is_set():
+            if effect == "read" and ctx.cancelled.is_set():
                 raise ToolFailure("cancelled", "Task stopped during read")
             identity_input = parsed.model_dump(mode="json")
             if name == "evidence.result":
@@ -360,7 +361,7 @@ class ResearchTools(
             if isinstance(raw, LocatedValue):
                 raw = {"value": raw.value}
             data = public(tool.output.model_validate(raw).model_dump(mode="json"))
-            if tool.effect == "research_action" and handed_off(data["value"]):
+            if effect == "research_action" and handed_off(data["value"]):
                 receipt = data["value"]
                 if (
                     receipt["research_id"] != ctx.research_id
@@ -385,7 +386,7 @@ class ResearchTools(
                     ctx.task_generation,
                     name,
                 ]
-            elif tool.effect == "read":
+            elif effect == "read":
                 identity = [ctx.research_id, base["evidence"], name]
             else:
                 identity = [ctx.research_id, ctx.research, name]
@@ -395,7 +396,7 @@ class ResearchTools(
 
                 data = {"value": bind_predictive_readers(data["value"], ref)}
             status = "no_matches" if data.get("items") == [] else "ok"
-            if status == "ok" and tool.effect == "read" and object_ref is None:
+            if status == "ok" and effect == "read" and object_ref is None:
                 object_ref = snapshot_location(ref, data)
             result = c.ToolResult(
                 **base,
@@ -532,6 +533,16 @@ class ResearchTools(
                 ctx.progress += 1
             ctx.results[result.result_ref] = IssuedObservation(result.model_dump())
             ctx.loaded_evidence_refs.discard(result.result_ref)
+            if result.status == "ok" and (
+                name == "code.edit"
+                or (
+                    name == "code.workspace"
+                    and arguments.get("action") in {"read", "create", "fork"}
+                )
+            ):
+                script = result.data["value"]
+                with ctx.lock:
+                    ctx.observed_script_revisions[script["name"]] = script["revision"]
         if name in {"variables.semantic", "literature.hybrid"}:
             if result.error and result.error.code == "service_unavailable":
                 ctx.unavailable_tools[name] = result.error.message

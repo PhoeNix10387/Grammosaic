@@ -208,6 +208,7 @@ def test_stable_reference_schema_retains_host_evidence_validation():
     validator = Draft202012Validator(schema)
     arguments = {
         "question": "Which next step?",
+        "researcher_action": None,
         "rationale": "The expert must choose the intended research direction.",
         "affected_work": [],
         "visual": None,

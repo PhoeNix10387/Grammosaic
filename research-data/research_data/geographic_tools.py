@@ -58,7 +58,7 @@ protected_paths = reference_tools.protected_paths
 
 def _source_filter(value):
     if value is not None and value not in SOURCES:
-        raise ValueError("source must be dplace, grambank, wals or autotyp")
+        raise ValueError("source must be one of " + ", ".join(SOURCES))
 
 
 def catalog(

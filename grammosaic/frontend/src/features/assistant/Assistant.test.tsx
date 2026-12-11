@@ -207,7 +207,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("sends a free reply to the displayed original waiting task and retains text after failure", async () => {
+it("retains an ordinary follow-up draft after submission to a waiting discussion fails", async () => {
   mock.mockResolvedValue([]);
   const task = {
     id: "original-waiting",
@@ -217,12 +217,12 @@ it("sends a free reply to the displayed original waiting task and retains text a
     references: [],
     result: null,
   } as unknown as Task;
-  const command = vi
+  const command = vi.fn();
+  const send = vi
     .fn()
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValue(task);
-  const send = vi.fn(),
-    setPrompt = vi.fn();
+  const setPrompt = vi.fn();
   const assistance = {
     tasks: [task],
     busy: false,
@@ -241,27 +241,22 @@ it("sends a free reply to the displayed original waiting task and retains text a
   );
   expect(screen.getAllByText("等待补充")).toHaveLength(1);
   await act(async () =>
-    fireEvent.click(screen.getByRole("button", { name: "回复" })),
+    fireEvent.click(screen.getByRole("button", { name: "发送" })),
   );
-  expect(command).toHaveBeenCalledWith(
-    task,
-    "reply",
-    "请先核查来源；我不授权运行。",
-    [],
-    undefined,
-  );
-  expect(send).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledWith("请先核查来源；我不授权运行。", {
+    parentTaskId: task.id,
+    references: [],
+  });
+  expect(command).not.toHaveBeenCalled();
   expect(setPrompt).not.toHaveBeenCalled();
   await act(async () =>
-    fireEvent.click(screen.getByRole("button", { name: "回复" })),
+    fireEvent.click(screen.getByRole("button", { name: "发送" })),
   );
-  expect(command).toHaveBeenLastCalledWith(
-    task,
-    "reply",
-    "请先核查来源；我不授权运行。",
-    [],
-    undefined,
-  );
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenLastCalledWith("请先核查来源；我不授权运行。", {
+    parentTaskId: task.id,
+    references: [],
+  });
   expect(setPrompt).toHaveBeenCalledWith("");
   view.unmount();
 });
@@ -698,15 +693,17 @@ it("shows candidate measurements in the current assistant flow", () => {
   expect(screen.queryByText("候选测量已就绪 · 1 个概念组")).toBeNull();
   expect(screen.queryByRole("button", { name: "文献" })).toBeNull();
   expect(screen.queryByRole("button", { name: "变量" })).toBeNull();
-  const strip = screen.getByRole("navigation", {name: "当前讨论页面"});
-  expect(strip.previousElementSibling?.classList.contains("assistant-output")).toBe(true);
-  expect(strip.nextElementSibling?.classList.contains("assistant-compose")).toBe(true);
+  const discussion = screen.getByRole("region", { name: "讨论内容" });
+  const currentPages = () =>
+    within(discussion).getByRole("navigation", { name: "当前讨论页面" });
+  const candidate = within(currentPages()).getByRole("button", {
+    name: "查看候选测量",
+  });
   expect(
-    within(strip).getByRole("button", { name: /查看候选测量/ }),
+    candidate.compareDocumentPosition(screen.getByRole("form", { name: "撰写消息" })) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  fireEvent.click(
-    screen.getByRole("button", { name: "查看候选测量" }),
-  );
+  fireEvent.click(candidate);
   expect(openCandidates).toHaveBeenCalledWith(task);
   const older = {
     ...task,
@@ -731,12 +728,12 @@ it("shows candidate measurements in the current assistant flow", () => {
     />,
   );
   fireEvent.click(
-    within(strip).getByRole("button", {
+    within(currentPages()).getByRole("button", {
       name: "查看候选测量",
     }),
   );
   expect(openCandidates).toHaveBeenLastCalledWith(older);
-  expect(within(strip).getAllByText("查看候选测量")).toHaveLength(1);
+  expect(within(currentPages()).getAllByText("查看候选测量")).toHaveLength(1);
   view.unmount();
 });
 
@@ -806,7 +803,7 @@ it("keeps committed source links visible after stopping and resolves the origina
   expect(screen.queryByText("资料事实")).toBeNull();
   await act(async () => {
     fireEvent.click(
-      screen.getByRole("button", { name: "Source reading · 第 4 页" }),
+      screen.getByRole("button", { name: "第 4 页" }),
     );
   });
   expect(study.saveContinuity).toHaveBeenCalledWith(
@@ -895,7 +892,7 @@ it("resolves the source supporting an individual claim at its original pinned lo
   );
   await act(async () => {
     fireEvent.click(
-      screen.getAllByRole("button", { name: "Sampling source · 第 3 页" })[0],
+      screen.getAllByRole("button", { name: "第 3 页" })[0],
     );
   });
   expect(study.updateContext).toHaveBeenCalledWith(
@@ -1270,7 +1267,7 @@ it("offers saved partial candidates after an empty final answer", () => {
   view.unmount();
 });
 
-it("opens each committed turn product and ignores an empty history attachment", async () => {
+it("opens committed products in their own discussion rounds and ignores an empty history attachment", async () => {
   mock.mockResolvedValue([]);
   const report = {kind: "report", id: "published"} as const;
   const code = {kind: "code", id: "run", artifact_name: "probability.view.json"} as const;
@@ -1290,25 +1287,49 @@ it("opens each committed turn product and ignores an empty history attachment", 
     ],
     references: [{kind: "activity", request: {kind: "activity"}, label: ""}],
   } as unknown as Task;
-  render(
+  const olderReport = { kind: "report", id: "previous-release" } as const;
+  const openCandidates = vi.fn(), openCoverage = vi.fn();
+  const older = {
+    ...task,
+    id: "previous",
+    question: "前一次报告",
+    result: {text: "前次答复", sample_coverage: {}, candidate_groups: [{branch: {id: "b", concept: "名词格"}}]},
+    products: [{ label: "历史报告", target: olderReport }],
+  } as unknown as Task;
+  const view = render(
     <Assistant
       study={study}
-      assistance={{tasks: [task], busy: false, send} as unknown as ReturnType<typeof useAssistant>}
+      assistance={{tasks: [older, task], busy: false, send} as unknown as ReturnType<typeof useAssistant>}
       openCard={vi.fn()}
+      openCandidates={openCandidates} onOpenCoverage={openCoverage}
       onOpenDelivery={open}
       prompt="另一个问题"
       setPrompt={vi.fn()}
       references={[{kind: "activity", activity_id: null, source: null}]}
     />,
   );
-  const products = screen.getByRole("list", {name: "本轮成果"});
+  const discussion = screen.getByRole("region", { name: "讨论内容" });
+  const currentPages = within(discussion).getByRole("navigation", { name: "当前讨论页面" });
+  const products = within(currentPages).getByRole("list", { name: "本轮成果" });
+  expect(within(discussion).queryByRole("button", { name: "历史报告" })).toBeNull();
+  fireEvent.click(within(discussion).getByRole("button", { name: "查看上一轮" }));
+  const previousRound = within(discussion).getByRole("region", { name: "此前讨论" });
+  const previousPages = within(previousRound).getByRole("navigation", { name: "此前讨论页面" });
+  expect(within(previousPages).queryByRole("button", { name: "正式报告" })).toBeNull();
+  expect(within(products).queryByRole("button", { name: "历史报告" })).toBeNull();
+  fireEvent.click(within(previousPages).getByRole("button", { name: "历史报告" }));
   fireEvent.click(within(products).getByRole("button", {name: "正式报告"}));
   fireEvent.click(within(products).getByRole("button", {name: "最终概率图"}));
-  expect(open.mock.calls).toEqual([[report], [code]]);
+  fireEvent.click(within(previousPages).getByRole("button", { name: "查看候选测量" }));
+  fireEvent.click(within(previousPages).getByRole("button", { name: "查看共同样本图" }));
+  expect(openCandidates).toHaveBeenCalledWith(older);
+  expect(openCoverage).toHaveBeenCalledWith(older.id);
+  expect(open.mock.calls).toEqual([[olderReport], [report], [code]]);
   expect(screen.queryByRole("button", {name: "研究历程"})).toBeNull();
   expect(within(screen.getByLabelText("消息引用")).queryByRole("button")).toBeNull();
   await act(async () => fireEvent.submit(screen.getByLabelText("助手消息").closest("form")!));
   expect(send.mock.calls[0][1].references).toEqual([]);
+  view.unmount();
 });
 
 it("keeps a changing run fallback out of live links and opens its final target on completion", () => {
@@ -1327,10 +1348,40 @@ it("keeps a changing run fallback out of live links and opens its final target o
   expect(open).toHaveBeenCalledWith(target);
 });
 
-it("reads the research usage pause on opening the assistant and keeps saved discussion readable", async () => {
+it("opens a named table while the reply is pending and retains one link when the reply arrives", () => {
+  mock.mockResolvedValue([]);
+  const open = vi.fn();
+  const products = Array.from({length: 5}, (_, i) => ({
+    label: `比较 ${i + 1}`, artifact_category: "table", target: {kind: "code", id: "run", artifact_name: `comparison-${i + 1}`},
+  }));
+  const renderTurn = (status: Task["status"]) => <Assistant study={study} openCard={vi.fn()}
+    onOpenDelivery={open} prompt="" setPrompt={vi.fn()} assistance={{tasks: [{
+      id: "turn", status, generation: 1, question: "打开比较", references: [], products,
+      result: status === "succeeded" ? {text: "比较解读已完成"} : undefined,
+    }], busy: false} as unknown as ReturnType<typeof useAssistant>} />;
+  const view = render(renderTurn("running"));
+  const conversation = within(view.container);
+  const pages = within(conversation.getByRole("navigation", {name: "当前讨论页面"}));
+  expect(pages.getByText("5 张数表可查看")).toBeTruthy();
+  fireEvent.click(pages.getByRole("button", {name: "比较 1"}));
+  expect(open).toHaveBeenLastCalledWith(products[0].target);
+  fireEvent.click(pages.getByText("其余 1 张数表"));
+  fireEvent.click(pages.getByRole("button", {name: "比较 5"}));
+  expect(open).toHaveBeenLastCalledWith(products[4].target);
+  view.rerender(renderTurn("succeeded"));
+  expect(conversation.queryByText("5 张数表可查看")).toBeNull();
+  expect(conversation.getAllByRole("button", {name: "比较 1"})).toHaveLength(1);
+  expect(conversation.getByText("比较解读已完成")).toBeTruthy();
+  view.unmount();
+});
+
+it.each([
+  ["usage-limit", "本研究的助手调用已达用量上限"],
+  ["usage-unavailable", "本研究有一次调用的用量暂时无法核对"],
+])("reads %s on opening the assistant and keeps saved discussion readable", async (reason, message) => {
   mock.mockImplementation(async (path, init, decode) => {
     if (path === "/researches/r/tasks?view=workbench" && decode)
-      return decode(new Response("[]", { headers: { "X-Grammosaic-Assistant-Paused": "usage-limit" } }));
+      return decode(new Response("[]", { headers: { "X-Grammosaic-Assistant-Paused": reason } }));
     return [];
   });
   const hook = renderHook(() => useAssistant(study));
@@ -1341,7 +1392,7 @@ it("reads the research usage pause on opening the assistant and keeps saved disc
   const view = render(<Assistant study={study} assistance={{ ...hook.result.current, tasks: [old] }}
     openCard={vi.fn()} prompt="我的草稿" setPrompt={vi.fn()} />);
   expect(screen.getByText("已保存的回答")).toBeTruthy();
-  expect(screen.getByText(/本研究的助手调用已达用量上限/)).toBeTruthy();
+  expect(screen.getByText(new RegExp(message))).toBeTruthy();
   expect(within(view.container).getByRole("textbox", { name: "助手消息" })).toHaveProperty("disabled", true);
   view.unmount();
   hook.unmount();

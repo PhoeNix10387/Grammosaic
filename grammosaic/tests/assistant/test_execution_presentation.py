@@ -44,7 +44,18 @@ def test_failed_write_index_keeps_status_and_arguments_for_error_recovery():
     assert results == before
 
 
-def test_evidence_directory_offers_fresh_exploration_only_for_owned_permitted_materials(tools):
+@pytest.mark.parametrize("cached", [True, False])
+def test_evidence_directory_offers_fresh_exploration_only_for_owned_permitted_materials(tools, cached, monkeypatch):
+    from grammosaic.assistant.workflows import runner
+
+    calls = []
+    evidence_reading = runner.evidence_reading
+
+    def observe(result, results, **kwargs):
+        calls.append(result["result_ref"])
+        return evidence_reading(result, results, **kwargs)
+
+    monkeypatch.setattr(runner, "evidence_reading", observe)
     from grammosaic.assistant.workflows.runner import TaskRequirements
 
     ctx = begin(tools)
@@ -78,7 +89,8 @@ def test_evidence_directory_offers_fresh_exploration_only_for_owned_permitted_ma
         allowed_tools=["evidence.result"], discoverable_tools=["exploration.read"]
     )
     agent = ResearchAgent(tools, ctx, task)
-    entry = agent.evidence_index()[0]
+    cache = {} if cached else None
+    entry = agent.evidence_index(projection_cache=cache)[0]
     assert entry["current_overview"]["tool"] == "exploration.read"
     query = entry["current_overview"]["arguments"]["query"]
     assert query["variables"] == ["original-y", "original-x"]
@@ -86,14 +98,14 @@ def test_evidence_directory_offers_fresh_exploration_only_for_owned_permitted_ma
     assert query["matching_language_source"] == "grambank"
 
     task.discoverable_tools.clear()
-    assert "current_overview" not in agent.evidence_index()[0]
+    assert "current_overview" not in agent.evidence_index(projection_cache=cache)[0]
 
     task.discoverable_tools.append("exploration.read")
     ctx.research["materials"].pop()
-    entry = agent.evidence_index()[0]
+    entry = agent.evidence_index(projection_cache=cache)[0]
     assert "current_overview" not in entry
     assert entry["result_ref"] == "result:old"
-
+    assert len(calls) == (1 if cached else 3)
 
 
 def test_code_readers_follow_saved_artifacts_within_the_permitted_surface(tools):
@@ -188,11 +200,12 @@ def test_execution_receipt_leaves_full_data_readable_without_replaying_it():
     refs = [x["arguments"]["result_ref"] for x in shown["detail_reads"].values()]
     file = value["resolved_files"][0]
     assert "layout" not in file and "read_examples" not in file
-    assert file["detail_fields"] == ["provenance", "layout", "read_examples"]
+    assert set(file["detail_refs"]) == {"provenance", "layout", "read_examples"}
     action = file["file_read"]
     ref = original["result_ref"] + "#/data/value/resolved_files/0"
     assert action == {"tool": "evidence.result", "arguments": {"result_ref": ref}}
-    refs += [ref, *(f"{ref}/{field}" for field in file["detail_fields"])]
+    assert file["detail_refs"] == {field: f"{ref}/{field}" for field in file["detail_refs"]}
+    refs += [ref, *file["detail_refs"].values()]
     assert shown["run_read"] == {"tool": "code.read", "arguments": {"run_id": "run"}}
     for ref in refs:
         read = resolve({original["result_ref"]: original}, ref)
@@ -200,6 +213,24 @@ def test_execution_receipt_leaves_full_data_readable_without_replaying_it():
             compact({"tool": "evidence.result", "data": {"value": read}})["data"]["value"] == read
         )
     assert original == before
+
+
+@pytest.mark.parametrize("tool", ["code.execute", "code.read"])
+@pytest.mark.parametrize("stdout", ['{"count":2}', "columns: " + "x" * 3_725_000, "row\n" * 81])
+def test_requested_stdout_is_inline_only_when_complete_and_small(tool, stdout):
+    ref = "result:run"
+    original = {
+        "tool": tool, "status": "ok", "result_ref": ref, "input": {"return_stdout": True},
+        "data": {"value": {"id": "run", "status": "succeeded", "stdout": stdout}},
+    }
+    receipt = compact(original)
+    detail = receipt["detail_reads"]["stdout"]
+    inline = stdout == '{"count":2}'
+    assert detail["inline"] == inline
+    assert receipt["data"]["value"].get("stdout") == (stdout if inline else None)
+    locator = detail["arguments"]["result_ref"]
+    assert resolve({ref: original}, locator) == stdout
+    assert _parent_read({ref: original}, original, "/data/value/stdout")["data"]["value"] == stdout
 
 
 @pytest.mark.parametrize("name", ["code.read", "code.execute"])
@@ -286,11 +317,15 @@ def test_exploration_retains_counts_and_scientific_summaries_not_drawing_arrays(
         "basis",
         "common_units",
         "contribution_count",
-        "variables",
         "missing_patterns",
         "conditions",
     ):
         assert statistics[field] == summary[field]
+    variable_distribution, = statistics["variables"]
+    original_distribution, = summary["variables"]
+    assert {k: variable_distribution[k] for k in original_distribution} == original_distribution
+    categories_ref = variable_distribution["categories_read"]["arguments"]["result_ref"]
+    assert resolve({original["result_ref"]: original}, categories_ref) == original_distribution["categories"]
     assert statistics["pair"]["cells"] == summary["pair"]["cells"]
     variable = shown["data"]["value"]["variables"][0]
     assert "definition" not in variable
@@ -463,6 +498,19 @@ def test_run_overview_only_links_inputs_with_declared_origins():
     assert viewed["other_saved_runs"] == {"tool": "code.list", "arguments": {"view": "runs"}}
     artifact, frozen, unrelated = viewed["files"]
     assert artifact["source_read"] == {"tool": "code.artifact", "arguments": {"run_id": "earlier", "name": "data.csv"}}
-    assert frozen["source_read"] == {"tool": "code.read", "arguments": {"run_id": "earlier"}}
+    assert frozen["source_read"] == {"tool": "code.read", "arguments": {"run_id": "earlier", "input_file": "input"}}
     assert unrelated == files[2]
     assert all("source_read" not in row for row in files)
+
+
+def test_saved_table_rows_reference_belongs_to_the_output_that_displayed_them():
+    original = {
+        "result_ref": "result:run", "tool": "code.execute", "status": "ok",
+        "data": {"value": {"saved_tables": [
+            {"name": "first.csv", "rows": [[1]]}, {"name": "second.csv", "rows": []}
+        ]}},
+    }
+    rendered = compact(original)["data"]["value"]["saved_tables"]
+    for table, saved in zip(rendered, original["data"]["value"]["saved_tables"], strict=True):
+        assert resolve({"result:run": original}, table["rows_ref"]) == saved["rows"]
+        assert "rows_ref" not in saved

@@ -65,11 +65,13 @@ class DeepSeekResponseError(RuntimeError):
         code: str = "provider_error",
         metrics=None,
         invalid_output: str | None = None,
+        response_body: bytes | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.metrics = metrics
         self.invalid_output = invalid_output
+        self.response_body = response_body
 
 
 MODEL_INPUT_CHARACTER_LIMIT = 1_000_000
@@ -254,7 +256,8 @@ class DeepSeekClient:
         try:
             async with self._request_slot(owner_id) as (started, queue_ms):
                 try:
-                    response = await self.client.responses.create(**request)
+                    raw = await self.client.responses.with_raw_response.create(**request)
+                    response = raw.parse()
                 except APIStatusError as exc:
                     if (
                         schema is not None
@@ -311,6 +314,7 @@ class DeepSeekClient:
                 if response.status == "incomplete"
                 else "provider_failed",
                 metrics=metrics,
+                response_body=raw.http_response.content if reason == "max_output_tokens" else None,
             )
         # Provider reasoning content can extend SDK unions; retain its actual fields
         # without emitting union-shape warnings for otherwise successful responses.

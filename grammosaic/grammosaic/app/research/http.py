@@ -64,9 +64,8 @@ def install_routes(app, auth, researches, evidence, runtime, config, user):
                 ),
             )
             # A retried create never replays a completed/failed paid query.
-            runtime.submit(
-                current.id, result["id"], runtime.store.get(current.id, result["id"], task["id"])
-            )
+            if runtime.store.live(task["id"], task["generation"]):
+                runtime.submit(current.id, result["id"], task)
             result = researches.get(current.id, result["id"])
         return result
 

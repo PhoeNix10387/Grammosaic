@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 from ..access import open_database
+from ..source_catalog import MEASUREMENT_SOURCES
 from ..discovery import VERSION, fingerprint, logical_id
 
 
@@ -129,7 +130,7 @@ def section_membership(headings, variables, text):
 
 def prepare(database, *, root=None, path=None, output=None):
     """Reuse a matching supplement, or explicitly rebuild stale locators atomically."""
-    if database not in ("dplace", "grambank", "wals"):
+    if database not in MEASUREMENT_SOURCES:
         raise ValueError(f"No measurement discovery adapter for {database!r}")
     with open_database(database, root=root, path=path) as source:
         target = (
@@ -346,7 +347,7 @@ def prepare(database, *, root=None, path=None, output=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--database", required=True, choices=["dplace", "grambank", "wals"]
+        "--database", required=True, choices=MEASUREMENT_SOURCES
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--root")

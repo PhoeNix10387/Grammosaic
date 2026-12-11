@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse
 from pydantic import NonNegativeInt
 
 from grammosaic.app.research.contracts import ResearchOut
+from grammosaic.errors import NotFoundError
 from grammosaic.research import code, code_measurements
 from grammosaic.research.code_views import (
     ResolvedCodeView,
@@ -15,6 +16,7 @@ from grammosaic.research.code_views import (
     read_view,
     save_chart,
 )
+from grammosaic.research.code_workspace import read_file
 from grammosaic.research.record_views import ResearchFinding
 from grammosaic.research.sample_distribution import SampleDistribution, table_distribution
 
@@ -38,6 +40,15 @@ def install_routes(app, research, user):
     @app.get(base + "/{run_id}", response_model=code.CodeRun)
     def run(research_id: str, run_id: str, current: CurrentUser):
         return code.read_run(research, current.id, research_id, run_id)
+
+    @app.get(base + "/{run_id}/scripts/{name}", response_model=str)
+    def run_script(research_id: str, run_id: str, name: str, current: CurrentUser):
+        snapshot = code.read_run_fields(
+            research, current.id, research_id, run_id, "workspace_snapshot"
+        )["workspace_snapshot"]
+        if snapshot is None or name not in snapshot["files"]:
+            raise NotFoundError("本次运行没有使用该脚本")
+        return read_file(research, current.id, research_id, name, snapshot["files"][name])["text"]
 
     @app.post(base + "/{run_id}/stop", response_model=code.CodeRun)
     def stop(research_id: str, run_id: str, current: CurrentUser):

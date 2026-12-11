@@ -5,8 +5,8 @@ from copy import deepcopy
 import pytest
 
 from grammosaic.app.storage import EventRow, ModelRequestRow, ResearchRecord
-from grammosaic.errors import NotFoundError
 from grammosaic.assistant.tools.contracts import ToolResult
+from grammosaic.errors import NotFoundError
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -118,6 +118,10 @@ def test_running_updates_show_actual_tool_order_without_provider_narration(
         {"name": "research_step", "input": "PRIVATE_INPUT", "source": "surrogate"},
     )
     runtime.store.write(
+        task_id, generation, "model_progress",
+        {"state": "retrying", "code": "provider_overloaded", "diagnostic": "PRIVATE_INPUT"},
+    )
+    runtime.store.write(
         task_id, generation, "model_completed", {"response": raw, "metrics": {"latency_ms": 12}}
     )
     runtime.store.write(
@@ -132,6 +136,11 @@ def test_running_updates_show_actual_tool_order_without_provider_narration(
         "tool_completed",
         {"tool": "variables.read", "status": "ok", "duration_ms": 8},
     )
+    runtime.store.write(
+        task_id, generation, "tool_started", {"tool": "code.edit", "arguments": {
+            "name": "analysis.py", "edits": [{"old_text": "PRIVATE_CODE", "new_text": ""}],
+        }},
+    )
     url = root + f"/{task_id}/events"
     exposed = client.get(url)
     assert exposed.status_code == 200
@@ -142,6 +151,8 @@ def test_running_updates_show_actual_tool_order_without_provider_narration(
     events = exposed.json()
     started = next(event for event in events if event["kind"] == "model_started")
     assert started["data"] == {"name": "research_step", "source": "surrogate"}
+    retry = next(event for event in events if event["kind"] == "model_progress")
+    assert retry["data"] == {"state": "retrying", "code": "provider_overloaded"}
     with runtime.store.database.session() as session:
         owner = session.get(ResearchRecord, research["id"]).owner_id
         assert "input" not in session.get(EventRow, started["id"]).payload["data"]
@@ -157,7 +168,8 @@ def test_running_updates_show_actual_tool_order_without_provider_narration(
     }
     assert "接下来检查实际覆盖" not in exposed.text
     later = client.get(url, params={"after": completed["id"]}).json()
-    assert [event["kind"] for event in later] == ["tool_started", "tool_completed"]
+    assert [event["kind"] for event in later] == ["tool_started", "tool_completed", "tool_started"]
+    assert later[-1]["data"] == {"tool": "code.edit", "arguments": {"name": "analysis.py"}}
     assert client.get(root + f"/{task_id}").json()["result"] is None
     assert other.get(url).status_code == 404
     # Projection must not rewrite the original response or add a second stored message.
@@ -361,3 +373,115 @@ def test_unchanged_task_poll_skips_assembly_but_checks_owner(clients, monkeypatc
     assert finished.status_code == 200 and finished.json()[0]["status"] == "failed"
     runtime.store.close_poll_reader()
     assert client.get(url, headers={"If-None-Match": finished.headers["ETag"]}).status_code == 200
+
+
+def test_workbench_hides_live_disabled_worker_roles_but_keeps_saved_reviews(clients, monkeypatch):
+    from grammosaic import assistant
+
+    client, _, _ = clients
+    study = create(client)
+    runtime = client.app.state.assistant
+    monkeypatch.setattr(runtime, "submit", lambda *_: None)
+    monkeypatch.setattr(assistant, "MULTI_AGENT_ENABLED", False)
+    root = f"/api/researches/{study['id']}/tasks"
+    parent = client.post(root, json=op(expected_version=study["version"], question="检查配对")).json()
+    read_summaries = runtime.store.summaries
+
+    def summaries(*args, **kwargs):
+        rows = read_summaries(*args, **kwargs)
+        return [*rows, rows[0].model_copy(update={
+            "id": "retired-role", "status": "running", "worker": {"title": "分项分析"},
+        }), rows[0].model_copy(update={
+            "id": "saved-review", "status": "succeeded", "worker": {"title": "已完成审阅"},
+        })]
+
+    monkeypatch.setattr(runtime.store, "summaries", summaries)
+    assert {row["id"] for row in client.get(root + "?view=workbench").json()} == {
+        parent["id"], "saved-review",
+    }
+    assert {row["id"] for row in client.get(root).json()} == {
+        parent["id"], "retired-role", "saved-review",
+    }
+
+
+def test_workbench_poll_lists_saved_scientific_files_during_the_turn(clients, monkeypatch):
+    from grammosaic.app.storage import CodeRunRow, ReportRow, TaskRow
+    from grammosaic.research.code import CodeRun, _artifacts, _root
+
+    client, other, _ = clients
+    study, foreign = create(client), create(client)
+    root = f"/api/researches/{study['id']}"
+    runtime = client.app.state.assistant
+    monkeypatch.setattr(runtime, "submit", lambda *_: None)
+    task = client.post(
+        root + "/tasks",
+        json=op(expected_version=study["version"], question="比较两套分层的标准误"),
+    ).json()
+    task_id, generation = task["id"], task["generation"]
+    assert runtime.store.write(task_id, generation, "progress", {}, status="running")
+    workbench = root + "/tasks?view=workbench"
+    first = client.get(workbench)
+    assert first.json()[0]["products"] == []
+
+    expected_table = "dataset,estimate,cluster_se\nSCCS247,0.12,0.09\n"
+    with runtime.store.database.session() as session:
+        for identity, research_id, status in [
+            ("local", study["id"], "succeeded"),
+            ("failed", study["id"], "failed"),
+            ("foreign", foreign["id"], "succeeded"),
+        ]:
+            outputs = _root(runtime.store.service, identity) / "work" / "outputs"
+            (outputs / "internal").mkdir(parents=True)
+            (outputs / "gb058_区间比较.csv").write_text(expected_table)
+            (outputs / "standard_error_test.png").write_bytes(b"test image")
+            (outputs / "internal/partial.csv").write_text(expected_table)
+            (outputs / "old.csv").write_text(expected_table)
+            (outputs / "stdout.txt").write_text("a log")
+            (outputs / "draft.html").write_text("<p>draft</p>")
+            (outputs / "temporary.json").write_text("{}")
+            (outputs / "empty.csv").touch()
+            run = CodeRun(
+                id=identity, research_id=research_id, status=status, operation_id=identity,
+                title="区间比较", language="python", created_at="2026-12-09", code="print('done')",
+                artifacts=_artifacts(outputs.parent.parent, research_id, identity),
+            )
+            payload = {
+                **run.model_dump(mode="json"),
+                "task_context": {"task_id": task_id, "generation": generation},
+                "artifact_replacements": {
+                    "old.csv": {"run_id": identity, "name": "gb058_区间比较.csv"},
+                },
+            }
+            session.add(CodeRunRow(
+                id=identity, operation_id=identity, research_id=research_id, payload=payload,
+            ))
+        session.add(ReportRow(id="draft", research_id=study["id"], payload={
+            "publication": "draft", "title": "Draft", "source_task_id": task_id,
+        }))
+        session.commit()
+
+    headers = {"If-None-Match": first.headers["ETag"]}
+    updated = client.get(workbench, headers=headers)
+    assert updated.status_code == 200
+    assert updated.headers["ETag"] != first.headers["ETag"]
+    summary, = updated.json()
+    assert summary["status"] == "running"
+    assert summary["version"] == first.json()[0]["version"]
+    links = {}
+    for item in summary["products"]:
+        target = item["target"]
+        links[item["label"]] = (target["kind"], target["id"], target["artifact_name"])
+    assert links == {
+        "gb058 区间比较": ("code", "local", "gb058_区间比较.csv"),
+        "standard error test": ("code", "local", "standard_error_test.png"),
+    }
+    path = root + "/code-runs/local/files/gb058_区间比较.csv"
+    assert client.get(path).text == expected_table
+    assert other.get(workbench, headers=headers).status_code == 404
+    assert other.get(path).status_code == 404
+
+    with runtime.store.database.session() as session:
+        row = session.get(TaskRow, task_id)
+        row.payload = {**row.payload, "withdrawn_from_generation": generation}
+        session.commit()
+    assert client.get(workbench).json()[0]["products"] == []

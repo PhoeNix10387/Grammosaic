@@ -485,3 +485,26 @@ def test_only_fingerprinted_frontend_assets_can_be_cached(tmp_path):
     finally:
         client.close()
         app.state.database.dispose()
+
+
+def test_runtime_restore_uses_one_snapshot_and_only_research_assets(tmp_path):
+    from scripts.ops.restore_workspace import restore_runtime
+
+    source, target = tmp_path / "snapshot", tmp_path / "study"
+    (source / "state").mkdir(parents=True)
+    with sqlite3.connect(source / "state/accounts.sqlite3") as db:
+        db.execute("CREATE TABLE scripts(version TEXT)")
+        db.execute("INSERT INTO scripts VALUES('frozen revision')")
+    for name in ("uploads", "code-runs", "preparations", "relationships", "releases"):
+        (source / name).mkdir()
+        (source / name / "sample").write_bytes(name.encode())
+    restore_runtime(source, target)
+    with sqlite3.connect(target / "state/accounts.sqlite3") as db:
+        assert db.execute("SELECT version FROM scripts").fetchone() == ("frozen revision",)
+    for name in ("uploads", "code-runs", "preparations", "relationships"):
+        assert (target / name / "sample").read_bytes() == name.encode()
+    assert not (target / "releases").exists()
+    with pytest.raises(ValueError):
+        restore_runtime(source, target)
+    with pytest.raises(ValueError):
+        restore_runtime(source, source / "nested")

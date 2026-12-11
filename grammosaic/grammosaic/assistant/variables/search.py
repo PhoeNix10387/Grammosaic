@@ -7,6 +7,8 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
+from research_data.source_catalog import MEASUREMENT_SOURCES
+
 from grammosaic.assistant.variables.representation import (
     REPRESENTATION_POLICY,
     SCHEMA,
@@ -14,11 +16,9 @@ from grammosaic.assistant.variables.representation import (
     source_representations,
 )
 
-CANDIDATE_DATABASES = ("grambank", "wals", "dplace")
-
 
 def candidate_identity(identity):
-    return identity.partition(":")[0] in CANDIDATE_DATABASES
+    return identity.partition(":")[0] in MEASUREMENT_SOURCES
 
 
 def foundation_lexical_path(root, catalog):

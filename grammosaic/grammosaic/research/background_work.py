@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 
 from grammosaic import assistant
 from grammosaic.app.storage import CodeRunRow, PreparationRow, RelationshipJobRow, TaskRow
+from grammosaic.assistant.tasks.interjections import work_ended
 
 ACTIVE = {"queued", "running"}
 
@@ -191,6 +192,8 @@ def latest_background_turn(session, source, *, skip=None):
     """Find the current continuation, including an explicitly stopped one."""
     seen = {source.id}
     while True:
+        if work_ended(source):
+            return None
         parent = (source.id, source.generation)
         successors = session.scalars(
             select(TaskRow)

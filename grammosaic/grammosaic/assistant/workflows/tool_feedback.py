@@ -19,9 +19,10 @@ from grammosaic.assistant.workflows.predictive_feedback import (
 )
 from grammosaic.assistant.workflows.report_reading import report_feedback
 
+from . import sample_validation_feedback
 from .bulk_feedback import BULK_READS, bulk_feedback, bulk_parent
 from .tabular_feedback import tabular_overview
-from .code_feedback import code_run_feedback
+from .code_feedback import code_run_feedback, code_target_reads
 from .evidence_directory import attachment_kind
 from .evidence_directory import evidence_reading as evidence_reading
 from .model_feedback import (
@@ -38,6 +39,7 @@ from .sample_feedback import (
     exploration_feedback,
     sample_comparison_feedback,
     variable_search_feedback,
+    variable_read_view,
 )
 
 
@@ -199,7 +201,8 @@ _EXECUTION_CONTAINER_PATHS = {
         "/specification/scope",
     )
 }
-_PARENT_READS = _EXECUTION_RECEIPTS | BULK_READS | {
+_PARENT_READS = _EXECUTION_RECEIPTS | BULK_READS | sample_validation_feedback.READERS | {
+    "exploration.missing_records",
     "code.read",
     "code.execute",
     "research.files",
@@ -209,6 +212,7 @@ _PARENT_READS = _EXECUTION_RECEIPTS | BULK_READS | {
     "literature.catalogue",
     "research.record.read",
     "research.record.save",
+    "variables.source",
     "exploration.read",
     "exploration.compare",
     "analysis.input",
@@ -262,6 +266,8 @@ _INNER_OVERVIEW_PATHS = {
 
 
 def _reduction_view(value, base):
+    from research_methods.method_references import method_references
+
     deferred = {
         "input_definitions",
         "input_interpretations",
@@ -286,6 +292,10 @@ def _reduction_view(value, base):
         )
         if key in settings
     }
+    if method.get("algorithm") in {"pca", "mca", "famd"}:
+        method["method_references"] = method_references(
+            "factor-methods", *(["famd"] if method["algorithm"] == "famd" else [])
+        )
     overview = {key: item for key, item in value.items() if key not in deferred}
     for field in ("estimation", "application"):
         members = value.get(field + "_members")
@@ -402,6 +412,25 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
         if readings and (not isinstance(raw_value, dict) or "posterior" in raw_value
                          or raw_value.keys() <= {"mean", "median", "q025", "q975", "sd"}):
             return raw_value, {"quantity_readings": [q.model_dump(mode="json") for q in readings]}
+    if name in sample_validation_feedback.READERS:
+        view = sample_validation_feedback.detail_view(original["data"]["value"], pointer, root + "#/data/value")
+        return (raw_value if view is None else view), {}
+    if name == "exploration.missing_records":
+        from .sample_feedback import missing_records_reading
+
+        value = original["data"]["value"]
+        if pointer in {"/data", "/data/value", "/data/value/members"}:
+            view = missing_records_reading(value, root + "#/data/value")
+            return ({"value": view} if pointer == "/data" else view), {}
+        return raw_value, {}
+    if name in {"workspace.reference", "workspace.visualization.read"}:
+        value = (original.get("data") or {}).get("value") or {}
+        if (isinstance(value, dict) and isinstance(value.get("members"), dict)
+                and value["members"].get("missing_diagnosis")
+                and pointer in {"/data", "/data/value", "/data/value/members"}):
+            from .sample_feedback import selected_exploration_reading
+
+            return selected_exploration_reading(value, root + "#/data/value/members"), {}
     if name in BULK_READS:
         return bulk_parent(name, original, pointer, raw_value, reference), {}
     if name in {"code.read", "code.execute"} and pointer.startswith("/data/value/"):
@@ -661,6 +690,8 @@ def compact_workspace(data, result_ref):
 
 def compact(result, *, candidate_read=False, result_lookup=None):
     name, data = result["tool"], result["data"]
+    if name in {"code.workspace", "code.edit"}:
+        return {key: value for key, value in result.items() if key != "input"}
     # Rejected reads carry public issues rather than the successful reader shape.
     if result.get("status") == "error" or data is None:
         return result
@@ -678,12 +709,32 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 "with code.read(run_id=..., matching_file=...)."
             ),
         }
+    if name in sample_validation_feedback.READERS:
+        view = sample_validation_feedback.overview(data["value"], result["result_ref"] + "#/data/value")
+        return {**result, "data": {"value": view}}
     if name in BULK_READS:
         return bulk_feedback(result)
+    if name == "exploration.missing_records":
+        from .sample_feedback import missing_records_reading
+
+        return {**result, "data": {"value": missing_records_reading(
+            data["value"], result["result_ref"] + "#/data/value")}}
+    if name == "code.artifact" and (data.get("value") or {}).get("visual_selection"):
+        value = data["value"]
+        table = tabular_overview(result) or value
+        return {**result, "data": {**data, "value": {**table, "visual_selection":
+            chart_selection_reading(value["visual_selection"], result["result_ref"] + "#/data/value/visual_selection",
+                                    run_id=value.get("run_id"), artifact_name=value.get("name"))
+        }}}
     if name in {"research.files", "code.artifact"}:
         table = tabular_overview(result)
         if table is not None:
             return {**result, "data": {**data, "value": table}}
+    if name == "variables.source" and isinstance(data.get("items"), list):
+        return {**result, "data": {**data, "items": [
+            {**item, "source_ref": f"{result['result_ref']}#/data/items/{index}"}
+            for index, item in enumerate(data["items"])
+        ]}}
     if name == "web.search":
         return {**result, "data": {"items": [
             {**{k: v for k, v in item.items() if k != "summary"},
@@ -706,7 +757,10 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         overview = {"title": page["title"], "url": page["url"], "returned_text_ref": base + "/passages",
                     "reading_scope": scope, "passage_count": len(passages)}
         if sum(map(len, passages)) <= 3000:
-            overview["text"] = "".join(passages)
+            overview["passages"] = [
+                {"text": block, "passage_ref": f"{base}/passages/{index}"}
+                for index, block in enumerate(passages)
+            ]
         else:
             overview["locate_text"] = {"tool": "evidence.find_passages", "result_ref": result["result_ref"]}
             overview["headings"] = [
@@ -714,12 +768,6 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 for i, block in enumerate(passages) if block.startswith("#")
             ]
         return {**result, "data": {"value": overview}}
-    if name == "code.artifact" and (data.get("value") or {}).get("visual_selection"):
-        value = data["value"]
-        return {**result, "data": {**data, "value": {**value, "visual_selection":
-            chart_selection_reading(value["visual_selection"], result["result_ref"] + "#/data/value/visual_selection",
-                                    run_id=value.get("run_id"), artifact_name=value.get("name"))
-        }}}
     if name == "analysis.measurement":
         return {
             **result,
@@ -824,11 +872,13 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 "tool": "evidence.result",
                 "arguments": {"result_ref": result["result_ref"] + "#/data/value/content"},
             }
+        code_reads = code_target_reads([*value.get("evidence_objects", []), *value.get("targets", [])])
         return {
             **{key: item for key, item in result.items() if key != "input"},
             "data": {**data, "value": view},
             "projection": "saved_record_receipt" if name.endswith("save") else "record_text",
             **({"detail_reads": details} if details else {}),
+            **({"code_reads": code_reads} if code_reads else {}),
             "record_read": {
                 "tool": "research.record.read",
                 "arguments": {"record_id": value["id"]},
@@ -854,7 +904,13 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         if refs:
             result["guidance_input_refs"] = refs
     out = None
-    if name == "code.read" and value.get("matching_file"):
+    if name == "workspace.path.read":
+        nodes = [value.get("node") or {}, *value.get("nodes", [])]
+        if reads := code_target_reads(node.get("target") or {} for node in nodes):
+            return {**result, "code_reads": reads}
+    if name == "code.read" and (
+        value.get("matching_file") or value.get("input_file") or value.get("text_field")
+    ):
         return result
     if name in {"code.execute", "code.read"}:
         return code_run_feedback(result, name, data, value)
@@ -890,8 +946,8 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             if reading is not None:
                 selected, context = reading
                 return {**result, "data": {**data, "value": selected}, **context}
-        if whole and value.get("tool") in BULK_READS:
-            return {**result, "data": {**data, "value": bulk_feedback(value)}}
+        if whole and value.get("tool") in BULK_READS | sample_validation_feedback.READERS:
+            return {**result, "data": {**data, "value": compact(value)}}
         if attachment_kind(value) in {"predictive", "reduction"}:
             return {**result, "data": {**data, "value": compact(value)}}
         # Rereading a saved collection gives a directory. Explicit definition
@@ -903,15 +959,11 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         if (
             whole and value.get("tool") == "variables.read"
         ):
-            original = value["data"]
-            summaries = candidate_definition_summaries(
-                original["items"], value["result_ref"] + "#/data/items", directory=True
-            )
             return {
                 **result,
                 "data": {
                     **data,
-                    "value": {**value, "data": {**original, "items": summaries}},
+                    "value": {**value, "data": variable_read_view(value, directory=True)},
                     "reading_note": definition_note,
                 },
             }
@@ -1018,8 +1070,9 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             return {
                 **{key: item for key, item in result.items() if key != "input"},
                 "data": {"kind": value["kind"], **fields(value, "analysis", "deliver"),
-                         **selected_exploration_reading(value),
-                         "members_read": evidence_read(result["result_ref"] + "#/data/value/members")},
+                         **selected_exploration_reading(value, result["result_ref"] + "#/data/value/members"),
+                         **({"members_read": evidence_read(result["result_ref"] + "#/data/value/members")}
+                            if not value["members"].get("missing_diagnosis") else {})},
             }
     if name == "workspace.reference" and value.get("kind") == "predictive":
         base = result["result_ref"] + "#/data/value/value"
@@ -1268,8 +1321,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         return {
             **result,
             "data": {
-                **data,
-                "items": candidate_definition_summaries(data["items"], result["result_ref"] + "#/data/items"),
+                **variable_read_view(result),
                 "reading_note": "Use definition_ref for the original field and provenance. When field prose is absent, source_directory_read locates linked source sections. Verify coding scope there before interpreting examples or exclusions.",
             },
         }

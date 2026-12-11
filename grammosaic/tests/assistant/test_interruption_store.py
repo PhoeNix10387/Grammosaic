@@ -1,0 +1,168 @@
+"""A question keeps its own attachments and targets only the interrupted generation."""
+
+# ruff: noqa: F401,F811
+import pytest
+
+from grammosaic.app.storage import ArtifactRow, CodeRunRow, TaskRow
+from grammosaic.assistant.tasks.store import TaskCommand
+from tests.fixtures.assistant.actions import action_lab, clients, owned, saved, start, task
+from tests.fixtures.workspace import op
+
+
+@pytest.mark.parametrize("decision", ["stopped", "superseded", "fulfilled"])
+def test_multiple_questions_preserve_source_and_resolve_only_its_work(action_lab, decision):
+    lab = action_lab
+    store = lab.runtime.store
+    source = start(lab)
+    first = start(lab, "解释这项指标")
+    second = start(lab, "取消后续步骤", parent_id=first["id"])
+    link = {"task_id": source["id"], "generation": source["generation"]}
+    assert first["parent_id"] == source["id"]
+    assert first["interrupted_work"] == second["interrupted_work"] == link
+    assert store.live(source["id"], source["generation"])
+    research_id = lab.research["id"]
+    with store.database.session() as session:
+        session.add(ArtifactRow(task_id=source["id"], ref="existing", payload={"tool": "test"}))
+        session.add(
+            CodeRunRow(
+                id="pending",
+                research_id=research_id,
+                operation_id="pending",
+                payload={"background": True, "task_context": link, "status": "running"},
+            )
+        )
+        session.commit()
+    assert store.write(
+        first["id"], 1, "result", {"interrupted_work_disposition": "continue"}, status="succeeded"
+    )
+    assert store.live(source["id"], 1)
+    assert store.write(
+        second["id"], 1, "result", {"interrupted_work_disposition": decision}, status="succeeded"
+    )
+    store.resolve_interrupted_work(second["id"], 1, decision)
+    assert not store.write(source["id"], 1, "result", {"text": "late"}, status="succeeded")
+    final = task(lab, source["id"])
+    assert final["generation"] == (1 if decision == "fulfilled" else 2)
+    assert final["status"] == ("succeeded" if decision == "fulfilled" else "stopped")
+    assert final["work_resolution"] == {
+        "disposition": decision, "generation": 1, "by": {"task_id": second["id"], "generation": 1},
+    }
+    assert final["result"] is None
+    with store.database.session() as session:
+        assert session.get(CodeRunRow, "pending").payload["status"] == (
+            "running" if decision == "fulfilled" else "stopped"
+        )
+        assert session.get(ArtifactRow, (source["id"], "existing")).payload["tool"] == "test"
+    assert {v.id: v for v in store.summaries(lab.owner, research_id)}[
+        second["id"]
+    ].interrupted_work.model_dump() == link
+
+
+def test_recovered_question_cannot_stop_a_resumed_parent(action_lab):
+    lab = action_lab
+    store = lab.runtime.store
+    source = start(lab)
+    question = start(lab, "一个追问")
+    store.recover()
+
+    def resume(row):
+        current = task(lab, row["id"])
+        return store.command(
+            lab.owner,
+            lab.research["id"],
+            "continue",
+            TaskCommand(**op(expected_version=current["version"])),
+            row["id"],
+        )
+
+    resumed_source = resume(source)
+    resumed_question = resume(question)
+    assert resumed_question["interrupted_work"] == {"task_id": source["id"], "generation": 1}
+    assert store.write(
+        resumed_question["id"],
+        resumed_question["generation"],
+        "result",
+        {"interrupted_work_disposition": "stopped"},
+        status="succeeded",
+    )
+    assert store.live(resumed_source["id"], resumed_source["generation"])
+
+
+def test_saved_answer_is_preserved_and_its_late_code_notice_is_suppressed(action_lab):
+    from grammosaic.assistant.tasks.code_continuation import _deliver
+
+    lab = action_lab
+    store = lab.runtime.store
+    research_id = lab.research["id"]
+    source = start(lab)
+    with store.database.session() as session:
+        row = session.get(TaskRow, source["id"])
+        row.payload = {**row.payload, "background_delivery": True}
+        row.status = "running"
+        session.commit()
+    question = start(lab, "只说明已保存的结果")
+    link = {"task_id": source["id"], "generation": 1}
+    assert question["interrupted_work"] == link
+    with store.database.session() as session:
+        session.add(
+            CodeRunRow(
+                id="complete",
+                research_id=research_id,
+                operation_id="complete",
+                payload={
+                    "background": True,
+                    "task_context": link,
+                    "status": "succeeded",
+                    "created_at": "2026-12-10",
+                },
+            )
+        )
+        session.commit()
+    assert store.write(
+        source["id"],
+        1,
+        "result",
+        {
+            "disposition": "wait_background",
+            "text": "已保存",
+            "delivery": {
+                "status": "blocked",
+                "items": [
+                    {"id": "pending:complete", "state": "blocked", "description": "正在等待输出"},
+                ],
+            },
+        },
+        status="succeeded",
+    )
+    assert store.write(
+        question["id"], 1, "result", {"interrupted_work_disposition": "stopped"}, status="succeeded"
+    )
+    published = task(lab, source["id"])
+    assert (published["generation"], published["status"], published["result"]["text"]) == (
+        1,
+        "succeeded",
+        "已保存",
+    )
+    _deliver(lab.runtime, lab.owner, research_id, link, "complete")
+    assert not lab.submitted
+    with store.database.session() as session:
+        assert session.get(CodeRunRow, "complete").payload["status"] == "succeeded"
+
+
+def test_independently_delivered_parent_keeps_its_own_completion(action_lab):
+    lab = action_lab
+    store = lab.runtime.store
+    source = start(lab)
+    question = start(lab, "请说明分母")
+    assert store.write(
+        source["id"], 1, "result", {"disposition": "answer", "text": "原任务已单独交付"},
+        status="succeeded",
+    )
+    assert store.write(
+        question["id"], 1, "result",
+        {"disposition": "answer", "text": "分母已经核对", "interrupted_work_disposition": "fulfilled"},
+        status="succeeded",
+    )
+    original = task(lab, source["id"])
+    assert original["result"]["text"] == "原任务已单独交付"
+    assert not original.get("work_resolution")

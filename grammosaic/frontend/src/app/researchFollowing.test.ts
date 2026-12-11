@@ -122,7 +122,7 @@ describe("saved research presentations", () => {
   it("opens one group presentation for its own frozen members while another model stays independent", () => {
     const product = {
       label: "查看共同样本比较图", target: {kind: "comparison_group" as const, id: "preparation"},
-      comparison_progress: {result_ids: ["original-result-handle", "candidate-result"], total: 5, presented_at: later, read_version: "first"},
+      comparison_progress: {baseline_readable: true, result_ids: ["original-result-handle", "candidate-result"], total: 5, presented_at: later, read_version: "first"},
     };
     const presentations = select({
       tasks: [task({products: [product], partial_candidate_groups: []}),
@@ -186,6 +186,26 @@ describe("saved research presentations", () => {
         ],
       }),
     ).toEqual([]);
+  });
+
+  it("follows one saved table by exact run and file, leaving the choice between multiple tables to the reader", () => {
+    const csv = (name: string) => ({...artifact(name), view: null, media_type: "text/csv"});
+    const link = (name: string, id = "code-1") => ({
+      label: name, target: {kind: "code" as const, id, artifact_name: name},
+    });
+    const codeRuns = [run({artifacts: [csv("intervals.csv"), csv("members.csv")]})];
+    const linked = (products: NonNullable<Task["products"]>) => select({
+      tasks: [task({products, partial_candidate_groups: []})], codeRuns,
+    });
+    expect(linked([link("intervals.csv", "other-run")])).toEqual([]);
+    expect(linked([link("intervals.csv")])).toMatchObject([{
+      kind: "code", position: {run_id: "code-1", artifact_name: "intervals.csv"},
+    }]);
+    expect(linked([link("intervals.csv"), link("members.csv")])).toEqual([]);
+    expect(select({
+      tasks: [task({products: [link("intervals.csv")], partial_candidate_groups: []})],
+      codeRuns: [run({artifacts: [csv("intervals.csv"), artifact()]})],
+    })[0]).toMatchObject({kind: "code", position: {artifact_name: "figure.view.json"}});
   });
 
   it("selects the declared primary view before other files and preserves all native figures", () => {

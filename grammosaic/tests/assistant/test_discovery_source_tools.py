@@ -280,3 +280,35 @@ def test_public_read_rejects_unknown_ids_in_catalogue_handler(name, tmp_path):
     assert error.value.code == "invalid_reference"
     assert "public catalogue" in error.value.message
     assert "database:feature" in error.value.message
+
+
+def test_source_directory_matches_raw_mounts_discovery_and_object_lookup():
+    from typing import get_args
+
+    from research_data.source_catalog import ObjectSource, PublicSource, source_directory
+
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+    from grammosaic.assistant.tools.types import Invocation
+    from grammosaic.assistant.variables.search import candidate_identity
+    from grammosaic.config import ResourceConfig
+    from grammosaic.research.code_inputs import SourceTableInput
+    from grammosaic.research.data_connections import ConnectionQuery
+
+    tools = ResearchTools(SimpleNamespace(evidence=None), ResourceConfig())
+    tools.resource_versions = lambda: {}
+    ctx = Invocation("owner", "study", {"evidence": None, "view": {}})
+    receipt = tools.call(ctx, "data.source_schema", {})
+    assert receipt.status == "ok"
+    sources = receipt.data["value"]["sources"]
+    assert sources == source_directory()
+    assert set(get_args(PublicSource)) == {item["source"] for item in sources}
+    for item in sources:
+        source = item["source"]
+        assert item["raw_tables"] and SourceTableInput(name="raw", source=source, kind="source_table")
+        assert candidate_identity(f"{source}:example") == item["measurement_discovery"]
+        if item["object_lookup"]:
+            assert ConnectionQuery(kind="objects", source=source).source == source
+        else:
+            with pytest.raises(ValidationError):
+                ConnectionQuery(kind="objects", source=source)
+    assert {item["source"] for item in sources if item["object_lookup"]} == set(get_args(ObjectSource))

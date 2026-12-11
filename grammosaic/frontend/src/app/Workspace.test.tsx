@@ -144,15 +144,11 @@ const state = vi.hoisted(() => ({
   beforeSend: undefined as
     | undefined
     | ((references: ResearchObjectReference[]) => Promise<void>),
-  path: vi.fn(
-    async (): Promise<ResearchPath> => ({
-      research_id: "r",
-      title: "研究",
-      activities: [],
-      nodes: [],
-      edges: [],
-    }),
-  ),
+  catalog: vi.fn(async (): Promise<Awaited<ReturnType<typeof workspaceApi.activityWork>>> => ({
+    activities: [], items: [], analyses: [],
+  })),
+  navigationFixture: undefined as ResearchPath | undefined,
+
 }));
 vi.mock("../shared/api/workspace", async (original) => {
   const actual = await original<typeof import("../shared/api/workspace")>();
@@ -160,7 +156,7 @@ vi.mock("../shared/api/workspace", async (original) => {
     ...actual,
     workspaceApi: {
       ...actual.workspaceApi,
-      path: state.path,
+      activityWork: state.catalog,
       delivery: state.delivery,
       saveTrialMaterials: state.saveTrialMaterials,
       discardTrial: state.discardTrial,
@@ -169,7 +165,7 @@ vi.mock("../shared/api/workspace", async (original) => {
 });
 vi.mock("../features/research-history/ResearchHistoryView", () => ({
   ResearchHistoryView: ({
-    path,
+    catalog,
     selection,
     arrival,
     directory,
@@ -178,7 +174,7 @@ vi.mock("../features/research-history/ResearchHistoryView", () => ({
     onOpen,
     onOpenFinding,
   }: {
-    path?: ResearchPath;
+    catalog?: Awaited<ReturnType<typeof workspaceApi.activityWork>>;
     directory?: React.ReactNode;
     onOpenLatest?: () => void;
     arrival?: { key: string; activity: string };
@@ -190,6 +186,7 @@ vi.mock("../features/research-history/ResearchHistoryView", () => ({
     onOpen: (node: PathNode) => void;
     onOpenFinding?: (target: FindingOriginal) => void;
   }) => {
+    const path = catalog && state.navigationFixture;
     state.openFinding = onOpenFinding;
     return (
     <div aria-label="研究历程路由">
@@ -574,13 +571,8 @@ afterEach(() => {
   state.lateExplorationRead = undefined;
   state.lateProcessingOpen = undefined;
   state.saveTrialMaterials.mockReset();
-  state.path.mockReset().mockResolvedValue({
-    research_id: "r",
-    title: "研究",
-    activities: [],
-    nodes: [],
-    edges: [],
-  });
+  state.catalog.mockReset().mockResolvedValue({activities: [], items: [], analyses: []});
+  state.navigationFixture = undefined;
   vi.clearAllMocks();
 });
 const measurement = { id: "grambank:GB001", sha256: "sha" };
@@ -652,7 +644,7 @@ function pathFixture(): ResearchPath {
   };
 }
 it("opens research history independently of the active tab and retains its discussion selection", async () => {
-  state.path.mockResolvedValue(pathFixture());
+  state.navigationFixture = pathFixture();
   render(<View initialContext={{ center: "analysis", active_analysis_id: "a" }} />);
   expect(historyToggle().getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByRole("region", { name: "研究历程" })).toBeNull();
@@ -683,7 +675,7 @@ it("opens research history independently of the active tab and retains its discu
 });
 
 it("keeps explicit discussion attachments while a graph selection changes", async () => {
-  state.path.mockResolvedValue(pathFixture());
+  state.navigationFixture = pathFixture();
   render(<View initialContext={{ center: "overview" }} />);
   openHistory();
   await screen.findByRole("button", { name: "选择原方法" });
@@ -709,7 +701,7 @@ it.each(["原方法", "原运行", "原代码图", "原报告"])(
   "opens %s from the graph and returns with the same selected relationship",
   async (title) => {
     localStorage.setItem("grammosaic:following:r", "paused");
-    state.path.mockResolvedValue(pathFixture());
+    state.navigationFixture = pathFixture();
     state.runs = [savedFigure("code-b", "2026-10-24T06:00:00Z")];
     state.jobs = [
       {
@@ -769,10 +761,26 @@ it.each(["原方法", "原运行", "原代码图", "原报告"])(
   },
 );
 
+it("opens and reopens the history overview from one catalog read", async () => {
+  const fullPath = vi.spyOn(workspaceApi, "path");
+  try {
+    state.navigationFixture = pathFixture();
+    render(<View initialContext={{ center: "overview" }} />);
+    openHistory();
+    await screen.findByRole("button", { name: "选择原方法" });
+    closeHistory();
+    openHistory();
+    await screen.findByRole("button", { name: "选择原方法" });
+    expect(state.catalog).toHaveBeenCalledTimes(1);
+    expect(fullPath).not.toHaveBeenCalled();
+  } finally { fullPath.mockRestore(); }
+});
+
 it("retries a failed research overview read without starting work", async () => {
-  state.path
+  state.navigationFixture = pathFixture();
+  state.catalog
     .mockRejectedValueOnce(new Error("读取连接暂不可用"))
-    .mockResolvedValue(pathFixture());
+    .mockResolvedValue({activities: [], items: [], analyses: []});
   render(<View initialContext={{ center: "overview" }} />);
   openHistory();
   expect(await screen.findByRole("alert")).toHaveProperty(
@@ -781,24 +789,24 @@ it("retries a failed research overview read without starting work", async () => 
   );
   fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
   await screen.findByRole("button", { name: "选择原方法" });
-  expect(state.path).toHaveBeenCalledTimes(2);
+  expect(state.catalog).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(state.stop).not.toHaveBeenCalled();
   expect(state.report).not.toHaveBeenCalled();
   expect(state.savePlan).not.toHaveBeenCalled();
 });
 it("refreshes the visible path when a record changes research updated_at without a scientific version change", async () => {
-  state.path.mockResolvedValue(pathFixture());
+  state.navigationFixture = pathFixture();
   const view = render(
     <View initialContext={{ center: "overview" }} updatedAt="first" />,
   );
   openHistory();
   await screen.findByRole("button", { name: "选择原方法" });
-  const count = state.path.mock.calls.length;
+  const count = state.catalog.mock.calls.length;
   view.rerender(
     <View initialContext={{ center: "overview" }} updatedAt="corrected" />,
   );
-  await waitFor(() => expect(state.path).toHaveBeenCalledTimes(count + 1));
+  await waitFor(() => expect(state.catalog).toHaveBeenCalledTimes(count + 1));
   expect(screen.getByRole("button", { name: "选择原方法" })).toBeTruthy();
 });
 
@@ -1776,7 +1784,7 @@ it("keeps the selected history relationship when opening a saved question in the
     status: "saved",
     target: { kind: "task", id: "saved-task" },
   });
-  state.path.mockResolvedValue(path);
+  state.navigationFixture = path;
   render(<View initialContext={{ center: "overview", inspector_collapsed: true }} />);
   const history = openHistory();
   fireEvent.click(await history.findByRole("button", { name: "选择采用原方法" }));
@@ -2297,7 +2305,7 @@ it("routes an expert question to its original discussion without losing the curr
     target: { value: "保留这段尚未发送的专业意见" },
   });
   const before = state.resultRequests.get(codeAnalysis.id);
-  fireEvent.click(await screen.findByRole("button", { name: "待回答 · 1" }));
+  fireEvent.click(await screen.findByRole("button", { name: "有 1 项待回答" }));
   expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({
     id: "original-discussion",
     questionId: "original-question",
@@ -2360,7 +2368,7 @@ it("opens a saved final report from manually opened history without changing the
 it("keeps an old report reachable through history after a new research mandate starts", async () => {
   localStorage.setItem("grammosaic:following:r", "paused");
   state.delivery.mockResolvedValue(deliveredReport);
-  state.path.mockResolvedValue(pathFixture());
+  state.navigationFixture = pathFixture();
   const view = render(<View delegations={[deliveredMandate]} />);
   await waitFor(() => expect(state.delivery).toHaveBeenCalled());
   expect(historyToggle().getAttribute("aria-expanded")).toBe("false");
@@ -2409,7 +2417,7 @@ it("opens a research-path question with its original question identity", async (
     summary: "请核对测量",
     created_at: null,
   } as PathNode);
-  state.path.mockResolvedValue(path);
+  state.navigationFixture = path;
   render(<View initialContext={{ center: "overview" }} />);
   fireEvent.click(await openHistory().findByRole("button", { name: "打开测量含义" }));
   expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({

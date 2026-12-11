@@ -28,11 +28,13 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research.code_inputs import (
     CodeFileInput,
     CodeValueInput,
+    FrozenRunInput,
     ResolvedCodeFile,
     resolve_files,
     value_manifest,
 )
 from grammosaic.research.code_views import CodeViewSummary
+from grammosaic.research.code_workspace import WorkspaceSnapshot, resolve_snapshot
 from grammosaic.research.objects import ChoiceOrigin, Operation
 from grammosaic.research.operation_basis import OperationBasis, record_operation, resolve_basis
 from grammosaic.research.workspace import now
@@ -59,13 +61,14 @@ class CodeScienceChoices(Model):
 SYNC_TIMEOUT_SECONDS = 120
 
 
-class CodeCommand(Model):
+class CodeSettings(Model):
     operation_basis: OperationBasis | None = None
     analysis_id: str | None = None
     operation_id: str = Field(min_length=1, max_length=80)
     title: str = Field(min_length=1, max_length=200)
     language: Literal["python", "r"]
-    code: str = Field(min_length=1, max_length=100_000)
+    workspace_snapshot: WorkspaceSnapshot | None = None
+    inherit_inputs_from_run_id: str | None = Field(default=None, min_length=1)
     inputs: dict = Field(default_factory=dict)
     files: list[CodeFileInput] = Field(default_factory=list, max_length=30)
     source_refs: list[dict] = Field(default_factory=list, max_length=100)
@@ -82,6 +85,20 @@ class CodeCommand(Model):
             raise ValueError("Synchronous code execution is limited to 120 seconds; use background")
         if len({item.name for item in self.files}) != len(self.files):
             raise ValueError("Code input file names must be unique")
+        return self
+
+
+class CodeCommand(CodeSettings):
+    code: str | None = Field(default=None, min_length=1, max_length=100_000)
+
+    @model_validator(mode="after")
+    def select_source(self):
+        if (self.code is None) == (self.workspace_snapshot is None):
+            raise ValueError("Supply either an inline script or one workspace snapshot")
+        if self.workspace_snapshot:
+            python_entry = self.workspace_snapshot.entry.lower().endswith(".py")
+            if python_entry != (self.language == "python"):
+                raise ValueError("The entry file and execution language must agree")
         return self
 
 
@@ -115,7 +132,8 @@ class ReplaceArtifact(Operation):
     replacement: ArtifactReplacement
 
 
-class CodeRun(CodeCommand):
+class CodeRun(CodeSettings):
+    code: str
     resolved_operation_basis: dict = Field(default_factory=dict)
     execution_origin: ChoiceOrigin | None = None
     id: str
@@ -250,6 +268,37 @@ def pairing_directory(service, owner, research_id):
              "sample_selection": selection, "counts": json.loads(counts)}
             for rid, title, selection, name, counts in rows if (rid, name) not in replaced
         ]
+
+
+def read_run_fields(service, owner, research_id, run_id, *fields):
+    """Read selected frozen fields without decoding other inputs, logs or artifacts."""
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        result = session.execute(
+            select(*(CodeRunRow.payload[key].label(key) for key in fields)).where(
+                CodeRunRow.research_id == research_id, CodeRunRow.id == run_id
+            )
+        ).mappings().one_or_none()
+        if result is None:
+            raise NotFoundError("本研究中没有该代码运行")
+        return dict(result)
+
+
+def working_copy_source(service, owner, research_id, entry):
+    """Pin the working entry and its source run's original helper versions at submission."""
+    from grammosaic.research.code_workspace import head_identity
+
+    head = head_identity(service, owner, research_id, entry)
+    origin = head["source_run_id"]
+    helpers = {}
+    if origin:
+        saved = read_run_fields(service, owner, research_id, origin, "workspace_snapshot")
+        if snapshot := saved["workspace_snapshot"]:
+            helpers = dict(snapshot["files"])
+            helpers.pop(snapshot["entry"])
+            if entry in helpers:
+                raise InvalidInputError("The entry name collides with an inherited helper. Choose a different working filename.")
+    return WorkspaceSnapshot(entry=entry, files={entry: head["revision"], **helpers}), origin
 
 
 def read_run(service, owner, research_id, run_id):
@@ -409,19 +458,12 @@ def stop(service, owner, research_id, run_id):
             payload["error"] = "Stopped by researcher"
             payload["finished_at"] = now()
             row.payload = payload
-            _record_code_work(
-                session,
-                research_id,
-                payload.get("task_context"),
-                run_id,
-                "stopped",
-                bool(payload.get("background")),
-            )
+            _record_code_work(session, row)
         session.commit()
     return read_run(service, owner, research_id, run_id)
 
 
-def _sandbox(root, language, timeout_seconds=120):
+def _sandbox(root, language, timeout_seconds=120, entry=None):
     executable = sys.executable if language == "python" else shutil.which("Rscript")
     if not executable:
         raise InvalidInputError("The maintained R runtime is unavailable")
@@ -501,6 +543,10 @@ def _sandbox(root, language, timeout_seconds=120):
         "OMP_NUM_THREADS",
         "1",
     ]
+    scripts = root / "scripts"
+    script_path = f"/work/scripts/{entry}" if entry is not None else "/work/script"
+    if entry is not None:
+        args += ["--ro-bind", str(scripts), "/work/scripts"]
     args += [
         "--",
         "/usr/bin/prlimit",
@@ -513,14 +559,17 @@ def _sandbox(root, language, timeout_seconds=120):
     if language == "python":
         # Use this release's packages, including editable development installs;
         # only the package directories above are exposed to the calculation.
+        import_dirs = [str(package.parent), str(methods_package.parent)]
+        if entry is not None:
+            import_dirs.append("/work/scripts")
         bootstrap = (
             "import sys, runpy; "
-            f"sys.path[:0] = {[str(package.parent), str(methods_package.parent)]!r}; "
-            "runpy.run_path('/work/script', run_name='__main__')"
+            f"sys.path[:0] = {import_dirs!r}; "
+            f"runpy.run_path({script_path!r}, run_name='__main__')"
         )
         args += ["-I", "-c", bootstrap]
     else:
-        args += ["--vanilla", "/work/script"]
+        args += ["--vanilla", script_path]
     return args, executable
 
 
@@ -531,13 +580,19 @@ def _kill(process):
         process.wait()
 
 
-def _record_code_work(session, research_id, context, run_id, status, background):
+def _record_code_work(session, run_row):
+    run = run_row.payload
+    context = run.get("task_context")
     if context is None:
         return
     task = session.get(TaskRow, context["task_id"])
+    if task and context["generation"] >= task.payload.get(
+        "withdrawn_from_generation", context["generation"] + 1
+    ):
+        raise StaleVersionError("原消息已撤回，后台计算已停止。")
     if (
         task is None
-        or task.research_id != research_id
+        or task.research_id != run_row.research_id
         or task.generation != context["generation"]
     ):
         return
@@ -548,17 +603,57 @@ def _record_code_work(session, research_id, context, run_id, status, background)
             payload={
                 "kind": "code_work",
                 "at": now(),
-                "data": {"run_id": run_id, "status": status, "background": background},
+                "data": {"run_id": run_row.id, "status": run["status"],
+                         "background": bool(run.get("background")), "title": run["title"]},
             },
         )
     )
 
 
+def _execution_source(service, owner, research_id, command):
+    """Resolve immutable source and data bindings before registering a run."""
+    fields = command.model_dump()
+    scripts = {}
+    origin = command.inherit_inputs_from_run_id
+    if snapshot := command.workspace_snapshot:
+        scripts, entry_origin = resolve_snapshot(service, owner, research_id, snapshot)
+        fields["code"] = scripts[snapshot.entry]
+        if not (command.files or command.inputs or command.source_refs or origin):
+            origin = entry_origin
+    if origin:
+        previous = read_run_fields(
+            service, owner, research_id, origin, "files", "resolved_files", "inputs", "source_refs"
+        )
+        mounted = [item["name"] for item in previous["resolved_files"]]
+        if set(mounted) != {item["name"] for item in previous["files"]}:
+            raise ConflictError("The source run did not freeze all declared files")
+        files = {
+            name: FrozenRunInput(name=name, run_id=origin, kind="run_input") for name in mounted
+        }
+        files.update((item.name, item) for item in command.files)
+        source_refs = [
+            ref for ref in previous["source_refs"] if ref.get("name") not in command.inputs
+        ] + command.source_refs
+        if len(files) > 30 or len(source_refs) > 100:
+            raise InvalidInputError(
+                "Inherited and explicit inputs together exceed the execution limit "
+                "of 30 files or 100 source references"
+            )
+        fields.update(
+            files=[item.model_dump() for item in files.values()],
+            inputs={**previous["inputs"], **command.inputs},
+            source_refs=source_refs,
+            inherit_inputs_from_run_id=origin,
+        )
+    return fields, scripts
+
+
 def execute(service, owner, research_id, command, task_context=None):
     command = CodeCommand.model_validate(command)
+    fields, scripts = _execution_source(service, owner, research_id, command)
     # JSON is the explicit input boundary; never expose host files as inputs.
     try:
-        serialized = json.dumps(command.inputs, ensure_ascii=False, allow_nan=False)
+        serialized = json.dumps(fields["inputs"], ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError) as error:
         raise InvalidInputError("Code inputs must be valid JSON with finite numbers") from error
     with service.database.session() as session:
@@ -585,9 +680,8 @@ def execute(service, owner, research_id, command, task_context=None):
                     }
                 }
             )
-            if any(
-                result.model_dump()[key] != value for key, value in command.model_dump().items()
-            ):
+            saved = result.model_dump()
+            if any(saved[key] != value for key, value in fields.items()):
                 raise ConflictError("Operation ID already used for different code")
             return _output(record, previous.payload)
         source = service.check_task(session, research_id, task_context)
@@ -597,7 +691,7 @@ def execute(service, owner, research_id, command, task_context=None):
         run = CodeRun(
             resolved_operation_basis=basis,
             execution_origin=service.choice_origin(source),
-            **command.model_dump(),
+            **fields,
             id=uuid4().hex,
             research_id=research_id,
             status="queued" if command.background else "running",
@@ -611,21 +705,20 @@ def execute(service, owner, research_id, command, task_context=None):
             record, "code_run_ids", run.id, command.analysis_id,
             title=record.payload.get("title") or "研究分析",
         )
-        session.add(
-            CodeRunRow(
-                id=run.id,
-                research_id=research_id,
-                operation_id=command.operation_id,
-                payload={**run.model_dump(mode="json"), "task_context": task_context},
-            )
+        row = CodeRunRow(
+            id=run.id,
+            research_id=research_id,
+            operation_id=command.operation_id,
+            payload={**run.model_dump(mode="json"), "task_context": task_context},
         )
-        _record_code_work(session, research_id, task_context, run.id, run.status, run.background)
+        session.add(row)
+        _record_code_work(session, row)
         session.commit()
     root = _root(service, run.id)
     try:
         (root / "work" / "outputs").mkdir(parents=True)
         run.resolved_files = resolve_files(
-            service, owner, research_id, command.files, root / "files"
+            service, owner, research_id, run.files, root / "files"
         )
         (root / "files.json").write_text(
             json.dumps([f.model_dump(mode="json") for f in run.resolved_files], ensure_ascii=False),
@@ -634,11 +727,17 @@ def execute(service, owner, research_id, command, task_context=None):
         (root / "work" / "files").mkdir()
         (root / "work" / "files.json").touch()
         (root / "input.json").write_text(serialized, encoding="utf-8")
-        (root / "script").write_text(command.code, encoding="utf-8")
+        (root / "script").write_text(run.code, encoding="utf-8")
+        if scripts:
+            (root / "scripts").mkdir()
+            (root / "work" / "scripts").mkdir()
+            for name, source_code in scripts.items():
+                (root / "scripts" / name).write_text(source_code, encoding="utf-8")
         # Mount targets exist before the writable directory is bound.
         (root / "work" / "input.json").touch()
         (root / "work" / "script").touch()
-        args, executable = _sandbox(root, command.language, command.timeout_seconds)
+        entry = run.workspace_snapshot.entry if run.workspace_snapshot else None
+        args, executable = _sandbox(root, command.language, command.timeout_seconds, entry)
         run.environment = {
             "executable": executable,
             "sandbox": "bubblewrap",
@@ -737,9 +836,7 @@ def _work(service, owner, research_id, run, args, task_context):
             run.status = "running"
             row.payload = {**run.model_dump(mode="json"), "task_context": task_context}
             if previous != run.status:
-                _record_code_work(
-                    session, research_id, task_context, run.id, run.status, run.background
-                )
+                _record_code_work(session, row)
             session.commit()
         with (root / "stdout.txt").open("wb") as stdout, (root / "stderr.txt").open("wb") as stderr:
             process = subprocess.Popen(
@@ -797,7 +894,13 @@ def _finish(service, owner, research_id, run, task_context):
     run.finished_at = now()
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
-        row = _row(session, research_id, run.id)
+        row = session.get(CodeRunRow, run.id)
+        if row is None:
+            run.status = "stopped"
+            run.error = "Originating user turn was withdrawn"
+            return run
+        if row.research_id != research_id:
+            raise NotFoundError("本研究中没有该代码运行")
         previous = row.payload["status"]
         if row.payload["status"] == "stopped":
             run.status, run.error = "stopped", row.payload["error"]
@@ -807,9 +910,7 @@ def _finish(service, owner, research_id, run, task_context):
             run.status, run.error = "stopped", str(error)
         row.payload = {**run.model_dump(mode="json"), "task_context": task_context}
         if previous != run.status:
-            _record_code_work(
-                session, research_id, task_context, run.id, run.status, run.background
-            )
+            _record_code_work(session, row)
         if run.background and run.status != "stopped" and task_context:
             from grammosaic.research.background_work import mark
 
@@ -1058,6 +1159,28 @@ def _bound_assignment_summary(payload, run_id, name):
             "unavailable information. A saved distance can be present even when it did not "
             "decide the match. Coordinate-unresolved assignments are counted by state."
         ),
+    }
+
+
+def read_bound_input(service, run, name):
+    from grammosaic.research.code_inputs import file_preview
+
+    item = next((f for f in run.resolved_files if f.name == name), None)
+    if item is None:
+        raise InvalidInputError(f"Choose a resolved_files name from run {run.id}")
+    data = _safe_file(_root(service, run.id) / "files", item.name).read_bytes()
+    if hashlib.sha256(data).hexdigest() != item.sha256:
+        raise ConflictError("Saved code input changed")
+    preview = item.preview if item.preview is not None else file_preview(data, item.format)
+    return {
+        "id": run.id,
+        "input_file": name,
+        "format": item.format,
+        "size": item.size,
+        "sha256": item.sha256,
+        "preview": preview,
+        "read_examples": item.read_examples,
+        "mount_again": {"kind": "run_input", "name": name, "run_id": run.id},
     }
 
 

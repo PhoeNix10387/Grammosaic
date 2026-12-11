@@ -23,33 +23,52 @@
     },
     {
       "id": "materials",
-      "version": "1.0.21",
+      "version": "1.0.29",
       "summary": "Connect constructs to interpretable materials, samples, scopes and derived measurements",
       "files": [
         "SKILL.md",
         "discovery.md",
         "data.md",
         "transforms.md",
-        "measurement-format.md"
+        "measurement-format.md",
+        "sample-formation.md",
+        "uploads.md",
+        "pairing.md",
+        "missingness.md",
+        "sample-validation.md",
+        "imputation.md",
+        "method_references.json"
       ],
       "parts": {
         "discovery": "discovery.md",
         "data": "data.md",
         "transforms": "transforms.md",
-        "measurement-format": "measurement-format.md"
+        "measurement-format": "measurement-format.md",
+        "sample-formation": "sample-formation.md",
+        "uploads": "uploads.md",
+        "pairing": "pairing.md",
+        "missingness": "missingness.md",
+        "sample-validation": "sample-validation.md",
+        "imputation": "imputation.md"
       },
       "part_summaries": {
         "entry": "Material and measurement responsibilities; distinguish recommendation, adoption and exploration",
         "discovery": "Search concepts, check original definitions, and adopt appropriate materials",
         "data": "Read object identities, matching, joint availability, missingness, frozen exploration and calculation inputs",
         "transforms": "Interpret recoding, derived scales, composite measures and reduction axes; reuse fitted parameters",
-        "measurement-format": "Produce and save code-generated measurements using the actual file contract"
+        "measurement-format": "Produce and save code-generated measurements using the actual file contract",
+        "sample-formation": "Trace sample denominators, excluded members, correspondence and frozen likelihood weights",
+        "uploads": "Read an uploaded table: row meaning, keys, missing values and original-record identity",
+        "pairing": "Audit society assignments, verify candidate evidence, compare a hypothesis or researcher correction and trace the affected work",
+        "missingness": "Explain selected missing combinations, trace original records, and compare group losses using eligible denominators",
+        "sample-validation": "Compare sample choices, design repeated family or area samples, and evaluate held-out predictions",
+        "imputation": "Select auxiliary measurements, compare observed and missing support, validate and pool imputation scenarios"
       },
-      "sha256": "b5e5fa1588181fae0d44351950b4efe1aecedd4ab05efac3cd82269cb605ba6d"
+      "sha256": "a3b00c2a4c46e7c4961bcb31d0d8664889da82ecfc093d1e5628b27cef9f520d"
     },
     {
       "id": "analysis",
-      "version": "1.1.24",
+      "version": "1.1.32",
       "summary": "Choose an analysis for the question and data: descriptive checks, open-code regression for binary, continuous or ordered outcomes, or the named binary workflow",
       "files": [
         "SKILL.md",
@@ -60,7 +79,8 @@
         "binary-settings.md",
         "binary-results.md",
         "diagnostics.md",
-        "inclusion.md"
+        "inclusion.md",
+        "method_references.json"
       ],
       "parts": {
         "computation": "computation.md",
@@ -75,7 +95,7 @@
       "part_summaries": {
         "entry": "Analysis responsibilities and method choice; available implementations do not delimit research",
         "computation": "Code inputs, work ownership, sandbox scope, missing packages and actual failures",
-        "methods": "Fit Bernoulli, Gaussian or ordinal outcomes in open code with research_methods; handle dependent observations and compare predictions",
+        "methods": "Open-code regression, dependent observations, sample support, auxiliary coverage and multiple-imputation sensitivity",
         "binary-design": "Choose estimands and dependence structures for binary language events and aligned predictors",
         "binary-settings": "Configure the current binary method, prepare inputs and respect actual execution boundaries",
         "binary-results": "Interpret binary probabilities, within/between effects, family comparisons, LOO and information ESS",
@@ -83,11 +103,11 @@
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "166e93e0cd814e4789af04b2d19d84a7ca349e12a48a70fc17fd910e382ca94e"
+      "sha256": "dc359e79cadae6b7ba427d5b78199bd940febb35c0f6dd352301f348d4a8b1ee"
     },
     {
       "id": "workbench",
-      "version": "1.1.23",
+      "version": "1.1.25",
       "summary": "Make research visible, follow precise user selections and expert corrections, and share judgments and actual connections",
       "files": [
         "SKILL.md",
@@ -109,11 +129,11 @@
         "operations": "Explain current interface entry points and operation effects when directions are needed",
         "history": "Organize nested research questions, supported transitions, expert corrections and synthesis for readable retrospective and ongoing work"
       },
-      "sha256": "f3c2e07f2e421e8a7e4943e95c2926ab57987d63bdc12db7c27aed03f199db17"
+      "sha256": "d665943646f0d2c4ab3b80dbd6ba73c9644ce52ecc962abb588a97846386878e"
     },
     {
       "id": "reporting",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "summary": "Explain substantive findings and uncertainty, correct interpretations and deliver evidence-based research narratives",
       "files": [
         "SKILL.md",
@@ -126,7 +146,7 @@
         "entry": "General interpretation, uncertainty, shared findings and final numerical-result delivery",
         "report": "Write a standalone report for a typologist new to the study: read definitions and sample context, explain comparisons, and connect original figures to supported findings"
       },
-      "sha256": "d83471aaa9a7b0f7cebb3dfc8c387e988794e8a859b9091547875bbcd07cd958"
+      "sha256": "d4b6e97db017d93678b0875458dc5c55f094e68d72224adbd4f8723198fb8884"
     },
     {
       "id": "literature",

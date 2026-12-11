@@ -102,7 +102,7 @@ class VariablesTools:
                 "Use exact database:feature IDs present in the public catalogue; "
                 "search can locate them. Names are not identities.",
             )
-        return {
+        result = {
             "items": [
                 self.card(
                     ctx,
@@ -113,6 +113,20 @@ class VariablesTools:
                 for i in ids
             ]
         }
+        if a.for_table or a.lookup_objects:
+            from grammosaic.data.sources.domain_files import source_schema
+
+            sources = dict.fromkeys(identity.split(":", 1)[0] for identity in ids)
+            assets = self.service.exploration_assets()
+            result["source_tables"] = []
+            for source in sources:
+                directory = source_schema(assets, source)
+                if a.lookup_objects:
+                    from grammosaic.research.data_connections import lookup_object_keys
+
+                    directory["object_lookup"] = lookup_object_keys(assets, source, a.lookup_objects)
+                result["source_tables"].append(directory)
+        return result
 
     def card(self, ctx, a):
         reference = self.evidence.cards.get(a.measurement.id)

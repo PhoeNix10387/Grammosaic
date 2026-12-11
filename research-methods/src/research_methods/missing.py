@@ -1,15 +1,33 @@
-"""Pool one explicitly shared estimand across proper multiple imputations.
-
-This optional recipe does not impute data or turn completed values into observed
-measurements. Supply estimates and complete-data variances from the same analysis
-on each completed dataset. Scientific validity still depends on the imputation
-and analysis models, their compatibility, and the missingness assumptions.
-"""
+"""Describe observed support and pool a shared estimand across multiple imputations."""
 
 from math import inf, isfinite
 
 import numpy as np
 from scipy.stats import t
+
+
+def auxiliary_coverage(observed_target, eligible_missing_target, observed_by_auxiliary):
+    """Count usable auxiliary units in two disjoint target populations.
+
+    Inputs contain already aligned unit keys at the analysis grain. Repeated keys
+    count once. Units outside the two target populations do not contribute.
+    """
+    observed = set(observed_target)
+    missing = set(eligible_missing_target)
+    if observed & missing:
+        raise ValueError("A target unit cannot be both observed and eligible missing")
+    by_auxiliary = {}
+    for name, keys in observed_by_auxiliary.items():
+        available = set(keys)
+        by_auxiliary[name] = {
+            "with_observed_target": len(observed & available),
+            "with_missing_target": len(missing & available),
+        }
+    return {
+        "observed_target_units": len(observed),
+        "eligible_missing_target_units": len(missing),
+        "by_auxiliary": by_auxiliary,
+    }
 
 
 def pool_scalar_estimates(estimates, variances, *, estimand, complete_df=inf, mass=0.95):

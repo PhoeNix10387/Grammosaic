@@ -9,7 +9,7 @@ import pytest
 from grammosaic.app.preparations.contracts import PrepareCurrentSelection, StopPreparation
 from grammosaic.app.relationships.contracts import PrepareInput, SaveSpecification
 from grammosaic.app.storage import PreparationRow
-from grammosaic.assistant.tools.handlers.analysis import AnalysisTools
+from grammosaic.assistant.tools.handlers.analysis import AnalysisTools, ContributionsInput
 from grammosaic.data.samples.frozen_review import FrozenPreparationReader
 from grammosaic.modeling.methods import additive_contracts as c
 from tests.fixtures.foundation import foundation_app as foundation_app  # noqa: F401
@@ -141,6 +141,52 @@ def test_owned_preparation_and_frozen_input_share_native_sources(foundation_app,
     )
     assert assistant["value"] == http
     assert http["value"]["sample"]["languages"] == 507
+
+    exploration = client.post(
+        root + "/exploration/read",
+        json={
+            "variables": [material["id"] for material in materials.values()],
+            "limit": 1,
+        },
+    )
+    exploration.raise_for_status()
+    sample_ref = exploration.json()["descriptive"]["sample_ref"]
+    common = client.post(
+        root + "/samples/read",
+        json={
+            "sample_ref": sample_ref,
+            "view": "formation",
+            "stage": "joint_usable",
+            "limit": 1000,
+        },
+    )
+    common.raise_for_status()
+    common_pairs = {
+        (r["language_key"], r["society_key"]): r["weight"] for r in common.json()["formation_rows"]
+    }
+    pages = {}
+    ctx = SimpleNamespace(owner=owner, research_id=rid)
+    for offset in range(0, 611, 200):
+        args = ContributionsInput(
+            input_job_id=ready["id"], stage="included", offset=offset, limit=200
+        )
+        observed = tools.analysis_contributions(ctx, args)["value"]
+        member_page = client.get(
+            root + f"/relationships/inputs/{ready['id']}/sample-membership",
+            params={
+                "input_id": ready["input_id"],
+                "offset": offset,
+                "limit": 200,
+                "stage": "included",
+            },
+        )
+        member_page.raise_for_status()
+        assert observed == member_page.json()
+        assert observed["denominator"]["count"] == 611
+        for row in observed["rows"]:
+            assert row["origin_rows"] and row["cell_origins"]["grambank:GB059"]
+            pages[row["language_object_key"], row["society_object_key"]] = row["weight"]
+    assert len(pages) == 611 and pages == common_pairs
 
     # Neither current material interpretations nor source access may replace the frozen read.
     material = materials["grambank:GB059"]

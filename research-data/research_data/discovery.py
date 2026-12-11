@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .access import open_database
+from .source_catalog import MEASUREMENT_SOURCES
 
 VERSION = 2
 
@@ -44,7 +45,7 @@ class DiscoveryReader:
     """Open an explicitly prepared discovery supplement without writing either store."""
 
     def __init__(self, database, *, root=None, path=None, discovery_path=None):
-        if database not in ("dplace", "grambank", "wals"):
+        if database not in MEASUREMENT_SOURCES:
             raise ValueError(f"No measurement discovery adapter for {database!r}")
         self.database = database
         self.source = open_database(database, root=root, path=path)

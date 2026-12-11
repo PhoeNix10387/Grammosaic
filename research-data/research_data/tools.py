@@ -113,7 +113,7 @@ def data_catalog(
             "source/include_excluded require an association database (include_excluded only for language-references)"
         )
     if database not in DATABASES:
-        raise ValueError("Choose dplace, grambank, wals, autotyp, glottolog or edge")
+        raise ValueError("Choose one of: " + ", ".join(sorted(DATABASES)))
     with open_database(database, root=root, path=path) as data:
         items = catalog_items(data, kind, query, dataset_id, society_collection_id)
         if query and kind != "variables":
@@ -174,7 +174,7 @@ def data_describe(
     if include_excluded:
         raise ValueError("include_excluded requires database=language-references")
     if database not in DATABASES:
-        raise ValueError("Choose dplace, grambank, wals, autotyp, glottolog or edge")
+        raise ValueError("Choose one of: " + ", ".join(sorted(DATABASES)))
     with open_database(database, root=root, path=path) as data:
         value = describe_object(data, kind, identifier)
         return json_safe(
@@ -293,7 +293,7 @@ def data_read(
     if database == "dplace" and language_ids is not None:
         raise ValueError("D-PLACE uses society_ids, not language_ids")
     if database not in DATABASES:
-        raise ValueError("Choose dplace, grambank, wals, autotyp, glottolog or edge")
+        raise ValueError("Choose one of: " + ", ".join(sorted(DATABASES)))
     if database not in ASSOCIATIONS and (
         source is not None
         or object_ids is not None

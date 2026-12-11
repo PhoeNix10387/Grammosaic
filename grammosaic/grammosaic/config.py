@@ -28,6 +28,7 @@ class ResourceConfig(BaseSettings):
     )
 
     environment: Literal["development", "test", "production"] = "development"
+    cli_scope: Literal["development", "test", "production"] | None = None
     runtime_root: Path = PROJECT_ROOT / "runtime"
     data_root: Path = PROJECT_ROOT / "data"
     research_data_root: Path = PROJECT_ROOT.parent / "research-data"
@@ -38,44 +39,18 @@ class ResourceConfig(BaseSettings):
     registration_invite_code: SecretStr | None = Field(default=None, exclude=True, repr=False)
     extra_browser_origins: tuple[str, ...] = ()
     database_url_override: str | None = None
-    model_provider: Literal["deepseek", "paratera"] = "paratera"
     deepseek_api_key: SecretStr | None = Field(
         default=None,
         validation_alias="DEEPSEEK_API_KEY",
         exclude=True,
         repr=False,
     )
-    deepseek_model: Literal["deepseek-flash"] = "deepseek-flash"
-    deepseek_base_url: str = "https://api.deepseek.com"
     standalone_web_enabled: bool = False
-    deepseek_native_web: bool = False
-    paratera_api_key: SecretStr | None = Field(
-        default=None,
-        validation_alias="PARATERA_API_KEY",
-        exclude=True,
-        repr=False,
-    )
-    paratera_model: Literal["DeepSeek-V4.1-Flash"] = "DeepSeek-V4.1-Flash"
-    paratera_base_url: str = "https://llmapi.paratera.com/v1"
     assistant_reasoning_effort: Literal["none", "high"] = "high"
 
     @property
-    def model_native_web(self) -> bool:
-        return self.model_provider == "deepseek" and self.deepseek_native_web
-
-    @property
-    def model_api_key(self) -> SecretStr | None:
-        return self.deepseek_api_key if self.model_provider == "deepseek" else self.paratera_api_key
-
-    @property
-    def model_name(self) -> str:
-        return self.deepseek_model if self.model_provider == "deepseek" else self.paratera_model
-
-    @property
-    def model_base_url(self) -> str:
-        return (
-            self.deepseek_base_url if self.model_provider == "deepseek" else self.paratera_base_url
-        )
+    def codex_home(self) -> Path:
+        return self.runtime_root.resolve() / "cli-state" / (self.cli_scope or self.environment)
 
     @cached_property
     def database_url(self) -> str:

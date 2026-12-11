@@ -6,12 +6,17 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { components } from "../../shared/api/generated";
 import type { Study } from "../../shared/study";
 import type { ResearchObjectReference as DiscussionRequest } from "../../shared/api/workspace";
 import { ModalDiscussionContext } from "../../shared/ModalAssistant";
+import {
+  RESEARCH_ELEMENT_MIME,
+  type ResearchAttachment,
+} from "../../shared/ResearchElement";
 import { Assistant } from "./Assistant";
 import type { Task } from "./taskState";
 import type { Assistance } from "./useAssistant";
@@ -119,37 +124,51 @@ const assistance = {
   command: vi.fn(),
   followContinuation: vi.fn(async () => "original-child"),
 } as unknown as Assistance;
+const clearReferences = vi.fn();
+const variable = (id: string): DiscussionRequest => ({
+  kind: "variable",
+  measurement: { id, sha256: "sha" },
+  concept: null,
+});
 function View({
   discussion,
+  attachmentRequest,
   tasks = [originalTask],
+  loadingTasks = false,
   implicit,
   newDiscussion = false,
-  onNewDiscussionChange,
   requestedTask,
   acceptedMessage,
+  replaceMessage,
 }: {
   discussion?: DiscussionRequest;
+  attachmentRequest?: ResearchAttachment;
   tasks?: Task[];
+  loadingTasks?: boolean;
   implicit?: DiscussionRequest;
   newDiscussion?: boolean;
-  onNewDiscussionChange?: (value: boolean) => void;
   requestedTask?: { id: string; questionId?: string };
   acceptedMessage?: Assistance["acceptedMessage"];
+  replaceMessage?: Assistance["replaceMessage"];
 }) {
   const [prompt, setPrompt] = useState("未发送的普通消息");
+  const [addedReferences, setAddedReferences] = useState<DiscussionRequest[]>([]);
   return (
     <ModalDiscussionContext.Provider value={implicit ?? null}>
       <Assistant
         requestedTask={requestedTask}
         newDiscussion={newDiscussion}
-        onNewDiscussionChange={onNewDiscussionChange}
         study={study}
-        assistance={{ ...assistance, tasks, acceptedMessage }}
+        assistance={{ ...assistance, tasks, loadingTasks, acceptedMessage, replaceMessage }}
         openCard={vi.fn()}
         prompt={prompt}
         setPrompt={setPrompt}
-        references={discussion ? [discussion] : []}
-        clearReferences={vi.fn()}
+        references={discussion ? [discussion, ...addedReferences] : addedReferences}
+        attachmentRequest={attachmentRequest}
+        addReference={(reference) =>
+          setAddedReferences((current) => [...current, reference])
+        }
+        clearReferences={clearReferences}
       />
     </ModalDiscussionContext.Provider>
   );
@@ -164,6 +183,7 @@ beforeEach(() => {
   vi.mocked(assistance.send).mockReset();
   vi.mocked(assistance.command).mockReset();
   vi.mocked(assistance.followContinuation).mockClear();
+  clearReferences.mockClear();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -230,24 +250,50 @@ it.each([false, true])(
   },
 );
 
-it("opens and answers the exact question requested from the research display", async () => {
-  questions.push({ ...question, id: "q2", question: "比较哪两个类别？" });
-  render(<View requestedTask={{ id: originalTask.id, questionId: "q2" }} />);
-  await screen.findByRole("combobox", { name: "回复哪项建议" });
-  expect(document.activeElement).toBe(
-    screen.getByRole("heading", { name: "比较哪两个类别？" }),
-  );
-  expect(
-    (
-      screen.getByRole("combobox", {
-        name: "回复哪项建议",
-      }) as HTMLSelectElement
-    ).value,
-  ).toBe("q2");
+const fillAnswer = (card: HTMLElement = document.body) =>
+  fireEvent.click(within(card).getByRole("button", { name: "填写回答" }));
+const submitAnswer = () =>
+  fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
+const exitAnswer = () =>
+  fireEvent.click(screen.getByRole("button", { name: "退出回答" }));
+const questionCard = (text: string) =>
+  screen.getAllByRole("region", { name: "助手的正式问题" }).find(
+    (card) => within(card).queryByRole("heading", { name: text }),
+  )!;
+
+it("locates the exact question from the research display and waits for an explicit answer", async () => {
+  const other = { ...question, id: "q2", question: "比较哪两个类别？" };
+  questions.push(other);
+  render(<View requestedTask={{ id: originalTask.id, questionId: other.id }} />);
+  const heading = await screen.findByRole("heading", { name: other.question });
+  await waitFor(() => expect(document.activeElement).toBe(heading));
+  expect(message().value).toBe("未发送的普通消息");
+  expect(screen.queryByRole("button", { name: "提交回答" })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "回复哪项建议" })).toBeNull();
+  fillAnswer(questionCard(other.question));
+  expect(message().value).toBe("");
   fireEvent.change(message(), { target: { value: "从妻居与从夫居" } });
-  fireEvent.submit(message().closest("form")!);
+  submitAnswer();
   await waitFor(() => expect(writes).toHaveLength(1));
-  expect(writes[0].question_id).toBe("q2");
+  expect(writes[0]).toMatchObject({
+    question_id: other.id,
+    outcome: "free_text",
+    text: "从妻居与从夫居",
+  });
+});
+
+it("sends an ordinary follow-up under the current waiting discussion", async () => {
+  render(<View />);
+  await screen.findByRole("button", { name: "填写回答" });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() =>
+    expect(assistance.send).toHaveBeenCalledExactlyOnceWith(
+      "未发送的普通消息",
+      { references: [], parentTaskId: originalTask.id },
+    ),
+  );
+  expect(writes).toHaveLength(0);
+  expect(assistance.command).not.toHaveBeenCalled();
 });
 
 it("puts the answer and its qualification before compact suggestions, with one message field", async () => {
@@ -270,38 +316,80 @@ it("puts the answer and its qualification before compact suggestions, with one m
   expect(screen.queryByText("回复上方建议即可；新消息草稿保留。")).toBeNull();
 });
 
-it("keeps separate replies per question and restores the ordinary draft after defer", async () => {
-  questions.push({ ...question, id: "q2", question: "比较哪两个类别？" });
-  render(<View />);
-  await screen.findByLabelText("回复哪项建议");
-  fireEvent.change(message(), { target: { value: "先核查来源" } });
-  fireEvent.change(screen.getByLabelText("回复哪项建议"), {
-    target: { value: "q2" },
-  });
-  expect(message().value).toBe("");
-  fireEvent.change(message(), { target: { value: "比较 A 与 B" } });
-  fireEvent.change(screen.getByLabelText("回复哪项建议"), {
-    target: { value: "q1" },
-  });
-  expect(message().value).toBe("先核查来源");
-  fireEvent.click(screen.getByRole("button", { name: "暂缓" }));
+it("opens the selected checklist reply and keeps the resolved question visible only once", async () => {
+  const other = { ...question, id: "q2", question: "要比较哪些类别？" };
+  questions.push(other);
+  render(
+    <View tasks={[{
+      ...originalTask,
+      result: { ...originalTask.result!, question: other.question },
+    }]} />,
+  );
+  const checklist = await screen.findByRole("region", { name: "待你处理" });
+  fillAnswer(questionCard(other.question));
+  await waitFor(() => expect(document.activeElement).toBe(message()));
+  fireEvent.change(message(), { target: { value: "先完成另一项判断" } });
+  submitAnswer();
   await waitFor(() => expect(writes).toHaveLength(1));
-  expect(writes[0]).toMatchObject({
-    question_id: "q1",
-    outcome: "defer",
-    text: "先核查来源",
-    option_id: null,
+  expect(writes[0].question_id).toBe(other.id);
+  await waitFor(() =>
+    expect(within(checklist).queryByText(other.question)).toBeNull(),
+  );
+  expect(screen.getAllByText(other.question)).toHaveLength(1);
+});
+
+it("preserves the ordinary draft and each formal draft when switching questions or exiting", async () => {
+  const other = { ...question, id: "q2", question: "比较哪两个类别？" };
+  questions.push(other);
+  const ordinaryReference = variable("普通草稿资料");
+  const firstReference = variable("第一题资料");
+  const secondReference = variable("第二题资料");
+  const { rerender } = render(<View discussion={ordinaryReference} />);
+  await screen.findByRole("heading", { name: other.question });
+  fillAnswer(questionCard(question.question));
+  expect(screen.queryByRole("button", { name: "普通草稿资料" })).toBeNull();
+  fireEvent.change(message(), { target: { value: "先核查来源" } });
+  const request = { researchId: "r", references: [firstReference] };
+  rerender(<View discussion={ordinaryReference} attachmentRequest={request} />);
+  expect(screen.getByRole("button", { name: "第一题资料" })).toBeTruthy();
+  const form = within(message().closest("form")!);
+  expect(form.queryByRole("button", { name: "拒绝" })).toBeNull();
+  expect(form.queryByRole("button", { name: "暂缓" })).toBeNull();
+
+  fillAnswer(questionCard(other.question));
+  expect(message().value).toBe("");
+  expect(screen.queryByRole("button", { name: "第一题资料" })).toBeNull();
+  fireEvent.change(message(), { target: { value: "比较 A 与 B" } });
+  const dropped = JSON.stringify({ researchId: "r", references: [secondReference] });
+  fireEvent.drop(message(), {
+    dataTransfer: {
+      types: [RESEARCH_ELEMENT_MIME],
+      getData: (type: string) => type === RESEARCH_ELEMENT_MIME ? dropped : "",
+    },
   });
-  await waitFor(() => expect(message().value).toBe("比较 A 与 B"));
-  fireEvent.click(screen.getByRole("button", { name: "暂缓" }));
-  await waitFor(() => expect(message().value).toBe("未发送的普通消息"));
-  expect(assistance.followContinuation).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "第二题资料" })).toBeTruthy();
+  exitAnswer();
+  expect(message().value).toBe("未发送的普通消息");
+  expect(screen.getByRole("button", { name: "普通草稿资料" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "第一题资料" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "第二题资料" })).toBeNull();
+
+  fillAnswer(questionCard(question.question));
+  expect(message().value).toBe("先核查来源");
+  expect(screen.getByRole("button", { name: "第一题资料" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "第二题资料" })).toBeNull();
+  fillAnswer(questionCard(other.question));
+  expect(message().value).toBe("比较 A 与 B");
+  expect(screen.getByRole("button", { name: "第二题资料" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "第一题资料" })).toBeNull();
+  expect(writes).toHaveLength(0);
   expect(assistance.send).not.toHaveBeenCalled();
 });
 
 it("sends a formal free reply through the original choice and follows its actual continuation", async () => {
   render(<View />);
   await screen.findByRole("button", { name: "提交选择：原始来源" });
+  fillAnswer();
   fireEvent.change(message(), {
     target: { value: "先看原始来源；暂不运行。" },
   });
@@ -328,8 +416,9 @@ it("preserves the reply on a 409 and disables actions for the changed background
   mode = "conflict";
   render(<View />);
   const option = await screen.findByRole("button", { name: "提交选择：原始来源" });
+  fillAnswer();
   fireEvent.change(message(), { target: { value: "保留这份未完成的回复" } });
-  fireEvent.click(screen.getByRole("button", { name: "回复" }));
+  submitAnswer();
   await screen.findByRole("alert");
   await waitFor(() => expect(message().disabled).toBe(true));
   expect(message().value).toBe("保留这份未完成的回复");
@@ -341,8 +430,9 @@ it("recovers the original receipt after network failure instead of creating anot
   mode = "network";
   render(<View />);
   await screen.findByRole("button", { name: "提交选择：原始来源" });
+  fillAnswer();
   fireEvent.change(message(), { target: { value: "原回复" } });
-  fireEvent.click(screen.getByRole("button", { name: "回复" }));
+  submitAnswer();
   const retry = await screen.findByRole("button", { name: "重试上次提交" });
   expect(message().value).toBe("原回复");
   fireEvent.click(retry);
@@ -355,9 +445,11 @@ it("recovers the original receipt after network failure instead of creating anot
   expect(operations[0]).toContain(writes[0].operation_id);
 });
 
-it("keeps attachments in the original formal reply unless new discussion is explicit", async () => {
-  const { rerender } = render(<View />);
+it("submits only formal attachments and preserves ordinary attachments for a new discussion", async () => {
+  const ordinaryReference = variable("普通草稿资料");
+  const { rerender } = render(<View discussion={ordinaryReference} />);
   await screen.findByRole("button", { name: "提交选择：原始来源" });
+  fillAnswer();
   fireEvent.change(message(), { target: { value: "当前建议的草稿" } });
   const discussion = {
     kind: "wide",
@@ -374,24 +466,96 @@ it("keeps attachments in the original formal reply unless new discussion is expl
       },
     },
   } as unknown as DiscussionRequest;
-  rerender(<View discussion={discussion} />);
+  rerender(
+    <View
+      discussion={ordinaryReference}
+      attachmentRequest={{ researchId: "r", references: [discussion] }}
+    />,
+  );
   expect(message().value).toBe("当前建议的草稿");
-  fireEvent.click(screen.getByRole("button", { name: "回复" }));
+  submitAnswer();
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0]).toMatchObject({
     text: "当前建议的草稿",
     references: [discussion],
   });
-  rerender(<View discussion={discussion} newDiscussion />);
+  expect(clearReferences).not.toHaveBeenCalled();
+  rerender(<View discussion={ordinaryReference} newDiscussion />);
   expect(message().value).toBe("未发送的普通消息");
   fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
   await waitFor(() =>
     expect(assistance.send).toHaveBeenCalledWith("未发送的普通消息", {
-      references: [discussion],
+      references: [ordinaryReference],
       parentTaskId: null,
     }),
   );
   expect(writes).toHaveLength(1);
+});
+
+it("previews the visible answer beside the ordinary draft while preserving the unsubmitted formal reply", async () => {
+  const ordinaryReference = variable("普通草稿资料");
+  const formalReference = variable("正式回答资料");
+  const { rerender } = render(<View discussion={ordinaryReference} />);
+  await screen.findByRole("button", { name: "提交选择：原始来源" });
+  fillAnswer();
+  fireEvent.change(message(), { target: { value: "未提交的正式回答" } });
+  rerender(
+    <View
+      discussion={ordinaryReference}
+      attachmentRequest={{ researchId: "r", references: [formalReference] }}
+    />,
+  );
+  const answer = screen.getByText("先检查资料覆盖，再决定模型。");
+  fireEvent.click(
+    within(answer.closest<HTMLElement>(".assistant-message")!).getByRole(
+      "button",
+      { name: "从这里继续讨论" },
+    ),
+  );
+  expect(message().value).toBe("未发送的普通消息");
+  const composer = within(message().closest("form")!);
+  expect(composer.getAllByText("先检查资料覆盖，再决定模型。")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "普通草稿资料" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "正式回答资料" })).toBeNull();
+  expect(writes).toHaveLength(0);
+  expect(assistance.send).not.toHaveBeenCalled();
+  fillAnswer();
+  expect(message().value).toBe("未提交的正式回答");
+  expect(composer.queryByRole("group", { name: "正在回复" })).toBeNull();
+  exitAnswer();
+  expect(message().value).toBe("未发送的普通消息");
+  expect(composer.getByRole("group", { name: "正在回复" }).textContent).toContain("先检查资料覆盖，再决定模型。");
+  fireEvent.click(composer.getByRole("button", { name: "取消引用" }));
+  expect(composer.queryByText("先检查资料覆盖，再决定模型。")).toBeNull();
+  fillAnswer();
+  expect(message().value).toBe("未提交的正式回答");
+  expect(screen.getByRole("button", { name: "正式回答资料" })).toBeTruthy();
+});
+
+it.each(["click", "Escape"])("restores the composer draft and editing focus after %s cancellation", async (gesture) => {
+  questions = [];
+  const editable = {
+    ...originalTask,
+    status: "succeeded",
+    editable_message: { event_id: 1, text: "已发送的消息", references: [] },
+  } as Task;
+  const replaceMessage = vi.fn(async () => editable);
+  const ordinaryReference = variable("普通草稿资料");
+  render(<View tasks={[editable]} discussion={ordinaryReference} replaceMessage={replaceMessage} />);
+  fireEvent.click(await screen.findByRole("button", { name: "修改最近一条消息" }));
+  const edit = screen.getByRole("textbox", { name: "修改消息" }) as HTMLTextAreaElement;
+  expect(edit.value).toBe("已发送的消息");
+  expect(screen.queryByRole("textbox", { name: "助手消息" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "普通草稿资料" })).toBeNull();
+  fireEvent.change(edit, { target: { value: "修改后的消息" } });
+  if (gesture === "Escape") fireEvent.keyDown(edit, { key: "Escape" });
+  else fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "修改最近一条消息" }));
+  expect(screen.queryByRole("textbox", { name: "修改消息" })).toBeNull();
+  expect(screen.getByText("已发送的消息")).toBeTruthy();
+  expect(message().value).toBe("未发送的普通消息");
+  expect(screen.getByRole("button", { name: "普通草稿资料" })).toBeTruthy();
+  expect(replaceMessage).not.toHaveBeenCalled();
 });
 
 it("uses the visible completed discussion as the parent of an ordinary message", async () => {
@@ -452,26 +616,78 @@ it("keeps window focus outside manual attachments and expert replies", async () 
   expect(screen.queryByRole("button", { name: "implicit" })).toBeNull();
   rerender(<View implicit={implicit} />);
   expect(screen.queryByRole("button", { name: "移除引用 1" })).toBeNull();
+  fillAnswer();
   fireEvent.change(message(), { target: { value: "仍然回答原问题" } });
-  fireEvent.click(screen.getByRole("button", { name: "回复" }));
+  submitAnswer();
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0]).toMatchObject({ references: [], text: "仍然回答原问题" });
 });
 
-it("offers an intentional branch while preserving the separate answer and discussion drafts", async () => {
-  const change = vi.fn();
-  const { rerender } = render(<View onNewDiscussionChange={change} />);
-  await screen.findByRole("button", { name: "提交选择：原始来源" });
-  fireEvent.change(message(), { target: { value: "原建议回答" } });
-  fireEvent.click(screen.getByRole("button", { name: "另开讨论" }));
-  expect(change).toHaveBeenLastCalledWith(true);
-  rerender(<View newDiscussion onNewDiscussionChange={change} />);
-  expect(message().value).toBe("未发送的普通消息");
-  expect(screen.getByRole("button", { name: "发送并讨论" }).textContent).toBe(
-    "发送并讨论",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "返回回答" }));
-  expect(change).toHaveBeenLastCalledWith(false);
-  rerender(<View onNewDiscussionChange={change} />);
-  expect(message().value).toBe("原建议回答");
+it("keeps an early draft attached to the restored discussion when the task list arrives", async () => {
+  questions = [];
+  const { rerender } = render(<View tasks={[]} loadingTasks />);
+  fireEvent.change(message(), { target: { value: "继续解释刚才的表" } });
+  expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(message(), { key: "Enter", ctrlKey: true });
+  expect(assistance.send).not.toHaveBeenCalled();
+  rerender(<View tasks={[{ ...originalTask, status: "succeeded" }]} />);
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(assistance.send).toHaveBeenCalledWith(
+    "继续解释刚才的表", expect.objectContaining({ parentTaskId: originalTask.id }),
+  ));
+});
+
+it("sends a follow-up from an early artifact and links back to the resumed work", async () => {
+  questions = [];
+  const original = { ...originalTask, status: "running", result: null } as Task;
+  const chart = { kind: "code", run_id: "code1", artifact_name: "plot.png" } as const;
+  const attached = variable("group");
+  const child = {
+    ...original, id: "followup", parent_id: original.id, question: "图中比较了哪两组？",
+    interrupted_work: { task_id: original.id, generation: original.generation },
+    status: "queued",
+  } as Task;
+  const view = render(<View tasks={[original]} implicit={chart} discussion={attached} />);
+  fireEvent.change(message(), { target: { value: child.question } });
+  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  await waitFor(() => expect(assistance.send).toHaveBeenCalledWith(child.question, {
+    references: [attached], viewing: chart, parentTaskId: original.id,
+  }));
+  view.rerender(<View tasks={[original, child]} />);
+  await screen.findByText("已收到，当前这一步保存后先回答你");
+  const answer = { ...child, status: "succeeded", result: { text: "南北两组。" } } as Task;
+  view.rerender(<View tasks={[original, answer]} />);
+  await screen.findByRole("button", { name: "原任务正在继续" });
+  view.rerender(<View tasks={[{ ...original, status: "succeeded" }, answer]} />);
+  fireEvent.click(await screen.findByRole("button", { name: "原任务已完成" }));
+  await screen.findByText(original.question, {selector: ".user-question"});
+});
+
+it.each([
+  ["fulfilled", "这条答复已完成原请求"],
+  ["stopped", "原任务已停止"],
+  ["superseded", "原任务已由这次请求取代"],
+] as const)("shows a saved %s decision after the original generation closes", async (decision, label) => {
+  questions = [];
+  const previous = {
+    ...originalTask, status: decision === "fulfilled" ? "succeeded" : "stopped",
+    generation: decision === "fulfilled" ? 2 : 3,
+    work_resolution: { disposition: decision, generation: 2, by: { task_id: "child", generation: 2 } },
+  } as Task;
+  const child = {
+    ...originalTask, id: "child", generation: 2, parent_id: originalTask.id,
+    interrupted_work: { task_id: originalTask.id, generation: 2 },
+    status: "succeeded", result: { text: "已按要求处理。", interrupted_work_disposition: decision },
+  } as Task;
+  const view = render(<View tasks={[previous, child]} />);
+  await screen.findByText(label);
+  expect(screen.queryByRole("button", { name: "原任务正在继续" })).toBeNull();
+  if (decision === "fulfilled") {
+    fireEvent.click(screen.getByRole("button", { name: "查看上一轮" }));
+    fireEvent.click(await screen.findByRole("button", { name: "查看完成原请求的追问答复" }));
+    expect(screen.queryByRole("region", { name: "此前讨论" })).toBeNull();
+    expect(screen.getByText(label)).toBeTruthy();
+  }
+  view.rerender(<View tasks={[{ ...previous, status: "running", generation: 4, work_resolution: null }, child]} />);
+  expect(screen.queryByText(label)).toBeNull();
 });

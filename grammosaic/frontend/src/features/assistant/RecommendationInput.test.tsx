@@ -16,6 +16,7 @@ import {
 } from "../../shared/ModalAssistant";
 import { RESEARCH_ELEMENT_MIME } from "../../shared/ResearchElement";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
+import type { ResearchQuestion } from "../../shared/api/researchActions";
 import type { Study } from "../../shared/study";
 import { Assistant, type RecommendationDraft } from "./Assistant";
 import type { NextStep } from "./RecommendationInput";
@@ -152,12 +153,13 @@ function View({
   );
 }
 
+let questions: ResearchQuestion[];
 const fetchRequests = vi.fn(async (url: string) => {
   if (url.includes("/events?")) return Response.json([]);
   if (url.endsWith("/actions/context"))
     return Response.json({
       applicable: true,
-      questions: [],
+      questions,
       choices: [],
       proposals: [],
       authorizations: [],
@@ -166,6 +168,7 @@ const fetchRequests = vi.fn(async (url: string) => {
   throw new Error(`Unexpected request: ${url}`);
 });
 beforeEach(() => {
+  questions = [];
   fetchRequests.mockClear();
   send.mockReset().mockResolvedValue(undefined);
   command.mockReset().mockResolvedValue(undefined);
@@ -193,14 +196,66 @@ afterEach(() => {
 const message = () =>
   screen.getByRole<HTMLTextAreaElement>("textbox", { name: "助手消息" });
 const select = (step: NextStep) =>
-  fireEvent.click(screen.getByRole("button", { name: `填入输入框：${step.message}` }));
+  fireEvent.click(screen.getByRole("button", { name: `填入输入框：${step.title}` }));
 const sendMessage = () => fireEvent.submit(message().closest("form")!);
+
+it.each([false, true])("handles a pending question with blocking=%s alongside a completed draft", async (blocking) => {
+  questions = [{
+    id: "question",
+    version: "research-question-v1",
+    research_id: first.research_id,
+    origin: {
+      task_id: first.id,
+      generation: first.generation,
+      research_version: 1,
+      resources: {},
+      view: {} as ResearchQuestion["origin"]["view"],
+    },
+    question: "如何解释这个分类？",
+    options: [],
+    gaps: [],
+    evidence_refs: [],
+    visual: null,
+    free_response: true,
+    allow_refusal: true,
+    allow_defer: true,
+    blocking,
+    created_at: first.created_at,
+  }];
+  render(<View />);
+  await screen.findByRole("region", { name: "待你处理" });
+  if (blocking) {
+    expect(screen.queryByRole("region", { name: "下一步建议" })).toBeNull();
+    return;
+  }
+  expect(screen.getByText("也可以先做")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "填写回答" }));
+  fireEvent.change(message(), { target: { value: "待提交的分类判断" } });
+  fireEvent.click(screen.getByRole("button", { name: "退出回答" }));
+  select(alternative);
+  expect(message().value).toBe(alternative.message);
+  fireEvent.click(screen.getByRole("button", { name: "填写回答" }));
+  expect(message().value).toBe("待提交的分类判断");
+  fireEvent.click(screen.getByRole("button", { name: "退出回答" }));
+  expect(message().value).toBe(alternative.message);
+  fireEvent.change(message(), { target: { value: "只核对原始定义" } });
+  sendMessage();
+  await waitFor(() =>
+    expect(send).toHaveBeenCalledExactlyOnceWith("只核对原始定义", {
+      parentTaskId: first.id,
+      recommendationIndex: 1,
+      references: [],
+      viewing: focus,
+    }),
+  );
+});
 
 it("fills one editable composer with the exact object selection and sends only the edited text", async () => {
   render(<View />);
   const recommendation = screen.getByRole("region", { name: "下一步建议" });
+  expect(within(recommendation).getAllByRole("listitem")).toHaveLength(2);
   expect(within(recommendation).getByText(primary.reason)).toBeTruthy();
-  expect(within(recommendation).getByText(primary.message)).toBeTruthy();
+  expect(within(recommendation).getByText(primary.title)).toBeTruthy();
   expect(message().value).toBe("");
   select(primary);
   expect(message().value).toBe(primary.message);
@@ -223,6 +278,22 @@ it("fills one editable composer with the exact object selection and sends only t
   });
 });
 
+it("renders a single editable direction without an option list or repeated title", () => {
+  const single = { ...updated, reason: updated.title };
+  render(
+    <View tasks={[{
+      ...next,
+      result: { ...next.result!, next_steps: [single] },
+    }]} />,
+  );
+  const recommendation = screen.getByRole("region", { name: "下一步建议" });
+  expect(within(recommendation).queryByRole("list")).toBeNull();
+  expect(within(recommendation).getAllByText(single.title)).toHaveLength(1);
+  select(single);
+  expect(message().value).toBe(single.message);
+  expect(send).not.toHaveBeenCalled();
+});
+
 it("protects existing text and explicit attachments, then replaces both only on confirmation", async () => {
   const sameReferences: Task = {
     ...first,
@@ -242,7 +313,7 @@ it("protects existing text and explicit attachments, then replaces both only on 
   fireEvent.click(screen.getByRole("button", { name: "保留草稿" }));
   expect(message().value).toBe("我的未发送草稿");
   expect(screen.getByRole("button", { name: "manual-variable" })).toBeTruthy();
-  fireEvent.click(screen.getByText("其他建议"));
+  expect(screen.getByText(alternative.reason)).toBeTruthy();
   select(alternative);
   expect(message().value).toBe("我的未发送草稿");
   fireEvent.click(screen.getByRole("button", { name: "使用建议" }));
@@ -315,8 +386,8 @@ it("replaces the displayed recommendation after a background update and keeps th
   rerender(<View tasks={[first, { ...next, status: "running" }]} />);
   expect(screen.queryByRole("region", { name: "下一步建议" })).toBeNull();
   rerender(<View tasks={[first, next]} />);
-  expect(screen.getByRole("button", { name: `填入输入框：${updated.message}` })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: `填入输入框：${primary.message}` })).toBeNull();
+  expect(screen.getByRole("button", { name: `填入输入框：${updated.title}` })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: `填入输入框：${primary.title}` })).toBeNull();
   expect(screen.queryByRole("button", { name: "使用建议" })).toBeNull();
   expect(message().value).toBe("原图的手写问题");
   expect(send).not.toHaveBeenCalled();
@@ -338,10 +409,10 @@ it("retires the prior suggestion once its follow-up has been accepted", async ()
   await waitFor(() => expect(message().value).toBe(""));
   expect(screen.queryByRole("region", { name: "下一步建议" })).toBeNull();
   rerender(<View tasks={[first, next]} />);
-  expect(screen.getByRole("button", { name: `填入输入框：${updated.message}` })).toBeTruthy();
+  expect(screen.getByRole("button", { name: `填入输入框：${updated.title}` })).toBeTruthy();
 });
 
-it("keeps the original reply target when a waiting task takes over the composer", async () => {
+it("keeps an explicitly filled recommendation bound to its source when a newer task waits", async () => {
   const { rerender } = render(<View />);
   select(primary);
   const waiting: Task = {
@@ -351,25 +422,23 @@ it("keeps the original reply target when a waiting task takes over the composer"
     result: { question: "哪一项是主要比较？", fit_executed: false },
   };
   rerender(<View tasks={[first, waiting]} />);
-  await waitFor(() => expect(message().disabled).toBe(false));
-  expect(message().value).toBe("");
-  expect(screen.queryByRole("region", { name: "下一步建议" })).toBeNull();
-  fireEvent.change(message(), { target: { value: "以第一项为主。" } });
-  sendMessage();
-  await waitFor(() => expect(message().value).toBe(""));
-  expect(command).toHaveBeenCalledExactlyOnceWith(
-    waiting,
-    "reply",
-    "以第一项为主。",
-    [],
-    focus,
-  );
-  expect(send).not.toHaveBeenCalled();
-  rerender(<View tasks={[first, next]} />);
+  expect(message().disabled).toBe(false);
   expect(message().value).toBe(primary.message);
   expect(
     screen.getByRole("button", { name: "领域视图 · 所选 2 个对象" }),
   ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "提交回答" })).toBeNull();
+  fireEvent.change(message(), { target: { value: "只检查明确列出的对象。" } });
+  sendMessage();
+  await waitFor(() =>
+    expect(send).toHaveBeenCalledExactlyOnceWith("只检查明确列出的对象。", {
+      parentTaskId: first.id,
+      recommendationIndex: 0,
+      references: [selected],
+      viewing: focus,
+    }),
+  );
+  expect(command).not.toHaveBeenCalled();
 });
 
 it("shows a continuing full delegation's next step as progress without a confirmation gate", () => {
@@ -379,7 +448,7 @@ it("shows a continuing full delegation's next step as progress without a confirm
       primary.title,
     ),
   ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: `填入输入框：${primary.message}` })).toBeNull();
+  expect(screen.queryByRole("button", { name: `填入输入框：${primary.title}` })).toBeNull();
   expect(message().value).toBe("");
   expect(send).not.toHaveBeenCalled();
   expect(command).not.toHaveBeenCalled();

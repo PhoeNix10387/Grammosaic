@@ -73,20 +73,18 @@ def frame(delegation, research=None, *, service=None, owner=None, research_id=No
     if service is not None:
         from sqlalchemy import select
 
-        from grammosaic.app.relationships.service import published_result_matches
+        from grammosaic.app.relationships.published import published_result_binding
         from grammosaic.app.storage import RelationshipJobRow, RelationshipResultRow
 
         with service.database.session() as session:
             service.owned(session, owner, research_id)
             rows = session.execute(
                 select(RelationshipResultRow, RelationshipJobRow)
-                .join(RelationshipJobRow, RelationshipResultRow.run_id == RelationshipJobRow.id)
+                .join(RelationshipJobRow, published_result_binding())
                 .where(RelationshipJobRow.research_id == research_id)
                 .order_by(RelationshipJobRow.id, RelationshipResultRow.id)
             )
             for result, run in rows:
-                if not published_result_matches(run, result):
-                    continue
                 source = session.get(RelationshipJobRow, result.payload["input_job_id"])
                 if (
                     source is None

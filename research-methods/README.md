@@ -11,8 +11,13 @@ Statistical tools for Python and R. Choose the sample, model and statistic to su
 | A language-level response and predictor declarations | [Freeze and fit Bayesian regressions](docs/regression.md), including Bernoulli, Gaussian and ordinal outcomes |
 | A numerical runner or saved artifact directory | [Run, seal and verify numerical jobs](docs/execution.md) |
 | An eligible population or estimates from multiple imputations | [Examine sample selection and sensitivity to missing data](docs/measurements.md#sample-selection-and-missing-data) |
+| A partially recorded mean or category share | [Generate supported donor completions and pool a fixed estimate](docs/imputation.md), then [validate the same imputer on held-out units](docs/imputation-validation.md) |
+| Named samples with stable units, values and weights | [Compare a fixed estimate across sampling and pairing decisions](docs/sensitivity.md) |
+| Known targets, auxiliary values and group labels | [Compare predictions on masked observations within groups and across families and areas](docs/masked-validation.md) |
 
 Version 0.1.0 supports Python 3.12 and depends on NumPy, SciPy and Pydantic. For development, install with `pip install -e '.[dev]'` and run `pytest` and `ruff check .`. The R spatial routines use INLA, fmesher and Matrix. PSIS-LOO uses the R package loo.
+
+Each scientific reference chapter identifies the published sources for its methods. In code, `research_methods.method_references.method_references(*keys)` returns the citation, canonical URL and supported methodological step for the requested entries in the [method reference catalogue](src/research_methods/method_references.json). Cite the applicable source beside the method in a research output and cite the study artifact for its empirical results.
 
 ## Quick start
 

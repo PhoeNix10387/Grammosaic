@@ -89,7 +89,7 @@ it("reopens cited selections and shows later corrections without changing the sa
   const html = '<html><head></head><body><p>原判断</p><span data-cited-judgment="record"></span>' +
     [mark, map, result].map(item => "<span hidden data-workbench-object='" + JSON.stringify(item) + "'>查看原件</span>").join("") +
     "</body></html>";
-  const report = {...saved("edition"), html, judgment_updates: {record: {current_id: "revised", retired: false, summary: "新判断"}}};
+  const report = {...saved("edition"), html, judgment_updates: {record: {current_id: "revised", retired: false, needs_review: false, summary: "新判断"}}};
   render(<SavedReportPreview report={report}/>);
   const preview = new DOMParser().parseFromString(screen.getByTitle("研究报告预览").getAttribute("srcdoc")!, "text/html");
   expect(preview.querySelector(".qualification")?.textContent).toContain("新判断");

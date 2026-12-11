@@ -16,4 +16,16 @@ Import these functions directly from `research_methods`. The caller defines elig
 
 Define the eligible population and inclusion event, then compare characteristics observed for both included and excluded units. Those comparisons can inform the choice of a selection model.
 
+Use `research_methods.missing.auxiliary_coverage(observed_target, eligible_missing_target, observed_by_auxiliary)` to check support before imputation. Supply two disjoint collections of unit keys and a mapping from each auxiliary name to the keys with a usable auxiliary value. Choose the analysis unit and resolve correspondence first. Omit structurally inapplicable units from both groups. The result gives both group sizes and, for each auxiliary, its observed count within each group. Totals across auxiliaries can overlap. The counts measure availability; predictive value needs independent evaluation.
+
 In `research_methods.missing`, `pool_scalar_estimates` applies Rubin's rules to estimates of the same scalar target across imputations. `compare_complete_and_imputed` supports comparison with a complete-case analysis. Choose the imputation model for the study and identify any change in the population represented by the estimates.
+
+## Method references
+
+Inspect overlapping or dependent source definitions before combining features. [Graff et al. (2025)](https://doi.org/10.1038/s41597-024-04319-4).
+
+PCA and MCA use established factor-analysis constructions. FAMD combines numeric and categorical features on a common scale. The package fixes its own normalization, sign convention and treatment of ties. [Lê, Josse & Husson (2008)](https://doi.org/10.18637/jss.v025.i01), [Pagès (2004)](https://numdam.org/item/RSA_2004__52_4_93_0/).
+
+Observed coverage describes selection. An assumption about the missing-data mechanism is needed for inference about unobserved values. Scalar pooling and finite-sample reference degrees of freedom have separate derivations. [Rubin (1976)](https://doi.org/10.1093/biomet/63.3.581), [Rubin (1987)](https://doi.org/10.1002/9780470316696), [Barnard & Rubin (1999)](https://doi.org/10.1093/biomet/86.4.948).
+
+The inverse empirical distribution gives the type 1 sample quantile for equal weights. The package uses normalized cumulative weight when observations have unequal weights. [Hyndman & Fan (1996)](https://doi.org/10.1080/00031305.1996.10473566).

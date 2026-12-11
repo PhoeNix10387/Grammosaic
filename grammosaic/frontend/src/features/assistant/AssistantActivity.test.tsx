@@ -2,6 +2,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
@@ -13,13 +14,14 @@ import {
   AssistantMessages,
   AssistantWebSources,
   assistantPhase,
+  AssistantOperationHistory,
   interimActivityEvents,
   useAssistantEvents,
 } from "./AssistantActivity";
 import { Assistant } from "./Assistant";
 import type { Event, Task } from "./taskState";
 import type { Study } from "../../shared/study";
-import type { Assistance } from "./useAssistant";
+import { useAssistant, type Assistance } from "./useAssistant";
 import { request } from "../../shared/api/client";
 
 vi.mock("../../shared/api/client", async () => ({
@@ -74,6 +76,22 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("keeps the opening deliverable beside live work only for its own running generation", () => {
+  const text = "你会看到两组语言的比例和可比较的样本。";
+  const intent = event(2, "work_intent", { text });
+  const running = [intent, event(3, "tool_started", { tool: "variables.semantic" })];
+  const view = render(activity(running));
+  expect(within(screen.getByLabelText("助手工作进展")).getByText(text)).toBeTruthy();
+  view.rerender(activity([...running, event(4, "model_started")]));
+  expect(screen.getAllByText(text)).toHaveLength(1);
+  view.rerender(activity([event(2, "work_intent", { text }, 0)]));
+  expect(screen.queryByText(text)).toBeNull();
+  for (const status of ["succeeded", "failed", "waiting_for_input"] as const) {
+    view.rerender(activity(running, status));
+    expect(screen.queryByText(text)).toBeNull();
+  }
+});
+
 it("clears the recovered question warning while keeping unrelated failed questions visible", () => {
   const ask = (id: number, question: string, status: string) => [
     event(id, "tool_started", { tool: "research.ask", arguments: { question, operation_id: String(id) } }),
@@ -108,6 +126,39 @@ it("shows grounded activity labels for web search, limited reads and unavailable
     error: { code: "page_unavailable" },
   });
   expect(assistantPhase(task, [fetch, failure]).label).toBe("网页链接已失效，助手正在处理");
+});
+
+it("uses confirmed model and research operations for current progress", () => {
+  const phases = [
+    [event(1, "model_progress", { state: "queued" }), "正在排队，等待助手"],
+    [event(2, "model_progress", { state: "retrying", code: "provider_overloaded" }),
+      "模型服务繁忙，正在自动重试"],
+    [event(3, "model_progress", { state: "resumed" }), "助手已恢复响应"],
+    [event(4, "tool_started", { tool: "exploration.sample", arguments: { view: "formation" } }),
+      "核查共同样本形成过程"],
+    [event(5, "tool_started", { tool: "code.edit", arguments: { name: "analysis.py" } }),
+      "编辑研究脚本 · analysis.py"],
+    [event(6, "tool_completed", { tool: "code.edit", status: "ok" }), "脚本修订已保存"],
+  ] as const;
+  const view = render(activity([]));
+  for (const [i, [step, label]] of phases.entries()) {
+    const events = phases.slice(0, i + 1).map(([value]) => value);
+    expect(assistantPhase(task, events)).toMatchObject({ label, event: step });
+    view.rerender(activity(events));
+    expect(screen.getByRole("status").textContent).toContain(label);
+  }
+});
+
+it("keeps confirmed sample and script outcomes in historical discussion", () => {
+  const events = [
+    event(1, "tool_started", { tool: "exploration.imputation", arguments: { mode: "coverage" } }),
+    event(2, "tool_completed", { tool: "exploration.imputation", status: "ok" }),
+    event(3, "tool_started", { tool: "code.edit", arguments: { name: "analysis.py" } }),
+  ];
+  render(<AssistantOperationHistory task={{ ...task, status: "succeeded" }} events={events} />);
+  expect(screen.getByText("样本与脚本操作")).toBeTruthy();
+  expect(screen.getByText("已完成：核查插补辅助变量覆盖")).toBeTruthy();
+  expect(screen.getByText("未确认完成：编辑研究脚本 · analysis.py")).toBeTruthy();
 });
 
 it("shows saved source links for stopped history and distinguishes limited reading scopes", () => {
@@ -173,7 +224,7 @@ it("shows visible explanations in the running Assistant body and deduplicates th
     within(body as HTMLElement).getByText("我先核查各数据库的定义。"),
   ).toBeTruthy();
   expect(screen.getByRole("status").textContent).toContain(
-    "核查测量定义 · 语序类型",
+    "正在核查语序类型的测量定义",
   );
   expect(view.container.textContent).not.toContain("hidden reasoning");
   expect(view.container.textContent).not.toContain("private context");
@@ -252,6 +303,98 @@ it("reuses main workspace activity for the same task and reads separately when o
       String(url).includes("/historical/events?"),
     ),
   ).toHaveLength(1);
+});
+
+it("distinguishes read failures from task failure and retries inline with shared activity", async () => {
+  const retryEvents = vi.fn();
+  const refreshTasks = vi.fn().mockResolvedValue([]);
+  const retryTask = vi.fn().mockRejectedValueOnce(Error("重试连接超时"));
+  const study = {
+    server: { id: "research", materials: [], products: [] },
+    draft: {},
+    context: {},
+    refresh: vi.fn(),
+  } as unknown as Study;
+  mock.mockResolvedValue({ state: "ready" });
+  const panel = (current: Task, disconnected = false) => (
+    <Assistant
+      study={study}
+      assistance={{
+        tasks: [current],
+        busy: false,
+        connectionError: disconnected ? "暂时无法连接助手服务" : "",
+        refresh: refreshTasks,
+        command: retryTask,
+      } as unknown as Assistance}
+      openCard={vi.fn()}
+      prompt=""
+      setPrompt={vi.fn()}
+      workStatusManaged
+      sharedActivity={{
+        researchId: "research",
+        taskId: current.id,
+        generation: current.generation,
+        events: [event(1, "tool_started", { tool: "research.files" })],
+        error: disconnected,
+        retry: retryEvents,
+      }}
+    />
+  );
+  const view = render(panel(task, true));
+  await act(async () => {});
+  const inline = () => within(screen.getByLabelText("助手工作进展"));
+  expect(inline().getByRole("status").textContent).toContain("上次确认的状态");
+  expect(view.container.querySelector("[data-active]")).toBeNull();
+  expect(inline().queryByRole("button", { name: "重试本轮" })).toBeNull();
+  fireEvent.click(inline().getByRole("button", { name: "重试读取进展" }));
+  fireEvent.click(inline().getByRole("button", { name: "重试读取任务状态" }));
+  expect(retryEvents).toHaveBeenCalledOnce();
+  expect(refreshTasks).toHaveBeenCalledOnce();
+  expect(retryTask).not.toHaveBeenCalled();
+
+  const failed = { ...task, status: "failed", error: "模型请求失败" } as Task;
+  view.rerender(panel(failed));
+  expect(inline().getByRole("status").textContent).toContain("本轮任务失败");
+  expect(inline().getByRole("alert").textContent).toContain("模型请求失败");
+  await act(async () => fireEvent.click(inline().getByRole("button", { name: "重试本轮" })));
+  expect(retryTask).toHaveBeenCalledWith(failed, "continue");
+  expect(inline().getByText("重试未确认。重试连接超时")).toBeTruthy();
+
+  view.rerender(panel({ ...task, generation: 2 }));
+  expect(inline().queryByText(/重试未确认/)).toBeNull();
+  expect(inline().queryByRole("button", { name: "重试本轮" })).toBeNull();
+});
+
+it("replays an unconfirmed retry receipt and rejects a fresh retry of a superseded failure", async () => {
+  const failed = { ...task, status: "failed", version: 4, created_at: "2026-10-24T10:00:00Z" } as Task;
+  const waiting = { ...failed, status: "waiting_for_input", version: 6, generation: 2 } as Task;
+  const study = {
+    server: { id: "research" },
+    refresh: vi.fn().mockResolvedValue(undefined),
+  } as unknown as Study;
+  let current = failed;
+  const post = vi.fn()
+    .mockRejectedValueOnce(Error("lost receipt"))
+    .mockResolvedValueOnce(waiting);
+  mock.mockImplementation(async (url, init) => {
+    if (String(url).endsWith("/continue")) return post(init?.body);
+    if (String(url).includes("view=workbench")) return [current];
+    return current;
+  });
+  const { result } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+
+  await act(async () => {
+    await expect(result.current.command(failed, "continue")).rejects.toThrow("lost receipt");
+  });
+  current = waiting;
+  await act(async () => {
+    await expect(result.current.command(failed, "continue")).resolves.toBe(waiting);
+  });
+  expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
+
+  await expect(result.current.command(failed, "continue")).rejects.toThrow("原讨论已变化");
+  expect(post).toHaveBeenCalledTimes(2);
 });
 
 it("keeps chronological message order and ignores malformed or repeated text", () => {
@@ -337,7 +480,7 @@ it("groups repeated useful work and omits successful bookkeeping from the operat
   );
   expect(screen.queryByLabelText("需留意的操作")).toBeNull();
   expect(screen.queryByText(/本轮操作/)).toBeNull();
-  expect(screen.queryByText(/核查测量定义 · 2 次/)).toBeNull();
+  expect(screen.queryByText(/核查测量定义（2 次）/)).toBeNull();
 });
 
 it.each([
@@ -354,7 +497,7 @@ it.each([
   expect(view.container.querySelector("[data-active]")).toBeNull();
   expect(
     within(screen.getByLabelText("需留意的操作")).getByText(
-      "未确认完成 · 运行分析",
+      "未确认完成：运行分析",
     ),
   ).toBeTruthy();
   expect(screen.getByRole("status").textContent).not.toContain(
@@ -381,7 +524,7 @@ it("shows the real surrogate and code phases and clears a completed stage", () =
     event(4, "code_work", { status: "running" }),
     event(5, "result", { disposition: "wait_background", report_review_wait: {} }),
   ];
-  expect(assistantPhase(task, events.slice(0, 1)).label).toBe("助手正在工作");
+  expect(assistantPhase(task, events.slice(0, 1)).label).toBe("正在连接助手");
   expect(assistantPhase(task, events.slice(0, 4)).label).toBe("正在执行代码");
   expect(interimActivityEvents(task, events.slice(0, 4))).toEqual([events[3]]);
   expect(assistantPhase(task, events)).toMatchObject({
@@ -654,7 +797,7 @@ it("preserves already visible work immediately when stop increments the task gen
   expect(screen.getByRole("status").textContent).toContain("已停止");
   expect(screen.getByText("先核查定义，尚未运行分析。")).toBeTruthy();
   expect(screen.queryByText("停止后的迟到答复")).toBeNull();
-  expect(screen.queryByText("已完成 · 核查测量定义")).toBeNull();
+  expect(screen.queryByText("已完成：核查测量定义")).toBeNull();
   expect(view.container.querySelector("[data-active]")).toBeNull();
   expect(mock.mock.calls[1][0]).toBe(
     "/researches/research/tasks/task/events?after=0",
@@ -693,7 +836,7 @@ it("reopens a stopped task's normal prior-generation work while excluding future
   expect(screen.queryByText("未来代说明")).toBeNull();
   expect(
     within(screen.getByLabelText("需留意的操作")).getByText(
-      "未确认完成 · 运行分析",
+      "未确认完成：运行分析",
     ),
   ).toBeTruthy();
   expect(view.container.querySelector("[data-active]")).toBeNull();
@@ -731,9 +874,9 @@ it("clears stopped history on a new running generation and never pairs tools acr
     ),
   );
   const recent = screen.getByLabelText("需留意的操作");
-  expect(within(recent).getByText("未确认完成 · 核查测量定义")).toBeTruthy();
-  expect(within(recent).queryByText("已完成 · 核查测量定义")).toBeNull();
-  expect(screen.queryByText("已完成 · 核查测量定义")).toBeNull();
+  expect(within(recent).getByText("未确认完成：核查测量定义")).toBeTruthy();
+  expect(within(recent).queryByText("已完成：核查测量定义")).toBeNull();
+  expect(screen.queryByText("已完成：核查测量定义")).toBeNull();
 });
 
 it.each(["research", "task"] as const)(
@@ -773,10 +916,56 @@ it.each(["research", "task"] as const)(
   },
 );
 
-it("keeps a ready figure visible while the author prepares the next response", () => {
+it("does not announce a readable figure from a tool receipt alone", () => {
   const events = [event(1, "tool_completed", { tool: "chart.save", status: "ok" }),
     event(2, "model_started")];
-  expect(assistantPhase(task, events).label).toBe("研究图已就绪，助手正在整理回复");
+  expect(assistantPhase(task, events).label).toBe("助手正在工作");
   expect(assistantPhase({...task, generation: 2}, [...events, event(3, "model_started", {}, 2)]).label)
     .toBe("助手正在工作");
+});
+
+it("grounds ongoing work and the last confirmed reading in the current operation", () => {
+  const search = event(1, "tool_started", {tool: "variables.semantic",
+    arguments: {query: "order of subject, object and verb", rerank_query: "区分主宾动和主动宾"}});
+  expect(assistantPhase(task, [search]).label).toBe("正在查找与“区分主宾动和主动宾”有关的变量");
+  expect(assistantPhase(task, [search, event(2, "progress", {text: "正在等待查找变量"})]).label)
+    .toBe("正在等待查找变量“区分主宾动和主动宾”");
+  const started = event(3, "tool_started", {tool: "variables.source", arguments: {ids: ["wals:81A", "wals:85A"]}});
+  expect(assistantPhase(task, [search, started]).label).toBe("正在核查WALS 81A、WALS 85A的来源资料");
+  const read = [search, started, event(4, "tool_completed", {tool: "variables.source", status: "ok"})];
+  expect(assistantPhase(task, [...read, event(5, "model_progress", {state: "accepted"})]).label)
+    .toBe("已读取WALS 81A、WALS 85A的来源资料，正在准备下一步");
+  expect(assistantPhase(task, [...read, event(5, "model_progress", {state: "retrying"})]).label)
+    .toContain("自动重试");
+  expect(assistantPhase(task, [...read, event(6, "progress", {disposition: "continue"}), event(7, "model_started")]).label)
+    .toBe("助手正在工作");
+  expect(assistantPhase(task, [event(1, "code_work", {status: "running", title: "两组的后置词比例"})]).label)
+    .toBe("正在计算《两组的后置词比例》");
+  const calculation = event(2, "tool_completed", {tool: "code.execute", status: "ok",
+    execution: {status: "succeeded", title: "两组的后置词比例"}});
+  expect(assistantPhase(task, [calculation, event(3, "model_progress", {state: "accepted"})]).label)
+    .toBe("已完成计算《两组的后置词比例》，正在准备下一步");
+  const distribution = event(10, "tool_started", {tool: "exploration.read", arguments: {
+    query: {variables: ["bag-1", "bag-2"]},
+  }});
+  expect(assistantPhase(task, [distribution], {materials: {"bag-1": "基本语序", "bag-2": "介词位置"}}).label)
+    .toBe("正在查看基本语序、介词位置的分布");
+  expect(assistantPhase(task, [distribution]).label).toBe("探索资料分布");
+});
+
+it("keeps a successful schema reading visible until computation actually starts", () => {
+  const directory = event(1, "tool_started", {tool: "data.source_schema", arguments: {}});
+  expect(assistantPhase(task, [directory]).label).toBe("正在查看可用数据来源");
+  const start = event(1, "tool_started", {tool: "data.source_schema", arguments: {source: "wals", table: null}});
+  const done = event(2, "tool_completed", {tool: "data.source_schema", status: "ok"});
+  const accepted = event(4, "model_progress", {state: "accepted"});
+  const events = [start, done, event(3, "model_started"), accepted];
+  const view = render(activity(events));
+  expect(screen.getByRole("status").textContent).toContain("已读取 WALS 的表和字段目录，正在准备下一步");
+  view.rerender(activity([...events, event(5, "code_work", {status: "running", title: "两组比例"})]));
+  expect(screen.getByRole("status").textContent).toContain("正在计算《两组比例》");
+  const table = event(1, "tool_started", {tool: "data.source_schema", arguments: {source: "wals", table: "values"}});
+  expect(assistantPhase(task, [table, done]).label).toBe("已读取 WALS 的 values 表字段定义");
+  expect(assistantPhase(task, [start, {...done, data: {...done.data, status: "error"}}, accepted]).label)
+    .not.toContain("已读取");
 });

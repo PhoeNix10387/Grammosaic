@@ -537,7 +537,7 @@ def plan_scope(plan):
 
 def _adopted_plan(session, research_id, plan, scope):
     """Use the compiled method and its current-revision scientific evidence."""
-    from grammosaic.app.relationships.service import published_result_matches
+    from grammosaic.app.relationships.published import published_result_binding
 
     identity = plan.get("analysis_plan_id")
     if not identity:
@@ -568,7 +568,7 @@ def _adopted_plan(session, research_id, plan, scope):
             )
             .outerjoin(
                 RelationshipResultRow,
-                RelationshipResultRow.id == RelationshipJobRow.payload["result_handle"].as_string(),
+                published_result_binding(),
             )
             .where(
                 RelationshipJobRow.research_id == research_id,
@@ -593,7 +593,7 @@ def _adopted_plan(session, research_id, plan, scope):
             input_id, {"tool": "analysis.input", "arguments": {"input_job_id": job_id}}
         )
     for job, result in jobs:
-        if result is not None and published_result_matches(job, result):
+        if result is not None:
             input_id = result.payload["input_id"]
             if ready.get(result.payload["input_job_id"]) == input_id:
                 content_id = result.payload["content_result_id"]

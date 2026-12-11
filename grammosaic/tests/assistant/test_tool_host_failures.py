@@ -17,9 +17,11 @@ from grammosaic.errors import (
     AssetChangedError,
     ConflictError,
     InvalidAuthorizationError,
+    NotFoundError,
     StaleVersionError,
 )
 from tests.fixtures.assistant.native import response as native_response
+from tests.fixtures.relationships import clients, owned, saved  # noqa: F401
 
 
 class Value(Model):
@@ -295,36 +297,22 @@ def test_retry_authorization_respects_stop_uncertainty(
             service._authorize_predictive_retry(*args)
 
 
-def test_application_handles_resolve_frozen_ids_and_preserve_owned_checks():
-    service = object.__new__(RelationshipService)
-    session = Mock()
-    session.get.return_value = NS(
-        run_id="original-run",
-        payload={
-            "input_job_id": "input-job",
-            "input_id": "frozen-input",
-            "content_result_id": "frozen-result",
-        },
-    )
-    database_session = Mock()
-    database_session.__enter__ = Mock(return_value=session)
-    database_session.__exit__ = Mock(return_value=False)
-    service.database = NS(session=lambda: database_session)
-    service.research = NS(require_owner=Mock())
-    service._job = Mock(return_value=NS(payload={"input_id": "frozen-input"}))
-    service.result = Mock(return_value={"unchanged": "result"})
-    service.input = Mock(return_value={"unchanged": "input"})
-    assert service.resolve_result("owner", "research", "handle") == {"unchanged": "result"}
-    service.research.require_owner.assert_called_once_with(session, "owner", "research")
-    service.result.assert_called_once_with(
-        "owner", "research", "handle", "frozen-input", "frozen-result"
-    )
-    assert service.resolve_input("owner", "research", "input-job") == {"unchanged": "input"}
-    service.input.assert_called_once_with("owner", "research", "input-job", "frozen-input")
-    service._job.side_effect = InvalidAuthorizationError("Foreign research")
-    with pytest.raises(InvalidAuthorizationError):
-        service.resolve_result("other-owner", "research", "handle")
-    assert service.result.call_count == 1
+def test_application_handles_resolve_frozen_ids_and_preserve_owned_checks(owned, monkeypatch):  # noqa: F811
+    service, owner, research = owned.service, owned.owner, owned.research["id"]
+    result = Mock(return_value={"unchanged": "result"})
+    frozen_input = Mock(return_value={"unchanged": "input"})
+    monkeypatch.setattr(service, "result", result)
+    monkeypatch.setattr(service, "input", frozen_input)
+    assert service.resolve_result(owner, research, "saved-result") == {"unchanged": "result"}
+    result.assert_called_once_with(owner, research, "saved-result", owned.input_id, owned.result_id)
+    assert service.resolve_input(owner, research, "input-job") == {"unchanged": "input"}
+    frozen_input.assert_called_once_with(owner, research, "input-job", owned.input_id)
+    other_owner = owned.b.get("/api/auth/me").json()["id"]
+    with pytest.raises(NotFoundError):
+        service.resolve_result(other_owner, research, "saved-result")
+    with pytest.raises(NotFoundError):
+        service.resolve_input(other_owner, research, "input-job")
+    assert result.call_count == frozen_input.call_count == 1
 
 
 def test_missing_optional_semantic_resource_allows_another_evidence_route():

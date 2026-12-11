@@ -1,0 +1,288 @@
+"""Study-owned script files and immutable revisions."""
+
+import re
+from uuid import uuid4
+
+from pydantic import Field, model_validator
+from sqlalchemy import func, select
+from sqlalchemy import text as sql_text
+from sqlalchemy.orm import defer
+
+from grammosaic.app.storage import CodeFileRevisionRow, CodeRunRow
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError, StaleVersionError
+from grammosaic.platform.contracts import Model
+from grammosaic.research.workspace import now
+
+_SCRIPT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}\.(?:py|[Rr])")
+_MAX_SCRIPT_LENGTH = 100_000
+
+
+class WorkspaceReplacement(Model):
+    old_text: str = Field(min_length=1, max_length=_MAX_SCRIPT_LENGTH)
+    new_text: str = Field(max_length=_MAX_SCRIPT_LENGTH)
+
+
+def _language(name):
+    if not _SCRIPT_NAME.fullmatch(name):
+        raise InvalidInputError("Use a flat Python (.py) or R (.R or .r) script filename.")
+    return "python" if name.endswith(".py") else "r"
+
+
+class WorkspaceSnapshot(Model):
+    entry: str
+    files: dict[str, str] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def valid_scripts(self):
+        if self.entry not in self.files:
+            raise ValueError("The entry script must be included in the workspace snapshot.")
+        for name, revision in self.files.items():
+            try:
+                _language(name)
+            except InvalidInputError as error:
+                raise ValueError(str(error)) from error
+            if not revision.strip():
+                raise ValueError("Each script must specify an immutable revision.")
+        return self
+
+
+def _metadata(row):
+    return {
+        "name": row.name,
+        "revision": row.id,
+        "generation": row.generation,
+        "language": _language(row.name),
+        "source_run_id": row.source_run_id,
+        "parent_name": row.parent_name,
+        "parent_revision": row.parent_revision,
+        "created_at": row.created_at,
+        "total_lines": row.total_lines,
+    }
+
+
+def _revision(session, research_id, name, revision=None, *, metadata_only=False):
+    _language(name)
+    query = select(CodeFileRevisionRow).where(
+        CodeFileRevisionRow.research_id == research_id,
+        CodeFileRevisionRow.name == name,
+    )
+    if metadata_only:
+        query = query.options(defer(CodeFileRevisionRow.text))
+    if revision is not None:
+        query = query.where(CodeFileRevisionRow.id == revision)
+    else:
+        query = (
+            query.where(CodeFileRevisionRow.withdrawn.is_(False))
+            .order_by(CodeFileRevisionRow.generation.desc())
+            .limit(1)
+        )
+    return session.scalar(query)
+
+
+def _require_revision(session, research_id, name, revision=None, *, metadata_only=False):
+    row = _revision(session, research_id, name, revision, metadata_only=metadata_only)
+    if row is None:
+        raise NotFoundError("The script or revision is unavailable in this study.")
+    return row
+
+
+def head_identity(service, owner, research_id, name):
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        return _metadata(_require_revision(session, research_id, name, metadata_only=True))
+
+
+def list_files(service, owner, research_id):
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        table = CodeFileRevisionRow
+        heads = (
+            select(func.max(table.generation).label("generation"), table.name)
+            .where(table.research_id == research_id, table.withdrawn.is_(False))
+            .group_by(table.name)
+            .subquery()
+        )
+        rows = session.scalars(
+            select(table)
+            .options(defer(table.text))
+            .join(heads, (table.name == heads.c.name) & (table.generation == heads.c.generation))
+            .where(table.research_id == research_id)
+            .order_by(table.name)
+        )
+        return [_metadata(row) for row in rows]
+
+
+def read_file(service, owner, research_id, name, revision=None, start_line=1, line_count=None):
+    if start_line < 1 or (line_count is not None and line_count < 1):
+        raise InvalidInputError("Script line ranges start at 1 and require a positive count.")
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        row = _require_revision(session, research_id, name, revision)
+        start = start_line - 1
+        end = None if line_count is None else start + line_count
+        return {
+            **_metadata(row),
+            "text": "".join(row.text.splitlines(keepends=True)[start:end]),
+            "start_line": start_line,
+        }
+
+
+def search_file(service, owner, research_id, name, *, query, revision=None, start_line=1, limit=20):
+    if not query or start_line < 1 or not 1 <= limit <= 100:
+        raise InvalidInputError(
+            "Provide a literal search term, positive start line and valid limit."
+        )
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        row = _require_revision(session, research_id, name, revision)
+        matches = [
+            number
+            for number, line in enumerate(row.text.splitlines(), start=1)
+            if number >= start_line and query in line
+        ]
+        return {
+            **_metadata(row),
+            "line_numbers": matches[:limit],
+            "next_start_line": matches[limit] if len(matches) > limit else None,
+        }
+
+
+def save_file(
+    service,
+    owner,
+    research_id,
+    name,
+    *,
+    text=None,
+    base_revision=None,
+    old_text=None,
+    new_text=None,
+    replacements=None,
+    from_run_id=None,
+    from_name=None,
+    from_revision=None,
+    task_context=None,
+):
+    language = _language(name)
+    editing = base_revision is not None
+    if old_text is not None or new_text is not None:
+        if replacements is not None or not old_text or new_text is None:
+            raise InvalidInputError("Provide one form of literal replacement.")
+        replacements = [WorkspaceReplacement(old_text=old_text, new_text=new_text)]
+    if (
+        sum(value is not None for value in (text, base_revision, from_run_id, from_name)) != 1
+        or (editing and not replacements)
+        or (not editing and replacements is not None)
+        or (from_revision is not None and from_name is None)
+    ):
+        raise InvalidInputError(
+            "Provide new script text, a base revision and literal replacement, or one fork source."
+        )
+
+    with service.database.session() as session:
+        # Choose the head and append its successor in the same SQLite write transaction.
+        session.execute(sql_text("BEGIN IMMEDIATE"))
+        service.require_owner(session, owner, research_id)
+        service.check_task(session, research_id, task_context)
+        current = _revision(session, research_id, name)
+        parent = source_run_id = imported_snapshot = None
+        if editing:
+            if current is None or current.id != base_revision:
+                observed = _revision(session, research_id, name, base_revision)
+                first = observed.text.find(replacements[0].old_text) if observed else -1
+                location = ""
+                if first >= 0:
+                    line = len((observed.text[:first] + " ").splitlines())
+                    location = (
+                        f" The first replacement targeted line {line} of the observed source. "
+                        f"Start near it with start_line={max(1, line - 4)} and line_count=20."
+                    )
+                raise StaleVersionError(
+                    f"{name} changed after the observed revision. Call "
+                    f"code.workspace(action='read', name='{name}') without a revision, "
+                    f"then update the replacements against that source.{location}"
+                )
+            text = current.text
+            for index, replacement in enumerate(replacements, start=1):
+                old_text, new_text = replacement.old_text, replacement.new_text
+                first = text.find(old_text)
+                if first < 0 or text.find(old_text, first + 1) >= 0:
+                    problem = "was not found" if first < 0 else "matches more than once"
+                    raise InvalidInputError(
+                        f"Edit {index} in {name} {problem}. No edits were saved. "
+                        "Read the relevant source lines and use exact text with enough context "
+                        "to identify one match."
+                    )
+                text = text[:first] + new_text + text[first + len(old_text) :]
+            parent = current
+            source_run_id = current.source_run_id
+        elif current is not None:
+            raise ConflictError("A script with this filename already exists.")
+        elif from_run_id is not None:
+            run = session.execute(
+                select(
+                    CodeRunRow.payload["language"].as_string(),
+                    CodeRunRow.payload["code"].as_string(),
+                    CodeRunRow.payload["workspace_snapshot"],
+                ).where(CodeRunRow.id == from_run_id, CodeRunRow.research_id == research_id)
+            ).one_or_none()
+            if run is None:
+                raise NotFoundError("The source code run is unavailable in this study.")
+            run_language, text, imported_snapshot = run
+            if run_language != language:
+                raise InvalidInputError(
+                    "The destination script extension must match the source language."
+                )
+            source_run_id = from_run_id
+            if imported_snapshot:
+                entry = imported_snapshot["entry"]
+                candidate = _revision(
+                    session, research_id, entry, imported_snapshot["files"][entry]
+                )
+                if candidate is not None and candidate.text == text:
+                    parent = candidate
+        elif from_name is not None:
+            parent = _require_revision(session, research_id, from_name, from_revision)
+            if _language(parent.name) != language:
+                raise InvalidInputError(
+                    "The destination script extension must match the source language."
+                )
+            text, source_run_id = parent.text, parent.source_run_id
+
+        if len(text) > _MAX_SCRIPT_LENGTH or "\0" in text:
+            raise InvalidInputError(
+                "Script text must contain at most 100,000 characters and no NUL."
+            )
+        generation = session.scalar(
+            select(func.max(CodeFileRevisionRow.generation)).where(
+                CodeFileRevisionRow.research_id == research_id, CodeFileRevisionRow.name == name
+            )
+        )
+        row = CodeFileRevisionRow(
+            id=uuid4().hex,
+            research_id=research_id,
+            name=name,
+            generation=(generation or 0) + 1,
+            text=text,
+            total_lines=len(text.splitlines()),
+            source_run_id=source_run_id,
+            parent_name=parent.name if parent else None,
+            parent_revision=parent.id if parent else None,
+            created_at=now(),
+        )
+        session.add(row)
+        session.commit()
+        receipt = _metadata(row)
+        if imported_snapshot is not None:
+            receipt["workspace_snapshot"] = imported_snapshot
+        return receipt
+
+
+def resolve_snapshot(service, owner, research_id, snapshot):
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        rows = {
+            name: _require_revision(session, research_id, name, revision)
+            for name, revision in snapshot.files.items()
+        }
+        return {name: row.text for name, row in rows.items()}, rows[snapshot.entry].source_run_id

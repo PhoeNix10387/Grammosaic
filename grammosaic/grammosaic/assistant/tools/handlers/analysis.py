@@ -238,6 +238,9 @@ class ContributionsInput(FrozenInput):
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=200)
     scope: additive.Scope | None = None
+    stage: Literal["wide_rows", "candidates", "included"] | None = Field(
+        default=None, description="Page membership and reasons at one frozen sample-formation stage."
+    )
 
 
 class LocationInput(FrozenInput):
@@ -368,8 +371,15 @@ class AnalysisTools:
         input_id = self.service.relationships.owned_input_reference(
             ctx.owner, ctx.research_id, args.input_job_id
         )["input_id"]
+        if args.stage is not None:
+            if args.scope is not None:
+                raise InvalidInputError("A stage reads its frozen denominator; omit the contribution display scope.")
+            return {"value": self.service.relationships.sample_membership(
+                ctx.owner, ctx.research_id, args.input_job_id, input_id,
+                stage=args.stage, offset=args.offset, limit=args.limit,
+            )}
         command = ContributionRequest.model_validate(
-            {**args.model_dump(exclude={"input_job_id"}), "input_id": input_id}
+            {**args.model_dump(exclude={"input_job_id", "stage"}), "input_id": input_id}
         )
         return {
             "value": self.service.relationships.contributions(

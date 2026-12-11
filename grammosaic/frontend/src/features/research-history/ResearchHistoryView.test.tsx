@@ -19,7 +19,13 @@ import {
 } from "vitest";
 import { workspaceApi, type ResearchPath } from "../../shared/api/workspace";
 import type { MemoryEntry } from "../../shared/api/memory";
-import { ResearchHistoryView } from "./ResearchHistoryView";
+import { ResearchHistoryView as HistoryView } from "./ResearchHistoryView";
+import { useHistoryCatalog } from "./useResearchPath";
+
+function ResearchHistoryView(props: Omit<React.ComponentProps<typeof HistoryView>, "catalog">) {
+  const catalog = useHistoryCatalog(props.research, props.version, props.active);
+  return <HistoryView {...props} catalog={catalog.value} />;
+}
 import { pluralityActivities } from "./researchHistoryLayout.fixtures";
 import type {
   Activity,
@@ -1050,4 +1056,31 @@ it("shows ungrouped methods before organization and updates the same method when
   expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({target}));
   expect(document.querySelector('[data-method="history:method:one"]')).toBe(node);
   expect(screen.queryByText("样本已准备")).toBeNull();
+});
+
+it("opens original evidence and its selected rows directly from an ungrouped research finding", async () => {
+  const figure = { kind: "code", id: "run", artifact_name: "comparison.view.json" } as const;
+  const selected = { ...figure, selection_ids: ["selected-bar"] };
+  vi.mocked(workspaceApi.activityWork).mockResolvedValue({
+    activities: [], analyses: [], items: [{ title: "观测比例", activity_ids: [], target: figure }],
+    research_path: { research_id: "research", question: "两组的分布是否不同？", findings: [{
+      id: "finding", title: "共同样本中两组比例不同", summary: "第一组有 374/408 个条目。", question: "", limitations: [],
+      activity_ids: [], evidence: [
+        {kind: "figure", title: "观测比例", target: figure},
+        {kind: "figure", title: "第一组的观测比例", target: selected},
+      ],
+    }] },
+  });
+  render(<Harness />);
+  const overview = await screen.findByRole("region", { name: "研究问题与判断" });
+  expect(within(overview).getByRole("heading", {name: "两组的分布是否不同？"})).toBeTruthy();
+  expect(within(overview).getByText("第一组有 374/408 个条目。")).toBeTruthy();
+  expect(screen.queryByText("研究中的分析与成果")).toBeNull();
+  fireEvent.click(within(overview).getByRole("button", {name: "观测比例"}));
+  expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ target: figure }));
+  fireEvent.click(within(overview).getByText("其他引用（1）"));
+  fireEvent.click(within(overview).getByRole("button", {name: /第一组的观测比例/}));
+  expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ target: selected }));
+  fireEvent.click(within(overview).getByRole("button",{name:"共同样本中两组比例不同"}));
+  expect(await screen.findByText("当前记录全文：finding")).toBeTruthy();
 });

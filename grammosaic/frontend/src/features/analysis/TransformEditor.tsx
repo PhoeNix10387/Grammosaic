@@ -1,3 +1,4 @@
+import { sampleReason } from "../samples/sampleReasons";
 import {
   estimationDescription,
   applicationDescription,
@@ -57,28 +58,6 @@ export const operationLabel: Record<string, string> = {
   reduction: "降维",
   code: "代码生成测量",
 };
-const reasonLabel: Record<string, string> = {
-  fitted: "实际估计对象",
-  estimation_candidates: "范围内候选对象",
-  estimation_excluded: "估计排除",
-  usable: "有效",
-  transform_undefined: "加工后无法定义",
-  changed: "取值改变",
-  no_observation: "无原观察",
-  source_missing: "来源缺失",
-  null_value: "空值",
-  empty_value: "空白值",
-  not_applicable: "不适用",
-  missing: "缺失",
-  unknown: "未知",
-  uncertain: "未确定",
-  undetermined: "未确定",
-  invalid: "非法值",
-  multiple_observations: "多个原观察，未确定",
-  multiple_original_observations: "多个原观察，未确定",
-  ambiguous_language_identity: "语言身份未确定",
-};
-
 /** Draw only domain-supplied bins/categories; threshold positions never estimate quantiles. */
 export function TransformDistribution({
   value,
@@ -160,7 +139,7 @@ export function TransformDistribution({
       )}
       {Object.entries(value.exclusion_reasons ?? {}).map(([reason, count]) => (
         <span className="transform-exclusion" key={reason}>
-          {reasonLabel[reason] ?? reason} {count}
+          {sampleReason(reason)} {count}
         </span>
       ))}
     </section>
@@ -1151,7 +1130,7 @@ export function TransformProvenance({
       <p>
         保存的加工计数：
         {Object.entries(product.counts)
-          .map(([key, count]) => `${reasonLabel[key] ?? key} ${count}`)
+          .map(([key, count]) => `${sampleReason(key)} ${count}`)
           .join("；")}
       </p>
       <p>范围变化只重新观察当前产物；参数固定。重新估计需显式生成新产物。</p>

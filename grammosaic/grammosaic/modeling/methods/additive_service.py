@@ -57,6 +57,13 @@ from .loo import (
     validate_loo_sample,
 )
 from .loo import calculate_loo as calculate_loo
+from .sample_formation import (
+    MEMBERSHIP_FILE,
+    SampleFormationSummary,
+    build_membership,
+    read_membership_page,
+    write_membership,
+)
 
 parse_specification = c.parse_specification
 RUNNER = binary_execution.RUNNER
@@ -140,7 +147,14 @@ _RESULT_SUMMARY_FILES = RESULT_FILES - {"fit.rds", "progress.json"}
 def _freeze_files(output, reader, facts, bm, families):
     """Write reviewed domain facts; this alone cannot seal a ready numerical input."""
     spec, preview = facts["specification"], facts["preview"]
-    selected = {spec.y_id, *[t.variable_id for t in spec.terms]}
+    selected = [spec.y_id, *[t.variable_id for t in spec.terms]]
+    formation, members = build_membership(
+        reader,
+        selected,
+        facts["wide_dispositions"],
+        facts["rows"],
+        needs_social=facts["needs_social"],
+    )
     derived_products = {
         variable_id: dict(
             **product.model_dump(mode="json", exclude={"definition", "observations"}),
@@ -180,6 +194,7 @@ def _freeze_files(output, reader, facts, bm, families):
         },
         execution_input=reader.source.execution_input.model_dump(mode="json"),
         model_scope=spec.scope.model_dump(mode="json"),
+        sample_formation=formation.model_dump(mode="json"),
         sample_members=[
             {
                 key: row[key]
@@ -213,6 +228,7 @@ def _freeze_files(output, reader, facts, bm, families):
         output / "candidate-rows.json",
         [row.model_dump(mode="json") for row in facts["candidate_rows"]],
     )
+    write_membership(output / MEMBERSHIP_FILE, members)
     storage.save(
         output / "codebooks.json",
         [
@@ -464,6 +480,8 @@ def _read_input(directory, expected_input_id, *, consumed):
             )
     if meta["model_scope"] != meta["specification"]["scope"]:
         raise ValueError("Frozen model scope differs from its specification")
+    if ("sample_formation" in meta) != (MEMBERSHIP_FILE in manifest["files"]):
+        raise ValueError("Frozen sample formation differs from its membership binding")
     if consumed is None or "contributions.json" in consumed:
         contributions = json.loads((directory / "contributions.json").read_text())
         if meta["sample_members"] != [
@@ -517,6 +535,7 @@ def _input_view(meta, cards):
         ],
         terms=meta["terms"],
         sample=meta["counts"],
+        sample_formation=meta.get("sample_formation"),
         design={k: meta["design"][k] for k in c.DesignReview.model_fields if k in meta["design"]},
         planned_contrasts=meta["planned_contrasts"],
         phylogeny="normalized_global_root_bm" if spec.parameters.phylogeny else None,
@@ -536,6 +555,25 @@ def read_input_view(directory, *, expected_input_id, for_summary=False) -> c.Inp
         directory, expected_input_id=expected_input_id, for_comparison_scores=for_summary
     )
     return _input_view(meta, json.loads((Path(directory) / "codebooks.json").read_text()))
+
+
+def read_sample_membership(directory, *, expected_input_id, stage, offset, limit):
+    directory = Path(directory)
+    meta = _read_input(directory, expected_input_id, consumed=_INPUT_CODEBOOK_FILES)
+    if "sample_formation" not in meta:
+        return None
+    storage.verify_consumed_files(
+        directory, c.INPUT_VERSION, expected_input_id, {MEMBERSHIP_FILE}
+    )
+    summary = SampleFormationSummary.model_validate(meta["sample_formation"])
+    return read_membership_page(
+        directory / MEMBERSHIP_FILE,
+        input_id=expected_input_id,
+        summary=summary,
+        stage=stage,
+        offset=offset,
+        limit=limit,
+    )
 
 
 class SavedContrast(ReviewModel):
@@ -1289,6 +1327,8 @@ def read_location(input_directory, location, *, result_directory=None):
             "likelihood",
         )
         value = {name: meta[name] for name in fields}
+        if "sample_formation" in meta:
+            value["sample_formation"] = meta["sample_formation"]
     elif location.artifact == "ess":
         if result_directory is None:
             raise ValueError("Original owned result handle required for ESS")

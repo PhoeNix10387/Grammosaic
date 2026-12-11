@@ -159,6 +159,7 @@ def test_explicit_start_preserves_order_and_every_plan_version(monkeypatch, numb
 def test_comparison_delivery_rejects_rebound_results(changed):
     tool = object.__new__(DurableTools)
     tool.check = Mock()
+    tool.tools = {"analysis.model_comparison": NS(effect="read")}
     reference = dict(result_id="original", input_id="input", content_result_id="content")
     original = {"left": reference, "right": {**reference, "result_id": "other"}}
     tool.comparison_delivery = [
@@ -187,6 +188,7 @@ def test_comparison_background_delivery_cannot_write():
 def test_comparison_delivery_keeps_resolved_input_job_guard():
     tool = object.__new__(DurableTools)
     tool.check = Mock()
+    tool.tools = {"analysis.input": NS(effect="read")}
     tool.comparison_delivery = [
         {
             "left": {"result_id": "left"},

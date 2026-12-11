@@ -326,10 +326,3 @@ def stop(runtime, ctx, args):
         session.commit()
     runtime.cancel(result["id"])
     return result
-
-
-def after_turn(runtime, owner, research_id, task_id, generation):
-    from grammosaic.assistant.tasks.worker_continuation import after_turn as deliver
-
-    if assistant.MULTI_AGENT_ENABLED:
-        deliver(runtime, owner, research_id, task_id, generation)

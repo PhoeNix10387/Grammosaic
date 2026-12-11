@@ -103,6 +103,39 @@ it("leaves the work surface clear before the first task and shows its first subm
   expect(screen.getByRole("status").textContent).toContain("暂时无法确认工作状态");
 });
 
+it("announces a readable table from the HUD while the discussion is closed", async () => {
+  const current = task("current", "running", {products: [{
+    label: "区间比较", artifact_category: "table", target: {kind: "code", id: "run", artifact_name: "intervals"},
+  }]});
+  const options = props({task: current, tasks: [current]});
+  const view = render(<ResearchWorkStatus {...options} discussionVisible={false} />);
+  await act(async () => {});
+  expect(screen.getByRole("status").textContent).toBe("1 张数表可查看");
+  fireEvent.click(screen.getByRole("button", {name: "打开对应讨论"}));
+  expect(options.onOpenTask).toHaveBeenCalled();
+  view.rerender(<ResearchWorkStatus {...options} discussionVisible />);
+  expect(screen.queryByText("1 张数表可查看")).toBeNull();
+});
+
+it("shows confirmed model retry and script edit in the HUD with the discussion closed", async () => {
+  const current = task("current", "running", { products: [{
+    label: "区间比较", target: { kind: "code", id: "run", artifact_name: "intervals.csv" },
+  }] });
+  const values = props({ task: current, tasks: [current] });
+  const at = "2026-11-19T07:45:00Z";
+  const retry = { id: 1, generation: 1, at, kind: "model_progress",
+    data: { state: "retrying", code: "provider_connection" } };
+  const edit = { id: 2, generation: 1, at, kind: "tool_started",
+    data: { tool: "code.edit", arguments: { name: "analysis.py" } } };
+  const view = render(<ResearchWorkStatus {...values} discussionVisible={false}
+    activity={{ ...values.activity, events: [retry] }} />);
+  await act(async () => {});
+  expect(screen.getByRole("status").textContent).toBe("模型连接中断，正在自动重试");
+  view.rerender(<ResearchWorkStatus {...values} discussionVisible={false}
+    activity={{ ...values.activity, events: [retry, edit] }} />);
+  expect(screen.getByRole("status").textContent).toBe("编辑研究脚本 · analysis.py");
+});
+
 it("resumes the stopped research delegation from the HUD", async () => {
   const stopped = task("current", "stopped", {
     generation: 2,
@@ -457,7 +490,7 @@ it("does not carry stale failure feedback into a task now waiting for a reply", 
     } as unknown as Study,
   });
   render(<ResearchWorkStatus {...p} />);
-  await screen.findByRole("button", { name: "待回答 · 1" });
+  await screen.findByRole("button", { name: "有 1 项待回答" });
   openDetails();
   expect(screen.queryByText("之前的保存失败")).toBeNull();
   expect(
@@ -600,16 +633,16 @@ it("keeps multiple questions and full messages out of the bar while preserving e
     expect(screen.queryByRole("region", { name: "工作状态" })).toBeNull();
   });
   render(<ResearchWorkStatus {...values} />);
-  await screen.findByText("待回答 · 2");
+  await screen.findByText("有 2 项待回答");
   expect(
     screen
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
-  ).toEqual(["收起工作状态", "待回答 · 2", "工作详情", "打开对应讨论"]);
+  ).toEqual(["收起工作状态", "有 2 项待回答", "工作详情", "打开对应讨论"]);
   expect(screen.getByText("后台 1 项")).toBeTruthy();
   expect(screen.queryByText(first.question)).toBeNull();
   expect(screen.queryByLabelText("最新助手说明")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "待回答 · 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "有 2 项待回答" }));
   const details = within(screen.getByRole("region", { name: "工作状态" }));
   expect(details.getByLabelText("最新助手说明").textContent).toBe(
     "完整说明".repeat(100),
@@ -664,14 +697,14 @@ it("flags a failed bound background operation and exposes its full reason withou
     ] as ResearchWorkStatusProps["jobs"],
   });
   render(<ResearchWorkStatus {...values} />);
-  await screen.findByRole("button", { name: "待回答 · 1" });
+  await screen.findByRole("button", { name: "有 1 项待回答" });
   expect(screen.queryByText(/原计算无法读取保存输入/)).toBeNull();
   expect(screen.getByText("后台分析计算失败")).toBeTruthy();
   expect(
     screen
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
-  ).toEqual(["收起工作状态", "待回答 · 1", "工作详情", "打开对应讨论"]);
+  ).toEqual(["收起工作状态", "有 1 项待回答", "工作详情", "打开对应讨论"]);
   const details = openDetails();
   expect(
     details.getByText(/后台分析计算失败：原计算无法读取保存输入/),
@@ -703,7 +736,7 @@ it("keeps a stopped calculation and a separate pending question visible together
     ] as ResearchWorkStatusProps["jobs"],
   });
   render(<ResearchWorkStatus {...values} />);
-  await screen.findByRole("button", { name: "待回答 · 1" });
+  await screen.findByRole("button", { name: "有 1 项待回答" });
   expect(screen.getByText("后台分析计算已停止")).toBeTruthy();
   expect(
     screen.queryByRole("button", { name: "后台分析计算已停止" }),
@@ -755,7 +788,7 @@ it("keeps a local answer separate from completing the unfinished research", asyn
 it("lets an optional expert question remain visible while independent work continues", async () => {
   questions.mockResolvedValue([{ ...question(), blocking: false }]);
   render(<ResearchWorkStatus {...props()} />);
-  await screen.findByText("待回答 · 1");
+  await screen.findByText("有 1 项待回答");
   const dialog = openDetails();
   expect(dialog.getByText("正在处理当前讨论")).toBeTruthy();
   expect(
@@ -884,7 +917,7 @@ it("routes a single question immediately while keeping parallel work visible", a
     ] as ResearchWorkStatusProps["jobs"],
   });
   render(<ResearchWorkStatus {...values} />);
-  fireEvent.click(await screen.findByRole("button", { name: "待回答 · 1" }));
+  fireEvent.click(await screen.findByRole("button", { name: "有 1 项待回答" }));
   expect(values.onOpenTask).toHaveBeenCalledWith("original", "question");
   expect(screen.queryByRole("region", { name: "工作状态" })).toBeNull();
   expect(screen.getByText("正在处理当前讨论")).toBeTruthy();
@@ -1048,7 +1081,7 @@ it("shows a saved fit and running predictive checks alongside an independent que
   expect(screen.getByRole("status").textContent).toBe(
     "拟合结果可读 · 正在计算类别概率",
   );
-  const answer = await screen.findByRole("button", { name: "待回答 · 1" });
+  const answer = await screen.findByRole("button", { name: "有 1 项待回答" });
   fireEvent.click(answer);
   expect(values.onOpenTask).toHaveBeenCalledWith("original", "question");
   view.rerender(
@@ -1083,7 +1116,7 @@ it("keeps a confirmed pending question actionable while task status is disconnec
   questions.mockResolvedValue([question()]);
   const values = props({ connectionError: "任务状态读取断开" });
   render(<ResearchWorkStatus {...values} />);
-  const pending = await screen.findByRole("button", { name: "待回答 · 1" });
+  const pending = await screen.findByRole("button", { name: "有 1 项待回答" });
   expect(screen.getByRole("status").textContent).toContain(
     "暂时无法确认工作状态",
   );
@@ -1098,7 +1131,7 @@ it("keeps the last question available for reading when a later check cannot conf
     .mockRejectedValueOnce(new Error("offline"));
   const values = props();
   const view = render(<ResearchWorkStatus {...values} />);
-  await screen.findByRole("button", { name: "待回答 · 1" });
+  await screen.findByRole("button", { name: "有 1 项待回答" });
   view.rerender(
     <ResearchWorkStatus
       {...values}
@@ -1106,7 +1139,7 @@ it("keeps the last question available for reading when a later check cannot conf
     />,
   );
   await screen.findByText("待答状态待确认");
-  expect(screen.queryByRole("button", { name: "待回答 · 1" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "有 1 项待回答" })).toBeNull();
   const details = openDetails();
   expect(details.getByText(question().question)).toBeTruthy();
   expect(details.queryByRole("button", { name: "回答此问题" })).toBeNull();
@@ -1136,4 +1169,17 @@ it("shows a research-wide usage pause and offers no retry for a failed task", as
   await act(async () => {});
   expect(screen.getByRole("status").textContent).toContain("助手已达用量上限");
   expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+});
+
+it("shows the confirmed schema reading in the closed discussion HUD during the next model call", async () => {
+  const options = props();
+  const at = "2026-12-11T04:19:35Z";
+  const events = [
+    { id: 1, generation: 1, at, kind: "tool_started", data: {tool: "data.source_schema", arguments: {source: "wals"}} },
+    { id: 2, generation: 1, at, kind: "tool_completed", data: {tool: "data.source_schema", status: "ok"} },
+    { id: 3, generation: 1, at, kind: "model_progress", data: {state: "accepted"} },
+  ];
+  render(<ResearchWorkStatus {...options} discussionVisible={false} activity={{...options.activity, events}} />);
+  await act(async () => {});
+  expect(screen.getByRole("status").textContent).toBe("已读取 WALS 的表和字段目录，正在准备下一步");
 });

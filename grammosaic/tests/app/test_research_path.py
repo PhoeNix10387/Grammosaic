@@ -105,6 +105,7 @@ def model(o, suffix, *, input_id=None, status="succeeded", reason=None):
                     "input_job_id": iid,
                     "input_id": content,
                     "content_result_id": "content" + suffix,
+                    "result_handle": result if status == "succeeded" else None,
                     "created_at": "2026-01-02",
                     "error": "Original failure" if status == "failed" else None,
                 },
@@ -117,6 +118,7 @@ def model(o, suffix, *, input_id=None, status="succeeded", reason=None):
                     id=result,
                     run_id=run,
                     payload={
+                        "generation": 1,
                         "input_job_id": iid,
                         "input_id": content,
                         "content_result_id": "content" + suffix,
@@ -286,12 +288,14 @@ def test_same_actual_input_is_shared_and_run_generation_does_not_add_nodes(path_
     assert len([e for e in after.edges if e.label == "使用原输入"]) == 2
 
 
-def test_comparison_and_report_join_exact_results_and_selection_is_one_hop(path_lab):
+@pytest.mark.parametrize("reference", ["result:comparison", "result:reopened"])
+def test_comparison_and_report_join_exact_results_and_selection_is_one_hop(path_lab, reference):
     o = path_lab
     left, right = model(o, "1"), model(o, "2")
     artifact(o, "result:comparison", "analysis.model_comparison", {"left": left, "right": right})
-    artifact(o, "result:b-expanded", "evidence.result", {"result_ref": "result:comparison"})
-    artifact(o, "result:a-expanded", "evidence.result", {"result_ref": "result:b-expanded"})
+    artifact(
+        o, "result:reopened", "evidence.result", {"result_ref": "result:comparison#/data/value"}
+    )
     with o.service.database.session() as s:
         s.add(
             ReportRow(
@@ -312,7 +316,7 @@ def test_comparison_and_report_join_exact_results_and_selection_is_one_hop(path_
                         "records": [],
                         "evidence": [
                             {
-                                "reference": "result:a-expanded",
+                                "reference": reference,
                                 "value": {"huge_scientific_array": []},
                             }
                         ],
@@ -325,8 +329,17 @@ def test_comparison_and_report_join_exact_results_and_selection_is_one_hop(path_
     comparison = next(n for n in p.nodes if n.id.startswith("comparison:"))
     assert comparison.role == "comparison"
     assert next(n for n in p.nodes if n.id == "report:report").role == "report"
-    assert len([e for e in p.edges if e.target == comparison.id]) == 2
-    assert any(e.source == comparison.id and e.target == "report:report" for e in p.edges)
+    comparison_inputs = {e.source for e in p.edges if e.target == comparison.id}
+    assert comparison_inputs == {
+        n.id
+        for n in p.nodes
+        if n.target and n.target.kind == "job" and n.target.id in {"run1", "run2"}
+    }
+    assert len(comparison_inputs) == 2
+    assert any(
+        e.source == comparison.id and e.target == "report:report" and e.reason == reference
+        for e in p.edges
+    )
     selected = read_selection(o.service, o.owner, o.research["id"], node_id=comparison.id)
     assert selected.node.id == comparison.id and selected.edge is None
     assert {n.id for n in selected.nodes} == {
@@ -355,6 +368,11 @@ def test_inconsistent_original_input_bindings_are_not_merged(path_lab, mutation)
             )
             row.payload = {**row.payload, "input_id": "other-input"}
             s.commit()
+    if mutation == "result_input":
+        path = read(o.service, o.owner, o.research["id"])
+        assert all(not n.target or n.target.result_id != "r1" for n in path.nodes)
+        assert all(n.role != "comparison" for n in path.nodes)
+        return
     with pytest.raises(ConflictError):
         read(o.service, o.owner, o.research["id"])
 
@@ -766,3 +784,50 @@ def test_record_artifact_directory_reads_original_leaf_identities_directly(path_
     expected = {key: item for key, item in value.items() if key != "unused_science"}
     assert directory["task"]["result:directory"]["data"]["value"] == expected
     assert queries and all("JSON_EXTRACT(JSON_QUOTE(" not in sql.upper() for sql in queries)
+
+
+def test_selected_neighborhood_reads_only_its_nodes_and_original(path_lab, monkeypatch):
+    from grammosaic.research import activities, path
+
+    o = path_lab
+    rid = o.research["id"]
+    root = f"/api/researches/{rid}"
+    with o.service.database.session() as session:
+        for name, sources in [("original", []), ("use", [
+            {"kind": "artifact", "run_id": "original", "artifact_name": "one.csv"},
+            {"kind": "artifact", "run_id": "original", "artifact_name": "two.csv"},
+        ]), ("unrelated", [])]:
+            session.add(CodeRunRow(id=name, research_id=rid, operation_id=name, payload={
+                "title": name, "status": "succeeded", "files": sources,
+            }))
+        session.commit()
+    full = read(o.service, o.owner, rid)
+    relation, = full.edges
+    assert relation.reason.splitlines() == ["one.csv", "two.csv"]
+    built = []
+    original_node = path.PathNode
+
+    def build_node(**fields):
+        built.append(fields["id"])
+        return original_node(**fields)
+
+    def unrelated(*args, **kwargs):
+        pytest.fail("selected reads must not assemble activity or source directories")
+
+    monkeypatch.setattr(path, "PathNode", build_node)
+    monkeypatch.setattr(path, "activity_readings", unrelated)
+    monkeypatch.setattr(activities, "_catalog", unrelated)
+
+    selected = o.a.post(root + "/references/read", json={"kind": "research_path", "node_id": "code:use"})
+    assert selected.status_code == 200
+    selection = path.PathSelection.model_validate(selected.json()["value"])
+    assert selection.edges == [relation]
+    assert selection.node == next(n for n in full.nodes if n.id == "code:use")
+    assert selection.nodes == [n for n in full.nodes if n.id == "code:original"]
+    assert sorted(built) == ["code:original", "code:use"]
+
+    selected_edge = {"kind": "research_path", "edge_id": relation.id}
+    assert o.a.post(root + "/references/read", json=selected_edge).status_code == 200
+    assert o.b.post(root + "/references/read", json=selected_edge).status_code in (403, 404)
+    assert o.a.get(root + "/activities/sources/code/original").json()["title"] == "original"
+    assert o.b.get(root + "/activities/sources/code/original").status_code in (403, 404)

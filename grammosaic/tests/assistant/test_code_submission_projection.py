@@ -6,6 +6,61 @@ from copy import deepcopy
 import pytest
 
 from grammosaic.assistant.tasks.session import SessionPrompt, reference_code_submission
+from grammosaic.assistant.workflows.code_feedback import code_run_feedback
+
+
+def test_failed_workspace_receipt_pins_traceback_reads_and_preserves_helper_bindings():
+    value = {
+        "id": "failed-run", "status": "failed", "title": "Calculate", "language": "python",
+        "analysis": {"id": "analysis"},
+        "workspace_snapshot": {"entry": "main.py", "files": {"main.py": "rev-a", "helper.py": "rev-b"}},
+        "code": "from helper import calc\nresult = calc()\n",
+        "stderr": "long log\n" * 1000 + (
+            '  File "/work/scripts/main.py", line 2, in <module>\n'
+            '  File "/work/scripts/helper.py", line 11, in calc\n'
+            '  File "/work/scripts/not-in-snapshot.py", line 1, in calc\n'
+            'ValueError: expected rows\n'
+        ),
+        "files": [{"name": "data.csv"}], "resolved_files": [{"name": "data.csv"}],
+        "artifacts": [{"name": "intermediate.csv"}],
+    }
+    projected = code_run_feedback({"result_ref": "E1"}, "code.read", {}, value)
+    view = projected["data"]["value"]
+    failure = view["failure"]
+    assert failure["message"] == "ValueError: expected rows"
+    main, helper = failure["locations"]
+    assert main["context"][-1] == {"line": 2, "text": "result = calc()"}
+    assert helper["line"] == 11
+    assert helper["context_read"]["arguments"] == {
+        "action": "read", "name": "helper.py", "revision": "rev-b", "start_line": 8, "line_count": 7,
+    }
+    assert failure["retry"]["arguments"] == {
+        "title": "Calculate", "language": "python", "analysis_id": "analysis",
+        "workspace_snapshot": view["workspace_snapshot"], "inherit_inputs_from_run_id": "failed-run",
+    }
+    assert view["workspace_import"]["arguments"]["from_run_id"] == "failed-run"
+    assert len(view["stderr"]) < len(value["stderr"])
+    assert projected["detail_reads"]["stderr"]["arguments"] == {"result_ref": "E1#/data/value/stderr"}
+    assert projected["artifact_reads"][0]["arguments"] == {"run_id": "failed-run", "name": "intermediate.csv"}
+
+
+def test_failed_workspace_receipt_with_unresolved_files_explains_retry_block():
+    value = {
+        "id": "run", "status": "failed", "error": "The data file could not be mounted",
+        "workspace_snapshot": {"entry": "main.R", "files": {"main.R": "rev"}},
+        "files": [{"name": "data.csv"}], "resolved_files": [],
+    }
+    failure = code_run_feedback({"result_ref": "E1"}, "code.execute", {}, value)["data"]["value"]["failure"]
+    assert "retry" not in failure
+    assert "required inputs explicitly" in failure["input_block"]
+    assert failure["message"] == value["error"]
+
+    value.update(files=[], stderr="Error in source: /work/scripts/main.R:7:13: unexpected symbol")
+    failure = code_run_feedback({"result_ref": "E2"}, "code.execute", {}, value)["data"]["value"]["failure"]
+    assert failure["locations"][0]["line"] == 7
+    assert failure["retry"]["arguments"] == {
+        "workspace_entry": "main.R", "inherit_inputs_from_run_id": "run",
+    }
 
 
 @pytest.mark.parametrize("tool", ["code.execute", "code.read"])
@@ -181,3 +236,20 @@ def test_matching_input_overview_supplies_exact_read_and_database_scope():
         "tool": "code.read", "arguments": {"run_id": "run", "matching_file": "renamed"},
         **file["provenance"],
     }
+
+
+@pytest.mark.parametrize("tool", ["code.read", "code.execute"])
+def test_run_overview_preserves_bound_shape_and_defers_row_examples(tool):
+    from grammosaic.research.code_inputs import file_preview
+
+    preview = file_preview(b'{"rows":[{"language":"eng","value":3}]}', "json")
+    frozen = {"name": "data", "kind": "run_input", "sha256": "digest", "preview": preview}
+    receipt = code_run_feedback({"result_ref": "E1"}, tool, {}, {
+        "id": "run-a", "resolved_files": [frozen],
+    })
+    entry, = receipt["data"]["value"]["resolved_files"]
+    rows = entry["preview"]["structure"]["collections"]["rows"]
+    assert rows["count"] == 1 and rows["first_item"]["fields"] == ["language", "value"]
+    assert "example_fields" not in rows["first_item"]
+    assert entry["preview_read"]["arguments"] == {"run_id": "run-a", "input_file": "data"}
+    assert preview["structure"]["collections"]["rows"]["first_item"]["example_fields"]["value"] == 3

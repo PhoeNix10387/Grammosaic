@@ -43,6 +43,61 @@ def draft(reference):
     }
 
 
+def test_method_citation_is_frozen_at_its_claim_and_survives_revision(clients):
+    from research_methods.method_references import method_references
+
+    from grammosaic.assistant.tasks.execution import DurableTools
+
+    client, _, config = clients
+    tools, ctx, store = writing_task(client, config, create(client))
+    artifact = tools.call(ctx, "workspace.read", {}).result_ref
+    report = draft(artifact)
+    source, = method_references("sampling-diversity")
+    url = source["url"]
+    report["process"] = [{
+        "text": "We varied the sample by language family.", "basis": "source",
+        "method_references": [url], "qualification": "", "evidence_refs": [],
+    }]
+    report["answer"]["method_references"] = [url]
+    result = tools.call(ctx, "workspace.report.generate", {"report": report})
+    assert result.status == "ok", result.error
+    assert not result.data["value"].get("source_citation_issues")
+    report_id = result.data["value"]["report_id"]
+    saved = reports.read_report(tools.service, ctx.owner, ctx.research_id, report_id)
+    entries = [e for e in saved.materials.evidence if e.tool == "method.reference"]
+    assert len(entries) == 1 and entries[0].value["source"]["supports"] == source["supports"]
+    assert saved.html.count(f'href="{url}"') == 1
+    assert saved.html.count("方法文献 1</a>") == 2
+    assert saved.materials.narrative["answer"]["evidence_refs"] == [artifact]
+
+    revision = tools.call(ctx, "workspace.report.generate", {
+        "report_id": report_id, "citation_edits": [{
+            "claim_path": "process[0]", "method_references": ["https://example.org/unread"],
+        }],
+    })
+    assert revision.status == "ok", revision.error
+    issues = revision.data["value"]["source_citation_issues"]
+    assert {i["claim_path"] for i in issues} == {"process[0]"}
+    assert any(i["reference"] == "https://example.org/unread" for i in issues)
+    bad_id = revision.data["value"]["report_id"]
+    assert "example.org" not in reports.read_report(tools.service, ctx.owner, ctx.research_id, bad_id).html
+    corrected = tools.call(ctx, "workspace.report.generate", {
+        "report_id": bad_id, "citation_edits": [{"claim_path": "process[0]", "method_references": [url]}],
+    })
+    assert corrected.status == "ok" and "source_citation_issues" not in corrected.data["value"]
+    final = corrected.data["value"]["report_id"]
+    reader = DurableTools(client.app.state.assistant, store.get(ctx.owner, ctx.research_id, ctx.task_id),
+                          ctx.task_generation, lambda *_: None)
+    try:
+        assert reader.call(ctx, "workspace.report.read", {"report_id": final, "reading": "body"}).status == "ok"
+    finally:
+        reader.close()
+    delivery = tools.call(ctx, "workspace.report.generate", {"report_id": final, "complete": True})
+    assert delivery.status == "ok", delivery.error
+    published = reports.read_report(tools.service, ctx.owner, ctx.research_id, final)
+    assert published.html.count(f'href="{url}"') == 1
+
+
 def test_reports_require_the_exact_source_and_preserve_the_reviewed_edition(clients):
     from grammosaic.assistant.tasks.execution import DurableTools
 
@@ -384,6 +439,20 @@ def test_bounded_report_preserves_exact_cited_result_without_unrelated_runs(froz
         "data": {"binding": binding},
     }
     report = draft("saved-result#/data/binding")
+    missing_input = tools.call(ctx, "workspace.report.generate", {"report": report})
+    assert missing_input.error.code == "conflict"
+    with tools.service.database.session() as session:
+        frozen_input = JobOut(
+            id="input-job", research_id=ctx.research_id, plan_id=plan["id"],
+            revision=plan["revision"], kind="input", status="ready", generation=1,
+            created_at="synthetic", updated_at="synthetic", input_id="input",
+        )
+        session.add(RelationshipJobRow(
+            id=frozen_input.id, research_id=ctx.research_id, plan_id=plan["id"],
+            kind=frozen_input.kind, status=frozen_input.status, generation=frozen_input.generation,
+            payload=frozen_input.model_dump(mode="json"), binding={"plan": plan},
+        ))
+        session.commit()
     receipt = tools.call(ctx, "workspace.report.generate", {"report": report})
     assert receipt.status == "ok", receipt.error
     assert receipt.data["value"]["fulfilled_result_ids"] == ["cited"]

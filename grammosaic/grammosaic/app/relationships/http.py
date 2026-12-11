@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from fastapi import Depends
+from fastapi import Depends, Query
 
 from grammosaic.app.accounts.types import User
 from grammosaic.app.relationships.comparison import ModelComparisonRequest, ModelResultReference
@@ -33,6 +33,7 @@ from grammosaic.modeling.methods.additive_contracts import (
     FamilyComparisonRequest,
 )
 from grammosaic.modeling.methods.model_comparison import ModelComparison
+from grammosaic.modeling.methods.sample_formation import SampleMembershipPage, Stage
 from grammosaic.platform.contracts import Model
 from grammosaic.research.sample_distribution import SampleDistribution
 
@@ -151,6 +152,20 @@ def install_routes(app, service, user):
     @app.get(base + "/inputs/{job_id}/distribution", response_model=SampleDistribution)
     def distribution(research_id: str, job_id: str, input_id: str, current: CurrentUser):
         return service.distribution(current.id, research_id, job_id, input_id)
+
+    @app.get(base + "/inputs/{job_id}/sample-membership", response_model=SampleMembershipPage)
+    def sample_membership(
+        research_id: str,
+        job_id: str,
+        input_id: str,
+        current: CurrentUser,
+        stage: Stage = "included",
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=200)] = 20,
+    ):
+        return service.sample_membership(
+            current.id, research_id, job_id, input_id, stage=stage, offset=offset, limit=limit
+        )
 
     @app.post(
         base + "/inputs/{job_id}/contributions",

@@ -8,7 +8,7 @@ from sqlalchemy import JSON, and_, func, or_, select
 from sqlalchemy import text as sql_text
 
 from grammosaic.app.relationships.contracts import JobOut
-from grammosaic.app.relationships.service import published_result_matches
+from grammosaic.app.relationships.published import published_result_matches
 from grammosaic.app.report_contracts import (
     ProgressReport,
     ReportAnalysis,
@@ -26,7 +26,7 @@ from grammosaic.app.report_narrative import (
 )
 from grammosaic.app.report_rendering import render_report
 from grammosaic.app.storage import (
-    MemoryRow,
+    ResearchRecord,
     ReceiptRecord,
     RelationshipJobRow,
     RelationshipResultRow,
@@ -88,26 +88,33 @@ def read_report(researches, owner, research_id, report_id):
         return ProgressReport.model_validate(row.payload)
 
 
-def _cited_judgment_updates(session, research_id, html):
-    """Resolve only explicit saved replacements of judgments cited on this edition."""
-    pointers = {unescape(i): unescape(i) for i in re.findall(r'data-cited-judgment="([^"]+)"', html)}
+def _cited_judgment_updates(session, research_id, html, *, record_ids=()):
+    """Annotate the archived text with the present disposition of each cited judgment."""
+    from grammosaic.research.records import read_records
+    from grammosaic.research.memory_contracts import record_reading
+
+    cited = {unescape(i) for i in re.findall(r'data-cited-judgment="([^"]+)"', html)}
+    cited.update(record_ids)
+    if not cited:
+        return {}
+    records = read_records(session, session.get(ResearchRecord, research_id))
+    by_id = {entry.id: entry for entry in records}
     updates = {}
-    visited = set()
-    predecessor = MemoryRow.payload["supersedes"].as_string()
-    while ids := set(pointers.values()) - visited:
-        visited.update(ids)
-        changes = {
-            prior: (current, action, summary or content or "")
-            for prior, current, action, summary, content in session.execute(select(
-                predecessor, MemoryRow.id, MemoryRow.payload["action"].as_string(),
-                MemoryRow.payload["summary"].as_string(), MemoryRow.payload["content"].as_string(),
-            ).where(MemoryRow.research_id == research_id, predecessor.in_(ids)).order_by(MemoryRow.revision))
-        }
-        for original, latest in pointers.items():
-            if latest in changes:
-                current, action, summary = changes[latest]
-                pointers[original] = current
-                updates[original] = {"current_id": current, "retired": action == "retire", "summary": summary}
+    for original in cited:
+        entry = by_id.get(original)
+        visited = set()
+        while entry and entry.superseded_by in by_id and entry.id not in visited:
+            visited.add(entry.id)
+            entry = by_id[entry.superseded_by]
+        if entry is None:
+            continue
+        pending = record_reading(entry) == "pending"
+        if entry.id != original or pending or entry.action == "retire":
+            updates[original] = {
+                "current_id": entry.id, "retired": entry.action == "retire",
+                "summary": entry.summary or entry.content or entry.text,
+                **({"needs_review": True} if pending else {}),
+            }
     return updates
 
 
@@ -133,8 +140,10 @@ def read_report_preview(
         if row is None:
             raise NotFoundError("研究中找不到这份报告。")
         value = dict(zip(fields, row, strict=True))
-        if model is ReportPreview:
-            value["judgment_updates"] = _cited_judgment_updates(session, research_id, value["html"])
+        value["judgment_updates"] = _cited_judgment_updates(
+            session, research_id, value.get("html") or "",
+            record_ids=(item["id"] for item in value.get("records") or [] if item.get("id")),
+        )
         if discussion:
             for field in ("results", "records"):
                 if value[field] is None:
@@ -149,7 +158,7 @@ def _cited_result_job(session, research_id, binding):
         run is None
         or run.research_id != research_id
         or run.plan_id != binding.analysis_plan
-        or not published_result_matches(run, result)
+        or not published_result_matches(session, run, result)
         or run.binding["plan"]["revision"] != binding.analysis_revision
         or run.binding["plan"]["specification"]["version"] != binding.analysis_contract
         or result.payload.get("input_job_id") != binding.analysis_input_job
@@ -177,7 +186,7 @@ def collect_materials(
 
     with researches.database.session() as session:
         record = researches.owned(session, owner, research_id)
-        research = output(record)
+        research = output(record, session=session)
         research["requirements"] = [
             {**item, "record_id": f"requirement:{item['id']}:{item['version']}"}
             for item in research["requirements"]
@@ -388,77 +397,38 @@ def _check_report_sources(materials):
         locations = ", ".join(dict.fromkeys(issue["claim_path"] for issue in issues))
         raise InvalidInputError(
             f"Resolve the source citations at {locations} before publishing. "
-            "Read the saved draft and attach the exact saved reading in source_refs, "
+            "Read the saved draft and attach the exact saved reading in source_refs "
+            "or its curated method URL in method_references, "
             "or revise the claim and its basis to reflect its actual support. "
             "Save and review the corrected draft before publishing."
         )
 
 
-def finalize_saved_report(
-    researches, owner, research_id, report_id, *, delegation_id, task_context, closure_record_id
-):
-    """Complete a mandate with the exact saved document inspected by reviewers."""
-    from grammosaic.app.report_publication import require_report_covered
+def _mandate_closure_limitations(session, current, row, report, delegation_id, closure_record_id):
     from grammosaic.assistant.tasks.reviewers import require_closure_covered
-    from grammosaic.research.autoresearch import active_for_task, finalize
     from grammosaic.research.records import read_records
 
-    with researches.database.session() as session:
-        session.execute(sql_text("BEGIN IMMEDIATE"))
-        current = researches.owned(session, owner, research_id)
-        task = researches.check_task(session, research_id, task_context)
-        row = session.get(ReportRow, report_id)
-        if row is None or row.research_id != research_id:
-            raise NotFoundError("研究中找不到这份报告。")
-        report = ProgressReport.model_validate(row.payload)
-        if (
-            row.payload.get("final_for_delegation_id") == delegation_id
-            and task.payload.get("delegation_id") == delegation_id
-        ):
-            return report
-        delegation = active_for_task(current, task)
-        if delegation is None or delegation["id"] != delegation_id:
-            raise ConflictError("报告必须来自当前研究委托。")
-        if (
-            row.payload.get("authored_for_delegation_id") != delegation_id
-            or report.materials.narrative is None
-        ):
-            raise InvalidInputError(
-                "Final delivery requires an authored report saved for this mandate."
-            )
-        _require_latest_draft(session, row)
-        _check_report_sources(report.materials)
-        _check_report_artifacts(researches, owner, research_id, report.materials, session)
-        records = read_records(session, current)
-        review = closure_record(records, closure_record_id, complete=True)
-        if report.materials.closure_record_id != closure_record_id:
-            raise InvalidInputError(
-                "Save a report citing the current closure_record_id before final delivery."
-            )
-        source = session.get(TaskRow, review.source_task)
-        if source is None or source.payload.get("delegation_id") != delegation_id:
-            raise InvalidInputError("The closure review belongs to a different research mandate.")
-        plan_ids = {plan.id for plan in report.materials.plans}
-        if row.payload.get("closure_delivery_basis") != _closure_delivery_basis(
-            current, records, review, plan_ids
-        ):
-            raise InvalidInputError(
-                "The scientific basis changed; save and review an updated report."
-            )
-        limitations = require_closure_covered(session, current, review, records)
-        limitations += require_report_covered(
-            session, current, report_id, task_context=task_context
+    records = read_records(session, current)
+    review = closure_record(records, closure_record_id, complete=True)
+    if report.materials.closure_record_id != closure_record_id:
+        raise InvalidInputError(
+            "Save a report citing the current closure_record_id before final delivery."
         )
-        finalize(current, task)
-        row.payload = {
-            **row.payload,
-            "publication": "published",
-            "final_for_delegation_id": delegation_id,
-            "final_review_limitations": list(dict.fromkeys(limitations)),
-        }
-        report = ProgressReport.model_validate(row.payload)
-        session.commit()
-    return report
+    source = session.get(TaskRow, review.source_task)
+    if (
+        source is None
+        or source.research_id != current.id
+        or source.payload.get("delegation_id") != delegation_id
+    ):
+        raise InvalidInputError("The closure review belongs to a different research mandate.")
+    plan_ids = {plan.id for plan in report.materials.plans}
+    if row.payload.get("closure_delivery_basis") != _closure_delivery_basis(
+        current, records, review, plan_ids
+    ):
+        raise InvalidInputError(
+            "The scientific basis changed; save and review an updated report."
+        )
+    return require_closure_covered(session, current, review, records)
 
 
 def _report_request(session, task):
@@ -497,13 +467,41 @@ def _require_latest_draft(session, row):
         raise ConflictError("Publish the latest saved revision for this report request.")
 
 
-def publish_saved_report(researches, owner, research_id, report_id, *, task_context):
-    """Publish the exact reviewed document for the current bounded writing request."""
-    from grammosaic.app.report_publication import require_report_covered
+def _require_bounded_report_request(session, current, task, row, report):
     from grammosaic.research.delegations import find
+
+    request_id = _report_request(session, task)
+    delegation_id = task.payload.get("delegation_id")
+    delegation = find(current, delegation_id) if delegation_id else None
+    belongs = (
+        report.request_id == request_id
+        if request_id is not None
+        else report.request_id is None
+        and row.payload.get("source_task_id") == task.id
+        and row.payload.get("source_task_generation") == task.generation
+    )
+    if (
+        not belongs
+        or (delegation is not None and delegation["deliverable"] == "research")
+        or report.authored_for_delegation_id is not None
+        or report.publication is None
+        or report.materials.narrative is None
+    ):
+        raise ConflictError("Publish an authored draft saved for this report request.")
+
+
+def publish_saved_report(
+    researches, owner, research_id, report_id, *, task_context, delegation_id=None,
+    closure_record_id=None,
+):
+    """Publish the exact reviewed edition and, for a mandate, close it in the same transaction."""
+    from grammosaic.app.report_publication import require_report_covered
+    from grammosaic.research.autoresearch import active_for_task, finalize
 
     if task_context is None:
         raise InvalidInputError("Publishing a report requires a durable assistant task.")
+    if delegation_id is None and closure_record_id is not None:
+        raise InvalidInputError("A bounded report cannot finalize a mandate closure.")
     with researches.database.session() as session:
         session.execute(sql_text("BEGIN IMMEDIATE"))
         current = researches.owned(session, owner, research_id)
@@ -512,35 +510,47 @@ def publish_saved_report(researches, owner, research_id, report_id, *, task_cont
         if row is None or row.research_id != research_id:
             raise NotFoundError("研究中找不到这份报告。")
         report = ProgressReport.model_validate(row.payload)
-        request_id = _report_request(session, task)
-        delegation_id = task.payload.get("delegation_id")
-        delegation = find(current, delegation_id) if delegation_id else None
-        belongs = (
-            report.request_id == request_id
-            if request_id is not None
-            else report.request_id is None
-            and row.payload.get("source_task_id") == task.id
-            and row.payload.get("source_task_generation") == task.generation
-        )
-        if (
-            not belongs
-            or (delegation is not None and delegation["deliverable"] == "research")
-            or report.authored_for_delegation_id is not None
-            or report.publication is None
-            or report.materials.narrative is None
-        ):
-            raise ConflictError("Publish an authored draft saved for this report request.")
-        if report.publication == "published":
-            return report
+        if delegation_id is None:
+            _require_bounded_report_request(session, current, task, row, report)
+            if report.publication == "published":
+                return report
+        else:
+            if (
+                row.payload.get("final_for_delegation_id") == delegation_id
+                and task.payload.get("delegation_id") == delegation_id
+            ):
+                return report
+            delegation = active_for_task(current, task)
+            if delegation is None or delegation["id"] != delegation_id:
+                raise ConflictError("报告必须来自当前研究委托。")
+            if (
+                report.authored_for_delegation_id != delegation_id
+                or report.materials.narrative is None
+            ):
+                raise InvalidInputError(
+                    "Final delivery requires an authored report saved for this mandate."
+                )
+
         _require_latest_draft(session, row)
         _check_report_sources(report.materials)
         _check_report_artifacts(researches, owner, research_id, report.materials, session)
-        limitations = require_report_covered(session, current, report_id, task_context=task_context)
-        row.payload = {
+        limitations = []
+        if delegation_id is not None:
+            limitations = _mandate_closure_limitations(
+                session, current, row, report, delegation_id, closure_record_id
+            )
+        limitations.extend(
+            require_report_covered(session, current, report_id, task_context=task_context)
+        )
+        publication = {
             **row.payload,
             "publication": "published",
-            "final_review_limitations": limitations,
+            "final_review_limitations": list(dict.fromkeys(limitations)),
         }
+        if delegation_id is not None:
+            finalize(current, task)
+            publication["final_for_delegation_id"] = delegation_id
+        row.payload = publication
         report = ProgressReport.model_validate(row.payload)
         session.commit()
         return report
@@ -632,13 +642,7 @@ def generate_report(
                 "Save the authored report with complete=false, read and review its saved body, "
                 "then finalize with complete=true and report_id (without report prose)."
             )
-        if delegation_id is None:
-            if closure_record_id is not None:
-                raise InvalidInputError("A bounded report cannot finalize a mandate closure.")
-            return publish_saved_report(
-                researches, owner, research_id, report_id, task_context=task_context
-            )
-        return finalize_saved_report(
+        return publish_saved_report(
             researches,
             owner,
             research_id,
@@ -709,10 +713,12 @@ def generate_report(
             delivery_basis = _closure_delivery_basis(
                 current, read_records(session, current), review, delivery_plan_ids
             )
-    materials.evidence = evidence or []
+    materials.evidence = list(evidence or [])
     if narrative is not None:
         from grammosaic.app.code_reports import collect_artifacts
+        from grammosaic.app.report_narrative import cited_method_evidence
 
+        materials.evidence.extend(cited_method_evidence(narrative))
         report_source_issues(narrative, materials.evidence, annotate=True)
         materials.narrative = narrative.model_dump(mode="json")
         materials.code_artifacts = collect_artifacts(

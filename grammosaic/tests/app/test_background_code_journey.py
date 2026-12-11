@@ -40,12 +40,18 @@ def answer(text):
 
 
 def feedback(request, call_id):
-    item = next(
-        item
-        for item in request["input"]
-        if item.get("type") == "function_call_output" and item["call_id"] == call_id
-    )
-    value = json.loads(item["output"])
+    readings = []
+    for item in request["input"]:
+        if item.get("type") == "function_call_output":
+            readings.append({"call_id": item["call_id"], "receipt": json.loads(item["output"])})
+        elif item.get("role") == "user" and isinstance(item.get("content"), list):
+            for part in item["content"]:
+                text = part.get("text", "")
+                if text.startswith('{"workbench_readings":'):
+                    readings.extend(json.loads(text)["workbench_readings"])
+    matching = [item["receipt"] for item in readings if item["call_id"] == call_id]
+    assert len(matching) == 1, (call_id, [item["call_id"] for item in readings])
+    value = matching[0]
     assert value["status"] == "ok", value
     return value["data"]["value"]
 
@@ -187,8 +193,8 @@ def test_real_background_code_native_tools_resume_original_request_once(clients)
         # receipt returns before the numerical executor is released.
         runtime._execute(owner, research["id"], source)
         first = runtime.store.get(owner, research["id"], source["id"])
-        assert first["status"] == "succeeded", runtime.store.events(
-            owner, research["id"], source["id"]
+        assert first["status"] == "succeeded", json.dumps(
+            runtime.store.events(owner, research["id"], source["id"]), ensure_ascii=False
         )
         run_id = shared["receipt"]["id"]
         visible = client.get(f"/api/researches/{research['id']}/code-runs/{run_id}")

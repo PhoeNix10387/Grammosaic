@@ -275,7 +275,7 @@ it("reads only saved selected originals and distinguishes query coverage", () =>
   expect(screen.getByText("原取值：原编码甲")).toBeTruthy();
   expect(screen.getByText("测量取值：事件甲")).toBeTruthy();
   expect(screen.getByText("变量：事件变量")).toBeTruthy();
-  expect(screen.getByText("状态：无观察")).toBeTruthy();
+  expect(screen.getByText("状态：无原观察")).toBeTruthy();
   expect(workspaceApi.readReference).not.toHaveBeenCalled();
 });
 it("keeps source observations readable without dumping technical member envelopes", () => {

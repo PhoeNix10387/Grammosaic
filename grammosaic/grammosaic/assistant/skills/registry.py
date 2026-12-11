@@ -4,14 +4,21 @@ import hashlib
 import json
 from importlib.resources import files
 
+from research_methods.method_references import method_references
+
 from grammosaic import assistant
 
 ROOT = files("grammosaic.assistant.skills").joinpath("packages")
 
 
 def package_hash(files):
+    payload = files
+    if "method_references.json" in files:
+        by_part = json.loads(files["method_references.json"])
+        keys = (key for part in by_part.values() for key in part)
+        payload = {"files": files, "method_references": method_references(*keys)}
     return hashlib.sha256(
-        json.dumps(files, sort_keys=True, ensure_ascii=False).encode()
+        json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
 
 
@@ -70,6 +77,7 @@ class SkillRegistry:
             # these same bytes; a new registry reads and verifies the current package.
             self._packages[identity] = files
         content = files[{"entry": "SKILL.md", **item.get("parts", {})}[part]]
+        by_part = json.loads(files.get("method_references.json", "{}"))
         receipt = {
             "id": identity,
             "version": item["version"],
@@ -80,4 +88,5 @@ class SkillRegistry:
         return {
             **receipt,
             "content": content,
+            "method_references": method_references(*by_part.get(part, [])),
         }

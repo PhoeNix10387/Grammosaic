@@ -68,3 +68,16 @@ def setup_study(client, service, variables):
     with service.database.session() as session:
         owner = session.get(ResearchRecord, identity).owner_id
     return identity, root, owner, materials
+
+
+def saved_sample(foundation_app, columns):
+    client, service = foundation_app
+    study, root, owner, _ = setup_study(client, service, columns)
+    response = client.post(
+        root + "/data-connections/read",
+        json={"kind": "coverage", "measurement_ids": columns},
+    )
+    response.raise_for_status()
+    summary = response.json()["summary"]
+    sample = summary.get("matched_sample") or summary["sample"]
+    return service, owner, study, sample["sample_ref"]

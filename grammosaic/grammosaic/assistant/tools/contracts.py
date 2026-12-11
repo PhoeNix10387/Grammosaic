@@ -174,6 +174,10 @@ class ListOutput(Model):
     items: list[dict[str, JsonValue]]
 
 
+class VariableReadOutput(ListOutput):
+    source_tables: list[dict[str, JsonValue]] = Field(default_factory=list)
+
+
 class ToolError(Model):
     code: Literal[
         "not_found",

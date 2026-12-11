@@ -489,6 +489,21 @@ def test_foreign_result_binding_cannot_complete_report(delivery):
     assert_no_findings(delivery)
 
 
+def save_frozen_input(session, research_id, plan, job_id, input_id):
+    from grammosaic.app.relationships.contracts import JobOut
+    from grammosaic.app.storage import RelationshipJobRow
+
+    frozen = JobOut(
+        id=job_id, research_id=research_id, plan_id=plan["id"], revision=plan["revision"],
+        kind="input", status="ready", generation=1, created_at="synthetic",
+        updated_at="synthetic", input_id=input_id,
+    )
+    session.add(RelationshipJobRow(
+        id=job_id, research_id=research_id, plan_id=plan["id"], kind="input", status="ready",
+        generation=1, binding={"plan": plan}, payload=frozen.model_dump(mode="json"),
+    ))
+
+
 @pytest.mark.parametrize("same_delegation", [True, False])
 def test_selected_plan_can_reuse_its_original_result_from_an_earlier_delegation(
     delivery, monkeypatch, same_delegation
@@ -501,6 +516,7 @@ def test_selected_plan_can_reuse_its_original_result_from_an_earlier_delegation(
     with host.service.database.session() as session:
         record = session.get(ResearchRecord, ctx.research_id)
         workspace_plan = record.payload["plans"][0]
+        save_frozen_input(session, ctx.research_id, plan, "synthetic-input-job", "synthetic-input")
         host.service.replace_plan(record, {**workspace_plan, "analysis_plan_id": plan["id"]})
         session.add(
             RelationshipJobRow(
@@ -593,6 +609,7 @@ def test_comparison_finding_retains_both_original_result_bindings(delivery, monk
     with host.service.database.session() as session:
         for selection in selections:
             identity = selection["result_id"]
+            save_frozen_input(session, ctx.research_id, plan, f"{identity}-input-job", f"{identity}-input")
             session.add(
                 RelationshipJobRow(
                     id=f"{identity}-run",
@@ -642,16 +659,17 @@ def test_comparison_finding_retains_both_original_result_bindings(delivery, monk
 
     def generate(*args, **kwargs):
         captured.update(kwargs)
-        return SimpleNamespace(model_dump=lambda **kwargs: {"id": "synthetic"})
+        return SimpleNamespace(materials=SimpleNamespace(evidence=kwargs["evidence"]),
+                               model_dump=lambda **kwargs: {"id": "synthetic"})
 
     monkeypatch.setattr(reports, "generate_report", generate)
     receipt = host.workspace_generate_report(
         ctx, final_report(delivery, report=draft(finding("comparison#/data/value/value")))
     )
     assert receipt["value"]["fulfilled_result_ids"] == ["left-result", "right-result"]
-    assert [b.analysis_result for b in captured["cited_bindings"]] == [
-        "left-result",
-        "right-result",
+    assert [(b.analysis_result, b.analysis_input_job, b.analysis_input_id)
+            for b in captured["cited_bindings"]] == [
+        (side, f"{side}-input-job", f"{side}-input") for side in ("left-result", "right-result")
     ]
 
 
@@ -661,6 +679,8 @@ def test_comparison_finding_retains_both_original_result_bindings(delivery, monk
         ("result", None),
         ("result", "binding"),
         ("result", "material"),
+        ("result", "missing_input"),
+        ("result", "wrong_input"),
         ("record", None),
         ("record", "binding"),
         ("record", "material"),
@@ -714,6 +734,9 @@ def test_report_reuses_cited_prior_analysis_without_granting_plan_write_scope(
         content_result_id=content_id,
     )
     with host.service.database.session() as session:
+        if defect != "missing_input":
+            save_frozen_input(session, ctx.research_id, saved, "prior-input",
+                              "another-input" if defect == "wrong_input" else input_id)
         session.add(
             RelationshipJobRow(
                 id="prior-run",
@@ -904,7 +927,7 @@ def test_report_reuses_cited_prior_analysis_without_granting_plan_write_scope(
             host.workspace_generate_report(ctx, command)
         assert reports.list_reports(host.service, f.owner, ctx.research_id) == []
         return
-    if defect == "binding":
+    if defect in {"binding", "missing_input", "wrong_input"}:
         with pytest.raises(ConflictError):
             host.workspace_generate_report(ctx, command)
         assert reports.list_reports(host.service, f.owner, ctx.research_id) == []

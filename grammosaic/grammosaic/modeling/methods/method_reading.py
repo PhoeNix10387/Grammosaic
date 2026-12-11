@@ -8,6 +8,7 @@ from copy import deepcopy
 from typing import Literal
 
 from pydantic import JsonValue
+from research_methods.method_references import method_references
 
 from .additive_contracts import CONTRACT, OBSERVATION_MODEL
 
@@ -102,6 +103,12 @@ def method_reading(
     )
     reading = {
         "analysis_contract": CONTRACT,
+        "method_references": method_references(
+            "glm-link", "inla",
+            *(["phylogenetic-bm", "phylogenetic-covariance", "pc-prior"] if enabled["phylogeny"] else []),
+            *(["spde", "matern-prior"] if enabled["spatial"] else []),
+            *(["within-between"] if decomposition is not None else []),
+        ),
         **({"comparison_design": comparison_design(supplied)} if supplied and values_source == "saved_definition" else {}),
         "observation_model": OBSERVATION_MODEL,
         "values_source": values_source if definition is not None else "method_only",

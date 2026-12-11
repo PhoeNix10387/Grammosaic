@@ -168,3 +168,90 @@ def test_explicit_selection_survives_across_reads_and_cold_detail_can_be_reopene
     assert next(item for item in packet if item["call_id"] == "B")["receipt"]["data"]["value"] == {
         "original_body": "B" * 500
     }
+
+
+def test_code_work_retires_closed_batches_with_saved_arguments_and_local_diagnostics():
+    session = start()
+    source = "x = 1\n" * 200
+    session.extend([
+        {"type": "reasoning", "encrypted_content": "write-deliberation" * 200},
+        {"type": "function_call", "call_id": "write", "name": "code__workspace",
+         "arguments": json.dumps({"action": "create", "name": "calc.py", "text": source})},
+        {"type": "function_call", "call_id": "sibling", "name": "evidence__result",
+         "arguments": '{"result_ref":"source"}'},
+    ])
+    session.append_output("write", {
+        "tool": "code.workspace", "status": "ok", "result_ref": "E-write",
+        "data": {"value": {"name": "calc.py", "revision": "rev-one"}},
+    }, is_read=False)
+    receipt(session, "sibling", "A rare source detail.")
+    session.close_read_batch(0, code_work=True, read_only=False)
+    session.frame["expert_guidance"][0]["text"] = "Limit the comparison to paired observations."
+    request = session.messages("Guide", [], [])
+    assert [item["role"] for item in request] == ["system", "developer", "user"]
+    question, packet = request[2]["content"]
+    assert question["text"] == "Compare the observations."
+    assert "paired observations" in request[1]["content"]
+    assert "Use all observations" not in str(request)
+    reads = {entry["call_id"]: entry for entry in json.loads(packet["text"])["workbench_readings"]}
+    assert reads["write"]["arguments_read"] == {
+        "tool": "evidence.result", "arguments": {"result_ref": "E-write#/input"},
+    }
+    assert reads["write"]["receipt"]["data"]["value"]["revision"] == "rev-one"
+    assert reads["sibling"]["receipt"]["data"]["value"] == "A rare source detail."
+    assert "write-deliberation" not in str(request)
+    assert "x = 1" not in str(request)
+    assert "x = 1" in str(session.exchanges)
+
+    index = len(session.exchanges)
+    bad_json = '{"workspace_entry":"calc.py",}'
+    session.extend([
+        {"type": "reasoning", "encrypted_content": "retry-deliberation" * 200},
+        {"type": "function_call", "call_id": "bad", "name": "code__execute",
+         "arguments": bad_json},
+    ])
+    session.close_read_batch(index, read_only=False)
+    assert any(item.get("type") == "reasoning" for item in session.messages("Guide", [], []))
+    session.append_output("bad", {
+        "status": "invalid_parameters", "diagnostic": "Trailing comma at column 30.",
+    })
+    session.close_read_batch(index, read_only=False)
+    request = session.messages("Guide", [], [])
+    assert len(request) == 3
+    packet = json.loads(request[2]["content"][1]["text"])["workbench_readings"]
+    assert packet[-1] == {
+        "call_id": "bad", "tool": "code.execute", "arguments": bad_json,
+        "receipt": {"status": "invalid_parameters", "diagnostic": "Trailing comma at column 30."},
+    }
+    assert "retry-deliberation" not in str(request)
+
+
+def test_code_work_does_not_cross_an_unretired_operation_or_historical_context():
+    session = start()
+    index = response(session, "closed")
+    receipt(session, "closed", "A prior observation.")
+    session.close_read_batch(index, code_work=True, read_only=False)
+    prefix = session.messages("Guide", [], [])
+
+    index = len(session.exchanges)
+    session.extend([
+        {"type": "reasoning", "encrypted_content": "operation-state" * 200},
+        {"type": "function_call", "call_id": "operation", "name": "research__actions",
+         "arguments": '{"operation_id":"opaque"}'},
+    ])
+    session.append_output("operation", {
+        "status": "ok", "tool": "research.actions", "result_ref": "E-action",
+    }, is_read=False)
+    session.close_read_batch(index, read_only=False, code_compatible=False)
+    assert session.messages("Guide", [], [])[:3] == prefix
+
+    after_operation = len(session.exchanges)
+    response(session, "new-read")
+    receipt(session, "new-read", "A later observation.")
+    session.close_read_batch(after_operation)
+    session.frame["expert_guidance"][0]["text"] = "Keep the later amendment."
+    request = session.messages("Guide", [], [])
+    assert request[:3] == prefix
+    assert request[3:] == session.exchanges[index:]
+    assert "operation-state" in str(request)
+    assert "Keep the later amendment." in request[-1]["content"]

@@ -102,11 +102,11 @@ it("keeps one language response and complementary society missingness on the act
   fireEvent.change(screen.getByRole("combobox", { name: "社会测量" }), {
     target: { value: "X2" },
   });
-  expect(within(first).getByText("未知")).toBeTruthy();
+  expect(within(first).getByText("来源标为未知")).toBeTruthy();
   fireEvent.change(screen.getByRole("combobox", { name: "社会测量" }), {
     target: { value: "X1" },
   });
-  expect(within(second).getByText("源缺失")).toBeTruthy();
+  expect(within(second).getByText("来源缺失")).toBeTruthy();
   expect(within(first).queryByText("Second value")).toBeNull();
   expect(screen.getByText(/无语言坐标/)).toBeTruthy();
   fireEvent.click(screen.getByText("原观察与全部测量（本页社会）"));

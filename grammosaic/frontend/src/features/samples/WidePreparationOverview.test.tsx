@@ -303,7 +303,7 @@ it("uses returned pair flags rather than row annotation or non-empty raw values,
   expect(marker.getAttribute("data-eligible")).toBe("no");
   fireEvent.click(marker);
   expect(screen.getByText(/共同可用：未确定/)).toBeTruthy();
-  expect(screen.getByText(/X · 多个原观察，未确定/)).toBeTruthy();
+  expect(screen.getByText(/X · 多条原观察/)).toBeTruthy();
   const table = screen.getByText(/成员明细 ·/).closest("details")!;
   table.open = true;
   expect(within(table).getAllByText("0").length).toBeGreaterThan(0);

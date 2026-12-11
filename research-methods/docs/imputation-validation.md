@@ -1,0 +1,32 @@
+# Masked validation of donor imputation
+
+`research_methods.validate_imputation` fits the same donor recipe used by [multiple imputation](imputation.md). Supply the same rows, target kind, predictor kinds, donor grouping, selection rule and seed. Actual missing targets contribute to the population counts. Only known outcomes can be held out and scored.
+
+```python
+from research_methods import validate_imputation
+
+check = validate_imputation(
+    rows, target_kind="categorical", event="present",
+    predictor_kinds={"aux": "categorical"}, donor_group="none", seed=42,
+)
+```
+
+## Partitions and support
+
+- **Within family** splits each family into two deterministic partitions and trains on the other partition of the same family. A singleton has no within-family training data.
+- **Held-out family** predicts each family using the remaining labelled families.
+- **Held-out area** predicts each area using the remaining labelled areas.
+
+Each protocol identifies its unknown group labels and its held-out units. Predictors, numeric cutoffs and feasible donor cells are learned in the training fold. With `training_ranked` the shared selector uses an internal holdout of that training fold; each outer fold reports its selected predictors. A change to the recipe informed by outer test outcomes requires fresh independent validation.
+
+The naive comparator is the marginal distribution of the training outcomes. Compare `paired_donor` and `paired_baseline` on the same test units. `baseline_on_all_supported` also includes cases only the naive method could score. Protocol, group and fold summaries give masked, scored and unsupported counts and reasons. A strict same-family donor requirement prevents prediction into a wholly unseen family. Zero denominators yield no score.
+
+## Reading the scores
+
+Numeric predictions use the empirical median, mean absolute error in original units, and empirical coverage between the 5th and 95th predictive percentiles. Categorical predictions report accuracy, multiclass Brier score and coverage of a 90% predictive set, including tied boundary categories. Reliability bins (width 0.1) give counts, mean probability and observed frequency for the top label and, when supplied, the focal event. Score aggregation weights each original held-out unit equally. The masked prediction concerns an individual recorded outcome. The Rubin interval supplied by the imputation method concerns an estimated population mean or share. Evidence from recorded units supports extrapolation only to the extent that their conditions represent the unrecorded units.
+
+## Method references
+
+Entire-family and entire-area holdouts test transfer to unseen groups. The precise folds and donor restrictions belong to the study. [Roberts et al. (2017)](https://doi.org/10.1111/ecog.02881).
+
+The Brier score evaluates categorical probability predictions. The prediction scores evaluate known held-out units, while pooled intervals describe the uncertainty of the analysis estimate. [Gneiting & Raftery (2007)](https://doi.org/10.1198/016214506000001437), [Rubin (1987)](https://doi.org/10.1002/9780470316696).

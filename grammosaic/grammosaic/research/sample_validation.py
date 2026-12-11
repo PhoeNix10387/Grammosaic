@@ -1,0 +1,295 @@
+"""Run fixed-question comparisons against research-owned samples and pairing scenarios."""
+
+from typing import Literal
+
+from pydantic import Field, model_validator
+from research_methods.masked_validation import compare_masked_predictions
+from research_methods.method_references import method_references
+from research_methods.sensitivity import compare_sensitivity
+
+from grammosaic.errors import InvalidInputError
+from grammosaic.platform.contracts import Model
+
+from .sample_validation_data import (
+    masking_rows,
+    measurement_signature,
+    read_sample_validation_data,
+    resolve_column,
+    sensitivity_rows,
+)
+
+
+class SampleSource(Model):
+    sample_ref: str | None = Field(
+        default=None, description="Frozen common sample, including an issued subset."
+    )
+    scenario_ref: str | None = Field(
+        default=None, description="Saved pairing scenario in this study."
+    )
+
+    @model_validator(mode="after")
+    def one_source(self):
+        if bool(self.sample_ref) == bool(self.scenario_ref):
+            raise ValueError("Choose one frozen sample_ref or scenario_ref.")
+        return self
+
+
+class SampleChoice(SampleSource):
+    label: str = Field(min_length=1, description="A short name describing this choice.")
+    weighting: Literal["members", "equal_language"] = "members"
+
+
+class GroupContrast(Model):
+    column: str
+    reference: str
+    comparison: str
+
+
+class SensitivityRequest(Model):
+    question: str = Field(min_length=1)
+    baseline: SampleChoice
+    alternatives: list[SampleChoice] = Field(min_length=1)
+    target_column: str = Field(description="Frozen column or measurement ID shared by all choices.")
+    category: str | None = Field(
+        default=None, description="Fixed outcome code for a proportion. Omit for a continuous mean."
+    )
+    contrast: GroupContrast | None = Field(
+        default=None,
+        description="Optional comparison minus reference on the same grouping measurement.",
+    )
+    bootstrap_replicates: int = Field(
+        default=499,
+        ge=0,
+        description="Paired language-cluster resamples. Zero requests point estimates alone.",
+    )
+    seed: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def distinct_labels(self):
+        labels = [c.label for c in (self.baseline, *self.alternatives)]
+        if len(set(labels)) != len(labels):
+            raise ValueError("Give each sample or weighting choice a distinct label.")
+        return self
+
+
+class MaskingRequest(SampleSource):
+    target_column: str
+    predictor_columns: list[str] = Field(
+        min_length=1,
+        description="Auxiliary measurements available when the target is missing.",
+    )
+    within_group_key: Literal["family", "area"] = "family"
+    seed: int = Field(default=0, ge=0)
+
+
+def _source(data):
+    return {
+        "sample_ref": data.sample_ref,
+        "scenario_ref": data.scenario_ref,
+        "read_assets_id": data.read_assets_id,
+        "unit": data.unit,
+        "members": len(data.rows),
+        "languages": len({r["language_id"] for r in data.rows if r["language_id"]}),
+        "societies": len({r["society_id"] for r in data.rows if r["society_id"]}),
+        "match_filter": data.selection.get("match_filter"),
+        "source_read": (
+            {
+                "tool": "exploration.pairing",
+                "arguments": {"view": "overview", "scenario_ref": data.scenario_ref},
+            }
+            if data.scenario_ref
+            else {"tool": "exploration.sample", "arguments": {"sample_ref": data.sample_ref}}
+        ),
+    }
+
+
+def _measure(data, key):
+    col = data.columns[key]
+    return {k: col[k] for k in ("name", "measurement_id", "kind", "unit")} | {"column": key}
+
+
+def _kind(data, key):
+    return "numeric" if data.columns[key]["kind"] == "continuous" else "categorical"
+
+
+def _validate_codes(data, key, codes):
+    levels = {
+        str(r["values"][key]): str(r["values"][key])
+        for r in data.rows
+        if r["values"].get(key) is not None
+    }
+    levels.update(data.columns[key].get("categories") or {})
+    for code in codes:
+        if code not in levels:
+            raise InvalidInputError(
+                f"Unknown code {code!r} for {data.columns[key]['name']}. "
+                "Read exploration.sample with view=levels and column_id."
+            )
+    return {code: levels[code] for code in codes}
+
+
+def sensitivity(service, owner, study, args):
+    query = SensitivityRequest.model_validate(args)
+    selections, inputs = {}, {}
+    expected = {}
+    for choice in (query.baseline, *query.alternatives):
+        data = read_sample_validation_data(
+            service,
+            owner,
+            study,
+            sample_ref=choice.sample_ref,
+            scenario_ref=choice.scenario_ref,
+            weighting=choice.weighting,
+            include_observations=False,
+        )
+        if expected and data.unit != expected["unit"]:
+            raise InvalidInputError("Choose samples with the same original unit of comparison.")
+        target = resolve_column(
+            data,
+            query.target_column
+            if not expected or query.target_column in data.columns
+            else expected["target_ref"],
+        )
+        group = None
+        if query.contrast:
+            group = resolve_column(
+                data,
+                query.contrast.column
+                if not expected or query.contrast.column in data.columns
+                else expected["group_ref"],
+            )
+        signatures = [
+            measurement_signature(data.columns[k]) for k in (target, group) if k is not None
+        ]
+        if not expected:
+            measure = _measure(data, target)
+            statistic = "mean" if _kind(data, target) == "numeric" else "proportion"
+            if (statistic == "proportion") != (query.category is not None):
+                raise InvalidInputError(
+                    "Select an event code for a share. Omit the code for a continuous mean."
+                )
+            if query.category is not None:
+                measure["event"] = _validate_codes(data, target, [query.category])
+            groups = None
+            if group:
+                groups = _measure(data, group)
+                groups["levels"] = _validate_codes(
+                    data, group, [query.contrast.reference, query.contrast.comparison]
+                )
+            expected = {
+                "unit": data.unit,
+                "signature": signatures,
+                "target_ref": measure["measurement_id"],
+                "group_ref": groups["measurement_id"] if groups else None,
+            }
+        elif signatures != expected["signature"]:
+            raise InvalidInputError(
+                "The frozen meaning or coding of a compared column differs across samples."
+            )
+        selections[choice.label] = {
+            **_source(data),
+            "weighting": choice.weighting,
+            "target_column": target,
+            "group_column": group,
+        }
+        inputs[choice.label] = sensitivity_rows(data, target, group)
+    try:
+        analysis = compare_sensitivity(
+            inputs.pop(query.baseline.label),
+            inputs,
+            target_key=expected["target_ref"],
+            statistic=statistic,
+            category=query.category,
+            contrast=(query.contrast.reference, query.contrast.comparison)
+            if query.contrast
+            else None,
+            bootstrap_replicates=query.bootstrap_replicates,
+            seed=query.seed,
+        )
+    except ValueError as exc:
+        raise InvalidInputError(str(exc)) from exc
+    details = {}
+    for label, comparison in analysis["alternatives"].items():
+        members = comparison.pop("support")
+        details[label] = members
+        comparison["support_counts"] = {status: len(keys) for status, keys in members.items()}
+    return {
+        "question": query.question,
+        "method_references": method_references("bootstrap") if query.bootstrap_replicates else [],
+        "target": measure,
+        "grouping": groups,
+        "baseline_label": query.baseline.label,
+        "samples": selections,
+        **analysis,
+        "details": details,
+    }
+
+
+def masked_prediction(service, owner, study, args):
+    query = MaskingRequest.model_validate(args)
+    data = read_sample_validation_data(
+        service, owner, study, sample_ref=query.sample_ref, scenario_ref=query.scenario_ref
+    )
+    target = resolve_column(data, query.target_column)
+    predictors = [resolve_column(data, ref) for ref in query.predictor_columns]
+    if len({data.columns[k]["measurement_id"] for k in predictors}) != len(predictors):
+        raise InvalidInputError("Select each auxiliary measurement once.")
+    rows = masking_rows(data, target, predictors)
+    try:
+        analysis = compare_masked_predictions(
+            rows,
+            target_kind=_kind(data, target),
+            predictor_kinds={k: _kind(data, k) for k in predictors},
+            within_group_key=query.within_group_key,
+            seed=query.seed,
+            include_neighbors=False,
+        )
+    except ValueError as exc:
+        raise InvalidInputError(str(exc)) from exc
+    details = {"missing_target_unit_ids": analysis.pop("missing_target_unit_ids")}
+    for name, protocol in analysis["protocols"].items():
+        details[name] = {
+            key: protocol.pop(key) for key in ("folds", "excluded_unknown_group_unit_ids")
+        }
+    # Keep one locator per original, independently of how often the observation was masked.
+    observations = {}
+    for row in data.rows:
+        identity = row["observation_keys"][target]
+        if identity in observations:
+            continue
+        original = row["lineage"][target]
+        observations[identity] = {
+            key: original.get(key)
+            for key in (
+                "object_key",
+                "label",
+                "glottocode",
+                "observation_id",
+                "location",
+                "uploaded_file",
+                "execution_ref",
+            )
+            if original.get(key) is not None
+        }
+    details["target_observations"] = observations
+    return {
+        "source": _source(data),
+        "method_references": method_references(
+            "blocked-validation", "mixed-distance",
+            *(["probability-score"] if _kind(data, target) == "categorical" else []),
+        ),
+        "evaluation_population": "known target observations in the frozen jointly usable sample",
+        "classification": {
+            "family": "frozen Glottolog family root",
+            "area": "frozen area of the target endpoint",
+        },
+        "methods": {
+            "baseline": "training category frequencies or numeric median",
+            "informative": "nearest training profiles, including distance ties",
+            "scoring": "equal weight per held-out original target observation",
+        },
+        "target": _measure(data, target),
+        "predictors": [_measure(data, k) for k in predictors],
+        **analysis,
+        "details": details,
+    }

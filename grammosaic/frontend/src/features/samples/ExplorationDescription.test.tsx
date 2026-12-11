@@ -91,6 +91,23 @@ const summary = {
     points: [],
   },
 } as unknown as NonNullable<ExplorationResult["descriptive"]>;
+it("opens formation for a single selected sample column and preserves the larger shared sample", () => {
+  const open = vi.fn();
+  const value = {
+    ...summary,
+    sample_ref: "sample:frozen",
+    variables: summary.variables.slice(0, 1),
+    sample_column_ids: ["grambank:Y"],
+    pair: null,
+    basis: "language_equal" as const,
+  };
+  const { rerender } = render(<ExplorationDescription value={value} name={(id) => id} onOpenSample={open} />);
+  fireEvent.click(screen.getByRole("button", { name: "样本形成" }));
+  expect(open).toHaveBeenCalledOnce();
+
+  rerender(<ExplorationDescription value={{ ...value, sample_column_ids: summary.sample_variables }} name={(id) => id} onOpenSample={open} />);
+  expect(screen.queryByRole("button", { name: "样本形成" })).toBeNull();
+});
 it("distinguishes paired weights and original distributions and renders grouped summaries", () => {
   render(<ExplorationDescription value={summary} name={(id) => id} />);
   expect(screen.getByText(/共同有效/).textContent).toContain(

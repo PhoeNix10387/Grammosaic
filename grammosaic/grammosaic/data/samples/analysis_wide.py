@@ -235,6 +235,15 @@ def project_wide(
     links = (
         fixed_matching_links(population, matching) if matching is not None else defaultdict(list)
     )
+    correspondence_ids = {
+        (match.language_object_key, match.society_object_key): [
+            candidate.correspondence_id
+            for candidate in getattr(match, "candidates", ())
+            if candidate.selected
+        ]
+        for match in (matching.societies if matching is not None else ())
+        if match.language_object_key is not None
+    }
     valid_y = {
         lid: [(i, cell) for i, cell in cells if cell[1] == "usable"]
         for lid, cells in observations[y.id].items()
@@ -339,6 +348,7 @@ def project_wide(
                     society_latitude=sp.get("latitude"),
                     society_longitude=sp.get("longitude"),
                     society_area=so.get("area", {}).get("area"),
+                    correspondence_ids=json.dumps(correspondence_ids.get((lk, sk), [])),
                 )
                 for col in (
                     "language_latitude",
@@ -356,6 +366,7 @@ def project_wide(
                         for c, cell in zip(xs, cells, strict=True)
                     ],
                 ]:
+                    row[c.id + "__observation_ordinal"] = ordinal
                     if selections[c.id] is not None:
                         detail = observation_details.get((c.id, native, ordinal), {})
                         for field in ("raw_code", "source_status", "semantic", "physical_state"):
@@ -380,6 +391,7 @@ def project_wide(
                             row[c.id + "__transform_reason"] = OUTSIDE_MEASUREMENT_SCOPE
                 rows.append(row)
     columns = [ReadableColumn(name=n, datatype=t) for n, t in BASE_COLUMNS.items()]
+    columns.append(ReadableColumn(name="correspondence_ids", datatype="string"))
     columns.append(ReadableColumn(name=y.id, datatype="string"))
     for c in xs:
         columns.extend(
@@ -397,6 +409,7 @@ def project_wide(
         if c.id in (derived_products or {}):
             columns.append(ReadableColumn(name=c.id + "__transform_reason", datatype="string"))
     for c in definitions:
+        columns.append(ReadableColumn(name=c.id + "__observation_ordinal", datatype="integer"))
         if selections[c.id] is not None:
             columns.extend(
                 ReadableColumn(name=c.id + "__" + field, datatype="string")

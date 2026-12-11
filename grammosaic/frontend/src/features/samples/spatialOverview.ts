@@ -15,8 +15,7 @@ import {
   type ExplorationSampleSite,
 } from "./explorationMap";
 import type { RecordMapPoint } from "./FrozenRecordMap";
-import { sampleReason } from "./sampleReasons";
-import { availabilityLabel } from "./wideMap";
+import { availabilityLabel, sampleReason } from "./sampleReasons";
 
 type Observation = VisualizationPlotData["observations"][number];
 type PointColor = Pick<RecordMapPoint, "state" | "stateLabel"> & {
@@ -165,7 +164,7 @@ export function spatialOverview(
 
   const measurement = (rows: Observation[] | undefined): PointColor => {
     if (!rows?.length) return unresolved("无观察");
-    if (rows.length > 1) return unresolved("未确定 · 多条原观察");
+    if (rows.length > 1) return unresolved(`未确定 · ${sampleReason("multiple_original_observations")}`);
     const row = rows[0];
     return {
       state: observationAvailability(row),

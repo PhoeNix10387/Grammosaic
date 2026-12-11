@@ -99,7 +99,7 @@ def generate(delivery, complete=False):
     )
 
 
-def finalize(delivery, report):
+def read_for_delivery(delivery, report):
     from grammosaic.assistant.tasks.execution import DurableTools
 
     f, service, delegation = delivery
@@ -123,15 +123,64 @@ def finalize(delivery, report):
             )
             finish(runtime, child)
     read_reviewed_report(runtime, ctx, report.id, [child for child in children if child.get("id")])
-    return reports.finalize_saved_report(
+
+
+def publish(delivery, report):
+    f, service, delegation = delivery
+    return reports.generate_report(
         service,
+        service.relationships,
         f.owner,
         f.research["id"],
-        report.id,
+        complete=True,
+        report_id=report.id,
         delegation_id=delegation["id"],
         task_context={"task_id": delegation["task_id"], "generation": 1},
         closure_record_id="closure",
     )
+
+
+def finalize(delivery, report):
+    read_for_delivery(delivery, report)
+    return publish(delivery, report)
+
+
+def test_simultaneous_final_deliveries_publish_once(delivery, clients, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from grammosaic.research import autoresearch
+
+    f, _, delegation = delivery
+    report = generate(delivery)
+    read_for_delivery(delivery, report)
+
+    completions = []
+    original_finalize = autoresearch.finalize
+
+    def count_completion(record, task):
+        original_finalize(record, task)
+        completions.append(task.id)
+
+    monkeypatch.setattr(autoresearch, "finalize", count_completion)
+    ready = Barrier(2)
+
+    def deliver():
+        ready.wait(timeout=10)
+        return publish(delivery, report)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(deliver) for _ in range(2)]
+        for future in pending:
+            published = future.result(timeout=30)
+            assert published.id == report.id
+            assert published.publication == "published"
+            assert published.html == report.html
+
+    assert completions == [delegation["task_id"]]
+    response = clients[0].get(f"/api/researches/{f.research['id']}/delivery")
+    assert response.status_code == 200
+    assert response.json()["report_id"] == report.id
 
 
 def test_final_report_is_visible_without_an_assistant_tool_receipt(delivery, clients):

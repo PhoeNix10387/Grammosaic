@@ -70,6 +70,7 @@ def test_start_uses_persistent_authorization_and_exact_task_context(monkeypatch)
 def test_report_receipt_excludes_html_and_preserves_delegation(monkeypatch):
     monkeypatch.setattr("grammosaic.assistant.tasks.autoresearch.current", lambda *a: {"id": "d"})
     report = SimpleNamespace(
+        materials=SimpleNamespace(evidence=[]),
         model_dump=lambda **kw: (
             {"id": "report"}
             if kw.get("exclude") == {"html", "materials"}

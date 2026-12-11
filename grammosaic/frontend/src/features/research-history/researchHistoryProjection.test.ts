@@ -383,3 +383,9 @@ it("opens the exact working plan and does not route an unbound numerical definit
     }),
   ).toBeUndefined();
 });
+
+it("opens the timeline result returned for this run without consulting the full graph", () => {
+  const source = { ref: { kind: "result" as const, id: "saved-result" }, title: "比较结果",
+    details: { job_id: "run" }, activity_ids: [], read: "original" };
+  expect(productNode(source)?.target).toEqual({kind: "job", id: "run", result_id: "saved-result"});
+});

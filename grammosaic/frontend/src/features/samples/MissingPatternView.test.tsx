@@ -31,7 +31,6 @@ const summary: Summary = {
 };
 const labels = {
   name: (id: string) => id,
-  reasonLabel: (reason: string) => reason,
   recordUnit: () => "原记录",
   unitLabel: (unit: string) =>
     ({
@@ -71,7 +70,7 @@ it("compares the recorded candidate and common counts and shows the exact joint 
     X2: "missing",
   });
   expect(screen.getByLabelText("所选组合详情").textContent).toContain(
-    "X1：unknownX2：missing",
+    "X1：来源标为未知X2：缺失",
   );
 });
 
@@ -144,6 +143,7 @@ it("opens the recorded breakdown for the clicked frequency and counts shared cau
           {
             reasons,
             units: 3,
+            additional_exclusions: { A: { outside_category_selection: 1 } },
             cause_groups: [
               { reasons: { A: "未匹配", B: "未匹配" }, units: 2 },
               { reasons: { A: "空白", B: "空白" }, units: 1 },
@@ -158,6 +158,7 @@ it("opens the recorded breakdown for the clicked frequency and counts shared cau
     within(screen.getByRole("table")).getByText("3", { selector: "strong" }),
   );
   const detail = screen.getByLabelText("所选组合详情");
+  expect(within(detail).getByLabelText("重叠的排除原因").textContent).toContain("未纳入（1");
   expect(
     within(detail).getByText("未匹配").nextElementSibling?.textContent,
   ).toBe("2");

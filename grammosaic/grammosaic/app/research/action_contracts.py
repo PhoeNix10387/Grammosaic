@@ -109,6 +109,7 @@ class VisualDiscussion(Model):
 
 
 class PublishQuestion(ActionCommand):
+    researcher_action: Literal["upload_file"] | None = Field(default=None, description="Use upload_file when the researcher needs to supply a file for this question.")
     rationale: str | None = Field(default=None, min_length=1)
     affected_work: list[str] = Field(default_factory=list)
     blocking: bool = True
@@ -130,6 +131,7 @@ class PublishQuestion(ActionCommand):
 
 
 class QuestionOut(Model):
+    researcher_action: Literal["upload_file"] | None = Field(default=None, description="Use upload_file when the researcher needs to supply a file for this question.")
     rationale: str | None = Field(default=None, min_length=1)
     affected_work: list[str] = Field(default_factory=list)
     blocking: bool = True

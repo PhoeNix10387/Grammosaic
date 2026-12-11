@@ -70,4 +70,27 @@ def test_large_csv_reopens_as_table_and_explicit_original_remains_exact():
     small = saved(
         "code.artifact", {"run_id": "run-a", "name": "summary.csv", "content": "measure,n\nA,199\n"}
     )
-    assert compact(small)["data"] == small["data"]
+    for view in (compact(small)["data"]["value"], reread(small, "/data/value")):
+        assert view["content"] == small["data"]["value"]["content"]
+        assert reread(small, view["content_ref"].split("#")[1]) == view["content"]
+        assert view["complete_file"] == {
+            "kind": "artifact", "name": "source", "run_id": "run-a", "artifact_name": "summary.csv"
+        }
+
+
+def test_empty_and_single_uploaded_row_keep_distinct_page_and_whole_file():
+    for rows in ([], [["a", 0]]):
+        original = saved("research.files", {"file": {"id": "u"}, "rows": rows, "offset": 12})
+        view = compact(original)["data"]["value"]
+        assert view["rows"] == reread(original, view["page_rows_ref"].split("#")[1]) == rows
+        assert view["complete_file"] == {"kind": "upload", "name": "source", "file_id": "u"}
+        assert "first_row_ref" not in view
+
+
+def test_selected_artifact_rows_can_be_reused_without_changing_their_order():
+    selection = {"columns": ["code"], "rows": [[5], [2]], "row_indices": [7, 3]}
+    original = saved("code.artifact", {"run_id": "r", "name": "x.csv", "selection": selection})
+    view = compact(original)["data"]["value"]
+    assert reread(original, view["selection_ref"].split("#")[1]) == selection
+    assert reread(original, view["selection"]["rows_ref"].split("#")[1]) == [[5], [2]]
+    assert "complete_file" not in view["selection"]

@@ -152,3 +152,26 @@ def test_cli_discovery_options():
     )
     assert parsed.form == "discovery" and parsed.document_id == "doc"
     assert len(tools.TOOL_DEFINITIONS) == 3
+
+
+def test_public_source_directory_represents_prepared_sources_and_discovery_adapters():
+    from importlib.resources import files
+
+    from research_data.discovery_tools import _supported
+    from research_data.source_catalog import source_directory
+    from research_data.source_tools import ASSOCIATIONS, DATABASES
+
+    capabilities = {entry["source"]: entry for entry in source_directory()}
+    pinned = json.loads((files("research_data.preprocessing") / "public_sources.json").read_text())
+    assert set(capabilities) == pinned.keys() == DATABASES.difference(ASSOCIATIONS)
+    for source, entry in capabilities.items():
+        if entry["measurement_discovery"]:
+            _supported(source)
+        else:
+            with pytest.raises(ValueError, match="Discovery supports"):
+                _supported(source)
+    assert capabilities["autotyp"] == {
+        "source": "autotyp", "raw_tables": True, "measurement_discovery": False, "object_lookup": True,
+    }
+    assert capabilities["wals"]["measurement_discovery"]
+    assert not capabilities["edge"]["object_lookup"]

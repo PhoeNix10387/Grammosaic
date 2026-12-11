@@ -784,6 +784,8 @@ def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column, 
         glottocode_column=None if column == "glottocode" else column,
     ))
     saved = save_chart(service, owner, research, run.id, spec)
+    resolved = read_view(service, owner, research, run.id, saved.name)
+    assert resolved.selections[0].sources[1].glottocode_column == column
     raw = read_visual_selection(service, owner, research, run.id, saved.name, ["row-0"]).model_dump(mode="json")
     receipt = {"tool": "code.artifact", "result_ref": "result:original", "data": {"value": {
         "run_id": run.id, "name": saved.name, "visual_selection": raw,
@@ -807,11 +809,108 @@ def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column, 
         (0, ["aaaa1234", "x"]), (2, ["aaaa1234", "x"]),
     ]
     assert all(r["memberships"][0]["glottocode_column"] == column for r in table["rows"])
+    from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
+    mixed = read_visual_selection(service, owner, research, run.id, saved.name, ["row-0", "row:1"])
+    partial = chart_selection_reading(mixed.model_dump(mode="json"), run_id=run.id, artifact_name=saved.name)
+    assert partial["member_input"]["selection_ids"] == ["row-0"]
+    assert partial["marks_without_declared_members"] == ["row:1"]
     with pytest.raises(InvalidInputError, match="no declared sample members"):
         resolve_files(service, owner, research, [mount.model_copy(update={
             "selection_ids": ["row-0", "row:1"],
         })], tmp_path / "mixed")
 
+
+
+def test_marks_keep_separate_member_tables_and_overlapping_provenance(saved_csv, tmp_path):
+    import json
+    from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
+    from grammosaic.research.code_inputs import ChartMembersInput, resolve_files
+    from grammosaic.research.code_views import ViewObject, ViewSource, read_visual_selection
+
+    _, service, owner, rid, run, _ = saved_csv
+    tables = {
+        "pairs.csv": b"glottocode,society\naaaa1234,first\naaaa1234,second\n",
+        "languages.csv": b"glottocode,language\naaaa1234,A\n",
+    }
+    with service.database.session() as session:
+        row = session.get(CodeRunRow, run.id)
+        artifacts = list(row.payload["artifacts"])
+        for name, raw in tables.items():
+            (_root(service, run.id) / "work" / "outputs" / name).write_bytes(raw)
+            artifacts.append(CodeArtifact(name=name, media_type="text/csv", size=len(raw),
+                sha256=hashlib.sha256(raw).hexdigest(), url="/members").model_dump(mode="json"))
+        row.payload = {**row.payload, "artifacts": artifacts}
+        session.commit()
+    spec = command()
+    pairs = ViewSource(artifact_name="pairs.csv", row_indices=[0, 1], sample_members=True,
+                       member_unit="语言—社会配对记录", member_group="全部配对")
+    spec.selections[0].sources.extend([
+        pairs, pairs.model_copy(update={"row_indices": [1], "member_group": "已核对"})
+    ])
+    spec.selections.append(ViewObject(
+        id="row-1", label="A", unit="柱",
+        sources=[ViewSource(artifact_name="data.csv", row_indices=[1]),
+                 ViewSource(artifact_name="languages.csv", row_indices=[0],
+                            sample_members=True, member_unit="语言")],
+    ))
+    chart = save_chart(service, owner, rid, run.id, spec)
+    desktop = read_view(service, owner, rid, run.id, chart.name)
+    selected = read_visual_selection(service, owner, rid, run.id, chart.name, ["row-0", "row-1"])
+    for mark, frozen in zip(desktop.selections, selected.items, strict=True):
+        assert [
+            (s.run_id, s.artifact_name, s.row_indices, s.member_unit, s.member_group)
+            for s in mark.sources if s.sample_members
+        ] == [
+            (s.reference.run_id, s.reference.artifact_name, s.selection.row_indices, s.member_unit, s.member_group)
+            for s in frozen.sources if s.sample_members
+        ]
+    brief = chart_selection_reading(selected.model_dump(), run_id=run.id, artifact_name=chart.name)
+    assert [(t["artifact_name"], t["member_unit"], t["records"], t["distinct_identified_languages"])
+            for item in brief["items"] for t in item["member_tables"]] == [
+        ("pairs.csv", "语言—社会配对记录", 2, 1), ("languages.csv", "语言", 1, 1)
+    ]
+    mount = ChartMembersInput.model_validate(brief["member_input"])
+    folder = tmp_path / "files"
+    receipt, = resolve_files(service, owner, rid, [mount], folder)
+    assert receipt.rows == 3
+    pairs, languages = json.loads((folder / mount.name).read_bytes())["tables"]
+    assert [pairs["artifact_name"], languages["artifact_name"]] == ["pairs.csv", "languages.csv"]
+    assert [r["row_index"] for r in pairs["rows"]] == [0, 1]
+    assert [m["group"] for m in pairs["rows"][1]["memberships"]] == ["全部配对", "已核对"]
+    assert pairs["rows"][0]["memberships"][0]["member_unit"] == "语言—社会配对记录"
+    assert languages["rows"][0]["memberships"] == [
+        {"mark_id": "row-1", "group": None, "member_unit": "语言", "glottocode_column": "glottocode"}
+    ]
+
+
+def test_member_records_without_language_key_can_be_opened_and_mounted(saved_csv, tmp_path):
+    import json
+    from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
+    from grammosaic.research.code_inputs import ChartMembersInput, resolve_files
+    from grammosaic.research.code_views import read_visual_selection
+
+    _, service, owner, rid, run, _ = saved_csv
+    spec = command()
+    source = spec.selections[0].sources[0]
+    source.sample_members = True
+    source.member_unit = "社会"
+    chart = save_chart(service, owner, rid, run.id, spec)
+    resolved = read_view(service, owner, rid, run.id, chart.name)
+    assert resolved.selections[0].sources[0].glottocode_column is None
+    selection = read_visual_selection(service, owner, rid, run.id, chart.name, ["row-0"])
+    brief = chart_selection_reading(selection.model_dump(), run_id=run.id, artifact_name=chart.name)
+    table, = brief["items"][0]["member_tables"]
+    assert table == {"run_id": run.id, "artifact_name": "data.csv", "records": 1, "member_unit": "社会"}
+    assert brief["items"][0]["sources"][0]["plotted_values"] == [["B", "2", "g1"]]
+    folder = tmp_path / "files"
+    mount = ChartMembersInput.model_validate(brief["member_input"])
+    resolve_files(service, owner, rid, [mount], folder)
+    (row,) = json.loads((folder / mount.name).read_bytes())["tables"][0]["rows"]
+    assert row["values"] == ["B", "2", "g1"] and row["memberships"][0]["glottocode_column"] is None
+
+    source.glottocode_column = "nonexistent"
+    with pytest.raises(InvalidInputError, match="nonexistent"):
+        save_chart(service, owner, rid, run.id, spec)
 
 
 def test_declared_chart_row_unit_and_denominators_reach_object_reading(saved_csv):

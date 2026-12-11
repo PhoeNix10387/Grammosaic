@@ -77,8 +77,11 @@ def tabular_overview(receipt):
     base = receipt["result_ref"] + "#/data/value"
     if receipt["tool"] == "research.files" and isinstance(value.get("rows"), list):
         rows = value["rows"]
+        page_refs = {"page_rows_ref": base + "/rows"}
+        if file_id := (value.get("file") or {}).get("id"):
+            page_refs["complete_file"] = {"kind": "upload", "name": "source", "file_id": file_id}
         if len(rows) <= 1:
-            return None
+            return {**value, **page_refs}
         flags = page_boolean_literals(value.get("columns") or [], rows)
         return {
             **{k: v for k, v in value.items() if k != "rows"},
@@ -86,12 +89,22 @@ def tabular_overview(receipt):
             "page_rows": len(rows),
             "first_row_ref": base + "/rows/0",
             "row_ref_template": base + "/rows/INDEX",
-            "page_rows_ref": base + "/rows",
-            "complete_file": {"kind": "upload", "name": "source", "file_id": value["file"]["id"]},
+            **page_refs,
             "reading_note": (
                 "INDEX is zero-based within this page. Use evidence.result for rows or cells. "
                 "For calculations mount complete_file with code.execute."
             ),
+        }
+    selection = value.get("selection")
+    if (
+        receipt["tool"] == "code.artifact"
+        and isinstance(selection, dict)
+        and isinstance(selection.get("rows"), list)
+    ):
+        return {
+            **value,
+            "selection": {**selection, "rows_ref": base + "/selection/rows"},
+            "selection_ref": base + "/selection",
         }
     if receipt["tool"] != "code.artifact" or not str(value.get("name", "")).lower().endswith(
         ".csv"
@@ -110,20 +123,19 @@ def tabular_overview(receipt):
         # Even an oversized or malformed CSV field can be read from the exact file.
         columns = count = None
         ranges = {}
+    file_refs = {"content_ref": base + "/content"}
+    if run_id := value.get("run_id"):
+        file_refs["complete_file"] = {
+            "kind": "artifact", "name": "source", "run_id": run_id, "artifact_name": value["name"]
+        }
     if count is not None and count <= COMPLETE_TABLE_ROWS and len(content) <= COMPLETE_TABLE_CHARACTERS:
-        return None
+        return {**value, **file_refs}
     return {
         **{k: v for k, v in value.items() if k != "content"},
         "columns": columns,
         "row_count": count,
         "numeric_column_ranges": ranges,
-        "content_ref": base + "/content",
-        "complete_file": {
-            "kind": "artifact",
-            "name": "source",
-            "run_id": value["run_id"],
-            "artifact_name": value["name"],
-        },
+        **file_refs,
         "reading_note": "Use code.artifact with zero-based row_indices to read selected records, "
         "or mount complete_file with code.execute to calculate across the whole table.",
     }

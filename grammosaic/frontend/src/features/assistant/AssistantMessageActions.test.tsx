@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 
@@ -12,6 +13,25 @@ afterEach(() => {
   else Reflect.deleteProperty(navigator, "clipboard");
   if (originalCommand) Object.defineProperty(document, "execCommand", originalCommand);
   else Reflect.deleteProperty(document, "execCommand");
+});
+
+it("exposes the edit trigger for restoring keyboard focus", () => {
+  const editButtonRef = createRef<HTMLButtonElement>();
+  const onEdit = vi.fn();
+  render(
+    <AssistantMessageActions
+      text="最近一条消息"
+      onDiscuss={vi.fn()}
+      onEdit={onEdit}
+      editButtonRef={editButtonRef}
+    />,
+  );
+  const button = screen.getByRole("button", { name: "修改最近一条消息" });
+  expect(editButtonRef.current).toBe(button);
+  editButtonRef.current?.focus();
+  expect(document.activeElement).toBe(button);
+  fireEvent.click(button);
+  expect(onEdit).toHaveBeenCalledTimes(1);
 });
 
 it("copies the exact message through the browser clipboard", async () => {

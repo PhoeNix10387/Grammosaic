@@ -113,3 +113,9 @@ read_inclusion_predictive_location(directory, location, *, expected_input_id, ex
 全0／全1模拟不能定义Moran I，保留undefined_draws，不冒充0或静默删除。
 邻接只用于描述，不改配对；预测尾部比例不是校准p值，预测通过不证明消除选择偏倚或区间覆盖。
 当前不提供纳入ESS。
+
+## 方法文献
+
+对材料纳入情况的回归可以描述已观测特征与纳入的关系。把结果推广至没有观测到的目标值，还需要单独说明缺失机制的假设。[Rubin，1976](https://doi.org/10.1093/biomet/63.3.581)
+
+该拟合使用的近似推断、树上协方差和空间场各有方法依据，纳入事件和参照总体由本研究定义。[拟合方法与来源](additive-relationship-v3.md#方法文献)

@@ -202,6 +202,7 @@ def test_measurement_read_preserves_definition_codes_and_evidence_locations():
 
     exact = resolve({original["result_ref"]: original}, shown["definition_ref"])
     assert exact == item
+    assert resolve({original["result_ref"]: original}, shown["value_domain_ref"]) == item["definition"]["value_domain"]
     assert exact["definition"]["evidence"] == [location.model_dump(mode="json")]
     assert shown["definition"]["definition"] == item["definition"]["definition"]
     assert shown["interpretations"][0]["category_rules"] == item["interpretations"][0]["category_rules"]

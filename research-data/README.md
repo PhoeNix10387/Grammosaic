@@ -25,6 +25,7 @@
 | `associations/` | 对象谱系参照、语言—社会对应与地理 Area 补充资料 |
 | `research_data/preprocessing/` | 各数据库的预处理程序 |
 | `research_data/linking/` | 跨来源关联与补充程序 |
+| `research_data/source_catalog.py` | `source_directory()` 列出每个公开来源是否可读原表、检索测量及定位原语言或社会对象 |
 | `research_data/access.py` | Python 数据读取入口 |
 | `research_data/discovery.py` | 测量、编码、正文分节及关联的只读投影 |
 | `research_data/tools.py` | Agent 工具定义与调用入口 |

@@ -44,6 +44,7 @@ class ResearchFinding(Model):
     linked_concerns: list[ResearchFindingConcern] = Field(default_factory=list)
     artifact_names: list[str]
     code_targets: list[RecordTarget] = Field(default_factory=list)
+    cited_code_targets: list[RecordTarget] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     evidence_scope: str | None = None
     quantity_readings: list[CitedQuantity] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -66,7 +67,12 @@ def project_findings(records, matches, target_kind):
         if entry.record_type != "finding" or record_reading(entry) not in {"current", "pending"}:
             continue
         targets = [target for target in entry.targets if matches(target)]
-        if not targets:
+        cited = (
+            [target for target in entry.evidence_objects if matches(target)]
+            if target_kind == "code" else []
+        )
+        matched = [*targets, *cited]
+        if not matched:
             continue
         linked_guidance = [
             ResearchFindingGuidance(
@@ -85,7 +91,7 @@ def project_findings(records, matches, target_kind):
             if scoped_targets and not any(
                 (target.artifact_name is None or matches(target))
                 and target.overlaps(finding_target)
-                for target in scoped_targets for finding_target in targets
+                for target in scoped_targets for finding_target in matched
             ):
                 continue
             linked_concerns.append(
@@ -118,10 +124,11 @@ def project_findings(records, matches, target_kind):
                 related_record_ids=entry.related_record_ids,
                 linked_guidance=linked_guidance,
                 linked_concerns=linked_concerns,
-                artifact_names=sorted({t.artifact_name for t in targets if t.artifact_name}),
+                artifact_names=sorted({t.artifact_name for t in matched if t.artifact_name}),
                 code_targets=[
                     target for target in entry.targets if target.kind == "code"
                 ] if target_kind == "code" else [],
+                cited_code_targets=cited,
                 limitations=entry.limitations,
                 research_question=entry.research_question,
                 concern=entry.concern,

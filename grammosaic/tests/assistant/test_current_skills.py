@@ -9,7 +9,15 @@ from grammosaic.assistant.skills.registry import SkillRegistry
 
 PARTS = {
     "research": {"entry", "delegation"},
-    "materials": {"entry", "discovery", "data", "transforms", "measurement-format"},
+    "materials": {
+        "entry",
+        "discovery",
+        "data",
+        "transforms",
+        "measurement-format",
+        "sample-formation", "pairing", "missingness", "sample-validation", "imputation",
+        "uploads",
+    },
     "analysis": {
         "entry",
         "computation",

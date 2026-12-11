@@ -470,10 +470,12 @@ def test_recent_window_keeps_adjacent_dialogue_and_indexes_background_replies(to
     runtime = AssistantRuntime(tools.service, tools.config)
     try:
         old = start(runtime, research, "Outside the recent window")
-        assert runtime.store.write(old["id"], 1, "result", {"text": "Old answer"})
+        # Completed turns are independent. An unfinished older task would become
+        # the parent of a foreground interjection and stay in its branch history.
+        assert runtime.store.write(old["id"], 1, "result", {"text": "Old answer"}, status="succeeded")
         first = start(runtime, research, "Are the differences calculated for every pair?")
         assert runtime.store.write(
-            first["id"], 1, "result", {"text": "Every pair has both directions."}
+            first["id"], 1, "result", {"text": "Every pair has both directions."}, status="succeeded"
         )
         second = start(runtime, research, "How are the intervals calculated?")
         assert runtime.store.write(
@@ -745,6 +747,63 @@ def test_service_restart_never_replays_a_turn(tools):
                     EventRow.payload["kind"].as_string() == "model_started",
                 )
             )
+    finally:
+        runtime.close()
+
+
+def test_service_shutdown_preserves_an_inflight_turn_for_startup_recovery(tools):
+    import asyncio
+    from threading import Event
+
+    entered = Event()
+
+    class InflightModel(Responses):
+        async def respond(self, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+    research = create(tools)
+    runtime = AssistantRuntime(tools.service, tools.config, lambda: InflightModel([]))
+    task = start(runtime, research, "检验组内差异。")
+    try:
+        runtime.submit("alice", research["id"], task)
+        assert entered.wait(timeout=10)
+    finally:
+        runtime.close()
+    runtime.store.recover()
+    interrupted = runtime.store.get("alice", research["id"], task["id"])
+    assert interrupted["status"] == "interrupted"
+    assert interrupted["delegated_request"]["text"] == "检验组内差异。"
+
+
+def test_inflight_restart_and_duplicate_continue_deliver_only_one_result(tools):
+    from grammosaic.assistant.tasks.store import TaskCommand
+
+    research = create(tools)
+    runtime = AssistantRuntime(tools.service, tools.config)
+    store = runtime.store
+    try:
+        task = start(runtime, research, "请解释上一步的比较。")
+        task_id, original = task["id"], task["generation"]
+        assert store.write(task_id, original, "model_started", {"call_id": "inflight"}, status="running")
+        store.recover()
+        store.recover()
+        interrupted = store.get("alice", research["id"], task_id)
+        assert interrupted["status"] == "interrupted"
+        command = TaskCommand(operation_id=str(uuid4()), expected_version=interrupted["version"])
+        resumed = store.command("alice", research["id"], "continue", command, task_id)
+        replay = store.command("alice", research["id"], "continue", command, task_id)
+        assert replay["generation"] == resumed["generation"] > original
+        assert not store.write(task_id, original, "result", {"text": "迟到的回答"}, status="succeeded")
+        assert store.write(task_id, resumed["generation"], "result", {"text": "当前回答"}, status="succeeded")
+        assert not store.write(task_id, resumed["generation"], "result", {"text": "重复的回答"}, status="succeeded")
+        store.recover()
+        with store.database.session() as session:
+            events = list(session.scalars(select(EventRow).where(EventRow.task_id == task_id)))
+        assert [e.payload["data"]["text"] for e in events if e.payload["kind"] == "result"] == ["当前回答"]
+        unknown = [e.payload["data"] for e in events if e.payload["kind"] == "external_call_unknown"]
+        assert len(unknown) == 1 and unknown[0]["call_id"] == "inflight"
+        assert unknown[0]["automatic_replay"] is False
     finally:
         runtime.close()
 
@@ -1151,6 +1210,9 @@ def test_explicit_parent_conversation_survives_unrelated_recent_turns(tools):
         texts = [e.get("text") for e in history]
         assert "原问题与精确限定" in texts and "原解释全文，不截断。" in texts
         assert "另一个局部问题0" not in texts
+        branch = recent_history(tools.service, "alice", research["id"], current["id"], branch_only=True)
+        assert {entry["task_id"] for entry in branch} == {parent["id"]}
+        assert {"原问题与精确限定", "原解释全文，不截断。"} <= {entry.get("text") for entry in branch}
     finally:
         runtime.close()
 

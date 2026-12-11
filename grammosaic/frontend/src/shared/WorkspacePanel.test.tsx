@@ -305,16 +305,20 @@ it("retains both dimensions of a resized floating window when reopened and resto
   );
   const view = render(<Panel mounted={vi.fn()} />);
   const panel = screen.getByRole("complementary");
-  expect(panel.style.right).toBe("24px");
+  const host = panel.parentElement!;
+  expect(host.dataset.floatingEdge).toBe("right");
   panel.style.width = "510px";
   panel.style.height = "420px";
-  Object.defineProperty(panel, "offsetWidth", { value: 510 });
+  Object.defineProperty(panel, "offsetWidth", { value: 400 });
   Object.defineProperty(panel, "offsetHeight", { value: 420 });
   // Native CSS resizing notifies the observer for both dimensions.
   act(() => resized());
+  expect(host.style.getPropertyValue("--floating-width")).toBe("510px");
   collapse();
+  expect(host.dataset.floatingEdge).toBeUndefined();
   fireEvent.click(screen.getByRole("button", { name: "打开研究助手" }));
   expect(panel.style.width).toBe("510px");
+  expect(host.dataset.floatingEdge).toBe("right");
   expect(panel.style.height).toBe("420px");
   view.unmount();
   render(<Panel mounted={vi.fn()} />);

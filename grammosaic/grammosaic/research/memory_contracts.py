@@ -26,7 +26,11 @@ def record_reading(entry):
     else:
         status, action = entry.status, entry.action
         record_type, closure = entry.record_type, entry.closure_review
-    if status == "superseded" or action == "retire":
+    if (
+        status == "superseded"
+        or action == "retire"
+        or (entry.get("superseded_by") if isinstance(entry, dict) else entry.superseded_by)
+    ):
         return "history"
     if closure is not None:
         return "closure"

@@ -18,7 +18,7 @@ import {
 } from "./AssistantActivity";
 import { FloatingWorkHud } from "./FloatingWorkHud";
 import { ResearchMarkdown } from "./ResearchMarkdown";
-import { activeTask, comparisonDeliveryLabel, labels, type Event, type Task } from "./taskState";
+import { activeTask, comparisonDeliveryLabel, labels, readableWorkLabel, type Event, type Task } from "./taskState";
 import "./research-work-status.css";
 
 type Delegation = components["schemas"]["ResearchDelegation"];
@@ -234,6 +234,7 @@ function jobActivity(job: RelationshipJob) {
 
 export type ResearchWorkStatusProps = {
   usagePaused?: boolean;
+  usagePauseReason?: string;
   discussionVisible?: boolean;
   submitting?: boolean;
   connectionError?: string;
@@ -255,6 +256,7 @@ export type ResearchWorkStatusProps = {
 /** Research-wide work summary with the original discussion and records on demand. */
 export function ResearchWorkStatus({
   usagePaused = false,
+  usagePauseReason,
   discussionVisible = false,
   submitting = false,
   connectionError,
@@ -357,7 +359,9 @@ export function ResearchWorkStatus({
       (value) => value.id === task?.delegation_id || value.task_id === task?.id,
     ) ?? (!task ? newest(study.server.delegations ?? []) : undefined);
   const foreground = task && liveTask(task) ? task : undefined;
-  const phase = foreground && assistantPhase(foreground, activity.events);
+  const phase = foreground && assistantPhase(foreground, activity.events, {
+    materials: Object.fromEntries((study.server.materials ?? []).map(item => [item.id, item.name])),
+  });
   const queuedQuestion = foreground?.status === "running" && tasks.find(
     (item) => item.origin === "user" && !item.worker && item.status === "queued",
   );
@@ -524,6 +528,8 @@ export function ResearchWorkStatus({
         currentDelegation?.deliverable === "analysis_result"
       ? "正在解释已保存的拟合结果"
       : summary;
+  const activePhase = phase?.event && foreground?.status === "running" &&
+    ["model_progress", "tool_started", "tool_completed", "code_work"].includes(phase.event.kind);
   const primary = workUnknown
     ? "暂时无法确认工作状态"
     : pendingSubmission
@@ -531,7 +537,7 @@ export function ResearchWorkStatus({
       : groupSummary && !pending.some(question => question.blocking) && !stopped
         ? groupSummary
       : foreground
-        ? foregroundSummary
+        ? (!activePhase && !discussionVisible && readableWorkLabel(foreground)) || foregroundSummary
         : taskWarning ||
           (task?.result?.report_review_wait ? summary : undefined) ||
           activeBackground?.text || backgroundWarning || summary;
@@ -695,7 +701,7 @@ export function ResearchWorkStatus({
   const mainSummary = (
     <>
       {usagePaused && !activeBackground && !foreground && !workUnknown
-        ? [groupSummary, "助手已达用量上限，已暂停"].filter(Boolean).join(" · ")
+        ? [groupSummary, usagePauseReason === "usage-unavailable" ? "调用用量待核对，助手已暂停" : "助手已达用量上限，已暂停"].filter(Boolean).join("，")
         : primary}
       {workUnknown && lastUpdatedAt && (
         <>
@@ -715,7 +721,7 @@ export function ResearchWorkStatus({
   const extraStatus = [
     submitting && foreground ? "正在确认发送" : "",
     queuedQuestion ? "你的消息已收到，等待接续" : "",
-    pending.length ? `待回答 · ${pending.length}` : "",
+    pending.length ? `有 ${pending.length} 项待回答` : "",
     questionError ? "待答状态待确认" : "",
     secondaryWarning,
     secondaryWork,
@@ -747,7 +753,7 @@ export function ResearchWorkStatus({
           aria-label={questionError ? "上次读取的问题" : "待回答的研究问题"}
         >
           <strong>
-            {questionError ? "上次读取的问题" : `待回答 · ${pending.length}`}
+            {questionError ? "上次读取的问题" : `有 ${pending.length} 项待回答`}
           </strong>
           <ul>
             {knownQuestions.map((question) => (
@@ -1010,7 +1016,7 @@ export function ResearchWorkStatus({
                 : openDetails
             }
           >
-            待回答 · {pending.length}
+            有 {pending.length} 项待回答
           </button>
         )}
         {questionError && (

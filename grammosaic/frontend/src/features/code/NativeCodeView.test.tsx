@@ -16,7 +16,7 @@ import {
   type CodeArtifact,
   type NativeView,
 } from "../../shared/api/code";
-vi.mock("../../shared/api/code", () => ({ codeApi: { view: vi.fn(), saveChart: vi.fn() } }));
+vi.mock("../../shared/api/code", () => ({ codeApi: { view: vi.fn(), saveChart: vi.fn(), read: vi.fn(), text: vi.fn() } }));
 afterEach(cleanup);
 const artifact = {
   name: "figure.view.json",
@@ -427,6 +427,17 @@ it("reapplies a repeated explicit original reference while background renders pr
   await waitFor(() => expect(mark.getAttribute("aria-pressed")).toBe("true"));
 });
 
+it("keeps the local selection when the persisted reading returns null for an omitted selection", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue(value);
+  const {rerender} = render(<NativeCodeView run={run} artifact={artifact}/>);
+  const mark = await screen.findByRole("button", {name: "A · two: 0.75"});
+  fireEvent.click(mark);
+  rerender(<NativeCodeView run={run} artifact={artifact} selectionIds={null}/>);
+  expect(mark.getAttribute("aria-pressed")).toBe("true");
+  rerender(<NativeCodeView run={run} artifact={artifact} selectionIds={undefined}/>);
+  expect(mark.getAttribute("aria-pressed")).toBe("true");
+});
+
 it("highlights the aggregate without returning additional members to a domain selection", async () => {
   const members = [
     { visualization_id: "domain", keys: ["society:2", "society:3"] },
@@ -816,8 +827,84 @@ it("opens an aggregate's saved population and carries only the requested subset 
     await screen.findByText("2 种语言 · 2 条选中记录");
     expect(fetch.mock.lastCall?.[0]).toContain("/upstream/distribution/members.csv?glottocode_column=member_code");
     expect(JSON.parse(String(fetch.mock.lastCall?.[1]?.body))).toEqual([1, 5]);
-    expect(onReference).toHaveBeenLastCalledWith({kind:"code", run_id:"upstream", artifact_name:"members.csv", row_indices:[1,5]});
+    await waitFor(() => expect(onReference).toHaveBeenLastCalledWith({kind:"code", run_id:"upstream", artifact_name:"members.csv", row_indices:[1,5]}));
     fireEvent.click(screen.getByRole("button", {name:"← 返回图表"}));
     expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({selection_ids:["original"]}));
   } finally { fetch.mockRestore(); }
+});
+
+it("opens each selected bar's own member rows for reading, discussion and geography", async () => {
+  const marks = [
+    {id: "language", title: "按语言", table: "languages.csv", runId: "earlier", row: 4,
+      unit: "语言", members: [0, 2]},
+    {id: "pair", title: "按配对", table: "pairs.csv", runId: "recent", row: 7,
+      unit: "语言—社会配对", members: [0, 1]},
+  ];
+  const selections = marks.map(mark => ({
+    id: mark.id, label: mark.title, unit: "汇总柱",
+    sources: [
+      {...value.chart.source, row_indices: [mark.row]},
+      {run_id: mark.runId, artifact_name: mark.table, row_indices: mark.members,
+        glottocode_column: "glottocode", member_unit: mark.unit, sample_members: true},
+    ],
+  }));
+  vi.mocked(codeApi.view).mockResolvedValue({...value, selections});
+  vi.mocked(codeApi.read).mockImplementation(async (_study, runId) => {
+    const mark = marks.find(mark => mark.runId === runId)!;
+    return {artifacts: [{name: mark.table, url: "/api/" + mark.table}]} as CodeRun;
+  });
+  vi.mocked(codeApi.text).mockImplementation(async url => url.endsWith("pairs.csv")
+    ? "glottocode,society\nlang1234,village A\nlang1234,village B" // Two records, one language.
+    : "glottocode,language\nlang1234,first\nlang2345,omitted\nlang3456,third");
+  const geography = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+    records: 2, unidentified_records: 0, points: [], topology: {languages: [], language_count: 1},
+  })));
+  const attach = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
+  try {
+    render(<NativeCodeView run={run} artifact={artifact} />);
+    fireEvent.click(await screen.findByRole("button", {name: "A · one: 0.25"}));
+    fireEvent.click(screen.getByRole("button", {name: "A · two: 0.75"}), {shiftKey: true});
+    const picker = screen.getByRole("combobox", {name: "查看成员"});
+    const options = [...(picker as HTMLSelectElement).options];
+    expect(options.map(o => o.textContent)).toEqual([
+      "按语言（languages.csv，2 条记录，单位：语言）",
+      "按配对（pairs.csv，2 条记录，单位：语言—社会配对）",
+    ]);
+    fireEvent.click(screen.getByRole("button", {name: "查看所选成员 · 2 条"}));
+    expect(await screen.findByRole("cell", {name: "third"})).toBeTruthy();
+    expect(screen.queryByRole("cell", {name: "omitted"})).toBeNull();
+    fireEvent.change(picker, {target: {value: options[1].value}});
+    expect(await screen.findByRole("cell", {name: "village B"})).toBeTruthy();
+    expect(screen.queryByRole("cell", {name: "third"})).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "引用到对话"}));
+    expect(attach.mock.lastCall?.[0].detail.references).toEqual([{
+      kind: "code", run_id: "recent", artifact_name: "pairs.csv", row_indices: [0, 1],
+    }]);
+    fireEvent.click(screen.getByRole("button", {name: "探索选区分布"}));
+    expect(await screen.findByText("1 种语言 · 2 条选中记录（记录单位为语言—社会配对）")).toBeTruthy();
+    expect(geography.mock.lastCall?.[0]).toContain("/recent/distribution/pairs.csv");
+    expect(JSON.parse(String(geography.mock.lastCall?.[1]?.body))).toEqual([0, 1]);
+  } finally {
+    geography.mockRestore();
+    window.removeEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
+  }
+});
+
+it("reads saved members with no mapped language column and offers only the available operations", async () => {
+  const original = value.selections![0];
+  vi.mocked(codeApi.view).mockResolvedValue({...value, selections: [{
+    ...original, sources: [...original.sources, {
+      artifact_name: "societies.csv", row_indices: [1], sample_members: true, member_unit: "社会",
+    }],
+  }]});
+  vi.mocked(codeApi.read).mockResolvedValue({artifacts: [{name: "societies.csv", url: "/api/societies.csv"}]} as CodeRun);
+  vi.mocked(codeApi.text).mockResolvedValue("society,period\nA,1700\nB,1800");
+  render(<NativeCodeView run={run} artifact={artifact} />);
+  fireEvent.click(await screen.findByRole("button", {name: "A · two: 0.75"}));
+  expect(screen.queryByRole("button", {name: /探索.*分布/})).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "查看所选成员 · 1 条"}));
+  expect(await screen.findByRole("cell", {name: "B"})).toBeTruthy();
+  expect(screen.queryByRole("cell", {name: "A"})).toBeNull();
+  expect(screen.queryByRole("button", {name: /探索.*分布/})).toBeNull();
 });

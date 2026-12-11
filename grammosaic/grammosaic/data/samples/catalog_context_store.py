@@ -6,6 +6,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from research_data.source_catalog import MEASUREMENT_SOURCES
+
 from grammosaic.data.samples.catalog_context import CATALOG_CONTEXT_VERSION
 from grammosaic.data.sources.frozen import FrozenFiles
 
@@ -116,7 +118,7 @@ class CatalogContextReader:
             raise ValueError("Invalid catalog page")
         where, values = [], []
         if source is not None:
-            if source not in {"grambank", "wals", "dplace"}:
+            if source not in MEASUREMENT_SOURCES:
                 raise ValueError("Unknown catalog source")
             where.append("source=?")
             values.append(source)

@@ -181,8 +181,10 @@ export function WorkspacePanel({
               !element.style.height
             )
               return;
-            const width = element.offsetWidth,
-              height = element.offsetHeight;
+            // Native resize writes pixel dimensions inline. The drawn box can
+            // be temporarily smaller while sharing the stage with a chart.
+            const width = parseFloat(element.style.width),
+              height = parseFloat(element.style.height);
             if (width < 280 || height < 300) return;
             setLayout((old) =>
               old.floatingWidth === width && old.floatingHeight === height
@@ -211,12 +213,16 @@ export function WorkspacePanel({
   };
   const floatingStyle: CSSProperties = position
     ? { left: position.x, top: position.y, right: "auto" }
-    : { [side]: side === "left" ? 72 : 24, top: 108 };
+    : { [side]: side === "left" ? 72 : "var(--floating-right)", top: 108 };
   return (
     <div
       className={`workspace-panel-host ${dockSide}${open && pinned ? " is-docked" : ""}`}
       data-placement={pinned ? layout.placement : "floating"}
-      style={{ "--aux-width": `${layout.width}px` } as CSSProperties}
+      data-floating-edge={open && !pinned && !position ? side : undefined}
+      style={{
+        "--aux-width": `${layout.width}px`,
+        "--floating-width": `${layout.floatingWidth ?? layout.width}px`,
+      } as CSSProperties}
     >
       <aside
         ref={panel}

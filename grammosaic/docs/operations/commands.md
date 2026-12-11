@@ -37,7 +37,7 @@ export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
 | 生成前端类型（HTTP 契约导出后） | `npm run generate:api --prefix frontend` |
 | 按需导出工具契约 | `python -m scripts.dev.export_tools "$GRAMMOSAIC_RUNTIME_ROOT/tool-contracts.json"` |
 
-四项目同级放置时，文档检查同时核对仓库首页、三个科研基础项目的维护文档、应用手册和接口说明。分发前在只含入库文件的干净副本中再运行同一命令，可发现依赖本机研究记录或资产的失效链接。
+四项目同级放置时，文档检查同时核对仓库首页、三个科研基础项目的维护文档、系统设计说明和接口说明。分发前在只含入库文件的干净副本中再运行同一命令，可发现依赖本机研究记录或资产的失效链接。
 
 相关测试命令接收源码路径；指定测试文件使用下一行命令。不默认全量检查、数据重建或拟合。契约导出应在上述隔离环境执行，生成的科学资源清单放在任务 runtime，不提交到 docs。
 
@@ -54,7 +54,9 @@ export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
 
 ## 启动与安装
 
-仅在明确要求启动时，在隔离环境下完成初始化和前端构建，再执行 `bash scripts/dev/run_api.sh`。入口使用当前源码与 `frontend/dist`，在 **9019** 同时提供前端和 API，不读取旧 release 配置，不在启动时预热检索。它拒绝主研究库及任务目录外的数据库。改变前端源码后重新构建即可；Vite 的 `dev`／`preview` 保留为可选前端调试工具，其 API 默认代理至9019，日常使用无需额外端口。
+初始化隔离研究库后，在两个终端分别运行 `bash scripts/dev/run_api.sh` 和 `npm --prefix frontend run dev`。开发 API 默认监听 **127.0.0.1:9022**，Vite 在 **127.0.0.1:5187** 提供热更新并转发同源 API 请求。修改 API 端口时，在两个终端设置相同的 `GRAMMOSAIC_API_PORT`。只调试前端时可用 `GRAMMOSAIC_API_TARGET` 显式指定现有 API。开发脚本只接受任务目录内的 SQLite 研究库。
+
+开发 API 使用当前运行根目录的 `cli-state/development`，首次启动需按模型连接说明在这个目录完成 CLI 登录。开发 API 通过已登录的 Codex CLI 使用 GPT-6.2 Sol 持续线程。集成测试通常注入受控模型响应；通过开发工作台提交真实助手任务会使用服务账户的模型额度。盲读试验可在隔离研究库显式运行 `GRAMMOSAIC_CODEX_SOL=blind bash scripts/dev/run_api.sh`，每个模型步骤使用独立会话。[模型连接](operations.md#模型连接)
 
 正式内部发布使用 `python -m scripts.ops.publish_internal`，需要单独的发布请求；从开发 shell 发布前应移除本次隔离配置，检查实际目标，不能把测试库发布为正式研究库。发布与恢复说明见[运行说明](operations.md)。
 

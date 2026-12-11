@@ -150,6 +150,9 @@ def test_saved_artifacts_keep_original_targets(delivery_lab):
         s.add(CodeRunRow(id="code", research_id=rid, operation_id="op", payload={}))
         s.add(RelationshipPlanRow(id="plan", research_id=rid, revision=1, payload={}))
         s.flush()
+        seal = {"input_id": "input", "input_job_id": "source", "content_result_id": "content"}
+        s.add(RelationshipJobRow(id="source", kind="input", status="ready", generation=1, research_id=rid,
+                                 plan_id="plan", binding={}, payload={"input_id": "input"}))
         s.add(
             RelationshipJobRow(
                 id="run",
@@ -158,7 +161,7 @@ def test_saved_artifacts_keep_original_targets(delivery_lab):
                 kind="run",
                 status="succeeded",
                 generation=1,
-                payload={},
+                payload={**seal, "result_handle": "result"},
                 binding={},
             )
         )
@@ -167,7 +170,7 @@ def test_saved_artifacts_keep_original_targets(delivery_lab):
             RelationshipResultRow(
                 id="result",
                 run_id="run",
-                payload={"input_id": "input", "content_result_id": "content"},
+                payload={**seal, "generation": 1},
             )
         )
         row = s.get(ReportRow, "final")
@@ -308,8 +311,12 @@ def test_latest_saved_report_only_projects_identity_without_inheriting_closure(d
 
 
 def test_result_delivery_uses_saved_mandate_and_published_generation(delivery_lab):
-    from grammosaic.app.storage import RelationshipJobRow, RelationshipPlanRow, RelationshipResultRow
-    from grammosaic.research.delivery import task_products
+    from grammosaic.app.storage import (
+        RelationshipJobRow,
+        RelationshipPlanRow,
+        RelationshipResultRow,
+    )
+    from grammosaic.research.delivery import research_deliveries
 
     _, _, rid, service, _ = delivery_lab
     with service.database.session() as session:
@@ -321,21 +328,31 @@ def test_result_delivery_uses_saved_mandate_and_published_generation(delivery_la
         ]}
         session.add(RelationshipPlanRow(id="spec", research_id=rid, revision=1, payload={}))
         session.flush()
+        session.add(RelationshipJobRow(id="prepared", research_id=rid, plan_id="spec", kind="input",
+                    status="ready", generation=1, binding={}, payload={"input_id": "input-id"}))
+        published = {
+            "input_job_id": "prepared", "input_id": "input-id", "content_result_id": "sealed",
+        }
         session.add(RelationshipJobRow(id="fit", research_id=rid, plan_id="spec", kind="run",
-                    status="succeeded", generation=2, binding={}, payload={"result_handle": "published"}))
+                    status="running", generation=2, binding={},
+                    payload={"result_handle": "published", **published}))
         session.flush()
         for identity, generation in [("old", 1), ("published", 2)]:
-            session.add(RelationshipResultRow(id=identity, run_id="fit", payload={"generation": generation}))
+            session.add(RelationshipResultRow(id=identity, run_id="fit",
+                        payload={"generation": generation, **published}))
         session.flush()
-        products = task_products(session, research)
+        products = research_deliveries(session, research).by_task
         assert "earlier" not in products
         item, = products["explainer"]
         assert (item.label, item.target.id, item.target.result_id) == ("Frozen comparison", "fit", "published")
+        row = session.get(RelationshipResultRow, "published")
+        row.payload = {**row.payload, "input_id": "changed"}
+        assert "explainer" not in research_deliveries(session, research).by_task
 
 
 def test_corrected_finding_opens_the_cited_figure_from_an_earlier_run(delivery_lab):
     from grammosaic.app.storage import CodeRunRow
-    from grammosaic.research.delivery import task_products
+    from grammosaic.research.delivery import research_deliveries
 
     _, _, rid, service, _ = delivery_lab
     with service.database.session() as session:
@@ -350,5 +367,65 @@ def test_corrected_finding_opens_the_cited_figure_from_an_earlier_run(delivery_l
             "targets": [{"kind": "code", "id": "figures", "artifact_name": "two"}],
         }))
         session.flush()
-        item, = task_products(session, research)["follow-up"]
+        item, = research_deliveries(session, research).by_task["follow-up"]
         assert (item.target.kind, item.target.id, item.target.artifact_name) == ("code", "figures", "two")
+        assert item.artifact_category == "figure"
+
+
+def test_task_product_types_follow_original_metadata_even_when_names_suggest_otherwise(delivery_lab):
+    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.research.delivery import research_deliveries
+
+    _, _, rid, service, _ = delivery_lab
+    with service.database.session() as session:
+        research = session.get(ResearchRecord, rid)
+        session.add(CodeRunRow(id="unclear-names", operation_id="save", research_id=rid, payload={
+            "status": "succeeded", "source_task": "source", "title": "Sample checks", "artifacts": [
+                {"name": "frequencies.png", "media_type": "text/csv"},
+                {"name": "distribution.csv", "media_type": "image/webp"},
+                {"name": "pairing.json", "media_type": "application/json", "pairing_counts": {}},
+            ],
+        }))
+        session.flush()
+        products = research_deliveries(session, research).by_task["source"]
+        assert {item.target.artifact_name: item.artifact_category for item in products} == {
+            "frequencies.png": "table", "distribution.csv": "figure", "pairing.json": "work",
+        }
+
+
+def test_reply_file_citation_resolves_across_turns_without_reassigning_delivery(clients):
+    from urllib.parse import quote
+
+    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.assistant.tasks.session import new_turn
+
+    client, other, _ = clients
+    study = create(client)
+    rid = study["id"]
+    service = client.app.state.relationships.research
+    base = f"/api/researches/{rid}/code-runs/original/files/"
+    public, private = "data/语言 名单.csv", "internal/private.csv"
+    href = "\u200b" + base + quote(public)
+    with service.database.session() as session:
+        research = session.get(ResearchRecord, rid)
+        source = new_turn(session, research, owner=research.owner_id, question="原分析", resources={})
+        source.status = "stopped"
+        session.add(CodeRunRow(id="original", research_id=rid, operation_id="run",
+            payload={"status": "succeeded", "execution_origin": {"task_id": source.id},
+                     "artifacts": [{"name": name, "url": base + quote(name),
+                                    "media_type": "text/csv", "size": 12} for name in (public, private)]}))
+        text = f"[清单]({href}) [私有]({base}{private}) [无原件]({base}absent.csv)"
+        followup = new_turn(session, research, owner=research.owner_id, question="核对", resources={},
+                            parent_id=source.id, extra={"input": study, "result": {"text": text}})
+        followup.status = "succeeded"
+        task_id = followup.id
+        session.commit()
+    root = f"/api/researches/{rid}/tasks"
+    for response in (client.get(f"{root}/{task_id}"), client.get(root, params={"view": "workbench"})):
+        assert response.status_code == 200, response.text
+        value = response.json()
+        task = next(t for t in value if t["id"] == task_id) if isinstance(value, list) else value
+        link, = task["reply_links"].values()
+        assert (link["id"], link["artifact_name"]) == ("original", public)
+        assert not task["products"]
+    assert other.get(f"{root}/{task_id}").status_code == 404

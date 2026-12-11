@@ -31,7 +31,7 @@ import {
   commonSpatialCoverage,
   selectionExcludedSite,
 } from "./explorationMap";
-import { availabilityLabel } from "./wideMap";
+import { availabilityLabel } from "./sampleReasons";
 import { SpatialReadingLegend } from "./SpatialReadingLegend";
 import "./domain-visualization.css";
 
@@ -162,7 +162,9 @@ export function DomainVisualization({
 }) {
   const [view, setView] = useState<DomainView>(initialView ?? value.view);
   const [selectionName, setSelectionName] = useState<string>();
-  const openingKeys = objectKeys === undefined ? value.initial_object_keys : objectKeys;
+  const openingKeys = objectKeys ?? (initialPattern != null
+    ? explorationPatternObjects(value.data.descriptive.sample_sites ?? [], initialPattern)
+    : objectKeys === undefined ? value.initial_object_keys : null);
   const [selected, setSelected] = useState<string[]>(openingKeys ?? []);
   const [selectedCoverage, setSelectedCoverage] = useState(
     initialCoverage ?? null,
@@ -191,11 +193,11 @@ export function DomainVisualization({
   const [selectedPattern, setSelectedPattern] = useState<Record<
     string,
     string
-  > | null>(null);
+  > | null>(initialPattern ?? null);
   const data = value.data;
   const sites = data.descriptive.sample_sites ?? [];
   const [observationMaterialId, setObservationMaterialId] = useState(
-    initialObservationMaterialId ?? null,
+    initialObservationMaterialId ?? (initialPattern != null ? "__common__" : null),
   );
   const showView = (next: DomainView) => {
     if (

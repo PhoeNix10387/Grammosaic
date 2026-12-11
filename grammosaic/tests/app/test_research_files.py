@@ -21,6 +21,38 @@ def upload(client, rid, body, filename="数据.csv", purpose="data", operation=N
     )
 
 
+def test_uploaded_sample_guide_reopens_original_beyond_preview(clients):
+    import json
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    original = b"key,period,score\n001,1950,0\n001,1970,NA\n,1990,8\n"
+    item = upload(client, rid, original).json()
+    root = f"/api/researches/{rid}"
+    response = client.get(root + f"/files/{item['id']}/content", params={"limit": 1})
+    response.raise_for_status()
+    preview = response.json()
+    assert preview["rows"] == [["001", "1950", "0"]]
+    assert preview["source"]["sha256"] == item["sha256"] and preview["next_offset"] == 1
+    run = client.post(root + "/code-runs", json={
+        "operation_id": uuid4().hex,
+        "title": "Inspect uploaded source record identities",
+        "language": "python",
+        "files": [{"kind": "upload", "name": "observations.csv", "file_id": item["id"]}],
+        "code": (
+            "import csv,json\n"
+            "with open('files/observations.csv', newline='') as f:\n"
+            "    rows = [[i, r['key'], r['period'], r['score']]"
+            " for i, r in enumerate(csv.DictReader(f))]\nprint(json.dumps(rows))"
+        ),
+    })
+    run.raise_for_status()
+    assert run.json()["status"] == "succeeded", run.json()["stderr"]
+    assert json.loads(run.json()["stdout"]) == [
+        [0, "001", "1950", "0"], [1, "001", "1970", "NA"], [2, "", "1990", "8"],
+    ]
+
+
 def test_originals_retry_scope_and_research_catalog(clients):
     a, b, config = clients
     rid, other = create(a)["id"], create(a)["id"]

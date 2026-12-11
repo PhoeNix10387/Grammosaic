@@ -152,3 +152,28 @@ def test_weights_on_real_repeated_languages_do_not_change_membership(foundation_
     for row in weighted["members"]:
         totals[row["language_key"]] += row["weight"]
     assert all(abs(w - 1) < 1e-12 for w in totals.values())
+
+    stages = unweighted["formation"]["stages"]
+    joint = next(s for s in stages if s["stage"] == "joint_usable")
+    assert (joint["count"], joint["language_count"], joint["total_weight"]) == (143, 110, 110)
+    def formation(**args):
+        page = client.post(root + "/samples/read", json={
+            "sample_ref": ref, "view": "formation", "stage": "joint_usable", **args,
+        })
+        page.raise_for_status()
+        return page.json()["formation_rows"]
+
+    # Cross an internal storage page boundary and compare weights by endpoint.
+    first = formation(limit=127)
+    last = formation(offset=127, limit=20)
+    assert first[-1:] + last == formation(offset=126, limit=20)
+    assert {(r["language_key"], r["society_key"]): r["weight"] for r in first + last} == {
+        (r["language_key"], r["society_key"]): r["weight"] for r in weighted["members"]
+    }
+    records = formation(stage="source_records", column_id=columns[0], limit=1)
+    assert records[0]["observation_id"] and records[0]["location"]["table"]
+    other = client.post(root + "/data-connections/read", json={
+        "kind": "coverage", "measurement_ids": columns[::-1],
+    })
+    other.raise_for_status()
+    assert other.json()["summary"]["matched_sample"]["sample_ref"] == ref

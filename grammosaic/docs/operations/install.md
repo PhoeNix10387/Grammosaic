@@ -1,6 +1,6 @@
 # 从干净副本部署工作台
 
-以下步骤适用于新安装，使用 Python 3.12、uv、Node.js 24 和 npm。起点是包含四个项目的仓库根目录。启动后，前端和 API 共用本机 9019 端口。
+以下步骤适用于新安装，使用 Python 3.12、uv、Node.js 24 和 npm。起点是包含四个项目的仓库根目录。以下步骤在本机分别启动前端和 API。
 
 ## 安装依赖与构建前端
 
@@ -28,11 +28,11 @@ export GRAMMOSAIC_RESEARCH_DATA_ROOT="$PWD/runtime/public-data"
 
 ## 配置、初始化与启动
 
-在部署环境设置自己的 `GRAMMOSAIC_REGISTRATION_INVITE_CODE`，供新用户注册。要让研究助手回复，还需配置所选供应商的密钥。默认 PARATERA 使用 `PARATERA_API_KEY`。私密值通过环境或私密配置文件提供。[配置示例](../../.env.example)
+在部署环境设置自己的 `GRAMMOSAIC_REGISTRATION_INVITE_CODE`，供新用户注册。研究助手默认通过持续会话调用 GPT-6.2 Sol。运行 API 的操作系统账户需要安装支持该模型的 Codex CLI，并完成登录。在实际运行根目录的 `cli-state/production` 中为服务配置 CLI 登录，用同一个 `CODEX_HOME` 运行 `codex login status` 检查登录状态，并确认模型授权、网络访问和线程状态的持久存储。浏览器用户通过工作台账号登录。邀请码和 CLI 登录状态存放于各自的私密位置。[配置示例](../../.env.example) · [模型连接](operations.md#模型连接)
 
 ```bash
 .venv/bin/python -m scripts.ops.initialize_workspace
-.venv/bin/python -m uvicorn scripts.ops.serve_workspace:create_development_app --factory --host 127.0.0.1 --port 9019
+.venv/bin/python -m uvicorn scripts.ops.serve_workspace:create_development_app --factory --host 127.0.0.1 --port 9022
 ```
 
-打开[本机工作台](http://localhost:9019/)，用邀请码注册并登录。以后在同一应用目录启动时，沿用相同的资料路径、凭据与研究库即可。此入口服务本机浏览器；使用 PM2 发布、备份或恢复已有部署，见[运行与恢复](operations.md)。
+在第二个终端进入同一应用目录，运行 `npm --prefix frontend run preview`，打开[本机工作台](http://localhost:5187/)，用邀请码注册并登录。以后在同一应用目录启动时，沿用相同的资料路径、凭据与研究库即可。此入口服务本机浏览器；使用 PM2 发布、备份或恢复已有部署，见[运行与恢复](operations.md)。

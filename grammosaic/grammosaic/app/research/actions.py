@@ -5,7 +5,7 @@ import json
 from copy import deepcopy
 from uuid import uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from grammosaic.app.relationships.contracts import (
     AuthorizeRun,
@@ -66,6 +66,9 @@ class ResearchActionService:
             )
         ):
             raise StaleVersionError("原助手任务已停止、失败或进入其他执行代次。")
+        from grammosaic.assistant.tasks.turn_changes import record_turn_changes
+
+        record_turn_changes(session, task)
         frozen = task.payload["input"]
         origin = c.ActionOrigin(
             **context.model_dump(),
@@ -402,6 +405,7 @@ class ResearchActionService:
                     select(TaskRow).where(
                         TaskRow.research_id == research_id,
                         TaskRow.payload["parent_id"].as_string() == current.id,
+                        func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False),
                         TaskRow.payload["session_context"]["continuation_from"]["reason"]
                         .as_string()
                         .in_({"research_action", "background_work", "background_delivery"}),
@@ -438,7 +442,7 @@ class ResearchActionService:
             question = c.QuestionOut.model_validate(row.payload)
             try:
                 _, current, _ = self._question_origin(session, owner, research_id, question)
-            except ConflictError:
+            except (ConflictError, NotFoundError):
                 continue
             if task_id is not None and current.id != task_id:
                 continue
@@ -502,7 +506,7 @@ class ResearchActionService:
                         _, current, _ = self._question_origin(
                             session, owner, research_id, c.QuestionOut.model_validate(p)
                         )
-                    except ConflictError:
+                    except (ConflictError, NotFoundError):
                         pass
                     else:
                         if current.id == context.task_id:

@@ -2,7 +2,8 @@
 
 import json
 from pathlib import Path
-from typing import Literal, get_args
+
+from research_data.source_catalog import PUBLIC_SOURCES, PublicSource, source_directory
 
 from grammosaic.data.samples.preparation import _identity, _key
 from grammosaic.data.samples.readable_utils import object_key
@@ -10,8 +11,6 @@ from grammosaic.data.sources.database import SourceDatabase
 from grammosaic.data.sources.frozen import encoded
 from grammosaic.data.sources.read_assets import PRIMARY, ReadAssets
 from grammosaic.data.variables.structured import _column
-
-PublicSource = Literal["grambank", "wals", "dplace", "glottolog", "autotyp", "edge"]
 
 # Top-level fields for the prepared non-CSVW formats that have no field metadata.
 _FIELDS = {
@@ -103,6 +102,10 @@ def _table_info(db, source, table, schema, counts, domain):
 
 def source_schema(foundation, source, table=None):
     """Describe the exact fields exported by a raw source_table mount, without scanning rows."""
+    if source is None:
+        if table is not None:
+            raise ValueError("Select a source for the requested table")
+        return {"sources": source_directory()}
     with foundation.open(source) as reader:
         names = reader.metadata["tables"]
         entries = []
@@ -146,7 +149,7 @@ def read_source_table(
     Record IDs are the prepared store's exact lookup IDs. Multiple source rows can
     share an ID, and the ordinal is always the original table's one-based ordinal.
     """
-    if source not in get_args(PublicSource):
+    if source not in PUBLIC_SOURCES:
         raise KeyError(f"Unknown public source: {source!r}")
     if table is None and (columns is not None or record_ids is not None or filters):
         raise ValueError("Source field or record selection requires a table")

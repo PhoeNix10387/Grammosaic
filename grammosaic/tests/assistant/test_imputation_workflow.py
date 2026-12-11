@@ -1,0 +1,216 @@
+"""Verify original-unit estimates, masked comparison and addressed audit on installed data."""
+
+import json
+from math import log
+
+import pytest
+
+from grammosaic.assistant.workflows.tool_feedback import compact
+from tests.fixtures.assistant.tools import begin, call
+from tests.fixtures.assistant.tools import tools as tools
+
+
+def test_imputation_returns_only_supported_estimates_and_traceable_donors(tools):
+    ctx = begin(tools)
+    measures = ["grambank:GB079", "grambank:GB080"]
+    source = call(tools, ctx, "data.connections", kind="coverage", measurement_ids=measures)
+    summary = source.data["value"]["summary"]
+    ref = (summary.get("matched_sample") or summary["sample"])["sample_ref"]
+    args = dict(sample_ref=ref, target_column=measures[0], predictor_columns=measures[1:])
+    preview = call(tools, ctx, "exploration.imputation", mode="coverage", **args)
+    receipt = call(
+        tools,
+        ctx,
+        "exploration.imputation",
+        **args,
+        event="GB079-1",
+        seed=42,
+        sensitivity_log_odds=log(2),
+        variance_cluster="family",
+    )
+    value = receipt.data["value"]
+    view = compact(receipt.model_dump())["data"]["value"]
+    assert view["population"] == preview.data["value"]["population"]
+    assert preview.data["value"]["method_references"] == []
+    assert {r["url"] for r in view["method_references"]} >= {
+        "https://doi.org/10.1111/j.1751-5823.2010.00103.x", "https://doi.org/10.1002/9780470316696",
+    }
+    pop = view["population"]
+    assert pop["target_observed"] + pop["target_missing"] == pop["eligible"]
+    assert view["event"]["code"] == "GB079-1"
+    assert "details" not in view and "datasets" not in view["scenarios"][0]
+    audit = value["details"]
+    observed = {
+        u: row["records"][0]["value"]
+        for u, row in audit["population"]["units"].items()
+        if row["target_group"] == "observed"
+    }
+    missing = {
+        u for u, row in audit["population"]["units"].items() if row["target_group"] == "missing"
+    }
+    positives = sum(v == "GB079-1" for v in observed.values())
+    assert view["complete_case"]["estimate"] == pytest.approx(positives / len(observed))
+    assert (
+        set(audit["support"]["supported_missing_unit_ids"])
+        | {u["unit_id"] for u in audit["support"]["unsupported_missing"]}
+        == missing
+    )
+    assert 0 < view["support"]["supported_missing_count"] < len(missing)
+    assert view["support"]["unsupported_missing_count"] > 0
+    for raw in audit["scenarios"].values():
+        for dataset in raw:
+            assert {d["unit_id"] for d in dataset["draws"]} == set(
+                audit["support"]["supported_missing_unit_ids"]
+            )
+            assert all(observed[d["donor_unit_id"]] == d["value"] for d in dataset["draws"])
+            assigned = sum(d["value"] == "GB079-1" for d in dataset["draws"])
+            assert dataset["estimate"] == pytest.approx(
+                (positives + assigned) / dataset["unit_count"]
+            )
+    assert len(view["scenarios"]) == 2
+    assert view["scenarios"][1]["pooled"]["estimate"] >= view["scenarios"][0]["pooled"]["estimate"]
+    for protocol in view["prediction_check"]["protocols"].values():
+        assert protocol["known_target_units"] == len(observed)
+        assert 0 < protocol["paired_scored_units"] <= protocol["masked_units"]
+        assert protocol["paired_donor"]["units"] == protocol["paired_baseline"]["units"]
+    lookup = ctx.results.get
+
+    def read(pointer):
+        ref = receipt.result_ref + "#/data/value/details/" + pointer
+        reading = call(tools, ctx, "evidence.result", result_ref=ref)
+        return compact(reading.model_dump(), result_lookup=lookup)["data"]["value"]
+
+    assert read("population/units")["count"] == len(observed) + len(missing)
+    page = read("missing_cases/supported/0")
+    assert all(row["label"] and row["unit_id"] in missing for row in page["items"])
+    assert page["page_count"] >= 1
+    assert view["complete_case"]["event_count"] == positives
+    draw = read("scenarios/mar/0/draws/0")
+    assert draw["unit_id"] in missing
+    assert read("population/units/" + draw["donor_unit_id"] + "/records/0/value") == draw["value"]
+    assert read("validation/held_out_family/paired_donor/event_reliability/0")["units"] > 0
+    print(
+        json.dumps(
+            {
+                "population": pop,
+                "support": view["support"],
+                "observed_count": positives,
+                "complete_case": view["complete_case"],
+                "scenarios": view["scenarios"],
+                "checks": view["prediction_check"],
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+@pytest.mark.parametrize("kind,event,expected", [("continuous", None, 1.5), ("nominal", 1, 0.25)])
+def test_native_scalars_keep_numeric_values_and_typed_event(monkeypatch, kind, event, expected):
+    from types import SimpleNamespace
+
+    from grammosaic.research import imputation as module
+
+    # Category 1 and string "1" are distinct recorded values.
+    targets = [0, 1, 2, 3, None] if kind == "continuous" else [0, 1, "1", False, None]
+    rows = [
+        dict(unit_id=str(i), target=target, predictors={"x": "a"}, family="F", area="A")
+        for i, target in enumerate(targets)
+    ]
+    pop = SimpleNamespace(
+        sample_ref="s",
+        read_assets_id="r",
+        target="y",
+        predictors=["x"],
+        columns={"x": {"kind": "nominal"}, "y": {"kind": kind}},
+        rows=rows,
+        summary={},
+        details={"units": [{"unit_id": r["unit_id"]} for r in rows]},
+    )
+    monkeypatch.setattr(module, "read_imputation_population", lambda *args, **kw: pop)
+    result = module.imputation(
+        None,
+        None,
+        None,
+        dict(sample_ref="s", target_column="y", predictor_columns=["x"], event=event),
+    )
+    assert result["complete_case"]["estimate"] == expected
+    assert result["support"]["supported_missing_count"] == 1
+    if event is not None:
+        assert result["complete_case"]["event_count"] == 1
+
+
+def test_rank_candidates_inside_folds_on_frozen_grambank(tools):
+    ctx = begin(tools)
+    measures = ["grambank:GB079", "grambank:GB080", "grambank:GB083"]
+    source = call(tools, ctx, "data.connections", kind="coverage", measurement_ids=measures)
+    summary = source.data["value"]["summary"]
+    ref = (summary.get("matched_sample") or summary["sample"])["sample_ref"]
+    reading = call(
+        tools,
+        ctx,
+        "exploration.imputation",
+        sample_ref=ref,
+        target_column=measures[0],
+        predictor_columns=measures[1:],
+        event="GB079-1",
+        selection="training_ranked",
+        seed=42,
+        imputations=10,
+        variance_cluster="family",
+    )
+    value = reading.data["value"]
+    assert (
+        value["prediction_check"]["tested_procedure"] == "reselect_within_each_outer_training_fold"
+    )
+    audit = value["selection"]
+    assert {s["predictor"] for s in audit["candidate_scores"]} == set(measures[1:])
+    assert audit["baseline_supported_count"] > 0 and audit["held_out_count"] < 2173
+    assert (
+        value["population"]["target_observed"] == 2173
+        and value["population"]["target_missing"] == 294
+    )
+    folds = value["details"]["validation"]["held_out_family"]["folds"]
+    freq = value["prediction_check"]["protocols"]["held_out_family"]["training_recipes"]
+    assert sum(recipe["folds"] for recipe in freq) == len(folds)
+    assert all(set(fold["selected_predictors"]) <= set(measures[1:]) for fold in folds)
+    # Stable selection across families can be genuine. Independently reconstruct
+    # the largest outer training set exclusion and check its chosen recipe.
+    from research_methods.imputation import fit_donor_model
+
+    from grammosaic.research.imputation_population import read_imputation_population
+
+    population = read_imputation_population(
+        tools.service,
+        ctx.owner,
+        ctx.research_id,
+        sample_ref=ref,
+        target_column=measures[0],
+        predictor_columns=measures[1:],
+    )
+    fold = max(folds, key=lambda f: len(f["test_unit_ids"]))
+    training = [
+        r
+        for r in population.rows
+        if r["target"] is not None and r["family"] is not None and r["family"] != fold["group"]
+    ]
+    assert len(training) == fold["train_units"]
+    assert {r["unit_id"] for r in training}.isdisjoint(fold["test_unit_ids"])
+    model = fit_donor_model(
+        training,
+        target_kind="categorical",
+        predictor_kinds={k: "categorical" for k in measures[1:]},
+        selection="training_ranked",
+        selection_seed=42,
+    )
+    assert model.selection["selected_predictors"] == fold["selected_predictors"]
+    print(
+        json.dumps(
+            {
+                "final_selection": audit,
+                "family_fold_recipes": sorted({str(f["selected_predictors"]) for f in folds}),
+                "paired": value["prediction_check"]["protocols"]["held_out_family"][
+                    "paired_scored_units"
+                ],
+            }
+        )
+    )

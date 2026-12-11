@@ -5,6 +5,7 @@ import json
 from copy import deepcopy
 
 from tests.fixtures.assistant.actions import action_lab, artifact, start, step
+from tests.fixtures.assistant.native import tool_receipts
 from tests.fixtures.assistant.relationships import owned
 from tests.fixtures.autoresearch import run_observed
 from tests.fixtures.modeling.additive_saved import saved
@@ -102,13 +103,10 @@ def test_contrary_scoring_support_and_unknown_diagnostics_reach_native_model(
     ]
     saved_evidence = artifact(f, row, "analysis.model_comparison")
     assert saved_evidence["data"]["value"] == payload
-    # Inspect native tool output, not a separately assembled test prompt.
-    outputs = [
-        json.loads(item["output"])
-        for item in requests[-1]
-        if item.get("type") == "function_call_output"
-    ]
-    observed = next(item for item in outputs if item.get("tool") == "analysis.model_comparison")
+    observed = next(
+        item for item in tool_receipts(requests[-1])
+        if item.get("tool") == "analysis.model_comparison"
+    )
     assert observed["data"]["value"] == payload
     assert not f.submitted
 

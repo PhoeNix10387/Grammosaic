@@ -1,3 +1,4 @@
+import { availabilityLabel } from "./sampleReasons";
 import { FrozenPreparationMeasurement } from "./FrozenPreparationMeasurement";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
 import { ResearchElement } from "../../shared/ResearchElement";
@@ -24,7 +25,6 @@ import { ClassificationForest } from "./ClassificationForest";
 import { useClassificationTopology } from "./useClassificationTopology";
 import { PreparationSource } from "../results/PreparationSource";
 import {
-  availabilityLabel,
   languageInclusionLabel,
   wideSites,
   wideSiteCoordinates,

@@ -6,6 +6,19 @@ from grammosaic.assistant.tools.handlers.frozen_reviews import FROZEN_REVIEW_REA
 
 
 class EvidenceHandles(SharedHandles):
+    def thread_addresses(self):
+        return {
+            "references": dict(self.references), "locations": dict(self.locations),
+            "objects": {field: dict(items) for field, items in self.object_handles.items() if items},
+        }
+
+    def restore_addresses(self, addresses):
+        self.references.update(addresses.get("references", {}))
+        self.locations.update(addresses.get("locations", {}))
+        for field, items in addresses.get("objects", {}).items():
+            self.object_handles[field].update(items)
+            self.object_addresses[field].update({alias: ref for ref, alias in items.items()})
+
     def register_history(self, value):
         """Short aliases for owned history locators; original bodies remain on demand."""
         if isinstance(value, str) and value.startswith("result:"):

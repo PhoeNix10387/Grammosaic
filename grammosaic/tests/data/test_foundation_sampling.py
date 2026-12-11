@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from grammosaic.data.exploration.sampling import select_sample
+from grammosaic.data.exploration.sampling import coverage_stages, select_sample
 from grammosaic.errors import InvalidInputError
 
 
@@ -64,6 +64,16 @@ def test_multiple_societies_require_every_selected_value_and_reweight(assets):
     rows = [observation("y", "gb:l", "language")]
     rows += [observation(v, key, "society") for v in ["x", "z"] for key in ["dp:s1", "dp:s2"]]
     sample = select_sample(cards, rows, ["y", "x", "z"], assets)
+    population = NS(
+        variables=[NS(**vars(c), column_name=c.column_id) for c in cards], observations=rows
+    )
+    for row in rows:
+        row.unit_observation_count = 1
+    rows[0].observation_id = None
+    rows[0].ordinal = 0
+    coverage = coverage_stages(population, sample)
+    assert coverage["columns"][0]["source_observed_objects"] == 1
+    assert coverage["matched_sample"]["unit"] == "language_society_pair"
     assert sample["matching"]["matching_id"] == "saved"
     assert [m["weight"] for m in sample["members"]] == [0.5, 0.5]
     rows.pop()
@@ -131,6 +141,38 @@ def test_fixed_pair_survives_language_column_scope_and_order(assets, order):
 
     assert sample["counts"]["candidate_units"] == 1
     assert sample["counts"]["common_units"] == 0
-    site, = sample["sample_sites"]
+    (site,) = sample["sample_sites"]
     assert (site["language_key"], site["society_key"]) == ("gb:l", "dp:s1")
     assert site["reasons"] == {"A": "outside_material_scope"}
+
+
+def test_cross_source_code_keeps_originals_distinct_across_material_scopes():
+    columns = [
+        card("A", "grambank", "language"),
+        card("B", "grambank", "language"),
+        card("W", "wals", "language"),
+    ]
+    rows = [
+        observation("A", "gb:a", "language"),
+        observation("B", "gb:b", "language"),
+        observation("W", "wals:w", "language"),
+    ]
+    for variable, row in zip(columns, rows, strict=True):
+        variable.scope_object_keys = [row.object_key]
+        row.glottocode = "lang0001"
+
+    sample = select_sample(columns, rows, ["W", "B", "A"], None)
+
+    (candidate,) = sample["candidates"]
+    assert candidate["actual_correspondence"] is False
+    assert candidate["common_usable"] is None
+    assert candidate["reasons"] == {
+        "A": "ambiguous_language_identity",
+        "B": "ambiguous_language_identity",
+    }
+    assert candidate["object_keys"] == {"W": "wals:w"}
+    assert {
+        member["object_key"]
+        for members in candidate["variable_members"].values()
+        for member in members
+    } == {"gb:a", "gb:b", "wals:w"}

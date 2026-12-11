@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field
 from sqlalchemy import JSON, func, select, text
 
+from grammosaic.app.relationships.published import published_result_binding
 from grammosaic.app.storage import (
     PATH_ARTIFACT_FIELDS,
     PATH_ARTIFACT_FILTER_SQL,
@@ -125,6 +126,15 @@ def _fields(model, paths, *, payload=None):
     ]
 
 
+def _array_fields(model, path, fields):
+    """Project each persisted object's relation fields without loading its source data."""
+    entries = func.json_each(model.payload, "$." + path).table_valued("value")
+    pairs = [part for name, field in fields.items()
+             for part in (name, func.json_extract(entries.c.value, "$." + field))]
+    return (select(func.json_group_array(func.json_object(*pairs), type_=JSON))
+            .select_from(entries).correlate(model).scalar_subquery().label(path))
+
+
 def _unpack(row):
     value = {}
     for key, item in row.items():
@@ -136,6 +146,36 @@ def _unpack(row):
     return value
 
 
+def _report_group(report, adopted_artifacts):
+    def canonical(values):
+        return sorted(
+            {json.dumps(value, sort_keys=True, ensure_ascii=False) for value in values}
+        )
+
+    return _key(
+        {
+            "results": canonical(
+                {
+                    key: value.get(key)
+                    for key in ("result_handle", "input_id", "content_result_id")
+                }
+                for value in report["results"] or []
+            ),
+            "records": canonical(value["id"] for value in report["records"] or []),
+            "evidence": canonical(report["evidence_refs"] or []),
+            "artifacts": canonical(adopted_artifacts),
+            "visualizations": canonical(
+                {
+                    key: value.get(key)
+                    for key in ("visualization_id", "reading", "object_keys")
+                }
+                for finding in report["findings"] or []
+                for value in finding.get("visualizations", [])
+            ),
+        }
+    )
+
+
 def read(service, owner, research_id):
     with service.database.session() as session:
         session.execute(text("BEGIN"))
@@ -143,9 +183,11 @@ def read(service, owner, research_id):
         return _read(session, record)
 
 
-def _read(session, record):
+def _read(session, record, *, node_id=None, edge_id=None):
     rid = record.id
-    nodes, edges = {}, {}
+    # All source identities must participate: an incoming relation can originate in
+    # later work. Only materialize the requested neighborhood and its merged reasons.
+    nodes, edges, report_groups = {}, {}, {}
     groups = {
         (kind, identity): (analysis["id"], analysis["title"])
         for analysis in record.payload.get("analyses", [])
@@ -167,7 +209,7 @@ def _read(session, record):
         record_id=None,
     ):
         analysis, group_title = group or (None, None)
-        item = PathNode(
+        item = dict(
             id=identity,
             kind=kind,
             role=role or {"work": "record", "material": "material", "finding": "finding"}[kind],
@@ -186,7 +228,11 @@ def _read(session, record):
     def edge(source, target, kind, label, reason):
         if source not in nodes or target not in nodes or source == target:
             return
+        if node_id is not None and node_id not in (source, target):
+            return
         identity = "edge:" + _key([source, target, kind])
+        if edge_id is not None and edge_id != identity:
+            return
         if identity in edges:
             prior = edges[identity]
             if reason not in prior.reason.split("\n"):
@@ -200,7 +246,29 @@ def _read(session, record):
             id=identity, source=source, target=target, kind=kind, label=label, reason=reason
         )
 
-    task_ids = set(session.scalars(select(TaskRow.id).where(TaskRow.research_id == rid)))
+    task_rows = session.execute(
+        select(
+            TaskRow.id,
+            TaskRow.status,
+            *_fields(
+                TaskRow,
+                {
+                    "review": "worker.review",
+                    "title": "worker.title",
+                    "created_at": "created_at",
+                    "resolution": "review_resolution",
+                },
+            ),
+        )
+        .where(TaskRow.research_id == rid)
+    ).mappings()
+    task_ids, reviews = set(), []
+    for row in task_rows:
+        task = _unpack(row)
+        task_ids.add(task["id"])
+        if task["review"] and task["resolution"]:
+            reviews.append(task)
+
     current_materials = {m["id"]: m for m in record.payload.get("materials", [])}
     materials = {}
 
@@ -317,7 +385,7 @@ def _read(session, record):
             role="analysis",
             target=PathTarget(kind="job", id=job["id"]),
             group=groups.get(("relationship_plan_ids", job["plan_id"])),
-            created=nodes[identity].created_at if identity in nodes else job["created_at"],
+            created=nodes[identity]["created_at"] if identity in nodes else job["created_at"],
         )
         edge(
             input_nodes.get(job["input_job_id"]),
@@ -328,10 +396,12 @@ def _read(session, record):
         )
     result_nodes = {}
     result_bindings = {}
-    result_rows = session.execute(
+    owned_results = set()
+    result_query = (
         select(
             RelationshipResultRow.id,
             RelationshipResultRow.run_id,
+            published_result_binding().label("readable"),
             *_fields(
                 RelationshipResultRow,
                 {
@@ -343,15 +413,12 @@ def _read(session, record):
         )
         .join(RelationshipJobRow, RelationshipResultRow.run_id == RelationshipJobRow.id)
         .where(RelationshipJobRow.research_id == rid)
-    ).mappings()
+    )
+    result_rows = session.execute(result_query).mappings() if jobs else ()
     for projected in result_rows:
         result = _unpack(projected)
-        job = by_job[result["run_id"]]
-        if any(
-            result[key] != job[key] for key in ("input_id", "input_job_id", "content_result_id")
-        ):
-            raise ConflictError("研究路径的保存结果与原运行不一致")
-        if result["run_id"] in model_nodes:
+        owned_results.add(result["id"])
+        if result["readable"] and result["run_id"] in model_nodes:
             result_nodes[result["id"]] = model_nodes[result["run_id"]]
             result_bindings[result["id"]] = dict(result)
 
@@ -367,11 +434,17 @@ def _read(session, record):
                         "status": "status",
                         "created_at": "created_at",
                         "error": "error",
-                        "source_refs": "source_refs",
-                        "files": "files",
-                        "artifacts": "artifacts",
                     },
                 ),
+                _array_fields(CodeRunRow, "source_refs", {"reference": "reference"}),
+                _array_fields(CodeRunRow, "files", {
+                    "kind": "kind", "run_id": "run_id", "artifact_name": "artifact_name",
+                    "material_ids": "material_ids",
+                }),
+                _array_fields(CodeRunRow, "artifacts", {
+                    "name": "name", "sha256": "sha256",
+                    "source_run": "view.chart.source.run_id", "source_name": "view.chart.source.artifact_name",
+                }),
             ).where(CodeRunRow.research_id == rid)
         ).mappings()
     ]
@@ -386,17 +459,12 @@ def _read(session, record):
             group=groups.get(("code_run_ids", run["id"])),
             created=run["created_at"],
         )
-    from grammosaic.research.code_views import CodeViewSummary
-
     catalogs = {run["id"]: {a["name"]: a for a in run["artifacts"] or []} for run in code_rows}
     scientific_code = set()
     for run in code_rows:
         for artifact in catalogs[run["id"]].values():
-            if artifact.get("view") is None:
-                continue
-            view = CodeViewSummary.model_validate(artifact["view"])
-            source_run = view.chart.source.run_id or run["id"]
-            if view.chart.source.artifact_name in catalogs.get(source_run, {}):
+            source_run = artifact["source_run"] or run["id"]
+            if artifact["source_name"] in catalogs.get(source_run, {}):
                 scientific_code.add(run["id"])
     # Published measurements carry the producing run, exact output and checksum.
     for product in record.payload.get("products", []):
@@ -459,7 +527,7 @@ def _read(session, record):
         return result_nodes[identity]
 
     def read_result_source(request_id, identity, input_id, content_id):
-        if request_id != identity or identity not in result_bindings:
+        if request_id != identity or identity not in owned_results:
             raise ConflictError("研究路径的读取响应与请求或原结果归属不一致")
         return result_source(identity, input_id, content_id)
 
@@ -560,7 +628,7 @@ def _read(session, record):
                     source["artifact_name"],
                 )
             else:
-                for mid in source.get("material_ids", []):
+                for mid in source.get("material_ids") or []:
                     if mid in current_materials:
                         edge(
                             material(current_materials[mid]),
@@ -597,15 +665,6 @@ def _read(session, record):
             role=role,
             created=entry.created_at,
             record_id=entry.id,
-        )
-        nodes[record_nodes[entry.id]] = nodes[record_nodes[entry.id]].model_copy(
-            update={
-                "judgment_kind": entry.judgment_kind,
-                "qualification": entry.qualification,
-                "limitations": entry.limitations,
-                "judgment_checks": entry.judgment_checks,
-                "pending_impacts": entry.pending_impacts,
-            }
         )
         # A reason can request an inspection, and a closure can list every read
         # made during delivery. Neither makes those executions scientific analyses.
@@ -667,40 +726,7 @@ def _read(session, record):
             for artifact in finding.get("artifacts", [])
         ]
 
-        # A reading group only: original reports and their identities remain
-        # individually selectable. Titles, chronology and prose do not establish
-        # scientific sameness; only exact saved source identities do.
-        def canonical(values):
-            return sorted(
-                {json.dumps(value, sort_keys=True, ensure_ascii=False) for value in values}
-            )
-
-        nodes[identity] = nodes[identity].model_copy(
-            update={
-                "report_group": _key(
-                    {
-                        "results": canonical(
-                            {
-                                key: value.get(key)
-                                for key in ("result_handle", "input_id", "content_result_id")
-                            }
-                            for value in report["results"] or []
-                        ),
-                        "records": canonical(value["id"] for value in report["records"] or []),
-                        "evidence": canonical(report["evidence_refs"] or []),
-                        "artifacts": canonical(adopted_artifacts),
-                        "visualizations": canonical(
-                            {
-                                key: value.get(key)
-                                for key in ("visualization_id", "reading", "object_keys")
-                            }
-                            for finding in report["findings"] or []
-                            for value in finding.get("visualizations", [])
-                        ),
-                    }
-                )
-            }
-        )
+        report_groups[identity] = (report, adopted_artifacts)
         for result in report["results"] or []:
             edge(
                 result_source(
@@ -726,7 +752,7 @@ def _read(session, record):
                     scientific_code.add(run_id)
     for run_id in scientific_code:
         identity = "code:" + run_id
-        nodes[identity] = nodes[identity].model_copy(update={"role": "analysis"})
+        nodes[identity]["role"] = "analysis"
 
     def target_nodes(target):
         if target.kind == "code":
@@ -778,7 +804,7 @@ def _read(session, record):
             PathTarget(kind=explicit.kind, id=explicit.id, artifact_name=explicit.artifact_name,
                        selection_ids=explicit.selection_ids, row_indices=explicit.row_indices)
             if explicit
-            else next((nodes[target].target for target in targets if nodes[target].target), None)
+            else next((nodes[target]["target"] for target in targets if nodes[target]["target"]), None)
         )
         if primary is None:
             direct = next(
@@ -788,7 +814,7 @@ def _read(session, record):
                 primary = PathTarget(kind=direct.kind, id=direct.id)
             elif entry.source_task in task_ids:
                 primary = PathTarget(kind="task", id=entry.source_task)
-        nodes[identity] = nodes[identity].model_copy(update={"target": primary})
+        nodes[identity]["target"] = primary
         basis(identity, entry.evidence_refs)
         motivated = {work for target in entry.motivates for work in target_nodes(target)}
         for target in targets:
@@ -830,35 +856,14 @@ def _read(session, record):
         if entry.status == "active" and entry.action != "retire":
             for target in entry.motivates:
                 for work in target_nodes(target):
-                    if nodes[work].kind == "work":
+                    if nodes[work]["kind"] == "work":
                         edge(identity, work, "motivates", "据此开展", entry.summary or entry.text)
 
     # Only a saved scientific disposition with explicit shared-record links
     # contributes a review to the path. Dispatch, reads, phases and retries stay
     # in task details. Coverage is not evidence of adoption or causal influence.
-    review_rows = session.execute(
-        select(
-            TaskRow.id,
-            TaskRow.status,
-            *_fields(
-                TaskRow,
-                {
-                    "review": "worker.review",
-                    "title": "worker.title",
-                    "created_at": "created_at",
-                    "resolution": "review_resolution",
-                },
-            ),
-        )
-        .where(
-            TaskRow.research_id == rid,
-            TaskRow.payload["review_resolution"].is_not(None),
-        )
-        .order_by(TaskRow.payload["created_at"].as_string(), TaskRow.id)
-    ).mappings()
     represented_treatments = set()
-    for projected in review_rows:
-        review = _unpack(projected)
+    for review in sorted(reviews, key=lambda row: (row["created_at"] or "", row["id"])):
         resolution = review["resolution"] or {}
         linked = [
             identity for identity in resolution.get("record_ids", []) if identity in record_nodes
@@ -876,7 +881,7 @@ def _read(session, record):
             resolution["summary"],
             review["status"],
             role="review",
-            target=nodes[record_nodes[linked[0]]].target,
+            target=nodes[record_nodes[linked[0]]]["target"],
             record_id=linked[0],
             created=review["created_at"],
         )
@@ -921,38 +926,53 @@ def _read(session, record):
             created=question["created_at"],
         )
         basis(identity, question["refs"] or [])
+
+    def describe(identity):
+        fields = nodes[identity]
+        if entry := records_by_id.get(fields["record_id"]):
+            if identity == record_nodes[entry.id]:
+                fields.update(
+                    judgment_kind=entry.judgment_kind, qualification=entry.qualification,
+                    limitations=entry.limitations, judgment_checks=entry.judgment_checks,
+                    pending_impacts=entry.pending_impacts,
+                )
+        if identity in report_groups:
+            fields["report_group"] = _report_group(*report_groups[identity])
+        return PathNode(**fields)
+
+    def ordered(identities):
+        return [describe(identity) for identity in sorted(
+            identities, key=lambda key: (nodes[key]["created_at"] or "", key)
+        )]
+
+    relations = sorted(edges.values(), key=lambda edge: edge.id)
+    if node_id is not None or edge_id is not None:
+        if (node_id is not None and node_id not in nodes) or (edge_id is not None and edge_id not in edges):
+            raise NotFoundError("本研究中没有该路径选择")
+        adjacent = {identity for relation in relations for identity in (relation.source, relation.target)}
+        adjacent.discard(node_id)
+        return PathSelection(
+            research_id=rid, node=describe(node_id) if node_id is not None else None,
+            edge=edges.get(edge_id), nodes=ordered(adjacent), edges=relations,
+        )
     return ResearchPath(
         research_id=rid,
         title=record.payload["title"],
-        nodes=sorted(nodes.values(), key=lambda n: (n.created_at or "", n.id)),
-        edges=sorted(edges.values(), key=lambda e: e.id),
-        activities=activity_readings(session, rid),
+        nodes=ordered(nodes),
+        edges=relations,
+        activities=activity_readings(session, rid, entries=entries),
     )
 
 
 def read_selection(service, owner, research_id, *, node_id=None, edge_id=None):
-    if node_id and edge_id:
+    if node_id is not None and edge_id is not None:
         raise ConflictError("选择一个研究路径节点或连线")
-    path = read(service, owner, research_id)
     if node_id is None and edge_id is None:
+        path = read(service, owner, research_id)
         return PathSelection(
             research_id=research_id, nodes=path.nodes, edges=path.edges, activities=path.activities
         )
-    selected_node = next((n for n in path.nodes if n.id == node_id), None)
-    selected_edge = next((e for e in path.edges if e.id == edge_id), None)
-    if selected_node is None and selected_edge is None:
-        raise NotFoundError("本研究中没有该路径选择")
-    relations = (
-        [selected_edge]
-        if selected_edge
-        else [e for e in path.edges if node_id in {e.source, e.target}]
-    )
-    identities = {identity for e in relations for identity in (e.source, e.target)}
-    identities.discard(node_id)
-    return PathSelection(
-        research_id=research_id,
-        node=selected_node,
-        edge=selected_edge,
-        nodes=[n for n in path.nodes if n.id in identities],
-        edges=relations,
-    )
+    with service.database.session() as session:
+        session.execute(text("BEGIN"))
+        record = service.owned(session, owner, research_id)
+        return _read(session, record, node_id=node_id, edge_id=edge_id)

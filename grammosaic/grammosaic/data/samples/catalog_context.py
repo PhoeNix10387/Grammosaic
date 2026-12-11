@@ -2,13 +2,15 @@
 
 from collections import Counter
 
+from research_data.source_catalog import MEASUREMENT_SOURCES
+
 CATALOG_CONTEXT_VERSION = "catalog-context-v1"
 
 
 def catalog_coverage(rows):
     scopes = {
         source: [row for row in rows if row["source"] == source]
-        for source in ("grambank", "wals", "dplace")
+        for source in MEASUREMENT_SOURCES
     }
     scopes["wals_members"] = [row for row in scopes["wals"] if not row["catalog_background"]]
     scopes["wals_background"] = [row for row in scopes["wals"] if row["catalog_background"]]

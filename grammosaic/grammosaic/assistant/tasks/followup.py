@@ -20,6 +20,60 @@ def ordinary_turn(frame):
     )
 
 
+def _group_artifact_addresses(addresses):
+    """Share the kind and ID of consecutive addresses for a single object."""
+    from itertools import groupby
+
+    def object_key(address):
+        if set(address) <= {"kind", "id", "artifact_name"}:
+            return address.get("kind"), address.get("id")
+        return None
+
+    grouped = []
+    for key, items in groupby(addresses, key=object_key):
+        items = list(items)
+        if key is None or None in key or len(items) == 1:
+            grouped.extend(items)
+        else:
+            kind, identity = key
+            grouped.append({
+                "kind": kind,
+                "id": identity,
+                "artifact_names": [item.get("artifact_name") for item in items],
+            })
+    return grouped
+
+
+def continuation_memory_frame(frame):
+    """Supply a standalone ordinary continuation with the latest scoped memory."""
+    memory = frame.get("research_memory") or {}
+    if not ordinary_turn(frame) or not memory.get("entries"):
+        return frame
+    entries = []
+    grouped_addresses = False
+    for entry in memory["entries"]:
+        projected = dict(entry)
+        for field in ("targets", "evidence_objects"):
+            if entry.get(field):
+                addresses = _group_artifact_addresses(entry[field])
+                grouped_addresses |= addresses != entry[field]
+                projected[field] = addresses
+        entries.append(projected)
+    if not grouped_addresses:
+        return frame
+    return {
+        **frame,
+        "research_memory": {
+            **memory,
+            "entries": entries,
+            "continuation_reading": (
+                "artifact_names lists separate addresses at the given kind and ID; "
+                "null denotes the whole object."
+            ),
+        },
+    }
+
+
 def _turn_samples(turn):
     return [
         *turn.get("question", {}).get("common_samples", []),
@@ -144,6 +198,8 @@ def conversation_index(history, parent_id=None, references=()):
                     **fields,
                     **({"selected_passages": passages} if passages and key in adjacent_keys and not references else {}),
                     **({"common_samples": sample_readings[key]} if key in sample_readings else {}),
+                    **({"pairing_scenarios": list(index["pairing_scenarios"].values())}
+                       if index.get("pairing_scenarios") and key in adjacent_keys and not references else {}),
                     **(
                         {"other_user_events": turn["user_events"][:-1]}
                         if len(turn.get("user_events", [])) > 1

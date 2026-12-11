@@ -6,6 +6,7 @@ from uuid import NAMESPACE_URL, uuid5
 from grammosaic.app.evidence.references import resolve
 from grammosaic.app.relationships.contracts import can_start_predictive
 from grammosaic.assistant.tools.capability_routes import OBJECT_READERS
+from grammosaic.assistant.tools.types import CODE_WORKSPACE_READ_ACTIONS
 from grammosaic.assistant.workflows.advice import native_choice_schema
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.modeling.methods.relationship_types import ArtifactLocation
@@ -16,10 +17,17 @@ RECEIPT_READERS = frozenset().union(
     *OBJECT_READERS.values(),
     {
         "analysis.contributions",
+        "exploration.pairing",
+        "exploration.missing_records",
+        "exploration.pairing_compare",
+        "exploration.masked_prediction",
+        "exploration.imputation",
+        "exploration.sensitivity",
         "analysis.job",
         "analysis.measurement",
         "analysis.plan",
         "code.artifact",
+        "code.workspace",
         "data.availability",
         "data.wide_schema",
         "evidence.find_passages",
@@ -42,6 +50,8 @@ def opening_tools(permitted, references=()):
     for reference in references:
         kind = reference["kind"]
         names.update(OBJECT_READERS.get(kind, ()))
+        if kind == "common_sample":
+            names.update(("exploration.sensitivity", "exploration.masked_prediction", "exploration.imputation"))
         if kind == "code" and (artifact := (reference.get("request") or reference).get("artifact_name")):
             names.add("code.artifact")
             run = reference.get("value") or {}
@@ -72,6 +82,15 @@ def direct_readers(permitted, *projections):
             continue
         if isinstance(value.get("sample_ref"), str):
             add("exploration.sample")
+            add("exploration.masked_prediction")
+            add("exploration.sensitivity")
+            add("exploration.imputation")
+            if value.get("matching") or value.get("view") in {"quality", "evidence"}:
+                add("exploration.pairing")
+                if value.get("view") in {"quality", "evidence"}:
+                    add("exploration.pairing_compare")
+        if value.get("scenario_ref"):
+            add("exploration.pairing")
         tool = value.get("tool")
         if isinstance(tool, str) and isinstance(value.get("arguments"), dict):
             add(tool)
@@ -651,6 +670,10 @@ class NativeBindings:
         from grammosaic.assistant.tools.native_schema import model_parameters
 
         arguments = model_parameters(tool.input)
+        if name == "code.workspace" and (self.requirements.background_delivery or self.ctx.worker_scope is not None):
+            arguments["properties"]["action"]["enum"] = list(CODE_WORKSPACE_READ_ACTIONS)
+            for field in ("text", "from_run_id", "from_name", "from_revision"):
+                arguments["properties"].pop(field)
         if name == "research.ask":
             arguments["required"] = list(
                 dict.fromkeys([*arguments["required"], "options", "evidence_refs", "gaps"])

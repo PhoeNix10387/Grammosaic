@@ -63,8 +63,8 @@ def common_delivery(session, value):
     return _read_branches(session, prepared, plans)
 
 
-def _read_branches(session, prepared, plans, *, include_published=False):
-    from grammosaic.app.relationships.service import published_result_matches
+def _read_branches(session, prepared, plans):
+    from grammosaic.app.relationships.published import published_result_matches
 
     payload = prepared.payload
     sample_id = payload.get("comparison_sample_id")
@@ -106,23 +106,23 @@ def _read_branches(session, prepared, plans, *, include_published=False):
         branches.append(branch)
         current = run or job
         result_fields = ("result_handle", "input_id", "content_result_id")
-        if include_published and run and run.payload.get("result_handle"):
+        if run and run.payload.get("result_handle"):
             result = session.get(RelationshipResultRow, run.payload["result_handle"])
-            saved = result is not None and published_result_matches(run, result)
+            saved = result is not None and published_result_matches(session, run, result)
         else:
-            saved = not include_published and run and run.status == "succeeded"
+            saved = False
         if saved and all(run.payload.get(key) for key in result_fields):
             branch["status"] = "ready"
             branch["result"] = {
                 "kind": "result",
                 **{key: run.payload[key] for key in result_fields},
             }
-            if include_published and (
+            if (
                 run.status == "running" and run.payload.get("postprocessing_stage") == "loo"
             ):
                 branch["status"] = "pending"
                 branch["reason"] = "拟合结果已保存，正在计算留一预测评分。"
-            elif include_published and run.payload.get("loo_error"):
+            elif run.payload.get("loo_error"):
                 branch["reason"] = run.payload["loo_error"]
         elif (current and current.status in ACTIVE) or (
             not inputs
@@ -206,7 +206,7 @@ def read_common_sample(research, owner, research_id, preparation_job_id):
         plans = binding.get("plans") or []
         if binding.get("fixed_observations") or len(plans) < 2:
             raise NotFoundError("没有此共同样本模型比较。")
-        reading = _read_branches(session, prepared, plans, include_published=True)
+        reading = _read_branches(session, prepared, plans)
 
     baseline = reading["branches"][0]
     baseline_member = None

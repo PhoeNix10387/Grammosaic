@@ -3,6 +3,8 @@
 from collections import defaultdict
 from types import SimpleNamespace as NS
 
+from research_data.source_catalog import MEASUREMENT_SOURCES
+
 from grammosaic.data.exploration.reader import read_observations
 from grammosaic.data.measurements.models import (
     ExecutionInput,
@@ -61,7 +63,7 @@ def prepare_foundation_wide(
             if saved
             else {anchors[v].bindings[0].source.source}
         )
-        if len(actual) != 1 or not actual <= {"grambank", "wals", "dplace"}:
+        if len(actual) != 1 or not actual.issubset(MEASUREMENT_SOURCES):
             raise ValueError("Mapped inputs require one exact domain object source")
         domains[v] = next(iter(actual))
     source = domains[response_variable_id]

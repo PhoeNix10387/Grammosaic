@@ -1,11 +1,70 @@
+import json
+
 import numpy as np
 import pytest
-from scipy.stats import t
-
 from research_methods.missing import (
     compare_complete_and_imputed,
     pool_scalar_estimates,
 )
+from scipy.stats import t
+
+from grammosaic.assistant.tools.dispatcher import ResearchTools
+from tests.fixtures.workspace import clients as clients
+from tests.fixtures.workspace import create
+
+
+def test_workbench_can_check_masked_values_and_pool_separate_completions(clients):
+    client, _, config = clients
+    study = create(client)
+    owner = client.get("/api/auth/me").json()["id"]
+    tools = ResearchTools(client.app.state.relationships.research, config)
+    ctx = tools.begin(owner, study["id"])
+    rng = np.random.default_rng(22)
+    z = rng.normal(size=120)
+    x = 3 * z + rng.normal(scale=0.15, size=len(z))
+    rows = [{"z": v, "x": None if i % 5 == 0 else x[i]} for i, v in enumerate(z)]
+    script = """import json
+from pathlib import Path
+import numpy as np
+import pandas as pd
+from statsmodels.imputation.mice import MICEData
+from research_methods.missing import auxiliary_coverage, pool_scalar_estimates
+
+np.random.seed(22)
+data = pd.DataFrame(json.loads(Path('input.json').read_text())['rows'])
+observed = data.x.dropna()
+coverage = auxiliary_coverage(
+    observed.index, data.index[data.x.isna()], {'z': data.z.dropna().index})
+held = observed.iloc[::8]
+masked = data.copy()
+masked.loc[held.index, 'x'] = np.nan
+validation = MICEData(masked, k_pmm=3)
+predicted = np.mean([validation.next_sample().x.loc[held.index].to_numpy(copy=True)
+                     for _ in range(12)], axis=0)
+mae = (held - predicted).abs().mean()
+baseline = (held - masked.x.median()).abs().mean()
+
+imputer = MICEData(data.copy(), k_pmm=3)
+estimates, variances = [], []
+for _ in range(12):
+    values = imputer.next_sample().x
+    assert np.array_equal(values.loc[observed.index], observed)
+    estimates.append(values.mean())
+    variances.append(values.var() / len(values))
+pooled = pool_scalar_estimates(estimates, variances, estimand='Mean x over the eligible units')
+print(json.dumps([coverage, len(held), mae, baseline, pooled['between_variance']]))
+"""
+    result = tools.call(ctx, "code.execute", {
+        "title": "Synthetic imputation check", "language": "python", "code": script,
+        "inputs": [{"name": "rows", "value_json": json.dumps(rows)}],
+    })
+    assert result.status == "ok", result.error
+    run = result.data["value"]
+    assert run["status"] == "succeeded", (run["error"], run["stderr"])
+    coverage, n_masked, mae, baseline, between = json.loads(run["stdout"])
+    assert coverage["by_auxiliary"]["z"] == {"with_observed_target": 96, "with_missing_target": 24}
+    assert n_masked == 12 and mae < baseline
+    assert between > 0
 
 
 def test_rubin_variance_preserves_between_imputation_uncertainty():

@@ -43,7 +43,7 @@ function reportPreviewHtml(html: string, report: ProgressReport) {
     const update = report.judgment_updates?.[original];
     if (!update) continue;
     marker.className = "qualification";
-    marker.textContent = (update.retired ? "这项判断已撤回。" : "这项判断已修订。") + update.summary;
+    marker.textContent = (update.retired ? "这项判断已撤回。" : update.needs_review ? "依据已变化，这项判断待复核。" : "这项判断已修订。") + update.summary;
     hasUpdatedJudgment = true;
   }
   const originalBlocks = new Set<Element>();

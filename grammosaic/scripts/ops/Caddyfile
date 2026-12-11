@@ -1,0 +1,36 @@
+{
+	admin off
+	auto_https off
+}
+
+:{$GRAMMOSAIC_FRONTEND_PORT:9019} {
+	@api path /api /api/* /openapi.json /docs /docs/* /redoc
+	handle @api {
+		reverse_proxy 127.0.0.1:{$GRAMMOSAIC_BACKEND_PORT:9020}
+	}
+
+	handle_path /assets/* {
+		route {
+			encode gzip
+			root * frontend/dist/assets
+			@archived not file {path}
+			root @archived "{$GRAMMOSAIC_RETAINED_ASSETS}"
+			header Cache-Control no-store
+			@hash path_regexp fingerprint ^/[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9.]+$
+			header @hash Cache-Control "public, max-age=31536000, immutable"
+			file_server
+		}
+	}
+
+	handle {
+		encode gzip
+		root * frontend/dist
+		header Cache-Control no-store
+		file_server
+	}
+
+	handle_errors {
+		header Cache-Control no-store
+		respond "{err.status_text}" {err.status_code}
+	}
+}

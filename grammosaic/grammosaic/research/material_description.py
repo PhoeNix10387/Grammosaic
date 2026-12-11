@@ -4,6 +4,7 @@ import json
 
 from grammosaic.data.exploration.descriptive import describe
 from grammosaic.data.exploration.reader import read_observations
+from grammosaic.data.exploration.sampling import has_source_record
 from grammosaic.data.exploration.selection import apply_category_selection, selection_counts
 from grammosaic.data.exploration.types import (
     ExplorationQuery,
@@ -51,26 +52,29 @@ def _topology(populations):
     )
 
 
-def read_material_population(assets, catalog, request, inputs, products):
+def read_material_population(
+    assets, catalog, request, inputs, products, *, include_formation_sources=False
+):
     """Read exact adopted columns without joining, paginating or describing their rows."""
     populations, variables, observations = [], [], []
-    readings = {}
-    for material, reading in inputs:
+    readings, source_rows = {}, {}
+    formation_columns = set(request.sample_variables or request.variables)
+
+    def read(reading, query):
         identity = reading.measurement.id
-        query = ExplorationQuery(
-            variables=[identity],
-            society_collection_id=request.society_collection_id,
-            **derive_scope([material]).model_dump(exclude_none=True),
-        )
         # Identical scientific reads can share source work even if the materials
         # have different names or identities. This cache lasts one request only.
+        query_key = query.model_dump(mode="json", exclude_none=True)
+        for field in ("excluded_family_roots", "excluded_society_areas"):
+            if query_key.get(field) == []:
+                del query_key[field]
         key = json.dumps(
             {
                 "measurement": reading.measurement_ref.model_dump(mode="json"),
                 "interpretations": [
                     ref.model_dump(mode="json") for ref in reading.interpretation_refs
                 ],
-                "query": query.model_dump(mode="json"),
+                "query": query_key,
             },
             sort_keys=True,
         )
@@ -83,7 +87,16 @@ def read_material_population(assets, catalog, request, inputs, products):
                 interpretations={identity: reading.interpretations},
                 measurement_definitions={identity: reading.measurement},
             )
-        population = readings[key]
+        return readings[key]
+
+    for material, reading in inputs:
+        identity = reading.measurement.id
+        query = ExplorationQuery(
+            variables=[identity],
+            society_collection_id=request.society_collection_id,
+            **derive_scope([material]).model_dump(exclude_none=True),
+        )
+        population = read(reading, query)
         populations.append(population)
         variable = next(v for v in population.variables if v.variable_id == identity)
         included_codes = material.get("included_codes")
@@ -104,6 +117,22 @@ def read_material_population(assets, catalog, request, inputs, products):
             )
         )
         observations.extend(row.model_copy(update={"column_id": material["id"]}) for row in rows)
+        if (
+            include_formation_sources
+            and material["id"] in formation_columns
+            and variable.unit != "external_record"
+        ):
+            unscoped = read(reading, ExplorationQuery(variables=[identity]))
+            originals = [
+                row
+                for row in unscoped.observations
+                if row.variable_id == identity and has_source_record(row)
+            ]
+            source_rows[material["id"]] = (
+                originals
+                if included_codes is None
+                else apply_category_selection(originals, included_codes)
+            )
 
     return ObservationPopulation(
         read_assets_id=populations[0].read_assets_id,
@@ -112,6 +141,7 @@ def read_material_population(assets, catalog, request, inputs, products):
         "Joint descriptions align original objects, not reading variants as additional samples.",
         variables=variables,
         observations=observations,
+        formation_source_rows=source_rows,
         topology=_topology(populations),
         conditions=list(dict.fromkeys(c for p in populations for c in p.conditions)),
     )
@@ -134,14 +164,27 @@ def material_query(request, materials):
     )
 
 
-def describe_materials(assets, catalog, request, inputs, products, *, full_population=False, save_sample=None):
-    population = read_material_population(assets, catalog, request, inputs, products)
+def describe_materials(
+    assets, catalog, request, inputs, products, *, full_population=False, save_sample=None
+):
+    population = read_material_population(
+        assets,
+        catalog,
+        request,
+        inputs,
+        products,
+        include_formation_sources=save_sample is not None,
+    )
     from grammosaic.data.exploration.sampling import sample_variables, select_population_sample
 
     required = sample_variables(population.query)
     sample = select_population_sample(assets, population, population.observations, required)
-    summary = describe(population.variables, population.observations, population.query, assets, sample=sample)
-    if save_sample and len(required) > 1:
+    summary = describe(
+        population.variables, population.observations, population.query, assets, sample=sample
+    )
+    if save_sample is not None and any(
+        v.column_id in required and v.unit != "external_record" for v in population.variables
+    ):
         summary.sample_ref = save_sample(population, sample)
     rows = [row for row in population.observations if row.column_id in request.variables]
     offset = 0 if full_population else request.offset

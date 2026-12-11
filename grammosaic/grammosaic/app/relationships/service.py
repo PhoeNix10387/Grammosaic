@@ -23,6 +23,7 @@ from grammosaic.app.relationships.contracts import (
     SaveSpecification,
     can_start_predictive,
 )
+from grammosaic.app.relationships.published import published_result_binding, published_result_matches
 from grammosaic.app.storage import (
     PreparationRow,
     ReceiptRecord,
@@ -40,23 +41,6 @@ from grammosaic.research.workspace import now
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running")
-
-
-def published_result_matches(run, result):
-    """The run still owns the exact sealed fit it published before postprocessing."""
-    from grammosaic.app.relationships.assistance import PUBLISHED_RESULT_STATUSES
-
-    return (
-        run.kind == "run"
-        and run.status in PUBLISHED_RESULT_STATUSES
-        and result.run_id == run.id
-        and run.generation == result.payload.get("generation")
-        and run.payload.get("result_handle") == result.id
-        and all(
-            run.payload.get(key) == result.payload[key]
-            for key in ("input_job_id", "input_id", "content_result_id")
-        )
-    )
 
 
 @dataclass(frozen=True)
@@ -427,16 +411,30 @@ class RelationshipService:
     def jobs(self, owner, research_id, plan_id):
         with self.database.session() as session:
             self._plan(session, owner, research_id, plan_id)
-            return [
-                j.payload
-                for j in session.scalars(
-                    select(RelationshipJobRow).where(RelationshipJobRow.plan_id == plan_id)
-                )
-            ]
+            return self._job_readings(session, RelationshipJobRow.plan_id == plan_id)
+
+    @staticmethod
+    def _job_readings(session, condition):
+        return [
+            payload if not payload.get("result_handle") or handle else {
+                **payload, "result_handle": None, "content_result_id": None,
+            }
+            for payload, handle in session.execute(
+                select(RelationshipJobRow.payload, RelationshipResultRow.id)
+                .select_from(RelationshipJobRow)
+                .outerjoin(RelationshipResultRow, published_result_binding())
+                .where(condition)
+            )
+        ]
 
     def job(self, owner, research_id, identity):
         with self.database.session() as session:
-            return self._job(session, owner, research_id, identity).payload
+            self.research.require_owner(session, owner, research_id)
+            rows = self._job_readings(session, (RelationshipJobRow.id == identity)
+                                      & (RelationshipJobRow.research_id == research_id))
+            if not rows:
+                raise NotFoundError
+            return rows[0]
 
     def enqueue(self, owner, research_id, plan_id, command, *, kind):
         prepared_input = None
@@ -594,7 +592,7 @@ class RelationshipService:
                     row.status in ACTIVE
                     or row.generation != command.expected_generation
                     or result is None
-                    or not published_result_matches(row, result)
+                    or not published_result_matches(session, row, result)
                 ):
                     raise ConflictError("原拟合尚未结束或结果绑定已改变，无法计算近似 ESS。")
                 specification = frozen_specification(row.binding["plan"]["specification"])
@@ -1416,29 +1414,28 @@ class RelationshipService:
             value=value,
         ).model_dump(mode="json")
 
+    def _owned_published_result(self, session, owner, research_id, result_id):
+        self.research.require_owner(session, owner, research_id)
+        result = session.get(RelationshipResultRow, result_id)
+        if result is None:
+            raise NotFoundError
+        run = session.get(RelationshipJobRow, result.run_id)
+        if run is None or run.research_id != research_id or run.kind != "run":
+            raise NotFoundError
+        if not published_result_matches(session, run, result):
+            from grammosaic.errors import StaleVersionError
+
+            raise StaleVersionError("原结果的执行代次或发布绑定已失效。")
+        return result, run
+
     def _result_binding(self, owner, research_id, result_id, input_id, content_result_id):
         with self.database.session() as session:
-            self.research.require_owner(session, owner, research_id)
-            result = session.get(RelationshipResultRow, result_id)
-            if result is None:
-                raise NotFoundError
-            run = session.get(RelationshipJobRow, result.run_id)
-            if run is None or run.research_id != research_id or run.kind != "run":
-                raise NotFoundError
-            if not published_result_matches(run, result):
-                from grammosaic.errors import StaleVersionError
-
-                raise StaleVersionError("原结果的执行代次或发布绑定已失效。")
+            result, run = self._owned_published_result(session, owner, research_id, result_id)
             if (
                 result.payload["input_id"] != input_id
                 or result.payload["content_result_id"] != content_result_id
             ):
                 raise ConflictError("所请求的输入／结果身份与保存结果不一致。")
-            original = self._ready_input(
-                session, research_id, result.payload["input_job_id"], input_id
-            )
-            if original.plan_id != run.plan_id:
-                raise AssetChangedError("结果与原冻结输入所属分析不一致。")
             plan = session.get(RelationshipPlanRow, run.plan_id)
             if plan is None or plan.research_id != research_id:
                 raise NotFoundError
@@ -1481,11 +1478,7 @@ class RelationshipService:
     def owned_result_reference(self, owner, research_id, result_id):
         """Resolve owned stored identities without loading numerical artifacts."""
         with self.database.session() as session:
-            self.research.require_owner(session, owner, research_id)
-            row = session.get(RelationshipResultRow, result_id)
-            if row is None:
-                raise NotFoundError
-            self._job(session, owner, research_id, row.run_id, "run")
+            row, _ = self._owned_published_result(session, owner, research_id, result_id)
             return {
                 "result_id": result_id,
                 "input_job_id": row.payload["input_job_id"],
@@ -1623,6 +1616,20 @@ class RelationshipService:
             limit=command.limit,
             scope=command.scope,
         )
+
+    def sample_membership(self, owner, research_id, identity, input_id, *, stage, offset, limit):
+        _, binding, _ = self._input_binding(owner, research_id, identity, input_id)
+        value = self._read(
+            additive_service.read_sample_membership,
+            self._path(binding["directory"]),
+            expected_input_id=input_id,
+            stage=stage,
+            offset=offset,
+            limit=limit,
+        )
+        if value is None:
+            raise ConflictError("此冻结输入未保存分阶段成员。可读取原贡献行。")
+        return value
 
     def fit_measurements(self, owner, research_id, identity, input_id):
         _, binding, _ = self._input_binding(owner, research_id, identity, input_id)

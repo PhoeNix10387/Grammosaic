@@ -1,6 +1,16 @@
 import type { ResearchObjectReference } from "./api/workspace";
 import "./ResearchElement.css";
 
+/** Wire snapshots include null optional fields that UI-created references may omit. */
+export function researchReferenceKey(reference: ResearchObjectReference) {
+  return JSON.stringify(reference, (_key, value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort()
+      .filter(key => value[key] != null)
+      .map(key => [key, value[key]]));
+  });
+}
+
 export const RESEARCH_ELEMENT_MIME = "application/x-grammosaic-research-object";
 type Transfer = Pick<DataTransfer, "getData" | "types">;
 export type ResearchAttachment = {
@@ -12,10 +22,11 @@ export const RESEARCH_ATTACHMENT_EVENT = "grammosaic:attach-research-object";
 export function requestResearchAttachment(
   researchId: string,
   reference: ResearchObjectReference,
+  ...context: ResearchObjectReference[]
 ) {
   window.dispatchEvent(new CustomEvent<ResearchAttachment>(
     RESEARCH_ATTACHMENT_EVENT,
-    { detail: { researchId, references: [reference] } },
+    { detail: { researchId, references: [reference, ...context] } },
   ));
 }
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -315,6 +326,7 @@ export function ResearchElement({
   reference,
   label,
   detail,
+  contextReferences,
   onOpen,
   controls,
   expanded,
@@ -324,6 +336,7 @@ export function ResearchElement({
   reference: ResearchObjectReference | null | undefined;
   label: string;
   detail?: string;
+  contextReferences?: ResearchObjectReference[];
   onOpen?: () => void;
   controls?: string;
   expanded?: boolean;
@@ -336,7 +349,7 @@ export function ResearchElement({
     title: detail ? `${label} · ${detail}` : label,
     onDragStart: (event: React.DragEvent<HTMLElement>) => {
       if (reference)
-        writeResearchElementDrag(event.dataTransfer, researchId, reference);
+        writeResearchElementsDrag(event.dataTransfer, researchId, [reference, ...(contextReferences ?? [])]);
       else event.preventDefault();
     },
   };

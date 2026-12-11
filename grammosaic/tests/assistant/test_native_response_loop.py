@@ -16,6 +16,65 @@ from tests.fixtures.assistant.native import current_frame, tool_receipts, user_t
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
+def test_repeated_malformed_script_repair_keeps_the_failed_run_in_terminal_error(tools):
+    from grammosaic.assistant.tools.types import ToolFailure
+
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(
+        tools, tools.begin("alice", study["id"]),
+        TaskRequirements(allowed_tools=["code.execute", "code.edit"]),
+    )
+
+    def apply(decision):
+        assert decision.step.name == "code.execute"
+        return {"status": "ok", "tool": "code.execute", "data": {"value": {
+            "status": "failed", "id": "saved-run",
+            "workspace_snapshot": {"entry": "main.py", "files": []},
+            "failure": {"entry": "main.py", "message": "ValueError"},
+        }}}
+
+    agent.apply = apply
+
+    class Client:
+        requests = []
+
+        async def respond(self, **kwargs):
+            self.requests.append(deepcopy(kwargs))
+            count = len(self.requests)
+            if count == 1:
+                name = "code__execute"
+                arguments = '{"workspace_entry": "main.py", "title": "Calculate", "language": "python"}'
+            else:
+                name = "code__edit"
+                arguments = '{"name": "main.py", "edits": [{"old_text": "broken",}]}'
+            return {"output": [
+                {"type": "reasoning", "encrypted_content": "opaque-deliberation" * 500},
+                {"type": "function_call", "name": name,
+                 "arguments": arguments, "call_id": str(count)},
+            ]}, {}
+
+    client = Client()
+    with pytest.raises(ToolFailure) as caught:
+        asyncio.run(agent.run(client, {
+            "current_request": {
+                "source": "actual_user_message", "text": "Run the script and repair any failure.",
+            },
+        }))
+    assert caught.value.code == "code_repair_failed"
+    assert "main.py" in caught.value.message
+    assert "ValueError" in caught.value.message
+    assert "saved-run" in str(caught.value)
+    assert len(client.requests) == 3
+    assert all(len(request["input"]) == 3 for request in client.requests)
+    assert "opaque-deliberation" not in str(client.requests)
+    assert "workbench_readings" in str(client.requests[-1]["input"])
+    feedback = list(tool_receipts(client.requests[-1]["input"]))[-1]
+    assert feedback["status"] == "invalid_parameters"
+    assert "line 1, column " in feedback["diagnostic"]
+    assert "The tool did not run" in feedback["diagnostic"]
+    assert "newlines inside source strings" in feedback["instruction"]
+
+
 @pytest.mark.usefixtures("archived_multi_agent")
 def test_worker_native_references_keep_exact_missingness_selection(tools):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
@@ -301,6 +360,55 @@ def test_native_multiple_calls_preserve_reasoning_and_call_outputs(tools, thinki
     assert [item["call_id"] for item in outputs] == ["call-0", "call-1"]
     assert all(json.loads(item["output"])["status"] == "ok" for item in outputs)
     assert all("raw" not in item for item in agent.records)
+
+
+@pytest.mark.parametrize("exhaust_recovery", [False, True])
+def test_output_limit_resumes_from_completed_read_without_reexecution(tools, exhaust_recovery):
+    from threading import Event
+
+    from grammosaic.assistant.tasks.execution import LoggedClient
+    from grammosaic.platform.deepseek import DeepSeekResponseError
+
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(
+        tools, tools.begin("alice", study["id"]), TaskRequirements(allowed_tools=["research.context"])
+    )
+    calls = []
+    events = []
+
+    async def respond(**request):
+        calls.append(request)
+        if len(calls) == 1:
+            return {"output": [{
+                "type": "function_call", "name": "research__context",
+                "arguments": "{}", "call_id": "read-once",
+            }]}, {}
+        if len(calls) == 2 or exhaust_recovery:
+            raise DeepSeekResponseError(
+                code="output_limit", metrics={"output_tokens": request["max_output_tokens"]}
+            )
+        return {"output": [message({"kind": "answer", "text": "Ready."})]}, {}
+
+    def emit(kind, data):
+        events.append((kind, data))
+        return True
+
+    client = LoggedClient(SimpleNamespace(respond=respond), emit, Event())
+    if exhaust_recovery:
+        with pytest.raises(DeepSeekResponseError, match="DeepSeek request failed"):
+            asyncio.run(agent.run(client, {}, thinking="high"))
+    else:
+        assert asyncio.run(agent.run(client, {}, thinking="high"))["text"] == "Ready."
+    assert len(calls) == 3
+    assert calls[2]["thinking"] == "disabled"
+    assert calls[2]["max_output_tokens"] == 8192
+    assert calls[2]["input"][:-1] == calls[1]["input"]
+    assert [
+        item["call_id"] for item in calls[2]["input"] if item.get("type") == "function_call_output"
+    ] == ["read-once"]
+    failures = [data for kind, data in events if kind == "model_failed"]
+    assert failures[0]["code"] == "output_limit"
+    assert failures[0]["metrics"]["output_tokens"] == 32768
 
 
 def test_unchanged_operation_state_keeps_later_evidence_read_in_batch(tools):
@@ -889,6 +997,75 @@ def test_returned_tool_error_is_preserved_and_later_batch_calls_are_skipped(tool
     assert json.loads(outputs[1]["output"])["status"] == "not_executed"
 
 
+@pytest.mark.parametrize("user_turn", [True, False])
+def test_opening_deliverable_travels_with_the_first_tool_batch(tools, user_turn):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]),
+                          TaskRequirements(allowed_tools=["research.context"]))
+    timeline = []
+    requests = []
+    intent = "你会看到两种语序各自的比例。"
+    agent.emit = lambda kind, data: timeline.append((kind, data.get("text")))
+    apply = agent.apply
+
+    def observe(decision):
+        timeline.append(("apply", decision.step.kind))
+        return apply(decision)
+
+    agent.apply = observe
+
+    class Client:
+        async def respond(self, **kwargs):
+            requests.append(kwargs)
+            if len(requests) == 1:
+                return {"work_intent": intent, "output": [{
+                    "type": "function_call", "name": "research__context",
+                    "arguments": "{}", "call_id": "read",
+                }]}, {}
+            return {"work_intent": "Unexpected later text", "output": [message({"text": "结果。"})]}, {}
+
+    result = asyncio.run(agent.run(Client(), {}, user_turn=user_turn))
+    assert [request["name"] for request in requests] == [
+        "research_opening" if user_turn else "research_step", "research_step",
+    ]
+    assert [item for item in timeline if item[0] in {"work_intent", "apply"}] == [
+        *([("work_intent", intent)] if user_turn else []), ("apply", "tool"), ("apply", "answer"),
+    ]
+    assert intent not in str(requests[-1]["input"])
+    assert result["text"] == "结果。"
+    if user_turn:
+        timeline.clear()
+        saved = [{"work_intent": intent, "output": [{
+            "type": "function_call", "name": "research__context",
+            "arguments": "{}", "call_id": "replay",
+        }]}, {"output": [message({"text": "结果。"})]}]
+        asyncio.run(agent.run(None, {}, saved=saved, user_turn=True))
+        assert all(kind != "work_intent" for kind, _ in timeline)
+
+
+@pytest.mark.parametrize("terminal", ["message", "finish"])
+def test_direct_user_answer_has_no_intermediate_deliverable(tools, terminal):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]))
+    events, requests = [], []
+    agent.emit = lambda kind, data: events.append(kind)
+    text = "这两根柱子分别代表主宾动和主动宾语言。"
+    item = message({"text": text}) if terminal == "message" else {
+        "type": "function_call", "name": "finish", "call_id": "done",
+        "arguments": json.dumps({"disposition": "answer", "text": text}),
+    }
+
+    class Client:
+        async def respond(self, **kwargs):
+            requests.append(kwargs["name"])
+            return {"output": [item], "work_intent": "Should never appear"}, {}
+
+    result = asyncio.run(agent.run(Client(), {}, user_turn=True))
+    assert requests == ["research_opening"]
+    assert "work_intent" not in events
+    assert result["text"] == text
+
+
 def test_finish_is_terminal_and_does_not_execute_later_calls(tools):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     agent = ResearchAgent(
@@ -1462,3 +1639,44 @@ def test_rejected_write_can_still_read_an_issued_receipt_but_not_a_new_object(to
     unknown = call("evidence.result", {"result_ref": "unissued#/data/items"})
     assert agent.independent_read_end([write, read, unknown, write], 0, "error", "not_found", "code__execute") == 2
     assert agent.independent_read_end([write, read, write], 0, "error", "conflict", "code__execute") == 1
+
+
+@pytest.mark.parametrize("end_in_error", [False, True])
+def test_turn_opens_one_conversation_and_releases_it_after_replay(tools, end_in_error):
+    from contextlib import asynccontextmanager
+
+    from grammosaic.assistant.workflows.conversation import open_local_conversation
+    from grammosaic.platform.deepseek import DeepSeekResponseError
+
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    ctx = tools.begin("alice", study["id"])
+    history = [{"kind": "message", "text": "Previous question"}]
+    events = []
+
+    @asynccontextmanager
+    async def observe(client, invocation, **options):
+        assert invocation is ctx
+        async with open_local_conversation(client, invocation, **options) as turn:
+            assert turn.surface.history == history
+            events.append("open")
+            try:
+                yield turn
+            finally:
+                events.append("closed")
+
+    agent = ResearchAgent(
+        tools, ctx, TaskRequirements(allowed_tools=["research.context"]), open_conversation=observe
+    )
+    saved = [
+        {"output": [{"type": "function_call", "name": "research__context",
+                     "arguments": "{}", "call_id": "read"}]},
+        {"output": [] if end_in_error else [message({"text": "Done."})]},
+    ]
+    # Saved decisions must never dispatch or close a provider client.
+    task = agent.run(None, {}, history=history, saved=saved)
+    if end_in_error:
+        with pytest.raises(DeepSeekResponseError):
+            asyncio.run(task)
+    else:
+        assert asyncio.run(task)["text"] == "Done."
+    assert events == ["open", "closed"]

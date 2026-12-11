@@ -50,20 +50,24 @@ def register_tools(self, *, standalone_web=False):
 
     self.tools["data.source_schema"] = Tool(
         "data.source_schema",
-        "Inspect the installed raw database tables and literal columns for "
+        "List public sources with their measurement-discovery and object-lookup capabilities, or select a source to inspect raw tables and literal columns for "
         "code.execute files of kind source_table. "
         "With table set, read the source field definitions including declared "
         "missing codes, types and separators. "
         "Returns metadata without executing code or reading data rows.",
         SourceSchemaRead, c.ObjectOutput,
         lambda ctx, args: {
-            "value": source_schema(self.service.exploration_assets(), args.source, args.table)
+            "value": source_schema(self.service.exploration_assets() if args.source else None, args.source, args.table)
         },
         discovery_summary="Identify native database tables, columns, missing-value declarations and "
         "the JSON layout before reading source data.",
     )
     from grammosaic.research.common_samples import CommonSampleRead, read_sample
     from grammosaic.research.data_connections import ConnectionQuery, read_connections
+    from grammosaic.research.imputation import ImputationRequest, imputation
+    from grammosaic.research.sample_validation import MaskingRequest, SensitivityRequest, masked_prediction, sensitivity
+    from grammosaic.research.pairing_review import PairingReview, read_pairing
+    from grammosaic.research.pairing_scenarios import PairingScenarioEvaluate, evaluate_scenario
 
     self.tools["data.connections"] = Tool(
         "data.connections",
@@ -111,9 +115,14 @@ def register_tools(self, *, standalone_web=False):
         code,
         materials,
         records,
-        workers,
         workspace,
     )
+
+    independent_tools = ()
+    if assistant.MULTI_AGENT_ENABLED:
+        from grammosaic.assistant.tools.handlers.workers import tool_specs
+
+        independent_tools = tool_specs(self)
 
     for name, discovery_summary, description, inp, handler, effect in (
         (
@@ -152,84 +161,7 @@ def register_tools(self, *, standalone_web=False):
             self.activity_update,
             "workspace_write",
         ),
-        (
-            "research.review.request",
-            (
-                "Request independent review of a consequential scientific choice, study "
-                "coherence or saved report."
-            ),
-            "Consult an independent reviewer about a consequential scientific choice or "
-            "the coherence of the study. Supply report_id when reviewing a saved report: "
-            "this selects that document and its evidence instead of the whole study. "
-            "Use the coordinator or a bounded worker for "
-            "detailed verification. The host also reviews changed scientific scope, findings "
-            "and closure without requiring this request. State the question and author rationale; "
-            "the reviewer reads facts first, reasoning second. Read status and opinions with "
-            "research.worker.read. Continue unrelated work or wait_background.",
-            workers.ReviewRequest,
-            lambda ctx, args: workers.review(self, ctx, args, "request"),
-            "workspace_write",
-        ),
-        (
-            "research.review.resolve",
-            (
-                "Record evidence-linked treatment of independent review concerns, including "
-                "disagreement or limits."
-            ),
-            "Record actual treatment of each independent review concern by zero-based index. "
-            "Link current shared records containing checks, corrections, evidence-based "
-            "disagreement or acknowledged limits. A failed review is a failure, not approval. "
-            "No reviewer veto or additional user approval is needed. This cannot replace "
-            "the scientific work described in the response.",
-            workers.ReviewResolve,
-            lambda ctx, args: workers.review(self, ctx, args, "resolve"),
-            "workspace_write",
-        ),
-        (
-            "research.worker.start",
-            (
-                "Assign an independent source reading or authorized calculation when a second "
-                "interpretation matters or another research question can proceed in parallel. "
-                "Also supports report comprehension checks."
-            ),
-            "Delegate a bounded, reading-heavy question or authorized computation to an "
-            "independent worker. Specify the question, why it matters, useful output and "
-            "actual source references, without prescribing the conclusion. The worker "
-            "can search original sources and return contrary findings or a flawed premise. "
-            "It has no parent conversation and cannot change expert guidance or adopt "
-            "research conclusions. Continue unrelated work; use wait_background when "
-            "waiting on it. Use purpose=readability with the actual report or displayed figures "
-            "for an independent reader's comprehension check; author reasoning and hidden "
-            "expert guidance are withheld. Use the feedback to revise the document, not as "
-            "scientific validation. Read research/worker for task design and synthesis.",
-            workers.WorkerStart,
-            lambda ctx, args: workers.invoke(self, ctx, args, "start"),
-            "workspace_write",
-        ),
-        (
-            "research.worker.read",
-            (
-                "Read a worker's status, candidate findings, contrary evidence, gaps and "
-                "original references."
-            ),
-            "Read a child task's actual status, candidate findings, inspected scope, "
-            "contrary evidence, gaps and original evidence or artifact references. "
-            "Failed or stopped work may have partial outputs. Check consequential "
-            "sources before adopting findings; this is not independent corroboration "
-            "when it uses evidence already read by the main assistant.",
-            workers.WorkerRead,
-            lambda ctx, args: workers.invoke(self, ctx, args, "read"),
-            "read",
-        ),
-        (
-            "research.worker.stop",
-            "Stop a child task and unfinished computation while preserving its saved work.",
-            "Stop a child task and its unfinished computation. Saved work remains "
-            "readable; stopping does not adopt any candidate finding.",
-            workers.WorkerStop,
-            lambda ctx, args: workers.invoke(self, ctx, args, "stop"),
-            "workspace_write",
-        ),
+        *independent_tools,
         (
             "chart.save",
             "Create or revise a workbench chart from saved CSV data without executing code.",
@@ -423,6 +355,10 @@ def register_tools(self, *, standalone_web=False):
             "Run Python/R on original observations or saved research inputs. Choose methods for "
             "the question and outcome; research_methods supports Bernoulli, Gaussian and ordinal "
             "regression. Save artifacts with their provenance.\n\n"
+            "For saved work, use code.workspace to read or fork a script, code.edit to revise it, "
+            "and workspace_entry to run it. Use workspace_snapshot with exact file revisions "
+            "when choosing custom helper versions or reproducing a prior snapshot. Use inline "
+            "code for a standalone small script. "
             "For substantive calculations supply science_choices describing the actual estimand, "
             "sample_selection, weighting and method. Reuse choices for unchanged science; "
             "use chart.save to create a first workbench figure from a saved CSV or revise an existing figure. Missing declarations "
@@ -490,12 +426,43 @@ def register_tools(self, *, standalone_web=False):
             "original input bodies have exact detail references. Use input_refs to inspect "
             "large numerical outputs in code, not by copying them into chat. Missing packages are "
             "implementation limits, not grounds to change the estimand. "
-            "Read research/entry "
-            "for continuing research and analysis/computation for execution and recovery. "
+            "A saved small CSV returns its original columns and rows with the successful run. "
+            "For execution design or recovery beyond this contract, consult analysis/computation. "
             "For native workbench charts (*.view.json referencing actual CSV columns), read "
             "workbench/chart-format. Saved execution feedback is not scientific approval.",
             code.CodeExecute,
             self.code_execute,
+            "workspace_write",
+        ),
+        (
+            "code.workspace",
+            "List, read, search, create, or fork reusable Python/R source files.",
+            "Use action=list to find workspace files, then action=read with a name to read the "
+            "current source. Specify a revision for historical source or start_line/line_count to "
+            "read a section. Use action=search "
+            "with name, revision and a case-sensitive literal query to return matching line "
+            "numbers. Follow next_search for more matches or set read_match's start_line to a "
+            "chosen line number. Create a file "
+            "with name and text. Use code.edit to change it. "
+            "Fork a saved run's entry with name and from_run_id. "
+            "Fork an existing workspace "
+            "file with name and from_name, and optionally from_revision. "
+            "Use the returned filename as code.execute.workspace_entry to run it.",
+            code.CodeWorkspace,
+            self.code_workspace,
+            "workspace_write",
+        ),
+        (
+            "code.edit",
+            "Apply one or more exact replacements to a saved Python/R script.",
+            "Pass the name, exact replacements and base_revision from the source receipt you used. "
+            "A receipt from an earlier turn can be used directly if it contains the needed source. "
+            "With base_revision null, the host uses the last revision read or saved in this task. "
+            "Replacements apply in order and save as one revision. If the head has "
+            "changed, read the current source before retrying. Use the returned filename as "
+            "code.execute.workspace_entry to run it separately.",
+            code.CodeEdit,
+            self.code_edit,
             "workspace_write",
         ),
         (
@@ -513,8 +480,10 @@ def register_tools(self, *, standalone_web=False):
             "code.read",
             "Read a saved code run, generating code, artifacts and exact input provenance.",
             "Read run status, declared scientific scope and artifact identities/counts. "
-            "Read the script, input manifest, original inputs, stdout and file provenance "
-            "through exact detail references. Each matching input provides a source-scoped assignment_read. Use matching_file for the frozen assignment "
+            "Use text_reads to page through saved source or logs by line. Use workspace_import "
+            "to make an editable copy with its original inputs. Use preview_read for each frozen "
+            "file and detail references for inline values and provenance. Each matching input "
+            "provides a source-scoped assignment_read. Use matching_file for the frozen assignment "
             "counts by assignment state, qualification and selection reason. Use counts to check "
             "whether examples exist, and example_ids to select a society_object_id for its original "
             "candidate alternatives. Distance can be recorded without deciding the match.",
@@ -591,8 +560,6 @@ def register_tools(self, *, standalone_web=False):
             "workspace_write",
         ),
     ):
-        if not assistant.MULTI_AGENT_ENABLED and name.startswith(("research.worker.", "research.review.")):
-            continue
         self.tools[name] = Tool(
             name,
             description,
@@ -1068,11 +1035,78 @@ def register_tools(self, *, standalone_web=False):
             "read",
         ),
         (
+            "exploration.missing_records",
+            "Read the original member records behind one exact missing-chart selection.",
+            "Use the selection_ref supplied with the chart reading. Read the selected candidate "
+            "and its material columns together, preserving actual nulls, absent rows and "
+            "multiple originals. Use members for names alone, groups for counts or loss fractions.",
+            workspace.MissingRecordsRead,
+            self.exploration_missing_records,
+            "read",
+        ),
+        (
+            "exploration.pairing",
+            "Audit pair quality, inspect candidate evidence or trace a change into saved analyses.",
+            "Use a paired sample_ref and view=quality to locate societies and uncertainty groups; "
+            "view=evidence checks a society's fixed decision, alternatives, geography, level and dates. "
+            "With a scenario_ref, read overview, members, changes or groups. impacts checks frozen "
+            "model inputs and results; code_impacts checks saved code mounts.",
+            PairingReview,
+            lambda ctx, args: {"value": read_pairing(self.service, ctx.owner, ctx.research_id, args)},
+            "read",
+        ),
+        (
+            "exploration.pairing_compare",
+            "Compare alternative or researcher-corrected pairings on the same frozen population.",
+            "Use the original sample_ref, either exact_only or explicit society assignments "
+            "with reasons. Omit a language via language_key=null to withhold a pairing. "
+            "An expert correction cites the actual researcher's decision verbatim. Alternatives "
+            "stay hypotheses. The saved comparison can be mounted as a pairing_scenario code file. "
+            "Original matches and fitted results retain their identities.",
+            PairingScenarioEvaluate,
+            lambda ctx, args: {"value": evaluate_scenario(self.service, ctx.owner, ctx.research_id, args)},
+            "read",
+        ),
+        (
+            "exploration.sensitivity",
+            "Compare the same mean, category share or group difference under alternative samples, pairings and weights.",
+            "Choose a frozen sample or saved pairing scenario for each named choice. Hold the target meaning "
+            "and optional comparison groups fixed. Returns scenario estimates, language-cluster intervals and "
+            "an ordered breakdown of membership, assignment and weight changes. Read member IDs on demand.",
+            SensitivityRequest,
+            lambda ctx, args: {"value": sensitivity(self.service, ctx.owner, ctx.research_id, args)},
+            "read",
+        ),
+        (
+            "exploration.imputation",
+            "Check auxiliary coverage in observed and missing units or estimate a mean or share with multiple imputation.",
+            "Use a frozen sample containing the target and nominated auxiliaries. Coverage shows both denominators "
+            "before intersection. Analyze returns observed and supported-population estimates, unresolved missingness, "
+            "uncertainty, optional alternative missingness and training-only masked donor checks within/across groups. "
+            "Read individual scenarios, donor records or calibration on demand.",
+            ImputationRequest,
+            lambda ctx, args: {"value": imputation(self.service, ctx.owner, ctx.research_id, args)},
+            "read",
+        ),
+        (
+            "exploration.masked_prediction",
+            "Hide known values and test auxiliary predictions within groups, across families and across areas.",
+            "Select target and plausible predictor columns from one frozen common sample or pairing scenario. "
+            "Compares a training-only naive baseline and a mixed-type nearest-neighbor prediction on the same "
+            "scorable units. Returns support and held-out scores with fold and original-unit evidence on demand. "
+            "Tests observed records; creates no imputed data.",
+            MaskingRequest,
+            lambda ctx, args: {"value": masked_prediction(self.service, ctx.owner, ctx.research_id, args)},
+            "read",
+        ),
+        (
             "exploration.sample",
-            "Read or cross-tabulate a saved common sample, retaining its exact members.",
+            "Trace a saved common sample from source rows to joint membership, or cross-tabulate it.",
             "Use the sample_ref returned by coverage, material exploration or a user selection. "
-            "Overview identifies membership and its basis; members pages expose original identities, "
-            "values and weights; table counts two categorical columns. Exact-only selects fixed exact matches. "
+            "Overview lists sample formation denominators; view=formation with a returned stage and "
+            "its column_id, if present, pages original members and exclusion reasons. "
+            "Members pages expose original identities, "
+            "values and weights; levels reads one column_id’s frozen category codes and labels; table counts two categorical columns. Exact-only selects fixed exact matches. "
             "Use the returned sample_ref as a code.execute file of kind common_sample.",
             CommonSampleRead,
             lambda ctx, args: {"value": read_sample(self.service, ctx.owner, ctx.research_id, args)},
@@ -1434,7 +1468,9 @@ def register_tools(self, *, standalone_web=False):
     self.tools["variables.read"] = Tool(
         "variables.read",
         "Read measurement definitions by exact database:feature "
-        "IDs from the public catalogue; a prior search hit is not required. "
+        "IDs from the public catalogue; a prior search hit is not required. For a lookup "
+        "of recorded values or a saved table, set for_table=true to get the source layout "
+        "and table tools in this same step. Use lookup_objects for named entities and identifiers. "
         "The host binds the fixed source versions; no "
         "model-authored checksum is needed. Includes definitions, original category descriptions "
         "and default/shared interpretations as candidate meanings; their presence does not mean "
@@ -1444,7 +1480,7 @@ def register_tools(self, *, standalone_web=False):
         "dataset documentation when needed. For definitions "
         "actually used by a saved model, use analysis.measurement on its frozen input instead.",
         VariableRead,
-        c.ListOutput,
+        c.VariableReadOutput,
         self.read_variables,
         discovery_summary=(
             "Read public measurement definitions, original codes and candidate interpretations "
@@ -1668,13 +1704,14 @@ def register_tools(self, *, standalone_web=False):
         ),
         (
             "analysis.contributions",
-            "Read frozen final sample coverage and original weighted likelihood contributions.",
+            "Trace frozen model inclusion by stage, or read weighted likelihood contributions.",
             "Read final frozen model sample coverage and page original likelihood contributions. "
             "data.value.coverage summarizes ALL matching frozen rows before pagination, by "
             "family and society Area: distinct languages/societies, contributions and original "
             "weight totals; across-Area language counts may overlap. rows give original "
             "language/society identities, values, n_societies, weights and source locators. "
-            "Viewing filters never change model scope or renormalize weights.",
+            "Viewing filters never change model scope or renormalize weights. "
+            "Pass stage without scope to read members and exclusion reasons for wide_rows, candidates or included.",
             ContributionsInput,
             self.analysis_contributions,
         ),

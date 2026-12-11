@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from sqlalchemy import select, text
 
+from research_data.source_catalog import MEASUREMENT_SOURCES
+
 from grammosaic.app.preparations.contracts import PreparationOut, PrepareCurrentSelection
 from grammosaic.app.storage import PreparationRow, ReceiptRecord
 from grammosaic.data.measurements.derived import product_dependencies
@@ -166,7 +168,7 @@ class PreparationService:
                     if saved
                     else {definition.bindings[0].source.source}
                 )
-                if len(domains) != 1 or not domains <= {"grambank", "wals", "dplace"}:
+                if len(domains) != 1 or not domains.issubset(MEASUREMENT_SOURCES):
                     raise GrammosaicError("上传测量需对应同一明确的语言来源或社会集合。")
                 domain = next(iter(domains))
                 anchor_cards[identifier] = SimpleNamespace(

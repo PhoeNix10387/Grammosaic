@@ -15,6 +15,21 @@ from grammosaic.app.report_narrative import (
 from grammosaic.research.claims import Claim
 
 
+def test_method_citation_cannot_substitute_for_reading_an_empirical_source():
+    from research_methods.method_references import method_references
+
+    from grammosaic.app.report_narrative import cited_method_evidence, report_source_issues
+
+    url = method_references("blocked-validation")[0]["url"]
+    draft = ReportDraft(title="Source scope", answer={
+        "text": "The article reports a result.", "basis": "source", "qualification": "",
+        "method_references": [url], "evidence_refs": ["calculation"],
+    })
+    evidence = list(cited_method_evidence(draft))
+    assert not report_source_reading(evidence[0])
+    assert report_source_issues(draft, evidence)[0]["claim_path"] == "answer"
+
+
 def web_receipt(url, *, scope="search_snippet", title="Typology overview"):
     # Minimal faithful normalized receipt: provider transport fields stay outside source.
     return {

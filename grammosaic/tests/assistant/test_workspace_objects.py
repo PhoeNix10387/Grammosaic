@@ -690,9 +690,8 @@ def test_task_receipt_retry_does_not_rebind_changed_attachments(workspace):
 def test_production_turn_receives_multiple_objects_and_exact_user_text(workspace):
     import json
 
-    from tests.fixtures.assistant.native import current_frame
-
     from grammosaic.assistant.tasks.runtime import AssistantRuntime
+    from tests.fixtures.assistant.native import current_frame, tool_receipts
 
     w = workspace
     a, b = plan(w, "Original A"), plan(w, "Original B")
@@ -712,8 +711,7 @@ def test_production_turn_receives_multiple_objects_and_exact_user_text(workspace
                      "arguments": json.dumps(call["arguments"]), "call_id": f"plan-{i}"}
                     for i, call in enumerate(reads)
                 ]}, {}
-            observed.extend(json.loads(item["output"]) for item in messages
-                            if item.get("type") == "function_call_output")
+            observed.extend(tool_receipts(messages))
             return native_response(
                 {"step": {"kind": "answer", "text": "Both plan titles are available."}}
             ), {}

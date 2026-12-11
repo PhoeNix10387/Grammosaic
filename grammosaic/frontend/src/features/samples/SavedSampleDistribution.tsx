@@ -31,10 +31,14 @@ export function SavedSampleDistribution({
   source,
   onReference,
   scopeLabel,
+  memberUnit,
+  contextReference,
 }: {
   source?: {researchId: string; runId: string; name: string};
   groups?: {label: string; rows: number[]}[];
   scopeLabel?: string;
+  memberUnit?: string;
+  contextReference?: ResearchObjectReference;
   initialGroup?: string;
   onReference?: (ref: ResearchObjectReference | null) => void;
   rows?: number[];
@@ -125,12 +129,13 @@ export function SavedSampleDistribution({
             <span>
               {sample.topology.language_count} 种语言 · {sample.records} 条
               {rows ? "选中" : origin === "结果" ? "输入" : "原表"}记录
-              {sample.unidentified_records > 0 &&
+              {memberUnit && `（记录单位为${memberUnit}）`}
+            {sample.unidentified_records > 0 &&
                 ` · ${sample.unidentified_records} 条无语言标识`}
             </span>
             {source && reference && (selected.length > 0 || rows) && <ResearchElement
-              researchId={source.researchId} reference={reference} label="讨论这组样本"
-              onOpen={() => requestResearchAttachment(source.researchId, reference)}
+              researchId={source.researchId} reference={reference} contextReferences={contextReference ? [contextReference] : undefined} label="讨论这组样本"
+              onOpen={() => requestResearchAttachment(source.researchId, reference, ...(contextReference ? [contextReference] : []))}
             />}
           </div>
           <SpatialWorkbench

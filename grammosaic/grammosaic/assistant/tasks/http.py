@@ -10,9 +10,10 @@ from fastapi.responses import FileResponse
 from research_literature.errors import LiteratureUnavailableError
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
+from grammosaic import assistant
 from grammosaic.app.research.contracts import Model
 from grammosaic.assistant.literature import catalogue_literature
-from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskEvent, TaskOut, TaskSummary
+from grammosaic.assistant.tasks.store import ACTIVE, ReplaceUserMessage, StartTask, TaskCommand, TaskEvent, TaskOut, TaskSummary
 from grammosaic.assistant.tools.contracts import ToolResult
 
 
@@ -83,8 +84,10 @@ def install_routes(app, runtime, user, config):
                 return Response(status_code=304, headers=headers)
         response.headers.update(headers)
         values = store.summaries(current.id, research_id, workbench=view == "workbench")
-        if runtime.usage.paused(research_id):
-            response.headers["X-Grammosaic-Assistant-Paused"] = "usage-limit"
+        if view == "workbench" and not assistant.MULTI_AGENT_ENABLED:
+            values = [row for row in values if not row.worker or row.status not in ACTIVE]
+        if reason := runtime.usage.pause_reason(research_id):
+            response.headers["X-Grammosaic-Assistant-Paused"] = reason
         return values
 
     @app.post("/api/researches/{research_id}/tasks", response_model=TaskOut, status_code=202)
@@ -94,6 +97,17 @@ def install_routes(app, runtime, user, config):
             runtime.cancel(result["parent_id"])
         runtime.submit(current.id, research_id, result)
         return result
+
+    @app.post("/api/researches/{research_id}/messages/replace", response_model=TaskOut, status_code=202)
+    def replace_message(research_id: str, body: ReplaceUserMessage, current: CurrentUser):
+        from grammosaic.assistant.tasks.replacement import replace_message as replace
+
+        value, cancelled = replace(store, current.id, research_id, body)
+        for task_id in cancelled:
+            runtime.cancel(task_id)
+        if store.live(value["id"], value["generation"]):
+            runtime.submit(current.id, research_id, value)
+        return value
 
     @app.get("/api/researches/{research_id}/tasks/{task_id}", response_model=TaskOut)
     def task(research_id: str, task_id: str, current: CurrentUser):
@@ -110,6 +124,15 @@ def install_routes(app, runtime, user, config):
                 event["data"] = {"name": data.get("name")}
                 if data.get("source") == "surrogate":
                     event["data"]["source"] = "surrogate"
+            elif event["kind"] == "model_progress":
+                event["data"] = {key: event["data"][key] for key in ("state", "code")
+                                 if key in event["data"]}
+            elif event["kind"] == "tool_started" and event["data"].get("tool") in {
+                "code.edit", "code.workspace",
+            }:
+                arguments = event["data"].get("arguments") or {}
+                event["data"]["arguments"] = {key: arguments[key] for key in ("name", "action")
+                                              if key in arguments}
             elif event["kind"] in {
                 "model_completed",
                 "model_failed",

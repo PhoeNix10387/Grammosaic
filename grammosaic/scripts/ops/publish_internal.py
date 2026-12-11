@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -22,9 +23,13 @@ import research_literature
 import research_methods
 
 from grammosaic.assistant.skills.registry import SkillRegistry
-from grammosaic.config import PROJECT_ROOT, ResourceConfig
+from grammosaic.config import PROJECT_ROOT, ResourceConfig, variable_search_root
 
 NAME = "grammosaic-internal"
+FRONTEND = "grammosaic-frontend"
+FRONTEND_PORT = 9019
+BACKEND_PORT = 9020
+API_WORKERS = 1
 
 
 def require_idle(path, uploads):
@@ -73,15 +78,50 @@ def retain_frontend_assets(release, directory):
                         raise RuntimeError(f"Conflicting content for immutable browser asset {target.name}")
 
 
+def frontend_environment(runtime_root, frontend_port=FRONTEND_PORT, backend_port=BACKEND_PORT):
+    root = runtime_root.resolve()
+    return {
+        "GRAMMOSAIC_RETAINED_ASSETS": str(root / "web-assets"),
+        "GRAMMOSAIC_FRONTEND_PORT": str(frontend_port),
+        "GRAMMOSAIC_BACKEND_PORT": str(backend_port),
+        "XDG_CONFIG_HOME": str(root / "services/config"),
+        "XDG_DATA_HOME": str(root / "services/data"),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--codex-sol", action="store_true", help="Use the local GPT-6.2 Sol substitute")
     parser.add_argument("--if-idle", action="store_true", help="Defer handover while research work is active")
     parser.add_argument("--build-only", action="store_true", help="Save a complete release and recovery backup without switching or starting the service")
+    parser.add_argument("--verification-root", type=Path, help="Initialize a new isolated runtime for a verification build")
+    parser.add_argument("--frontend-port", type=int, default=FRONTEND_PORT)
+    parser.add_argument("--backend-port", type=int, default=BACKEND_PORT)
     args = parser.parse_args()
-    if args.codex_sol and not shutil.which("codex"):
-        raise RuntimeError("Codex CLI is required for the requested substitute")
     config = ResourceConfig()
+    ports = {args.frontend_port, args.backend_port}
+    service_ports = {FRONTEND_PORT, BACKEND_PORT}
+    if args.verification_root:
+        if (not args.build_only or args.if_idle or len(ports) != 2
+                or ports & service_ports or not all(1024 <= port <= 65535 for port in ports)):
+            parser.error("Verification requires --build-only and two distinct non-service ports between 1024 and 65535")
+        root = args.verification_root.resolve()
+        service_root = config.runtime_root.resolve()
+        if root.exists() or (root.is_relative_to(service_root)
+                             and not root.is_relative_to(service_root / "development")):
+            parser.error("Verification requires a new runtime outside the service state directories")
+        from scripts.ops.initialize_workspace import initialize
+
+        config = type(config)(**{
+            **config.model_dump(),
+            "runtime_root": root,
+            "variable_search_root": variable_search_root(config).resolve(),
+            "database_url_override": None,
+            "extra_browser_origins": (),
+        })
+        root.mkdir(parents=True)
+        initialize(config)
+    elif (args.frontend_port, args.backend_port) != (FRONTEND_PORT, BACKEND_PORT):
+        parser.error("Alternate ports require --verification-root")
     releases = config.runtime_root / "releases"
     releases.mkdir(parents=True, exist_ok=True)
     name = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
@@ -90,18 +130,53 @@ def main():
 
 
 def publish(config, args, scratch, destination):
+    from grammosaic.assistant.tasks.runtime import RESEARCH_TASK_WORKERS
+    from scripts.ops.codex_surrogate import cli_runtime_info
+
+    path = Path(config.database_url.removeprefix("sqlite+pysqlite:///"))
+    if not config.database_url.startswith("sqlite+pysqlite:///") or not path.is_file():
+        raise RuntimeError("Expected existing SQLite account store; no initialization is performed")
+    definition = config.runtime_root / "internal-service.json"
+    previous_definition = (
+        definition.read_bytes() if not args.verification_root and definition.exists() else None
+    )
+    try:
+        previous_apps = json.loads(previous_definition).get("apps", []) if previous_definition else []
+    except json.JSONDecodeError:
+        if not args.build_only:
+            raise
+        previous_apps = []
+    previous_backend = next((app.get("env", {}) for app in previous_apps if app.get("name") == NAME), {})
+    config = config.model_copy(update={"cli_scope": "test" if args.verification_root else "production"})
+    assistant_runtime = {
+        **cli_runtime_info(codex_home=config.codex_home),
+        "transport": "codex_cli",
+        "persistent_threads": True,
+        "runtime_root": str(config.runtime_root.resolve()),
+        "api_workers": API_WORKERS,
+        "research_task_workers": RESEARCH_TASK_WORKERS,
+    }
     release = scratch / "software"
     release.mkdir()
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
     shutil.copytree(PROJECT_ROOT / "grammosaic", release / "grammosaic", ignore=ignore)
     for name in ("scripts/__init__.py", "scripts/ops/__init__.py", "scripts/dev/env.sh",
-                 "scripts/ops/serve_workspace.py", "scripts/ops/codex_surrogate.py"):
+                 "scripts/ops/serve_workspace.py", "scripts/ops/codex_surrogate.py", "scripts/ops/Caddyfile"):
         target = release / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(PROJECT_ROOT / name, target)
+    if args.verification_root:
+        caddyfile = release / "scripts/ops/Caddyfile"
+        site = f":{{$GRAMMOSAIC_FRONTEND_PORT:{FRONTEND_PORT}}} {{\n"
+        upstream = f"127.0.0.1:{{$GRAMMOSAIC_BACKEND_PORT:{BACKEND_PORT}}}"
+        caddy_config = caddyfile.read_text()
+        if site not in caddy_config or upstream not in caddy_config:
+            raise RuntimeError("Could not isolate the verification frontend listener")
+        caddyfile.write_text(
+            caddy_config.replace(site, f":{args.frontend_port} {{\n\tbind 127.0.0.1\n", 1)
+            .replace(upstream, f"127.0.0.1:{args.backend_port}", 1)
+        )
     local_env = PROJECT_ROOT / "scripts/dev/env.local.sh"
-    if local_env.is_file():
-        shutil.copy2(local_env, release / "scripts/dev")
     skills = SkillRegistry(release / "grammosaic/assistant/skills/packages")
     for skill in skills.catalogue():
         for part in skill["parts"]:
@@ -120,6 +195,9 @@ def publish(config, args, scratch, destination):
     settings = config.model_dump(mode="json")
     settings.update(
         runtime_root=str(config.runtime_root.resolve()),
+        database_url_override=(
+            f"sqlite+pysqlite:///{path.resolve()}" if config.database_url_override else None
+        ),
         data_root=str(config.data_root.resolve()),
         models_root=str(config.models_root.resolve()),
         literature_root=str(config.literature_root.resolve()),
@@ -129,7 +207,8 @@ def publish(config, args, scratch, destination):
         ),
     )
     settings["extra_browser_origins"] = sorted(
-        set(config.extra_browser_origins) | {"http://localhost:9019", "http://127.0.0.1:9019"}
+        set(config.extra_browser_origins)
+        | {f"http://{host}:{args.frontend_port}" for host in ("localhost", "127.0.0.1")}
     )
     (release / "deployment.json").write_text(json.dumps(settings, indent=2))
     build = release / "frontend"
@@ -153,13 +232,29 @@ def publish(config, args, scratch, destination):
     launcher.write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
         'cd -- "$(dirname -- "${BASH_SOURCE[0]}")"\n'
+        'grammosaic_launch_secrets_file="${GRAMMOSAIC_SECRETS_FILE:-}"\n'
+        f"install_env=${{GRAMMOSAIC_INSTALL_ENV:-{shlex.quote(str(local_env.resolve()))}}}\n"
+        'if [[ -f "$install_env" ]]; then source "$install_env"; fi\n'
+        'if [[ -n "$grammosaic_launch_secrets_file" ]]; then\n'
+        '  export GRAMMOSAIC_SECRETS_FILE="$grammosaic_launch_secrets_file"\n'
+        "fi\n"
         "source scripts/dev/env.sh\n"
-        + ("export GRAMMOSAIC_CODEX_SOL=1\n" if args.codex_sol else "")
-        + "exec python -m uvicorn scripts.ops.serve_workspace:create_published_app "
-        "--factory --host 0.0.0.0 --port 9019 --workers 1\n"
+        'export GRAMMOSAIC_DEPLOYMENT_FILE="$PWD/deployment.json"\n'
+        "export GRAMMOSAIC_CODEX_SOL=continuous\n"
+        f'export CODEX_HOME={shlex.quote(assistant_runtime["codex_home"])}\n'
+        "exec python -m uvicorn scripts.ops.serve_workspace:create_published_app "
+        f"--factory --host 127.0.0.1 --port {args.backend_port} --workers {API_WORKERS}\n"
+    )
+    frontend_env = frontend_environment(config.runtime_root, args.frontend_port, args.backend_port)
+    frontend_launcher = release / "launch-frontend.sh"
+    frontend_launcher.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        'cd -- "$(dirname -- "${BASH_SOURCE[0]}")"\n'
+        + "".join(f"export {key}={shlex.quote(value)}\n" for key, value in frontend_env.items())
+        + "exec caddy run --config scripts/ops/Caddyfile\n"
     )
     # Hash immutable software while the current service is still available.
-    files = [release / "deployment.json", release / "pyproject.toml", launcher]
+    files = [release / "deployment.json", release / "pyproject.toml", launcher, frontend_launcher]
     for directory in (
         "grammosaic",
         "research_data",
@@ -177,14 +272,11 @@ def publish(config, args, scratch, destination):
                 hashes[str(file.relative_to(release))] = hashlib.file_digest(
                     stream, "sha256"
                 ).hexdigest()
-    path = Path(config.database_url.removeprefix("sqlite+pysqlite:///"))
-    if not config.database_url.startswith("sqlite+pysqlite:///") or not path.is_file():
-        raise RuntimeError("Expected existing SQLite account store; no initialization is performed")
     if args.build_only:
         if args.if_idle:
             require_idle(path, config.runtime_root / "uploads")
-        save_release(release, destination, path, hashes)
-        print(f"Prepared release {destination.name} with verified SQLite recovery backup")
+        save_release(release, destination, path, hashes, assistant_runtime)
+        print(f"Prepared release {destination} with verified SQLite recovery backup")
         return
     # Do not store the current shell's credentials in PM2's process definition.
     clean = {
@@ -196,6 +288,7 @@ def publish(config, args, scratch, destination):
             "PM2_HOME",
             "GRAMMOSAIC_SECRETS_FILE",
             "CUDA_VISIBLE_DEVICES",
+            "GRAMMOSAIC_INSTALL_ENV",
         )
         if k in os.environ
     }
@@ -209,14 +302,20 @@ def publish(config, args, scratch, destination):
     current = config.runtime_root / "current-release"
     previous = current.resolve() if current.is_symlink() else None
     staged = config.runtime_root / "next-release"
-    definition = config.runtime_root / "internal-service.json"
-    previous_definition = definition.read_bytes() if definition.exists() else None
     gpu = clean.get("CUDA_VISIBLE_DEVICES")
-    if gpu is None and previous_definition:
-        for app in json.loads(previous_definition).get("apps", []):
-            if app.get("name") == NAME:
-                gpu = app.get("env", {}).get("CUDA_VISIBLE_DEVICES")
+    if gpu is None:
+        gpu = previous_backend.get("CUDA_VISIBLE_DEVICES")
+    caddy = shutil.which("caddy")
+    if not caddy:
+        for app in previous_apps:
+            if app.get("name") == FRONTEND:
+                caddy = shutil.which(app["script"])
                 break
+    if not caddy:
+        raise RuntimeError("Caddy 2 is required to serve the published frontend")
+    retained = config.runtime_root / "web-assets"
+    subprocess.run([caddy, "validate", "--config", "scripts/ops/Caddyfile"],
+                   env={**clean, **frontend_env}, cwd=release, check=True)
     next_definition = json.dumps(
         {
             "apps": [
@@ -225,34 +324,47 @@ def publish(config, args, scratch, destination):
                     "script": str(current / "launch.sh"),
                     "interpreter": "/bin/bash",
                     "cwd": str(current),
-                    "env": {"CUDA_VISIBLE_DEVICES": gpu} if gpu is not None else {},
+                    "env": {
+                        "CODEX_HOME": assistant_runtime["codex_home"],
+                        **({"CUDA_VISIBLE_DEVICES": gpu} if gpu is not None else {}),
+                    },
                     "autorestart": True,
                     "kill_timeout": 15000,
+                    "restart_delay": 2000,
+                    "time": True,
+                },
+                {
+                    "name": FRONTEND,
+                    "script": caddy,
+                    "args": ["run", "--config", "scripts/ops/Caddyfile"],
+                    "interpreter": "none",
+                    "cwd": str(current),
+                    "env": frontend_env,
+                    "autorestart": True,
                     "restart_delay": 2000,
                     "time": True,
                 }
             ]
         }
     )
-    exists = manage("describe", NAME, check=False).returncode == 0
+    existing = [app for app in (NAME, FRONTEND) if manage("describe", app, check=False).returncode == 0]
     if args.if_idle:
         require_idle(path, config.runtime_root / "uploads")
-    retained = config.runtime_root / "web-assets"
     if previous:
         retain_frontend_assets(previous, retained)
     retain_frontend_assets(release, retained)
     # SQLite online backup captures one consistent snapshot while the current
     # process continues serving tabs. The live database is shared through handover.
     prepared = scratch / destination.name
-    save_release(release, prepared, path, hashes)
+    save_release(release, prepared, path, hashes, assistant_runtime)
     if args.if_idle:
         require_idle(path, config.runtime_root / "uploads")
     prepared.rename(destination)
     switched = False
     definition_changed = False
     try:
-        if exists:
-            manage("stop", NAME)
+        for app in existing:
+            manage("stop", app)
         staged.unlink(missing_ok=True)
         staged.symlink_to(destination.resolve(), target_is_directory=True)
         staged.replace(current)
@@ -277,22 +389,26 @@ def publish(config, args, scratch, destination):
                     connection.execute(CreateIndex(index, if_not_exists=True))
         finally:
             database.dispose()
-        if exists:
-            manage("delete", NAME)
-        manage("start", str(definition), "--only", NAME)
-        for _ in range(60):
-            try:
-                with urllib.request.urlopen("http://127.0.0.1:9019/", timeout=2) as response:
-                    if response.status == 200:
-                        break
-            except OSError:
+        for app in existing:
+            manage("delete", app)
+        for app in (NAME, FRONTEND):
+            manage("start", str(definition), "--only", app)
+        for url in ("http://127.0.0.1:9020/openapi.json", "http://127.0.0.1:9019/",
+                    "http://127.0.0.1:9019/openapi.json"):
+            for _ in range(60):
+                try:
+                    with urllib.request.urlopen(url, timeout=3) as response:
+                        if response.status == 200:
+                            break
+                except OSError:
+                    pass
                 time.sleep(1)
-        else:
-            raise RuntimeError("Published frontend did not become healthy")
-        with urllib.request.urlopen("http://127.0.0.1:9019/openapi.json", timeout=60) as response:
-            assert response.status == 200
+            else:
+                raise RuntimeError(f"Published endpoint did not become healthy: {url}")
+        manage("save")
     except Exception:
-        manage("stop", NAME, check=False)
+        for app in (FRONTEND, NAME):
+            manage("delete", app, check=False)
         if switched:
             if previous:
                 staged.unlink(missing_ok=True)
@@ -305,15 +421,13 @@ def publish(config, args, scratch, destination):
                 definition.write_bytes(previous_definition)
             else:
                 definition.unlink(missing_ok=True)
-        if exists:
-            if manage("describe", NAME, check=False).returncode == 0:
-                manage("delete", NAME)
-            manage("start", str(definition), "--only", NAME)
+        for app in existing:
+            manage("start", str(definition), "--only", app)
         raise
-    print(f"Published on port 9019 · release {destination.name} · SQLite recovery verified")
+    print(f"Published frontend 9019 and local API 9020 · release {destination.name} · SQLite recovery verified")
 
 
-def save_release(release, destination, path, hashes):
+def save_release(release, destination, path, hashes, assistant_runtime):
     backup = release / "accounts-before.sqlite3"
     with (
         sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as source,
@@ -325,7 +439,11 @@ def save_release(release, destination, path, hashes):
     with backup.open("rb") as stream:
         hashes[backup.name] = hashlib.file_digest(stream, "sha256").hexdigest()
     (release / "manifest.json").write_text(
-        json.dumps({"release": destination.name, "files": hashes}, indent=2)
+        json.dumps({
+            "release": destination.name,
+            "assistant_runtime": assistant_runtime,
+            "files": hashes,
+        }, indent=2)
     )
     release.rename(destination)
 

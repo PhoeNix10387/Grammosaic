@@ -119,6 +119,26 @@ def command(source, **changes):
     )
 
 
+def test_finding_can_target_issued_sample_handle(tools, active):
+    from grammosaic.app.evidence.references import EvidenceHandles
+
+    ctx, store, _ = active
+    coverage = call(tools, ctx, "data.connections", kind="coverage",
+                    measurement_ids=["grambank:GB079", "grambank:GB080"])
+    assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {},
+                       artifact=coverage.model_dump(mode="json"))
+    summary = coverage.data["value"]["summary"]
+    ref = (summary.get("matched_sample") or summary["sample"])["sample_ref"]
+    handles = EvidenceHandles()
+    handle = handles.encode({"sample_ref": ref})["sample_ref"]
+    target = {"kind": "common_sample", "id": handle}
+    command_args = handles.decode(command(coverage, targets=[target]))
+    saved = call(tools, ctx, "research.record.save", **command_args)
+    assert saved.data["value"]["targets"][0]["id"] == ref
+    assert handles.encode({"kind": "common_sample", "id": ref}) == target
+    assert handles.decode({"kind": "material", "id": handle})["id"] == handle
+
+
 def test_save_read_memory_refresh_and_correction_are_one_shared_record_authority(tools, active):
     ctx, store, source = active
     first = call(tools, ctx, "research.memory")
@@ -690,10 +710,11 @@ def test_guidance_projection_keeps_trial_target():
 
 @pytest.mark.parametrize("second_state", ["complete", "missing", "malformed"])
 def test_cross_result_claim_validates_each_original_and_preserves_correction_scope(
-    tools, active, second_state
+    active, second_state
 ):
     from grammosaic.modeling.methods.additive_contracts import CONTRACT
-    from grammosaic.research.records import _task_records, apply_corrections
+    from grammosaic.research.memory_contracts import MemoryEntry
+    from grammosaic.research.records import _apply_corrections, _task_records
 
     ctx, _, _ = active
     first = dict(
@@ -755,34 +776,24 @@ def test_cross_result_claim_validates_each_original_and_preserves_correction_sco
     else:
         assert entry.applicability == "unknown"
         assert entry.review_reasons
-    with tools.service.database.session() as session:
-        session.add(
-            MemoryRow(
-                id="cross-result-correction",
-                research_id=ctx.research_id,
-                revision=1,
-                payload={
-                    "id": "cross-result-correction",
-                    "kind": "researcher_note",
-                    "action": "correct",
-                    "text": "Corrected comparative interpretation",
-                    "supersedes": entry.id,
-                },
-            )
-        )
-        session.flush()
-        apply_corrections(
-            session,
-            ctx.research_id,
-            entries,
-            interpretation_origins=origins,
-            discussion_target=first,
-        )
-        corrected = entries[-1]
-        assert corrected.status == expected_status
-        assert corrected.bindings == entry.bindings
-        assert corrected.applicability == entry.applicability
-        assert corrected.review_reasons == entry.review_reasons
+    payload = {
+        "id": "cross-result-correction",
+        "kind": "researcher_note",
+        "action": "correct",
+        "text": "Corrected comparative interpretation",
+        "supersedes": entry.id,
+    }
+    _apply_corrections(
+        entries,
+        [(payload, MemoryEntry.from_saved(payload))],
+        interpretation_origins=origins,
+        discussion_target=first,
+    )
+    corrected = entries[-1]
+    assert corrected.status == expected_status
+    assert corrected.bindings == entry.bindings
+    assert corrected.applicability == entry.applicability
+    assert corrected.review_reasons == entry.review_reasons
 
 
 def test_withdrawn_guidance_is_current_retirement_fact_in_default_memory(tools, active):

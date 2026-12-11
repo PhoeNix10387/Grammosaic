@@ -168,7 +168,7 @@ def test_code_handler_preserves_optional_operation_basis(monkeypatch):
     from grammosaic.assistant.tools.handlers.code import CodeExecute, CodeTools
 
     received = []
-    run = SimpleNamespace(id="run", science_choices=None, model_dump=lambda **_: {"id": "run"})
+    run = SimpleNamespace(id="run", status="succeeded", artifacts=[], science_choices=None, model_dump=lambda **_: {"id": "run"})
     monkeypatch.setattr(
         "grammosaic.research.code.execute", lambda *a, **kw: received.append(a[3]) or run
     )

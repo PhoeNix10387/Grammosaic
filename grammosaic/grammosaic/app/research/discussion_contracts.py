@@ -356,6 +356,7 @@ class ExplorationSelection(Model):
     missing_pattern: DescriptiveMissingPattern | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    missing_diagnosis: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
     coverage_scope: Literal["query"] = "query"
     read_assets_id: str
     object_keys: list[str]

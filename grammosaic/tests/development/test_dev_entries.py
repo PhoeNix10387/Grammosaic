@@ -81,7 +81,7 @@ def test_api_assembles_isolated_launch(tmp_path, port):
         settings["GRAMMOSAIC_API_PORT"] = port
     result = launch(tmp_path, settings)
     assert result.returncode == 0, result.stderr
-    assert f"LAUNCH {port or '9019'}\n" in result.stdout
+    assert f"LAUNCH {port or '9022'}\n" in result.stdout
 
 
 def test_environment_rejects_unrelated_python_and_failed_activation(tmp_path):
@@ -121,15 +121,15 @@ def test_environment_reuses_maintained_python():
     assert result.returncode == 0, result.stderr
 
 
-def test_development_workbench_serves_frontend_and_api_without_prewarm(tmp_path, monkeypatch):
+def test_development_api_starts_without_a_frontend_build_or_prewarm(tmp_path, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from scripts.ops import serve_workspace
 
-    frontend = tmp_path / "frontend/dist"
-    frontend.mkdir(parents=True)
-    (frontend / "index.html").write_text("<main>Development workbench</main>")
+    monkeypatch.setattr(serve_workspace, "cli_runtime_info", lambda **_: {
+        "model": "test", "cli_version": "test", "service_user": "test",
+    })
     monkeypatch.setattr(serve_workspace, "PROJECT_ROOT", tmp_path)
     monkeypatch.setenv("GRAMMOSAIC_RUNTIME_ROOT", str(tmp_path / "isolated-runtime"))
     monkeypatch.setenv("GRAMMOSAIC_DEPLOYMENT_FILE", str(tmp_path / "absent-release.json"))
@@ -147,20 +147,7 @@ def test_development_workbench_serves_frontend_and_api_without_prewarm(tmp_path,
 
     monkeypatch.setattr(serve_workspace, "create_app", create_app)
     with TestClient(serve_workspace.create_development_app()) as client:
-        assert client.get("/").text == "<main>Development workbench</main>"
+        assert client.get("/").status_code == 404
         assert client.get("/api/check").json() == {"ready": True}
     assert captured["prewarm_retrieval"] is False
     assert captured["config"].runtime_root == tmp_path / "isolated-runtime"
-
-
-def test_development_workbench_requires_frontend_build_before_creating_api(tmp_path, monkeypatch):
-    from scripts.ops import serve_workspace
-
-    monkeypatch.setattr(serve_workspace, "PROJECT_ROOT", tmp_path)
-
-    def unexpected_create(**kwargs):
-        pytest.fail("API must not be created before checking the frontend build")
-
-    monkeypatch.setattr(serve_workspace, "create_app", unexpected_create)
-    with pytest.raises(RuntimeError, match="npm --prefix frontend run build"):
-        serve_workspace.create_development_app()

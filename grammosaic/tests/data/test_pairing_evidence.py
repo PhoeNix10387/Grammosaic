@@ -1,0 +1,82 @@
+"""Exercise focused evidence against the prepared public association snapshot."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from grammosaic.research.pairing_evidence import read_pairing_evidence
+
+STORE = "associations/language-society/prepared/data.sqlite"
+PROFILE = "grambank:dplace-dataset-sccs"
+SOCIETY = "dplace:dplace-dataset-sccs:SCCS83"
+FIXED = "grambank:java1254"
+RECORDED_ALTERNATIVE = "grambank:cire1240"
+UNRECORDED_ALTERNATIVE = "grambank:abad1241"
+
+
+@pytest.fixture
+def root():
+    root = Path(__file__).resolve().parents[3] / "research-data"
+    paths = [
+        STORE,
+        *(f"databases/{source}/prepared/data.sqlite" for source in ("dplace", "glottolog")),
+    ]
+    if not all((root / path).is_file() for path in paths):
+        pytest.skip("Prepared association and original source snapshots are unavailable")
+    return root
+
+
+def test_evidence_pages_alternatives_without_changing_fixed_assignment(root):
+    first = read_pairing_evidence(root, PROFILE, SOCIETY, limit=1)
+    second = read_pairing_evidence(root, PROFILE, SOCIETY, offset=first["next_offset"], limit=1)
+
+    assert first["total"] == second["total"] == 2
+    assert second["next_offset"] is None
+    assert first["fixed_assignment"] == second["fixed_assignment"]
+    assert first["fixed_assignment"]["language_object_id"] == FIXED
+    assert first["selected_language"]["object_id"] == FIXED
+    assert first["society"]["collection_id"] == "dplace-dataset-sccs"
+    assert first["society"]["time"]["status"] == "published_focal_year"
+    assert isinstance(first["society"]["time"]["value"], int)
+    assert first["source"]["inputs"]["glottolog"]["snapshot_commit"]
+
+    (alternative,) = first["candidates"]
+    assert alternative["language"]["object_id"] == RECORDED_ALTERNATIVE
+    assert alternative["language"]["glottolog_level"] == "dialect"
+    assert alternative["classification"]["closest_common_glottocode"] == "java1254"
+    assert alternative["classification"]["classification_edge_distance"] == 2
+    assert alternative["geography"]["basis"] == "recorded_pairing_distance"
+    assert alternative["geography"]["distance_km"] > 0
+    assert alternative["recorded_candidate"]["reason"] == "not_adopted"
+    assert not alternative["fixed_adoption"]
+    assert second["candidates"][0]["fixed_adoption"]
+    json.dumps(first, allow_nan=False)
+
+
+def test_unrecorded_alternative_has_evidence_without_adoption(root):
+    evidence = read_pairing_evidence(
+        root, PROFILE, SOCIETY, language_object_ids=[UNRECORDED_ALTERNATIVE]
+    )
+    (alternative,) = evidence["candidates"]
+    assert evidence["fixed_assignment"]["language_object_id"] == FIXED
+    assert alternative["recorded_candidate"] is None
+    assert alternative["geography"]["basis"] == "original_source_points"
+    assert alternative["geography"]["distance_km"] > 0
+    assert alternative["language"]["time"]["status"] == "unknown"
+    assert not alternative["fixed_adoption"]
+    with pytest.raises(ValueError, match="wals:eng"):
+        read_pairing_evidence(root, PROFILE, SOCIETY, language_object_ids=["wals:eng"])
+
+
+def test_missing_supplemental_sources_leave_time_and_classification_unknown(root, tmp_path):
+    store = tmp_path / STORE
+    store.parent.mkdir(parents=True)
+    store.symlink_to(root / STORE)
+    evidence = read_pairing_evidence(tmp_path, PROFILE, SOCIETY, language_object_ids=[FIXED])
+    (selected,) = evidence["candidates"]
+    assert selected["fixed_adoption"]
+    assert selected["classification"]["status"] == "unknown"
+    assert selected["geography"]["basis"] == "recorded_pairing_distance"
+    assert evidence["society"]["time"]["status"] == "unknown"
+    assert evidence["society"]["time"]["value"] is None

@@ -15,9 +15,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from ..access import open_database
+from ..source_catalog import OBJECT_SOURCES as SOURCES
 
 FORMAT = "geographic-areas-v1"
-SOURCES = ("dplace", "grambank", "wals", "autotyp")
 EARTH_RADIUS_KM = 6378.388
 RULE = "nearest-original-reference-point-exact-ties-stable-coordinate-v1"
 

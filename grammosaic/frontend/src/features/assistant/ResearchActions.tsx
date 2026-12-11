@@ -16,9 +16,10 @@ import { ReadFeedback } from "../../shared/ReadFeedback";
 import type { Study } from "../../shared/study";
 import { activeTask, type Task } from "./taskState";
 import type { ResearchActions as Actions } from "./useResearchActions";
-import type { EvidenceNavigation } from "../sources/evidenceNavigation";
 import "./research-actions.css";
 import { predictorIds } from "../analysis/relationshipModel";
+import { FileUpload } from "../files/FileUpload";
+import type { ResearchFile } from "../../shared/api/files";
 
 const jobLabels = {
   queued: "排队中",
@@ -35,17 +36,26 @@ function QuestionCard({
   actions,
   study,
   enabled,
-  onNavigate,
+  answering,
+  onWriteReply,
 }: {
   question: ResearchQuestion;
   actions: Actions;
   study: Study;
   enabled: boolean;
-  onNavigate?: EvidenceNavigation;
+  answering: boolean;
+  onWriteReply?: (id: string) => void;
 }) {
+  const [uploaded, setUploaded] = useState<ResearchFile>();
   const answered = actions.state?.choices.find(
     (choice) => choice.question_id === question.id,
   );
+  const proposal =
+    question.options.length === 1 ? question.options[0] : undefined;
+  const canDeclineProposal =
+    question.allow_refusal &&
+    proposal?.action === "adopt_proposal" &&
+    Boolean(proposal.target?.proposal_id);
   if (answered)
     return (
       <section className="research-question" aria-label="已回复的问题">
@@ -53,13 +63,12 @@ function QuestionCard({
 
         <div className="research-choice-receipt" role="status">
           <strong>
-            已回复 ·{" "}
             {
               {
                 select: "已选择",
-                free_text: "自己的方案",
-                refuse: "拒绝",
-                defer: "暂缓",
+                free_text: "已提交回答",
+                refuse: canDeclineProposal ? "已记录不采用此方案" : "已记录回复",
+                defer: "已暂缓",
               }[answered.outcome]
             }
           </strong>
@@ -69,34 +78,48 @@ function QuestionCard({
       </section>
     );
   const locked = actions.busy || actions.unknown || !enabled;
-  const select = async (option_id: string) => {
+  const submit = async (
+    answer:
+      | { outcome: "select"; option_id: string }
+      | { outcome: "free_text"; text: string }
+      | { outcome: "refuse" },
+  ) => {
+    if (locked) return;
     try {
       await actions.reply({
         question_id: question.id,
-        outcome: "select",
-        option_id,
         text: "",
+        ...answer,
       });
     } catch {
       /* The shared hook preserves the original operation for retry. */
     }
   };
-  const options = (
+  const options = question.options.length > 0 && (
     <div className="research-options">
       {question.options.map((option) => {
-        const action = option.action === "execute" ? "开始分析" : "提交选择";
+        const action = {
+          execute: "开始分析",
+          adopt_proposal: "采用方案",
+          read: "提交选择",
+          defer: "提交选择",
+        }[option.action];
         return (
           <article className="research-option" key={option.id}>
-            {option.recommended_reason && <small>推荐</small>}
+            {question.options.length > 1 && option.recommended_reason && (
+              <small>推荐</small>
+            )}
             <button
               type="button"
               className={`research-option-select${question.options.length === 1 ? " primary" : ""}`}
               disabled={locked}
-              onClick={() => void select(option.id)}
+              onClick={() => void submit({ outcome: "select", option_id: option.id })}
             >
               {action}：{option.label}
             </button>
-            <p className="research-option-reason">{option.reason}</p>
+            {option.reason.trim() !== option.label.trim() && (
+              <p className="research-option-reason">{option.reason}</p>
+            )}
             {option.consequence && option.consequence !== option.reason && (
               <p className="research-consequence">
                 对后续工作的影响：{option.consequence}
@@ -149,26 +172,62 @@ function QuestionCard({
       data-question-id={question.id}
     >
       <h3 tabIndex={-1}>{question.question}</h3>
-      {question.rationale && <p>{question.rationale}</p>}
-      {!!question.affected_work?.length && (
-        <div aria-label="回答影响的工作">
-          <strong>回答影响的工作</strong>
-          <ul>
-            {question.affected_work.map((work, index) => (
-              <li key={index}>{work}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {!!question.gaps.length && (
-        <ul>
-          {question.gaps.map((gap, i) => (
-            <li key={i}>{gap}</li>
-          ))}
-        </ul>
+      {question.rationale && <p className="question-reason">{question.rationale}</p>}
+      {(question.gaps.length > 0 || !!question.affected_work?.length) && (
+        <dl className="question-context">
+          {question.gaps.length > 0 && (
+            <div>
+              <dt>待确认</dt>
+              <dd>{question.gaps.map((gap, i) => <span key={i}>{gap}</span>)}</dd>
+            </div>
+          )}
+          {!!question.affected_work?.length && (
+            <div aria-label="回答影响的工作">
+              <dt>影响</dt>
+              <dd>{question.affected_work.map((work, i) => <span key={i}>{work}</span>)}</dd>
+            </div>
+          )}
+        </dl>
       )}
       {question.visual && <p>{question.visual.description}</p>}
       {options}
+      <div className="research-question-actions">
+        {canDeclineProposal && (
+          <button
+            type="button"
+            disabled={locked}
+            onClick={() => void submit({ outcome: "refuse" })}
+          >
+            不采用此方案
+          </button>
+        )}
+        {question.free_response && onWriteReply && !answering && (
+          <button
+            type="button"
+            disabled={locked}
+            onClick={() => onWriteReply(question.id)}
+          >
+            填写回答
+          </button>
+        )}
+        {question.researcher_action === "upload_file" && (
+          <>
+            <FileUpload study={study} disabled={locked} onUploaded={setUploaded} />
+            {uploaded && (
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => void submit({
+                  outcome: "free_text",
+                  text: `已上传本问题所需文件：${uploaded.filename}（文件 ID：${uploaded.id}）`,
+                })}
+              >
+                提交文件作为回答：{uploaded.filename}
+              </button>
+            )}
+          </>
+        )}
+      </div>
       {!enabled && <small>原背景已变化，回复草稿保留。</small>}
     </section>
   );
@@ -197,11 +256,11 @@ function SavedSpecification({
     <>
       <h3>已保存方案</h3>
       <p>
-        Y：{value.y_id} · 事件{" "}
+        Y：{value.y_id}，事件{" "}
         {Object.entries(value.y_codes).find(([, code]) => code === 1)?.[0]} /
         补集 {Object.entries(value.y_codes).find(([, code]) => code === 0)?.[0]}
       </p>
-      <p>X：{predictorIds(value).join("、")} · 展示全部保存对比</p>
+      <p>X：{predictorIds(value).join("、")}</p>
     </>
   );
 }
@@ -286,7 +345,7 @@ function ReceiptCard({
       {receipt.job && (
         <>
           {job.value && (
-            <span role="status"> · {jobLabels[job.value.status]}</span>
+            <span role="status">（{jobLabels[job.value.status]}）</span>
           )}
           <ReadFeedback
             label="动作对应的真实任务状态"
@@ -315,7 +374,8 @@ export function ResearchActions({
   followTaskId,
   onFollow,
   onOpenJob,
-  onNavigate,
+  onWriteReply,
+  answeringQuestionId,
   deliveryActions,
 }: {
   deliveryActions?: HTMLDivElement | null;
@@ -325,7 +385,8 @@ export function ResearchActions({
   followTaskId?: string;
   onFollow: (id: string) => Promise<void>;
   onOpenJob?: (job: RelationshipJob) => void;
-  onNavigate?: EvidenceNavigation;
+  onWriteReply?: (id: string) => void;
+  answeringQuestionId?: string;
 }) {
   const followed = useRef(new Set<string>());
   const [followError, setFollowError] = useState("");
@@ -379,13 +440,15 @@ export function ResearchActions({
     actions.state?.choices.map((choice) => choice.question_id),
   );
   const answered = questions.filter((question) => answeredIds.has(question.id));
+  const pending = questions.filter((question) => !answeredIds.has(question.id));
   const renderQuestion = (question: ResearchQuestion) => (
     <QuestionCard
       key={question.id}
       question={question}
       actions={actions}
       study={study}
-      onNavigate={onNavigate}
+      onWriteReply={onWriteReply}
+      answering={answeringQuestionId === question.id}
       enabled={
         actions.state!.applicable &&
         question.origin.task_id === task.id &&
@@ -419,9 +482,16 @@ export function ResearchActions({
           重试读取接续任务
         </button>
       )}
-      {questions
-        .filter((question) => !answeredIds.has(question.id))
-        .map(renderQuestion)}
+      {pending.length > 0 && (
+        <section className="research-pending" aria-label="待你处理">
+          {pending.length > 1 && <h3>{pending.length} 项待你处理</h3>}
+          <ul className="research-question-list">
+            {pending.map((question) => (
+              <li key={question.id}>{renderQuestion(question)}</li>
+            ))}
+          </ul>
+        </section>
+      )}
       {!!answered.length && (
         <div className="research-answered">{answered.map(renderQuestion)}</div>
       )}

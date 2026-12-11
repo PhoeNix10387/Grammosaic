@@ -1,0 +1,470 @@
+import asyncio
+import json
+from uuid import uuid4
+
+import pytest
+
+from grammosaic.assistant.tasks.execution import LoggedClient
+from grammosaic.platform.deepseek import DeepSeekResponseError
+from grammosaic.platform.codex_cli import CodexSol, ContinuousCodexSol, _read_turn
+
+
+def wire(thread, text, *items):
+    events = [
+        {"type": "thread.started", "thread_id": thread},
+        *({"type": "item.completed", "item": {"type": kind}} for kind in items),
+        {"type": "item.completed", "item": {"type": "agent_message", "text": text}},
+        {"type": "turn.completed", "usage": {"input_tokens": 53}},
+    ]
+    return b"\n".join(json.dumps(event).encode() for event in events)
+
+
+def test_only_opening_action_exposes_a_separate_work_intent(monkeypatch):
+    client = CodexSol()
+    client.executable = "codex"
+    schemas = []
+
+    async def reply(prompt, schema, effort, timeout):
+        schemas.append(schema)
+        return {"text": "", "calls": [{"name": "read", "arguments": "{}"}],
+                "work_intent": "给出两组的比例。"}, {}
+
+    monkeypatch.setattr(client, "_run", reply)
+    request = {"owner_id": "a", "input": [], "tools": [{"type": "function", "name": "read"}]}
+    opening, _ = asyncio.run(client.respond(**request, name="research_opening"))
+    later, _ = asyncio.run(client.respond(**request, name="research_step"))
+    assert "work_intent" in schemas[0]["required"] and "work_intent" not in schemas[1]["properties"]
+    assert opening["work_intent"] == "给出两组的比例。" and "work_intent" not in later
+    assert [item["type"] for item in opening["output"]] == ["function_call"]
+
+
+@pytest.mark.parametrize("event_name", ["context_compaction", "contextCompaction"])
+def test_cli_accepts_provider_compaction_during_a_turn(event_name):
+    thread = str(uuid4())
+    assert _read_turn(wire(thread, '{"value": 3}', event_name), b"", 0, thread) == (
+        {"value": 3}, thread, {"input_tokens": 53},
+    )
+
+
+@pytest.mark.parametrize("wrong", ["thread", "reply", "tool"])
+def test_cli_cannot_switch_threads_execute_other_tools_or_return_malformed_data(wrong):
+    thread = str(uuid4())
+    stdout = wire(thread, "bad data" if wrong == "reply" else "{}",
+                  *(["command_execution"] if wrong == "tool" else []))
+    with pytest.raises(DeepSeekResponseError) as caught:
+        _read_turn(stdout, b"", 0, str(uuid4()) if wrong == "thread" else thread)
+    assert caught.value.code == "provider_error"
+
+
+@pytest.mark.parametrize(("error", "code"), [
+    ("thread not found", "conversation_not_found"),
+    ("401 Unauthorized", "provider_authentication"),
+    ("request timed out", "provider_timeout"),
+    ("upstream failed", "provider_error"),
+])
+def test_failed_cli_step_has_no_fabricated_response(error, code):
+    with pytest.raises(DeepSeekResponseError) as caught:
+        _read_turn(b"", error.encode(), 1, str(uuid4()))
+    assert caught.value.code == code
+
+
+def test_logged_transport_routes_tool_result_to_same_session_only_in_continuous_mode(tmp_path, monkeypatch):
+    thread = str(uuid4())
+    invocations = []
+    payloads = []
+    writes = []
+    rpc_methods = []
+    sent_bytes = []
+
+    class Process:
+        returncode = 0
+
+        def __init__(self):
+            self.stdin = self
+            self.stdout = asyncio.StreamReader()
+
+        def write(self, data):
+            event = json.loads(data)
+            method = event["method"]
+            rpc_methods.append(method)
+            params = event.get("params", {})
+            later = []
+            if method == "initialized":
+                return
+            elif method == "config/read":
+                result = {"config": {"mcp_servers": {"external": {}}}}
+            elif method == "thread/start":
+                assert params["config"]["mcp_servers"]["external"] == {"enabled": False}
+                result = {"thread": {"id": thread}}
+            elif method == "turn/start":
+                assert params["threadId"] == thread
+                payloads.append(params["input"][0]["text"])
+                body = ({"text": "", "calls": [{"name": "read", "arguments": "{}"}]}
+                        if len(payloads) == 1 else {"text": "read result", "calls": []})
+                result = {"turn": {"id": "turn"}}
+                for kind, fields in [
+                    ("item/completed", {"turnId": "turn", "item": {"type": "agentMessage", "text": json.dumps(body)}}),
+                    ("thread/tokenUsage/updated", {"turnId": "turn", "tokenUsage": {"total": {
+                        "inputTokens": 53, "cachedInputTokens": 13, "outputTokens": 10,
+                    }}}),
+                    ("turn/completed", {"turn": {"id": "turn", "status": "completed"}}),
+                ]:
+                    later.append({"method": kind, "params": {"threadId": thread, **fields}})
+            else:
+                assert method == "initialize"
+                result = {}
+            for row in [{"id": event["id"], "result": result}, *later]:
+                self.stdout.feed_data(json.dumps(row).encode() + b"\n")
+
+        async def drain(self):
+            pass
+
+        async def communicate(self, prompt=None):
+            if prompt is not None:
+                sent_bytes.append(prompt)
+                return wire(thread, '{"text":"ok","calls":[]}'), b""
+            return b"", b""
+
+    async def spawn(*args, **kwargs):
+        invocations.append(args)
+        assert kwargs["env"]["CODEX_HOME"] == str(tmp_path / "cli-state/test")
+        assert kwargs["env"].get("PARATERA_API_KEY") is None
+        assert "shell_tool" in args and "plugins" in args
+        return Process()
+
+    class Binding:
+        cwd = tmp_path
+        prompt_state = {}
+        tool_fingerprints = None
+
+        def claim(self):
+            return None
+
+        def save(self, tid, **state):
+            writes.append((tid, state))
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "desktop"))
+    monkeypatch.setenv("GRAMMOSAIC_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setenv("PARATERA_API_KEY", "must-not-pass")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    client = ContinuousCodexSol()
+    client.executable = "codex"
+    client.bind_research_thread(Binding())
+    assert client.open_prompt_state() == {}
+    events = []
+    logged = LoggedClient(client, lambda kind, data: events.append((kind, data)) or True, asyncio.Event())
+    read = {"type": "function", "name": "read"}
+    old = {"type": "function", "name": "old"}
+    new = {"type": "function", "name": "new"}
+    first, _ = asyncio.run(logged.respond(owner_id="a", name="first", input=[], tools=[read, old]))
+    client.save_prompt_state({"study": "hash"})
+    call_id = first["output"][0]["call_id"]
+    _, metrics = asyncio.run(logged.respond(
+        owner_id="a", name="second", tools=[read, new],
+        input=[{"type": "function_call_output", "call_id": call_id, "output": "source text"}],
+    ))
+    delta = {"upsert": [new], "remove": ["old"]}
+    assert json.loads(payloads[0].split("Grammosaic request:\n")[1])["tools"] == [read, old]
+    assert json.loads(payloads[1].split("Grammosaic request:\n")[1])["tools"] == delta
+    assert [data["tools"] for kind, data in events if kind == "model_started"] == [[read, old], delta]
+    assert [tid for tid, _ in writes] == [thread] * 3 and "resume" not in invocations[0]
+    assert writes[1][1] == {"prompt_state": {"study": "hash"}}
+    assert client.project_tools([new, read]) is None
+    assert len(invocations) == 1 and invocations[0][1] == "app-server"
+    assert rpc_methods.count("thread/start") == 1 and rpc_methods.count("turn/start") == 2
+    assert metrics["codex_process_reused"]
+    asyncio.run(client.close())
+    assert call_id in payloads[1] and "source text" in payloads[1]
+    assert metrics["codex_resumed"] and metrics["codex_thread_id"] == thread
+    assert metrics["codex_thread_usage"]["input_tokens"] == 53
+    assert [data for kind, data in events if kind == "model_progress"] == [{"state": "accepted"}] * 2
+    blind = CodexSol()
+    blind.executable = "codex"
+    asyncio.run(blind.respond(owner_id="a", input=[]))
+    assert len(invocations) == 2 and "--ephemeral" in invocations[1] and sent_bytes
+
+
+def test_resumed_tool_catalog_uses_wire_size_but_validates_against_current_tools(tmp_path, monkeypatch):
+    thread = str(uuid4())
+    read = {"type": "function", "name": "read", "description": "x" * 1000}
+
+    class Binding:
+        cwd = tmp_path
+        prompt_state = {}
+        tool_fingerprints = None
+
+        def claim(self):
+            return None
+
+        def save(self, tid, **state):
+            pass
+
+    async def run(prompt, schema, effort, timeout):
+        return {"text": "", "calls": [{"name": "read", "arguments": "{}"}]}, {
+            "codex_thread_id": thread,
+        }
+
+    client = ContinuousCodexSol()
+    client.executable = "codex"
+    client.bind_research_thread(Binding())
+    monkeypatch.setattr(client, "_run", run)
+    logged = LoggedClient(client, lambda kind, data: True, asyncio.Event())
+    asyncio.run(logged.respond(owner_id="a", name="first", input=[], tools=[read]))
+
+    monkeypatch.setattr("grammosaic.platform.deepseek.MODEL_INPUT_CHARACTER_LIMIT", 200)
+    _, metrics = asyncio.run(logged.respond(owner_id="a", name="second", input=[], tools=[read]))
+    assert metrics["tools_characters"] == len("null")
+    with pytest.raises(DeepSeekResponseError, match="selected an unavailable tool"):
+        asyncio.run(logged.respond(owner_id="a", name="third", input=[], tools=[]))
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_interrupted_cli_is_reaped_without_dispatching_a_second_step(monkeypatch, cancel):
+    class Process:
+        pid = 1234
+        returncode = None
+
+        async def communicate(self, prompt):
+            if cancel:
+                raise asyncio.CancelledError
+            await asyncio.sleep(60)
+
+        async def wait(self):
+            self.returncode = -9
+
+    process = Process()
+    killed = []
+
+    async def spawn(*args, **kwargs):
+        assert kwargs["start_new_session"]
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr("grammosaic.platform.codex_cli.os.killpg", lambda pid, sig: killed.append(pid))
+    client = CodexSol()
+    client.executable = "codex"
+    with pytest.raises(asyncio.CancelledError if cancel else DeepSeekResponseError) as caught:
+        asyncio.run(client.respond(owner_id="test", input=[], timeout=0.01))
+    if not cancel:
+        assert caught.value.code == "provider_timeout"
+    assert killed == [1234] and process.returncode == -9
+
+
+@pytest.mark.parametrize("development", [False, True])
+def test_sol_is_the_default_backend_and_never_falls_back(monkeypatch, development):
+    from scripts.ops.serve_workspace import _surrogate_factory
+
+    monkeypatch.delenv("GRAMMOSAIC_CODEX_SOL", raising=False)
+    assert _surrogate_factory(development=development) is ContinuousCodexSol
+    monkeypatch.setenv("GRAMMOSAIC_CODEX_SOL", "continuous")
+    assert _surrogate_factory(development=development) is ContinuousCodexSol
+    monkeypatch.setenv("GRAMMOSAIC_CODEX_SOL", "blind")
+    if development:
+        assert _surrogate_factory(development=True) is CodexSol
+    else:
+        with pytest.raises(ValueError):
+            _surrogate_factory()
+    for invalid in ("0", "1", "misspelled"):
+        monkeypatch.setenv("GRAMMOSAIC_CODEX_SOL", invalid)
+        with pytest.raises(ValueError):
+            _surrogate_factory(development=development)
+
+
+def test_workbenches_check_service_login_before_opening_the_store(monkeypatch, tmp_path):
+    from scripts.ops import serve_workspace as entry
+
+    settings = tmp_path / "deployment.json"
+    settings.write_text("{}")
+    monkeypatch.setenv("GRAMMOSAIC_DEPLOYMENT_FILE", str(settings))
+    monkeypatch.delenv("GRAMMOSAIC_CODEX_SOL", raising=False)
+    calls = []
+
+    monkeypatch.setenv("GRAMMOSAIC_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "desktop"))
+
+    def check(*, codex_home, check_login):
+        assert check_login
+        calls.append(codex_home)
+        return {"model": "gpt-6.2-sol", "cli_version": "test", "service_user": "tester"}
+
+    monkeypatch.setattr(entry, "cli_runtime_info", check)
+    monkeypatch.setattr(entry, "create_app", lambda **kwargs: kwargs)
+    for start, prewarm in [(entry.create_development_app, False), (entry.create_published_app, True)]:
+        app = start()
+        assert app["assistant_client_factory"] is ContinuousCodexSol
+        assert app["prewarm_retrieval"] is prewarm
+    assert calls == [tmp_path / "cli-state" / role for role in ("development", "production")]
+
+    def unavailable(**kwargs):
+        raise RuntimeError("CLI account logged out")
+
+    monkeypatch.setattr(entry, "cli_runtime_info", unavailable)
+    with pytest.raises(RuntimeError, match="logged out"):
+        entry.create_published_app()
+
+
+def test_cli_rejects_a_state_directory_linked_into_personal_history(tmp_path, monkeypatch):
+    from grammosaic.platform.codex_cli import cli_environment
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    personal = tmp_path / ".codex"
+    personal.mkdir()
+    alias = tmp_path / "state"
+    alias.symlink_to(personal, target_is_directory=True)
+    with pytest.raises(ValueError, match="personal Codex home"):
+        cli_environment(alias / "production")
+    assert not (personal / "production").exists()
+
+
+def test_runtime_probe_uses_cli_user_and_env_without_api_credentials(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from scripts.ops import codex_surrogate as probe
+
+    calls = []
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    monkeypatch.setenv("PARATERA_API_KEY", "test-only")
+    monkeypatch.setattr(probe.shutil, "which", lambda _: "/opt/test/codex")
+
+    def invoke(args, *, env, **opts):
+        assert "OPENAI_API_KEY" not in env and "PARATERA_API_KEY" not in env
+        assert env["CODEX_HOME"] == str(tmp_path)
+        calls.append(args)
+        return SimpleNamespace(stdout="codex-cli 0.test\n")
+
+    monkeypatch.setattr(probe.subprocess, "run", invoke)
+    info = probe.cli_runtime_info(codex_home=tmp_path, check_login=True)
+    assert calls == [["/opt/test/codex", "--version"], ["/opt/test/codex", "login", "status"]]
+    assert info["cli_version"] == "codex-cli 0.test" and info["codex_home"] == str(tmp_path)
+    monkeypatch.setattr(probe.shutil, "which", lambda _: None)
+    with pytest.raises(RuntimeError, match="PATH"):
+        probe.cli_runtime_info()
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_resident_session_uses_only_the_current_turn_and_thread(tmp_path, monkeypatch, native):
+    from grammosaic.platform.codex_session import CodexSession
+
+    session = CodexSession()
+    session.process = object()
+    session.thread = str(uuid4())
+    current = "current"
+    other = str(uuid4())
+
+    def item(thread, turn, kind, text):
+        return {"method": "item/completed", "params": {
+            "threadId": thread, "turnId": turn, "item": {"type": kind, "text": text},
+        }}
+
+    async def start(method, params, *, early):
+        assert method == "turn/start" and params["threadId"] == session.thread
+        early.extend([
+            item(other, current, "commandExecution", ""),
+            item(session.thread, "previous", "agentMessage", "invalid"),
+            {"method": "turn/completed", "params": {
+                "threadId": session.thread, "turn": {"id": "previous", "status": "failed"},
+            }},
+            item(session.thread, current, "commandExecution" if native else "agentMessage", '{"n":2}'),
+            {"method": "turn/completed", "params": {
+                "threadId": session.thread, "turn": {"id": current, "status": "completed"},
+            }},
+        ])
+        return {"turn": {"id": current}}
+
+    monkeypatch.setattr(session, "_rpc", start)
+    step = session.step("unused", tmp_path, {}, "test", session.thread, "question", {}, "low")
+    if native:
+        with pytest.raises(DeepSeekResponseError) as caught:
+            asyncio.run(step)
+        assert caught.value.code == "provider_error"
+    else:
+        result, metrics = asyncio.run(step)
+        assert result == {"n": 2} and metrics["codex_process_reused"]
+
+
+def test_resident_session_retries_only_the_current_turn_and_keeps_terminal_usage(tmp_path, monkeypatch):
+    from grammosaic.platform.codex_session import CodexSession
+
+    session = CodexSession()
+    session.process = object()
+    session.thread = str(uuid4())
+    progress = []
+
+    def notification(method, **params):
+        return {"method": method, "params": {"threadId": session.thread, **params}}
+
+    def error(turn, kind, retry):
+        return notification("error", turnId=turn, willRetry=retry, error={
+            "message": "private diagnostics", "codexErrorInfo": kind,
+        })
+
+    async def start(method, params, *, early):
+        assert method == "turn/start"
+        early.extend([
+            error("previous", "unauthorized", True),
+            error("current", "serverOverloaded", True),
+            error("current", "serverOverloaded", True),
+            notification("item/agentMessage/delta", turnId="current", delta="private delta"),
+            notification("thread/tokenUsage/updated", turnId="current", tokenUsage={
+                "total": {"inputTokens": 20, "cachedInputTokens": 4, "outputTokens": 2},
+            }),
+            error("current", "usageLimitExceeded", False),
+            notification("turn/completed", turn={"id": "current", "status": "failed", "error": None}),
+        ])
+        return {"turn": {"id": "current"}}
+
+    monkeypatch.setattr(session, "_rpc", start)
+    with pytest.raises(DeepSeekResponseError) as caught:
+        asyncio.run(session.step(
+            "unused", tmp_path, {}, "test", session.thread, "question", {}, "low",
+            on_progress=lambda *step: progress.append(step),
+        ))
+    assert progress == [("accepted",), ("retrying", "provider_overloaded"), ("resumed",)]
+    assert caught.value.code == "provider_usage_limit"
+    assert session.receipt["codex_thread_usage"] == {
+        "input_tokens": 20, "cached_input_tokens": 4, "output_tokens": 2,
+    }
+    assert "codex_usage_incomplete" not in session.receipt
+
+
+@pytest.mark.parametrize("probe_state", ["active", "idle", "no_reply", "wrong_thread", "systemError", "cancel"])
+def test_quiet_accepted_turn_checks_liveness_without_resubmission(monkeypatch, probe_state):
+    from collections import deque
+    from grammosaic.platform.codex_session import CodexSession
+
+    session = CodexSession()
+    session.thread = str(uuid4())
+    probes = []
+    notices = deque()
+
+    async def read():
+        if notices:
+            return notices.popleft()
+        await asyncio.sleep(60)
+
+    async def probe(method, params, *, early):
+        assert method == "thread/read" and params == {"threadId": session.thread, "includeTurns": False}
+        probes.append(method)
+        if probe_state == "no_reply":
+            await asyncio.sleep(60)
+        if probe_state == "cancel":
+            raise asyncio.CancelledError
+        if probe_state == "active" and len(probes) == 2:
+            early.append({"method": "item/completed", "params": {
+                "threadId": session.thread, "turnId": "t", "item": {"type": "agentMessage", "text": '{"ok":true}'},
+            }})
+            notices.append({"method": "turn/completed", "params": {
+                "threadId": session.thread, "turn": {"id": "t", "status": "completed"},
+            }})
+        return {"thread": {"id": "wrong" if probe_state == "wrong_thread" else session.thread,
+                           "status": {"type": probe_state}}}
+
+    monkeypatch.setattr(session, "_rpc", probe)
+    monkeypatch.setattr(session, "_read", read)
+    run = session._completion("t", deque(), 0.01)
+    if probe_state == "active":
+        assert asyncio.run(run)[0] == {"ok": True} and len(probes) == 2
+    else:
+        error = {"no_reply": TimeoutError, "idle": TimeoutError, "cancel": asyncio.CancelledError}
+        with pytest.raises(error.get(probe_state, DeepSeekResponseError)):
+            asyncio.run(run)
+        assert len(probes) == 1

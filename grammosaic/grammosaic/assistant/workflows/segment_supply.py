@@ -274,7 +274,7 @@ def retained_receipt(receipt):
         kept = {**value, "items": items}
     elif (
         name in {"code.read", "code.execute"}
-        and value.get("status") == "succeeded"
+        and value.get("status") in {"succeeded", "queued", "running", "failed", "timed_out"}
         and value.get("id")
     ):
         kept = {
@@ -285,6 +285,10 @@ def retained_receipt(receipt):
                 "id",
                 "title",
                 "status",
+                "background",
+                "error",
+                "exit_code",
+                "failure",
                 "analysis_id",
                 "stdout",
                 "stderr",
@@ -292,6 +296,11 @@ def retained_receipt(receipt):
                 "source_refs",
                 "operation_basis",
                 "submitted_fields_from_call",
+                "workspace_snapshot",
+                "inherit_inputs_from_run_id",
+                "workspace_source_reads",
+                "workspace_import",
+                "text_reads",
             }
         }
         kept["artifacts"] = [
@@ -311,7 +320,7 @@ def retained_receipt(receipt):
             kept["previous_stdout_ref"] = original + "#/data/value/stdout"
         if value.get("resolved_files"):
             kept["files"] = [
-                {k: item[k] for k in ("name", "kind", "source_table", "assignment_read", "mount_again") if k in item}
+                {k: item[k] for k in ("name", "kind", "source_table", "assignment_read", "mount_again", "preview_read") if k in item}
                 for item in value["resolved_files"]
             ]
     elif (

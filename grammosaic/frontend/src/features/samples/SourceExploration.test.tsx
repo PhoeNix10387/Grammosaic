@@ -12,6 +12,7 @@ import { useState, type ComponentProps } from "react";
 import { SourceExploration, readExplorationMap } from "./SourceExploration";
 import type { Study } from "../../shared/study";
 import { workspaceApi } from "../../shared/api/workspace";
+import { RESEARCH_ATTACHMENT_EVENT } from "../../shared/ResearchElement";
 const modalRenderer = vi.hoisted(() => vi.fn());
 vi.mock("../../shared/Modal", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../shared/Modal")>();
@@ -718,6 +719,7 @@ it("restores and attaches the exact parallel material column while retaining mea
     alternative,
   ] as typeof currentStudy.server.materials;
   const columns = [language.id, alternative.id];
+  const reasons = { [alternative.id]: "source_missing" };
   const data = {
     ...result,
     query: {
@@ -732,8 +734,24 @@ it("restores and attaches the exact parallel material column while retaining mea
     })),
     descriptive: {
       ...result.descriptive,
+      basis: "language_equal",
       sample_variables: [language.measurement.id, language.measurement.id],
       sample_column_ids: columns,
+      candidate_unit: "original_language",
+      missing_pattern_unit: "original_language",
+      candidate_units: 1,
+      common_units: 0,
+      missing_patterns: [{ reasons, units: 1 }],
+      sample_sites: [{
+        language_key: "language:one",
+        society_key: null,
+        object_keys: ["language:one"],
+        common_usable: false,
+        name: "Language one",
+        latitude: 10,
+        longitude: 20,
+        reasons,
+      }],
       variables: columns.map((column_id) => ({
         variable_id: language.measurement.id,
         column_id,
@@ -794,6 +812,20 @@ it("restores and attaches the exact parallel material column while retaining mea
   expect(
     modalRenderer.mock.calls.at(-1)![0].discussionReference.reading.column_id,
   ).toBe(alternative.id);
+  fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
+  fireEvent.click(screen.getByRole("button", { name: "覆盖与缺失" }));
+  fireEvent.click(screen.getByRole("button", { name: "组合 1" }));
+  const attachment = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, { once: true });
+  fireEvent.click(screen.getByRole("button", { name: "讨论选区" }));
+  expect(attachment.mock.calls[0][0].detail.references).toEqual([
+    expect.objectContaining({
+      query: expect.objectContaining({ variables: columns }),
+      reading: { view: "missing", variable_id: language.measurement.id, column_id: alternative.id },
+      missing_pattern: reasons,
+      object_keys: ["language:one"],
+    }),
+  ]);
 });
 
 it("keeps explicit material names and read keys after current copies change or disappear", () => {
@@ -825,4 +857,75 @@ it("keeps explicit material names and read keys after current copies change or d
   expect(screen.getByRole("heading", { level: 1 }).textContent).toContain(
     language.name,
   );
+});
+
+it("discusses a selected missing pattern with its exact material and keeps joint coloring on the map", () => {
+  const reasons = { [language.id]: "source_missing" };
+  const data = {
+    ...result,
+    query: { ...result.query, variables: [language.measurement.id], column_ids: [language.id] },
+    descriptive: {
+      ...result.descriptive,
+      basis: "language_equal",
+      sample_variables: [language.measurement.id],
+      sample_column_ids: [language.id],
+      candidate_unit: "original_language",
+      missing_pattern_unit: "original_language",
+      candidate_units: 1,
+      common_units: 0,
+      missing_patterns: [{ reasons, units: 1 }],
+      sample_sites: [{
+        language_key: "language:one",
+        society_key: null,
+        object_keys: ["language:one"],
+        common_usable: false,
+        name: "Language one",
+        latitude: 10,
+        longitude: 20,
+        reasons,
+      }],
+    },
+    topology: {
+      ...result.topology,
+      languages: [{ language_id: "language:one", object_key: "language:one" }],
+    },
+  };
+  reader.mockReturnValue({ value: data, pending: false });
+  const query = { ...materialReference.query, variables: [language.id] };
+  render(
+    <Reader
+      study={study()}
+      cards={[]}
+      openMaterials={vi.fn()}
+      initialReference={{
+        ...materialReference,
+        query,
+        reading: {
+          view: "missing",
+          variable_id: language.measurement.id,
+          column_id: language.id,
+        },
+      }}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText("完整性读法"), { target: { value: "joint" } });
+  fireEvent.click(screen.getByRole("button", { name: "组合 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "地图与谱系" }));
+  expect(screen.getByLabelText("地图着色变量")).toHaveProperty("value", "__common__");
+  expect(treeRenderer).toHaveBeenLastCalledWith(expect.objectContaining({
+    measurementId: null,
+    highlightedLanguageIds: ["language:one"],
+  }), undefined);
+  const attachment = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, { once: true });
+  fireEvent.click(screen.getByRole("button", { name: "讨论选区" }));
+  expect(attachment.mock.calls[0][0].detail.references).toEqual([
+    expect.objectContaining({
+      kind: "exploration",
+      query,
+      reading: { view: "map", variable_id: null },
+      missing_pattern: reasons,
+      object_keys: ["language:one"],
+    }),
+  ]);
 });

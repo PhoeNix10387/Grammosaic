@@ -6,6 +6,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from research_data.source_catalog import MEASUREMENT_SOURCES as PRIMARY
+
 from grammosaic.data.samples.analysis_scope import RULE as LANGUAGE_SCOPE_RULE
 from grammosaic.data.samples.analysis_scope import validate_language_scope
 from grammosaic.data.sources.frozen import (
@@ -15,8 +17,6 @@ from grammosaic.data.sources.frozen import (
 )
 
 VERSION = "public-data-read-assets-v2"
-PRIMARY = ("grambank", "wals", "dplace")
-PUBLIC_SOURCES = (*PRIMARY, "glottolog", "edge", "autotyp")
 
 
 class ReadAssets:

@@ -16,7 +16,7 @@ from grammosaic.data.samples.analysis_wide import VERSION, key, wide_identity_pa
 from grammosaic.data.samples.analysis_wide_reader import AnalysisWideReader
 from grammosaic.data.samples.frozen_review import FrozenPreparationReader
 from grammosaic.research import code
-from grammosaic.research.code_inputs import file_layout, json_layout, read_examples, value_manifest
+from grammosaic.research.code_inputs import file_layout, file_preview, json_layout, read_examples, value_manifest
 from grammosaic.research.objects import WorkspacePlan
 from tests.fixtures.assistant.frozen_reviews import frozen as frozen
 from tests.fixtures.assistant.frozen_reviews import save_plan, specification
@@ -89,6 +89,22 @@ def test_table_layout_uses_headers_and_lossless_string_cell_semantics():
         "cell_type": "string",
     }
     assert file_layout(b"not-json", "json")["type"] == "unparsed"
+
+
+def test_mount_preview_reads_real_json_rows_and_table_cells_by_format():
+    preview = file_preview(
+        b'{"metadata":{"source":"test"},"rows":[{"values":{"code":"001"}}]}', "json"
+    )
+    assert preview["structure"]["fields"] == ["metadata", "rows"]
+    rows = preview["structure"]["collections"]["rows"]
+    assert rows["count"] == 1
+    assert rows["first_item"]["example_fields"]["values"]["example_fields"] == {"code": "001"}
+    nested = file_preview(b'{"data":{"groups":[1,2]}}', "json")
+    assert nested["structure"]["objects"]["data"]["example_fields"]["groups"]["count"] == 2
+    csv_preview = file_preview(b'id,label\n001,"a,b"\n002,\n', "csv")
+    assert csv_preview["first_rows"] == [{"0": "001", "1": "a,b"}, {"0": "002", "1": ""}]
+    assert file_preview(b'id\n' + b'x' * 150_000, "csv")["rows_unavailable"]
+    assert file_layout(b"x" * 150_000, "csv")["type"] == "unparsed"
 
 
 @pytest.mark.parametrize("number", ["NaN", "-Infinity", "1e999"])
@@ -328,7 +344,7 @@ def test_value_manifest_reads_original_named_object_without_globals(clients, lan
 
 @pytest.mark.parametrize("language", ["python", "r"])
 def test_manifest_uses_actual_format_for_extensionless_artifact(clients, language):
-    a, _, _ = clients
+    a, _, config = clients
     rid = create(a)["id"]
     owner = a.get("/api/auth/me").json()["id"]
     service = a.app.state.relationships.research
@@ -363,6 +379,12 @@ def test_manifest_uses_actual_format_for_extensionless_artifact(clients, languag
     assert file.path == "/work/files/table" and file.format == "csv"
     assert file.layout == {"type": "table", "columns": ["value"], "cell_type": "string"}
     assert file.read_examples[language] in script
+    tools = ResearchTools(service, config)
+    ctx = tools.begin(owner, rid)
+    preview = tools.call(ctx, "code.read", {"run_id": result.id, "input_file": "table"})
+    value = preview.data["value"]
+    assert value["preview"]["first_rows"] == [{"0": "3"}, {"0": "5"}]
+    assert value["mount_again"] == {"kind": "run_input", "name": "table", "run_id": result.id}
 
 
 def test_artifact_reuse_and_cross_research_rejection(clients):

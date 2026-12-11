@@ -9,12 +9,13 @@ import logging
 import threading
 from contextlib import nullcontext
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import aliased
 
 from grammosaic import assistant
 from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, read_user_message
 from grammosaic.app.storage import CodeRunRow, EventRow, TaskRow
+from grammosaic.assistant.tasks.interjections import work_ended
 from grammosaic.errors import ConflictError, NotFoundError
 
 log = logging.getLogger(__name__)
@@ -98,6 +99,7 @@ def after_turn(runtime, owner, research_id, task_id, generation):
                 CodeRunRow.payload["background"].as_boolean().is_(True),
                 CodeRunRow.payload["status"].as_string().in_(["succeeded", "failed", "timed_out"]),
                 origin.status == "succeeded",
+                func.coalesce(origin.payload["work_resolution"]["generation"].as_integer(), 0) != origin.generation,
                 notice.is_(None) | (TaskRow.status == "stopped"),
             ).distinct()
         )
@@ -160,6 +162,7 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
             if (
                 source is None or source.research_id != research_id
                 or source.generation != context["generation"]
+                or work_ended(source)
                 or source.payload.get("delegation_id") != delegation_id
             ):
                 return
@@ -321,8 +324,8 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
                 for row in rows:
                     row.payload = {**row.payload, "continuation_task_id": identity}
                 session.commit()
+            queued = runtime.store.get(owner, research_id, identity)
         except NotFoundError:
-            # Removed research or a missing real user request cannot authorize
-            # a replacement turn. Other failures remain visible in the worker log.
+            # Replacement or research removal can withdraw the queued turn at commit.
             return
-        runtime.submit(owner, research_id, runtime.store.get(owner, research_id, identity))
+        runtime.submit(owner, research_id, queued)

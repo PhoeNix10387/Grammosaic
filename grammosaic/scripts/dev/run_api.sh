@@ -23,4 +23,4 @@ database = Path(config.database_url.removeprefix(prefix)).resolve()
 if not database.is_relative_to(root):
     raise SystemExit("Development API database must be inside its isolated runtime.")
 PY
-exec python -m uvicorn scripts.ops.serve_workspace:create_development_app --factory --host 127.0.0.1 --port "${GRAMMOSAIC_API_PORT:-9019}"
+exec python -m uvicorn scripts.ops.serve_workspace:create_development_app --factory --host 127.0.0.1 --port "${GRAMMOSAIC_API_PORT:-9022}"

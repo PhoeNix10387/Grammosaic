@@ -3,14 +3,14 @@
 import hashlib
 import json
 import zlib
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import Literal
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, model_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 
-from grammosaic.app.storage import CommonSampleRow
+from grammosaic.app.storage import CommonSampleRow, SampleFormationPage
 from grammosaic.data.exploration.types import DescriptiveCell, SampleMatchingBinding
 from grammosaic.data.measurements.store import content_reference
 from grammosaic.errors import InvalidInputError, NotFoundError
@@ -22,7 +22,15 @@ class CommonSampleRead(Model):
         min_length=1,
         description="Exact common sample returned by coverage, exploration or an attachment.",
     )
-    view: Literal["overview", "members", "table"] = "overview"
+    view: Literal["overview", "members", "table", "formation", "levels"] = "overview"
+    stage: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Stage from formation.stages; omit to read just the denominators.",
+    )
+    column_id: str | None = Field(
+        default=None, min_length=1, description="Frozen column for levels or a per-material formation stage."
+    )
     column_ids: list[str] | None = Field(
         default=None,
         min_length=2,
@@ -36,6 +44,22 @@ class CommonSampleRead(Model):
     weighting: Literal["members", "equal_language"] = "members"
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=50, ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def formation_selection(self):
+        if self.view == "levels" and self.column_id and not self.stage:
+            return self
+        if self.view == "levels":
+            raise ValueError("Choose one frozen column_id for its levels.")
+        if (self.stage or self.column_id) and self.view != "formation":
+            raise ValueError("Stage and column_id select a formation page.")
+        if self.column_id and not self.stage:
+            raise ValueError("Choose the stage for this column.")
+        if self.view == "formation" and (self.exact_only or "/" in self.sample_ref):
+            raise ValueError(
+                "Read the original sample_ref to inspect formation before filtering."
+            )
+        return self
 
 
 class SampleColumn(Model):
@@ -62,6 +86,24 @@ class SampleTable(Model):
     cells: list[SampleCell]
 
 
+class SampleFormationStage(Model):
+    stage: str
+    column_id: str | None = None
+    unit: str
+    count: int
+    language_count: int
+    society_count: int
+    basis: str | None = None
+    total_weight: float | None = None
+    exclusion_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class SampleFormationStages(Model):
+    version: str
+    weighting: str
+    stages: list[SampleFormationStage]
+
+
 class CommonSampleView(Model):
     sample_ref: str
     unit: Literal["original_language", "original_society", "language_society_pair"]
@@ -74,13 +116,18 @@ class CommonSampleView(Model):
     society_count: int
     weighting: Literal["members", "equal_language"]
     columns: dict[str, SampleColumn]
+    levels: dict[str, str] | None = None
     members: list[dict[str, JsonValue]] | None = None
     offset: int | None = None
     table: SampleTable | None = None
+    formation: SampleFormationStages | None = None
+    formation_rows: list[dict[str, JsonValue]] | None = None
 
 
 def freeze(service, owner, study, population, sample):
-    """Persist just the participating rows and the scientific basis for their inclusion."""
+    """Freeze the selected members and the evidence explaining how they were selected."""
+    from grammosaic.data.exploration.formation import build_sample_formation
+
     columns = {}
     for v in population.variables:
         if v.column_id not in sample["sample_column_ids"]:
@@ -114,7 +161,10 @@ def freeze(service, owner, study, population, sample):
             else {},
         }
     qualifications = sample.get("pair_qualifications", {})
-    names = {row.object_key: row.name for row in population.observations if row.name}
+    names = {}
+    for row in population.observations:
+        if row.name and row.column_id in columns:
+            names[row.object_key] = min(names.get(row.object_key, row.name), row.name)
     members = []
     for row in sample["members"]:
         member = {k: v for k, v in row.items() if k != "weight"}
@@ -153,9 +203,34 @@ def freeze(service, owner, study, population, sample):
             value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
         ).encode()
 
+    formation, stage_rows = build_sample_formation(population, sample)
+    if sample["matching"]:
+        # Index society decisions separately so a quality audit need not read every observation.
+        stage_rows["pairing_societies"] = [
+            dict(
+                society_key=r["society_key"], society_name=names.get(r["society_key"]),
+                language_key=r["language_key"], language_name=names.get(r["language_key"]),
+                fixed_match=r["fixed_match"], actual_correspondence=r["actual_correspondence"],
+                common_usable=r["common_usable"],
+            )
+            for r in stage_rows["candidate_pairs"] if r["society_key"]
+        ]
+    body["formation"] = formation
     rows = canonical(members)
     digest = hashlib.sha256(canonical(body) + b"\n")
     digest.update(rows)
+    pages = []
+    for stage, entries in sorted(stage_rows.items()):
+        by_column = defaultdict(list)
+        for entry in entries:
+            by_column[entry.get("column_id") or ""].append(entry)
+        for column_id, group in sorted(by_column.items()):
+            for start in range(0, len(group), _FORMATION_PAGE_SIZE):
+                content = canonical(group[start : start + _FORMATION_PAGE_SIZE])
+                digest.update(
+                    canonical([stage, column_id, start, hashlib.sha256(content).hexdigest()])
+                )
+                pages.append((stage, column_id, start, zlib.compress(content)))
     ref = "sample:" + digest.hexdigest()
     with service.database.session() as session:
         service.require_owner(session, owner, study)
@@ -182,6 +257,21 @@ def freeze(service, owner, study, population, sample):
                 )
                 .on_conflict_do_nothing()
             )
+            if pages:
+                session.execute(
+                    insert(SampleFormationPage).on_conflict_do_nothing(),
+                    [
+                        dict(
+                            research_id=study,
+                            sample_ref=ref,
+                            stage=stage,
+                            column_id=column,
+                            start=start,
+                            rows=compressed,
+                        )
+                        for stage, column, start, compressed in pages
+                    ],
+                )
             session.commit()
     return ref
 
@@ -220,6 +310,8 @@ def materialize(
     body = saved.basis
     counts = body.pop("counts")
     exact = exact_only or bool(sep)
+    if exact:
+        body.pop("formation", None)
     if exact and "exact_glottocode" not in counts:
         raise InvalidInputError(
             "This sample does not identify the qualification of its fixed pairs."
@@ -246,6 +338,33 @@ def materialize(
     return value
 
 
+_FORMATION_PAGE_SIZE = 128
+
+
+def _formation_rows(service, study, query, formation):
+    stages = (formation or {}).get("stages", [])
+    if not any(s["stage"] == query.stage and s.get("column_id") == query.column_id for s in stages):
+        raise InvalidInputError(
+            "Choose a stage and its column_id from this sample's formation overview."
+        )
+    start = query.offset // _FORMATION_PAGE_SIZE * _FORMATION_PAGE_SIZE
+    with service.database.session() as session:
+        parts = session.scalars(
+            select(SampleFormationPage.rows)
+            .where(
+                SampleFormationPage.research_id == study,
+                SampleFormationPage.sample_ref == query.sample_ref,
+                SampleFormationPage.stage == query.stage,
+                SampleFormationPage.column_id == (query.column_id or ""),
+                SampleFormationPage.start >= start,
+                SampleFormationPage.start < query.offset + query.limit,
+            )
+            .order_by(SampleFormationPage.start)
+        ).all()
+    rows = [r for part in parts for r in json.loads(zlib.decompress(part))]
+    return rows[query.offset - start : query.offset - start + query.limit]
+
+
 def read_sample(service, owner, study, query):
     value = materialize(
         service,
@@ -254,7 +373,7 @@ def read_sample(service, owner, study, query):
         query.sample_ref,
         exact_only=query.exact_only,
         weighting=query.weighting,
-        include_members=query.view != "overview",
+        include_members=query.view in {"members", "table", "levels"},
     )
     members = value.pop("members", [])
     columns = value.pop("columns")
@@ -262,7 +381,21 @@ def read_sample(service, owner, study, query):
         key: {k: v for k, v in column.items() if k != "categories"}
         for key, column in columns.items()
     }
-    if query.view == "members":
+    if query.view == "formation" and query.stage:
+        value.update(
+            formation_rows=_formation_rows(service, study, query, value.get("formation")),
+            offset=query.offset,
+        )
+    elif query.view == "levels":
+        column = columns.get(query.column_id)
+        if column is None or column["kind"] == "continuous":
+            raise InvalidInputError("Select a categorical column from the sample overview.")
+        observed = {
+            str(row["values"][query.column_id])
+            for row in members if row["values"][query.column_id] is not None
+        }
+        value["levels"] = {**{code: code for code in sorted(observed)}, **column["categories"]}
+    elif query.view == "members":
         value.update(
             members=members[query.offset : query.offset + query.limit], offset=query.offset
         )

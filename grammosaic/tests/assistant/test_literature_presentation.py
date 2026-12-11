@@ -325,9 +325,15 @@ def test_unit_list_retains_all_text_and_distinguishes_shared_from_mixed_metadata
     page = compact(original)["data"]["value"]
     assert page["shared_unit_metadata"] == {"document_id": "doc", "work_id": "work"}
     assert page["next_offset"] == 4
-    assert page["units"] == [{k: v for k, v in unit.items()
-                              if k not in {"work_id", "document_id", "raw"}} for unit in units]
+    assert [{k: v for k, v in row.items() if k not in {"text_ref", "unit_ref"}}
+            for row in page["units"]] == [
+                {k: v for k, v in unit.items() if k not in {"work_id", "document_id", "raw"}}
+                for unit in units
+            ]
     assert resolve({"E7": original}, page["full_units_ref"]) == units
+    for projected, unit in zip(page["units"], units, strict=True):
+        assert resolve({"E7": original}, projected["text_ref"]) == unit["text"]
+        assert resolve({"E7": original}, projected["unit_ref"]) == unit
 
 
 @pytest.mark.parametrize("name", ["literature.hybrid", "literature.keyword"])
@@ -344,6 +350,8 @@ def test_search_hit_reread_keeps_full_passage_and_exact_source_siblings(name):
     assert view["location"]["page"] == 0 and view["location"]["quote_mode"] == hit["quote_mode"]
     assert view["source"] == item["source"]
     assert view["related"] == {"related_units": 1}
+    summary, = compact(original)["data"]["items"]
+    assert summary["context_ref"] == view["context_ref"]
     assert catalogue_reread(original, view["context_ref"].split("#")[1]) == item["context"]
     assert catalogue_reread(original, pointer + "/hit/text") == text
     assert catalogue_reread(original, "/data") == compact(original)["data"]

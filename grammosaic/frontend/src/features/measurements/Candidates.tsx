@@ -897,20 +897,13 @@ export function Candidates({
               }
               relatedContent={
                 current &&
-                ((current.source_summary.trim() &&
-                  current.source_summary.trim() !== current.name.trim()) ||
-                  !/^(grambank|wals|dplace):/.test(current.measurement.id)) && (
+                current.source_summary.trim() &&
+                current.source_summary.trim() !== current.name.trim() && (
                   <div className="candidate-context">
-                    {current.source_summary.trim() &&
-                      current.source_summary.trim() !== current.name.trim() && (
-                        <section aria-label="候选记录">
-                          <strong>发现摘要</strong>
-                          <MarkdownReading text={current.source_summary} />
-                        </section>
-                      )}
-                    {!/^(grambank|wals|dplace):/.test(
-                      current.measurement.id,
-                    ) && <p>当前准备不支持此来源</p>}
+                    <section aria-label="候选记录">
+                      <strong>发现摘要</strong>
+                      <MarkdownReading text={current.source_summary} />
+                    </section>
                   </div>
                 )
               }

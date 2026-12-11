@@ -1,4 +1,4 @@
-import { savedMeasurementReason } from "./sampleReasons";
+import { sampleReason } from "./sampleReasons";
 import { explorationColumnId } from "./explorationColumns";
 import { Fragment, useId, useState } from "react";
 import type { ExplorationResult } from "../../shared/api/workspace";
@@ -76,7 +76,6 @@ function FrequencyBar({
 export function MissingPatternView({
   value,
   name,
-  reasonLabel,
   unitLabel,
   recordUnit,
   onCommonSelection,
@@ -88,7 +87,6 @@ export function MissingPatternView({
 }: {
   value: Summary;
   name: (id: string) => string;
-  reasonLabel: (reason: string) => string;
   unitLabel: (unit: string) => string;
   recordUnit: (id: string) => string;
   onCommonSelection?: () => void;
@@ -130,6 +128,7 @@ export function MissingPatternView({
       reasons: {} as Record<string, string>,
       units: value.common_units,
       cause_groups: null,
+      additional_exclusions: null,
     },
     ...patterns,
   ];
@@ -222,7 +221,7 @@ export function MissingPatternView({
                 active.reasons,
               )) {
                 const reason = group.reasons[id] ?? status;
-                const cause = group.reasons[id] ? savedMeasurementReason(reason) : reasonLabel(status);
+                const cause = sampleReason(reason);
                 byCause.set(cause, [
                   ...(byCause.get(cause) ?? []),
                   label(id),
@@ -251,10 +250,21 @@ export function MissingPatternView({
         <ul>
           {Object.entries(active.reasons).map(([id, reason]) => (
             <li key={id}>
-              {label(id)}：{reasonLabel(reason)}
+              {label(id)}：{sampleReason(reason)}
             </li>
           ))}
         </ul>
+      )}
+      {active.additional_exclusions && (
+        <div aria-label="重叠的排除原因">
+          <strong>其中还受到以下限制</strong>
+          <ul>{Object.entries(active.additional_exclusions).flatMap(([id, causes]) =>
+            Object.entries(causes).map(([reason, n]) =>
+              <li key={JSON.stringify([id, reason])}>{label(id)}：{sampleReason(reason)}（{count(n)} {patternUnit}）</li>
+            )
+          )}</ul>
+          <small>这些成员已计入本组，同一成员可能出现在多项原因中。</small>
+        </div>
       )}
     </div>
   );
@@ -447,8 +457,8 @@ export function MissingPatternView({
                             <td key={id} data-status={reason}>
                               <span
                                 className={`missing-mark is-${status}`}
-                                title={`${label(id)}：${reasonLabel(reason)}`}
-                                aria-label={`${label(id)}：${reasonLabel(reason)}`}
+                                title={`${label(id)}：${sampleReason(reason)}`}
+                                aria-label={`${label(id)}：${sampleReason(reason)}`}
                               >
                                 {status === "usable"
                                   ? "●"
@@ -460,7 +470,7 @@ export function MissingPatternView({
                               </span>
                               {reason !== "usable" && (
                                 <small className="missing-reason-label">
-                                  {reasonLabel(reason)}
+                                  {sampleReason(reason)}
                                 </small>
                               )}
                             </td>
@@ -527,7 +537,7 @@ export function MissingPatternView({
                   {Object.entries(item.exclusion_reasons ?? {}).map(
                     ([reason, n]) => (
                       <span key={reason}>
-                        {reasonLabel(reason)} {n}
+                        {sampleReason(reason)} {n}
                       </span>
                     ),
                   )}

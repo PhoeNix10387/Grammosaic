@@ -167,6 +167,21 @@ class EvidenceWindow:
             return
         data = receipt.get("data") or {}
         value = data.get("value") if isinstance(data, dict) else None
+        if (
+            receipt.get("tool") in {"code.execute", "code.read"}
+            and isinstance(value, dict)
+            and value.get("status") in {"queued", "running", "failed", "timed_out"}
+        ):
+            # Preserve the exact pending state or repair instructions after the first view.
+            # These receipts do not replace a scientific reading still being compared.
+            if overview := retained_receipt(receipt):
+                brief = _wire(overview)
+                self.readings[call_id] = Reading(
+                    receipt["result_ref"], reading_target(receipt, arguments),
+                    serialized or _wire(receipt), brief, brief,
+                )
+                self._fresh.add(call_id)
+            return
         if isinstance(value, dict) and (
             value.get("error")
             or value.get("status")
@@ -228,6 +243,8 @@ class EvidenceWindow:
                 )
                 if value.get(k) is not None
             }
+            if receipt.get("tool") in {"code.workspace", "code.edit"} and value.get("revision"):
+                kept.update({k: value[k] for k in ("name", "revision", "read") if k in value})
             if kept:
                 brief["data"] = {"value": kept}
                 if data.get("feedback"):

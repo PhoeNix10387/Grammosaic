@@ -6,6 +6,7 @@ from uuid import uuid4
 from grammosaic.app.research.action_contracts import ActionContext, PublishQuestion
 from grammosaic.app.research.actions import ResearchActionService
 from grammosaic.app.storage import CodeRunRow, RelationshipJobRow, RelationshipPlanRow
+from grammosaic.assistant.tasks.followup import continuation_memory_frame
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand
 from grammosaic.research.choices import SaveRequirement
@@ -13,6 +14,44 @@ from grammosaic.research.records import SaveResearchRecord, save
 from tests.fixtures.assistant.native import current_frame, response, tool_receipts
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
+
+
+def test_continuation_memory_groups_only_same_object_addresses():
+    run_targets = [
+        {"kind": "code", "id": "run", "artifact_name": None},
+        {"kind": "code", "id": "run", "artifact_name": "strata.csv"},
+        {"kind": "code", "id": "other-run", "artifact_name": "strata.csv"},
+        {"kind": "code", "id": "run", "artifact_name": "observations.csv"},
+    ]
+    entry = {
+        "id": "corrected",
+        "summary": "Use the frozen population and original comparison.",
+        "origin": {"actor": "user"},
+        "supersedes": "original",
+        "targets": run_targets,
+        "evidence_objects": run_targets[:2],
+        "evidence_scope": {"population": "frozen"},
+        "key_comparisons": [{"caption": "Family × area"}],
+        "judgment_review": {"reviewed_record_id": "original"},
+        "read_by_id": True,
+    }
+    frame = {
+        "current_request": {"source": "actual_user_message"},
+        "research_memory": {"entries": [entry], "study_record_count": 2},
+        "recent_conversation": [{"source": "user_request", "text": "Use the same languages."}],
+        "saved_evidence": [{"result_ref": "result", "tool": "code.read"}],
+    }
+
+    projected = continuation_memory_frame(frame)
+    grouped = {"kind": "code", "id": "run", "artifact_names": [None, "strata.csv"]}
+    assert projected["research_memory"]["entries"] == [
+        {**entry, "targets": [grouped, *run_targets[2:]], "evidence_objects": [grouped]}
+    ]
+    assert frame["research_memory"]["entries"][0]["targets"] == run_targets
+    assert projected["recent_conversation"] == frame["recent_conversation"]
+    assert projected["saved_evidence"] == frame["saved_evidence"]
+    delegated = {**frame, "delegated_request": {"text": "A delegated task"}}
+    assert continuation_memory_frame(delegated) == delegated
 
 
 def start(runtime, ctx, text, parent=None):

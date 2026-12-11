@@ -1,3 +1,4 @@
+import { availabilityLabel } from "./sampleReasons";
 import { formatNumericText } from "../../shared/formatNumber";
 import type { components } from "../../shared/api/generated";
 
@@ -5,25 +6,6 @@ type S = components["schemas"];
 export type WideRow = S["WidePage"]["rows"][number];
 export const wideText = (value: unknown) =>
   typeof value === "string" ? value : "";
-export const availabilityLabel: Record<
-  S["ValueAvailability"]["status"] | "transform_undefined",
-  string
-> = {
-  usable: "可用",
-  outside_category_selection: "未纳入",
-  no_pair: "无社会连接",
-  no_observation: "无观察",
-  null_value: "空值",
-  empty_value: "空内容",
-  source_missing: "源缺失",
-  unknown: "未知",
-  not_applicable: "不适用",
-  uncertain: "未确定",
-  mixed: "混合",
-  undetermined: "未确定",
-  multiple_original_observations: "多个原观察，未确定",
-  transform_undefined: "加工后无法定义",
-};
 export const languageInclusionLabel: Record<
   S["LanguageAvailability"]["inclusion"],
   string

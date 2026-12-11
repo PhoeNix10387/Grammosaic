@@ -276,7 +276,10 @@ def evidence_reading(result, results, *, supplied_matching=None):
     whole_value = pointer in {"", "/data", "/data/value"}
     value = ((original or {}).get("data") or {}).get("value") or {}
     if name == "data.source_schema" and whole_value:
-        kind, answers = "source_schema", "Literal table and field names, source definitions and file row layout."
+        if "sources" in value:
+            kind, answers = "source_directory", "Available public source readers, measurement discovery and object lookup."
+        else:
+            kind, answers = "source_schema", "Literal table and field names, source definitions and file row layout."
     if name == "data.connections" and whole_value:
         scopes = {
             "profiles": "Installed language-source and society-collection pairing populations.",
@@ -291,6 +294,11 @@ def evidence_reading(result, results, *, supplied_matching=None):
         scope = value.get("kind")
         if scope in scopes:
             kind, answers = "connection_" + scope, scopes[scope]
+    if name == "exploration.imputation" and whole_value:
+        if value.get("mode") == "coverage":
+            kind, answers = "auxiliary_coverage", "Auxiliary availability in observed and eligible missing original units."
+        else:
+            kind, answers = "imputation_analysis", "Observed and imputed estimates, their supported population, and masked donor validation."
     if name == "exploration.sample" and whole_value and value.get("sample_ref"):
         kind, answers = "common_sample", "Exact membership at the selected scope and weighting."
         location["common_sample"] = common_sample_locator(name, value)
@@ -305,8 +313,13 @@ def evidence_reading(result, results, *, supplied_matching=None):
         run = {k: value[k] for k in ("id", "title") if value.get(k)}
         if run:
             location["run"] = run
-        if whole_value and value.get("status") == "succeeded" and value.get("stdout") and (original.get("input") or {}).get("return_stdout"):
-            kind, answers = "execution_output", "The receipt includes the requested printed output of the successful run."
+        if (
+            whole_value
+            and value.get("status") == "succeeded"
+            and value.get("stdout")
+            and (original.get("input") or {}).get("return_stdout")
+        ):
+            kind, answers = "execution_output", "The run saved printed output. Use its stdout reader for the complete text."
             location["stdout_read"] = evidence_read(root + "#/data/value/stdout")
         if whole_value and value.get("id") and value.get("resolved_files"):
             from grammosaic.data.sources.connections import selection_rule

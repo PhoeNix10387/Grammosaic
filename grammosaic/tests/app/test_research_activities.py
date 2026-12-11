@@ -434,10 +434,10 @@ def test_review_changes_the_original_activity_only_after_replacement(clients):
     with db.session() as session:
         session.add_all([
             MemoryRow(id=old_id, research_id=rid, revision=1, payload={
-                "status": "superseded", "source_task": author, "text": "原解释",
+                "id": old_id, "kind": "evidence", "status": "superseded", "source_task": author, "text": "原解释",
             }),
             MemoryRow(id=current_id, research_id=rid, revision=2, payload={
-                "status": "active", "supersedes": old_id, "source_task": reviewer,
+                "id": current_id, "text": "差距的来源仍不确定", "kind": "suggestion", "status": "active", "supersedes": old_id, "source_task": reviewer,
                 "title": "修订", "summary": "差距的来源仍不确定",
             }),
         ])
@@ -473,10 +473,10 @@ def test_author_correction_appears_on_original_branch_without_reviewer(clients):
     with client.app.state.relationships.research.database.session() as session:
         session.add_all([
             MemoryRow(id=prior, research_id=rid, revision=1, payload={
-                "record_type": "finding", "source_task": source, "status": "active", "title": "旧读法", "text": "此前判断",
+                "id": prior, "kind": "evidence", "record_type": "finding", "source_task": source, "status": "active", "title": "旧读法", "text": "此前判断",
             }),
             MemoryRow(id=revised, research_id=rid, revision=2, payload={
-                "record_type": "finding", "source_task": later, "status": "active", "title": "依据改变",
+                "id": revised, "text": "新判断", "kind": "evidence", "record_type": "finding", "source_task": later, "status": "active", "title": "依据改变",
                 "supersedes": prior, "summary": "新判断",
             }),
         ])
@@ -486,3 +486,21 @@ def test_author_correction_appears_on_original_branch_without_reviewer(clients):
         change = rows[original["id"]]
         assert (change.record_id, change.previous_title, change.current) == (revised, "旧读法", "新判断")
         assert change.reason == ""
+
+
+
+def test_missing_original_names_selected_source_without_loading_catalog(clients, monkeypatch):
+    from grammosaic.research import activities
+
+    a, _, _ = clients
+    root = "/api/researches/" + create(a)["id"] + "/activities/sources"
+
+    def unexpected_catalog(*args, **kwargs):
+        pytest.fail("source detail must query the original directly")
+
+    monkeypatch.setattr(activities, "_catalog", unexpected_catalog)
+    for kind in ("message", "task", "operation", "plan", "job", "result", "report", "code",
+                 "visualization", "transform", "material", "file", "literature"):
+        response = a.get(f"{root}/{kind}/missing")
+        assert response.status_code == 404
+        assert f"{kind}/missing" in response.json()["detail"]

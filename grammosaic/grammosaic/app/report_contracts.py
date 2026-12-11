@@ -96,6 +96,7 @@ class ProgressReport(ReportSummary):
 
 
 class ReportJudgmentUpdate(BaseModel):
+    needs_review: bool = False
     current_id: str
     retired: bool
     summary: str
@@ -107,6 +108,7 @@ class ReportPreview(ReportSummary):
 
 
 class ReportDiscussion(ReportSummary):
+    judgment_updates: dict[str, ReportJudgmentUpdate] = Field(default_factory=dict, exclude_if=lambda v: not v)
     narrative: dict[str, JsonValue] | None = None
     results: list[ResultDiscussion] = Field(default_factory=list)
     records: list[MemoryEntry] = Field(default_factory=list)

@@ -232,26 +232,44 @@ def describe(variables, observations, query, assets, *, sample=None):
 
 def attach_missing_causes(summary, observations):
     """Partition the existing sites using reasons actually recorded for failed measurements."""
-    details = {
-        (row.column_id, row.object_key, row.status): row.transform_reason
-        for row in observations
-        if row.transform_reason and not row.unit_usable
-    }
-    if not details:
+    from grammosaic.data.exploration.missing_records import (
+        missing_cause_lookup,
+        missing_site_causes,
+    )
+
+    from grammosaic.data.exploration.observation_evidence import site_exclusions
+
+    if not summary.missing_patterns:
         return
+    details = missing_cause_lookup(observations)
+    columns = set(summary.sample_column_ids or summary.sample_variables)
+    by_object = defaultdict(list)
+    for row in observations:
+        if row.column_id in columns:
+            by_object[row.object_key].append(row)
     groups = defaultdict(Counter)
+    extras = defaultdict(lambda: defaultdict(Counter))
     for site in summary.sample_sites:
         if not site.reasons:
             continue
-        detail = {}
-        for col, status in site.reasons.items():
-            for key in site.object_keys:
-                if cause := details.get((col, key, status)):
-                    detail[col] = cause
-                    break
-        groups[tuple(sorted(site.reasons.items()))][tuple(sorted(detail.items()))] += 1
+        pattern_key = tuple(sorted(site.reasons.items()))
+        detail = missing_site_causes(site, details)
+        groups[pattern_key][tuple(sorted(detail.items()))] += 1
+        by_column = defaultdict(list)
+        for key in site.object_keys:
+            for row in by_object[key]:
+                by_column[row.column_id].append(row)
+        additional = {
+            (column, reason) for column, reason, _ in site_exclusions(site, by_column)
+            if reason != site.reasons.get(column)
+        }
+        for column, reason in additional:
+            extras[pattern_key][column][reason] += 1
     for pattern in summary.missing_patterns:
-        counts = groups[tuple(sorted(pattern.reasons.items()))]
+        pattern_key = tuple(sorted(pattern.reasons.items()))
+        counts = groups[pattern_key]
+        if pattern_key in extras and sum(counts.values()) == pattern.units:
+            pattern.additional_exclusions = {col: dict(values) for col, values in extras[pattern_key].items()}
         if any(counts) and sum(counts.values()) == pattern.units:
             pattern.cause_groups = [
                 MissingCauseGroup(reasons=dict(signature), units=n)

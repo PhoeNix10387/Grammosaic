@@ -16,9 +16,9 @@ from decimal import Decimal
 from pathlib import Path
 
 from ..access import open_database
+from ..source_catalog import OBJECT_SOURCES, PUBLIC_SOURCES
 
 FORMAT = "language-references-v1"
-SOURCES = ("dplace", "grambank", "wals", "autotyp", "glottolog", "edge")
 GRAMBANK_EXCLUSIONS = frozenset(("cent2060", "east2449", "ocea1241", "poly1242"))
 
 
@@ -36,7 +36,7 @@ def _default_path(root):
 
 def _source_objects(root):
     """Yield original object records, without expanding D-PLACE language lists."""
-    for source in SOURCES[:4]:
+    for source in OBJECT_SOURCES:
         with open_database(source, root=root) as reader:
             rows = reader.societies() if source == "dplace" else reader.languages()
             for row in rows:
@@ -79,7 +79,7 @@ def prepare(root, output=None, tree_id="STATE_0") -> Path:
     if output.exists():
         raise FileExistsError(output)
     inputs = {}
-    for source in SOURCES:
+    for source in PUBLIC_SOURCES:
         with open_database(source, root=root) as reader:
             inputs[source] = {"path": str(reader.path), "source": reader.metadata["source"]}
     with open_database("glottolog", root=root) as reader:

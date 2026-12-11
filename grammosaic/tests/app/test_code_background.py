@@ -81,6 +81,7 @@ def test_queued_receipt_freezes_inputs_and_survives_successful_origin(background
             "queued", "running", "succeeded",
         ]
         assert all(event.payload["data"]["background"] for event in events)
+        assert all(event.payload["data"]["title"] == receipt.title for event in events)
 
 
 @pytest.mark.parametrize("action", ["stop_run", "stop_origin", "generation", "recover"])
@@ -129,8 +130,8 @@ def test_direct_task_bound_code_reports_only_actual_execution_events(background)
         ))
     assert [event.payload["kind"] for event in events] == ["code_work", "code_work"]
     assert [event.payload["data"] for event in events] == [
-        {"run_id": run.id, "status": "running", "background": False},
-        {"run_id": run.id, "status": "succeeded", "background": False},
+        {"run_id": run.id, "status": "running", "background": False, "title": run.title},
+        {"run_id": run.id, "status": "succeeded", "background": False, "title": run.title},
     ]
 
 

@@ -53,6 +53,11 @@ class ComparisonSelection(Model):
 
 
 class ReportClaim(Claim, ComparisonSelection):
+    method_references: list[str] = Field(
+        default_factory=list,
+        description="Canonical URLs from method_references for the published methods used in "
+        "this paragraph. Use source_refs for other works read during this study.",
+    )
     source_refs: list[str] = Field(
         default_factory=list,
         description="Exact saved source readings for this claim, including external works and "
@@ -165,6 +170,21 @@ class ReportEvidence(Model):
     binding: dict[str, JsonValue] = Field(default_factory=dict)
     research_id: str | None = None
     evidence: str | None = None
+
+
+def cited_method_evidence(draft):
+    """Freeze only sources chosen for specific paragraphs, alongside their supported step."""
+    from research_methods.method_references import reference_by_url
+
+    references = dict.fromkeys(url for claim in draft.claims() for url in claim.method_references)
+    for url in references:
+        if source := reference_by_url(url):
+            if url.startswith("https://doi.org/"):
+                source["doi"] = url.removeprefix("https://doi.org/")
+            yield ReportEvidence(
+                reference=url, tool="method.reference",
+                value={"source": source},
+            )
 
 
 def report_evidence(reference, artifact, resolved):
@@ -445,7 +465,8 @@ def method_summary(spec):
 
 def claim_html(claim, citations, *, workbench_links=()):
     source_refs = getattr(claim, "source_refs", [])
-    refs = list(dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs, *source_refs]))
+    methods = getattr(claim, "method_references", [])
+    refs = list(dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs, *source_refs, *methods]))
     destinations = dict.fromkeys(
         destination
         for ref in refs
@@ -453,7 +474,7 @@ def claim_html(claim, citations, *, workbench_links=()):
         for destination in (
             citations[ref] if isinstance(citations[ref], list) else [citations[ref]]
         )
-        if not source_refs or ref in source_refs or not destination[0].startswith("report-source-")
+        if not source_refs or ref in source_refs or ref in methods or not destination[0].startswith("report-source-")
     )
     links = " ".join(
         f'<a href="#{escape(anchor, quote=True)}" aria-label="{escape(label, quote=True)}">'
@@ -474,7 +495,7 @@ def claim_html(claim, citations, *, workbench_links=()):
         + (
             '<p class="citation-unavailable">来源引用待核对。</p>'
             if claim.citation_status == "unresolved"
-            and (claim.basis == "source" or source_refs)
+            and (claim.basis == "source" or source_refs or methods)
             else ""
         )
         + (
@@ -723,7 +744,7 @@ def _literature_sources(evidence):
             if not source or source.get("purpose") != "literature":
                 continue
         elif (
-            item.tool not in {"variables.read", "variables.source", "web.search", "web.fetch"}
+            item.tool not in {"variables.read", "variables.source", "web.search", "web.fetch", "method.reference"}
             and not item.tool.startswith("literature.")
         ):
             continue
@@ -751,9 +772,11 @@ def _literature_sources(evidence):
             citation = chapter.get("citation") or source.get("citation")
             if citation:
                 locator = context.get("location") or {}
+                url = chapter.get("url") or source.get("url")
+                doi = source.get("doi")
                 text = list(dict.fromkeys(filter(None, [
-                    citation, chapter.get("url") or source.get("url"),
-                    source.get("doi"), *entries(locator),
+                    citation, url, doi if url != f"https://doi.org/{doi}" else None,
+                    *entries(locator),
                 ])))
             else:
                 text = list(dict.fromkeys(entries(context)))
@@ -814,7 +837,7 @@ def report_source_issues(draft, evidence, *, annotate=False):
     items = {item.reference: item for item in evidence}
     issues = []
     for path, claim in draft.located_claims():
-        if claim.basis != "source" and not claim.source_refs:
+        if claim.basis != "source" and not claim.source_refs and not claim.method_references:
             continue
         invalid = [
             reference for reference in dict.fromkeys(claim.source_refs)
@@ -826,7 +849,14 @@ def report_source_issues(draft, evidence, *, annotate=False):
              "do not identify a source reading.")
             for reference in invalid
         ]
-        if not claim.source_refs and not any(
+        methods = {url for url in claim.method_references if url in items and items[url].tool == "method.reference"}
+        reasons.extend(
+            (url, "Select a canonical URL from method_references. For other works attach a "
+             "saved source reading in source_refs.")
+            for url in dict.fromkeys(claim.method_references) if url not in methods
+        )
+        method_attribution = methods and not (claim.evidence_refs or claim.analysis_fact_refs)
+        if claim.basis == "source" and not claim.source_refs and not method_attribution and not any(
             report_source_reading(items.get(reference)) for reference in claim.evidence_refs
         ):
             reasons.append((None, "Attach the claimed source using source_refs. If the paragraph "
@@ -875,6 +905,7 @@ def render_narrative(
             or report_source_reading(evidence_by_ref.get(reference))
         )
     }
+    cited_refs.update(url for claim in draft.claims() for url in claim.method_references)
     quantity_notes = {}
     for claim in draft.claims():
         for ref in dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs]):
@@ -895,6 +926,8 @@ def render_narrative(
         for reference, locations in references.items():
             label = f"文献 {index}"
             item = evidence_by_ref[reference]
+            if item.tool == "method.reference":
+                label = f"方法文献 {index}"
             if item.reading_scope == "search_snippet":
                 origins = (item.value or {}).get("text_origins", {}).values()
                 label += (

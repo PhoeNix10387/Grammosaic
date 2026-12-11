@@ -281,6 +281,7 @@ export function ResearchResults({
   }, [code.active, code.research, targetKind, targetId, key, version]);
 
   const figureFindings: ResearchFinding[] = [];
+  const fileCitations: ResearchFinding[] = [];
   const crossFigureFindings: ResearchFinding[] = [];
   const analysisFindings: ResearchFinding[] = [];
   if (selected === "code") {
@@ -290,20 +291,24 @@ export function ResearchResults({
         .map((item) => JSON.stringify([run.id, item.name])),
     ));
     for (const item of findings) {
-      const targets = item.code_targets?.length
-        ? item.code_targets
-        : item.artifact_names.map((artifact_name) => ({ id: runId, artifact_name }));
+      const targets = item.code_targets ?? [];
+      const citesOpenFile = !!artifactName && item.cited_code_targets?.some(
+        (target) => target.id === runId && target.artifact_name === artifactName,
+      );
       const figures = new Set(targets.flatMap((target) => {
         if (!target.artifact_name) return [];
         const identity = JSON.stringify([target.id, target.artifact_name]);
         return figureFiles.has(identity) || target.artifact_name.endsWith(".view.json")
           ? [identity] : [];
       }));
-      if (figures.size > 1) crossFigureFindings.push(item);
+      if (figures.size === 1 && artifactName && figures.has(JSON.stringify([runId, artifactName]))
+          && targets.every((target) => target.id === runId)) figureFindings.push(item);
+      else if (citesOpenFile) fileCitations.push(item);
+      else if (figures.size > 1) crossFigureFindings.push(item);
       else if (new Set(targets.map((target) => target.id)).size > 1) analysisFindings.push(item);
-      else if (artifactName && figures.has(JSON.stringify([runId, artifactName]))) {
-        figureFindings.push(item);
-      } else if (!targets.length || targets.some((target) => !target.artifact_name) || !figures.size) {
+      else if (targets.length
+        ? targets.some((target) => !target.artifact_name) || !figures.size
+        : !item.cited_code_targets?.some((target) => target.artifact_name)) {
         analysisFindings.push(item);
       }
     }
@@ -469,6 +474,12 @@ export function ResearchResults({
       {figureFindings.map(finding)}
     </section>
   );
+  const citedFindings = !!fileCitations.length && (
+    <section className="research-figure-findings" tabIndex={0} aria-label="引用此文件的判断">
+      <h3>引用此文件的判断</h3>
+      {fileCitations.map(finding)}
+    </section>
+  );
   const headerActions = (
     <div className="research-results-heading-actions">
       <div className="research-notes-slot">
@@ -540,12 +551,14 @@ export function ResearchResults({
               {...code}
               figureToolbar={selected === "code" ? figureToolbar : null}
               selectionRequest={
-                requestedReading?.kind === "code" ? requestedReading : undefined
+                requestedReading?.kind === "code" && requestedReading.run_id === runId &&
+                requestedReading.artifact_name === artifactName ? requestedReading : undefined
               }
               runOverview={requestedReading?.kind === "code" && requestedReading.run_id === runId && !requestedReading.artifact_name && !code.reading?.artifact_name}
               reading={runId ? code.reading : undefined}
               emphasizedIds={activeFinding ? markIds(activeFinding) : undefined}
-              figureFindings={selected === "code" ? inlineFindings : undefined}
+              figureFindings={selected === "code" && (inlineFindings || citedFindings)
+                ? <>{inlineFindings}{citedFindings}</> : undefined}
               active={code.active && selected === "code"}
               linkedSelection={
                 linkedSelection?.scope === selectionScope

@@ -1,3 +1,4 @@
+import { sampleReason } from "../samples/sampleReasons";
 import {
   estimationDescription,
   applicationDescription,
@@ -188,32 +189,7 @@ export function ReductionResult({
             {Object.entries(fit.counts).map(([key, value]) => (
               <div key={key}>
                 <dt>
-                  {(
-                    {
-                      usable: "有效得分",
-                      fitted: "实际估计对象",
-                      estimation_candidates: "范围内候选对象",
-                      estimation_excluded: "估计排除",
-                      ambiguous_duplicate_inputs: "输入存在重复观察",
-                      nonfinite_projection: "投影得分非有限",
-                      source_missing: "来源缺失",
-                      no_observation: "无原观察",
-                      duplicate_observation: "重复观察",
-                      transform_undefined: "无法加工",
-                    } as Record<string, string>
-                  )[key] ??
-                    (key.startsWith("estimation_excluded:")
-                      ? "估计排除 · "
-                      : "") +
-                      (key.includes("ambiguous_duplicate_inputs")
-                        ? "输入重复"
-                        : key.includes("outside_common_sample")
-                          ? "不属共同样本"
-                          : key.includes("unavailable_input")
-                            ? "输入不可用"
-                            : key.includes("unseen_category")
-                              ? "未见类别"
-                              : "其他原因")}
+                  {key === "usable" ? "有效得分" : sampleReason(key, "其他原因")}
                 </dt>
                 <dd>{value}</dd>
               </div>

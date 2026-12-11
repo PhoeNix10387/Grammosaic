@@ -12,7 +12,7 @@ from grammosaic.errors import NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.memory_contracts import ResearchMemory, record_reading, study_wide_guidance
 from grammosaic.research.objects import RecordTarget
-from grammosaic.research.records import read_records, revision
+from grammosaic.research.records import read_record_relations, revision
 
 
 class MemoryRead(Model):
@@ -27,12 +27,14 @@ class MemoryRead(Model):
     include_superseded: bool = False
 
 
-def snapshot(session, research, *, discussion_target=None):
+def snapshot(session, research, *, discussion_target=None, targets=()):
     """Shared judgments only; calls, candidates and failed attempts stay in history."""
     return ResearchMemory(
         version=revision(session, research.id),
         research_id=research.id,
-        entries=read_records(session, research, discussion_target=discussion_target),
+        entries=read_record_relations(
+            session, research, targets=targets, discussion_target=discussion_target
+        ),
     )
 
 
@@ -109,14 +111,6 @@ def select_entries(
     return [entry for entry in entries if entry.id in selected]
 
 
-def locate_cited_objects(session, research_id, entries, targets):
-    object_ids = {target.id for target in targets if target.kind in {"result", "code", "job", "common_sample"}}
-    if object_ids:
-        from grammosaic.research.records import project_evidence_objects
-
-        project_evidence_objects(session, research_id, entries, object_ids=object_ids)
-
-
 def read_memory(session, research, query, *, discussion_target=None):
     tasks = set()
     if query.delegation_id is not None:
@@ -130,8 +124,7 @@ def read_memory(session, research, query, *, discussion_target=None):
                 )
             )
         )
-    memory = snapshot(session, research, discussion_target=discussion_target)
-    locate_cited_objects(session, research.id, memory.entries, query.targets)
+    memory = snapshot(session, research, targets=query.targets, discussion_target=discussion_target)
     entries = select_entries(
         memory.entries,
         targets=query.targets,
@@ -465,10 +458,12 @@ def current_memory(
                 )
             )
             targets.extend(RecordTarget.model_validate(t) for t in delegation_targets)
-        entries = read_records(
-            session, research, discussion_target=memory_discussion_target(references)
+        entries = read_record_relations(
+            session,
+            research,
+            targets=targets,
+            discussion_target=memory_discussion_target(references),
         )
-        locate_cited_objects(session, research_id, entries, targets)
         if focus_ids is not None:
             record_ids.update(
                 entry.id

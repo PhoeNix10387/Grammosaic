@@ -10,6 +10,7 @@ import pytest
 
 from grammosaic.assistant.tasks.execution import LoggedClient
 from grammosaic.platform import deepseek
+from tests.fixtures.provider import stub_responses_client
 
 
 def test_unicode_count_and_exact_limit_leave_input_unchanged(monkeypatch):
@@ -61,7 +62,7 @@ def test_direct_provider_guard_includes_native_declarations(monkeypatch):
         api_key="secret", model="deepseek-flash", base_url="https://example", native_web=True
     )
     create = AsyncMock()
-    client.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    client.client = stub_responses_client(create)
     with pytest.raises(deepseek.DeepSeekResponseError) as error:
         asyncio.run(client.respond(owner_id="alice", input=[], tools=[]))
     create.assert_not_called()

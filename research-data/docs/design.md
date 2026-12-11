@@ -22,4 +22,4 @@
 
 Python 入口为 `open_database()`。工具 `data_catalog`、`data_describe`、`data_read` 和命令行共用来源及关联读者。概览说明覆盖范围，明细可取得原对象、观察、编码、候选参照与完整子树。[参数、返回与导出](agent-interface.md)
 
-[变量发现资料](measurement-discovery.md)保存定义、编码、原文分节及测量与文档的关联，支持取得一项测量的完整来源包。编码模型、向量索引、排序以及某次研究的采用由消费者维护。[Grammosaic 的使用方式](../../grammosaic/docs/technical-manual/research-framework.md#研究应用与三个科研基础项目)
+[变量发现资料](measurement-discovery.md)保存定义、编码、原文分节及测量与文档的关联，支持取得一项测量的完整来源包。编码模型、向量索引、排序以及某次研究的采用由消费者维护。[Grammosaic 的使用方式](../../grammosaic/docs/system-design/research-framework.md#研究应用与三个科研基础项目)

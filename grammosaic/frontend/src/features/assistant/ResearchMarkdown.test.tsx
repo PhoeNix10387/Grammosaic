@@ -1,10 +1,26 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 
 afterEach(cleanup);
+it("opens the exact saved file in the workbench from its reply, including encoded names", () => {
+  const target = {kind: "code" as const, id: "original-run", artifact_name: "数表 1.csv"};
+  const prefix = "/api/researches/study/code-runs/original-run/files/";
+  const url = "\u200b" + prefix + encodeURIComponent(target.artifact_name);
+  const task = {reply_links: { [decodeURIComponent(url)]: target }};
+  const text = `[打开原表](${url}) [另一项研究](${url.replace("/study/", "/other/")}) [未登记](${prefix}unknown.csv)`;
+  const open = vi.fn();
+  const view = render(<ResearchMarkdown text={text} task={task} onOpenDelivery={open} />);
+  fireEvent.click(screen.getByRole("button", {name: "打开原表"}));
+  expect(open.mock.calls).toEqual([[target]]);
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  expect(screen.queryByRole("link")).toBeNull();
+  view.rerender(<ResearchMarkdown text={text} task={{reply_links: {}}} onOpenDelivery={open} />);
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
 it("renders original prose and code without adding a technical inspection drawer", () => {
   const { container } = render(
     <ResearchMarkdown

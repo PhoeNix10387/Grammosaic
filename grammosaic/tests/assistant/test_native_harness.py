@@ -96,8 +96,10 @@ def test_skill_materials_keep_identity_and_full_knowledge_without_replacing_syst
     material = d.active_skills[0]
     assert messages[0] == requests[0]["input"][0]
     assert material["content"] not in messages[0]["content"]
+    assert material["method_references"]
+    assert all(ref["url"] and ref["citation"] for ref in material["method_references"])
     assert current_frame(messages)["active_skills"] == [
-        {key: material[key] for key in ("id", "part", "content")}
+        {key: material[key] for key in ("id", "part", "content", "method_references")}
     ]
     assert user_text(messages) == "Explain this choice"
     assert d.requirements.allowed_tools == ["research.context"]

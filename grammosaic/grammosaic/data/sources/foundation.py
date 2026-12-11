@@ -3,11 +3,11 @@
 from functools import cached_property
 from pathlib import Path
 
+from research_data.source_catalog import MEASUREMENT_SOURCES as VARIABLE_DATABASES
+from research_data.source_catalog import PUBLIC_SOURCES as DATABASES
+
 from grammosaic.data.sources.frozen import FrozenAssetChangedError, identity, signature
 from grammosaic.errors import NotFoundError
-
-DATABASES = ("grambank", "wals", "dplace", "autotyp", "glottolog", "edge")
-VARIABLE_DATABASES = ("grambank", "wals", "dplace")
 
 
 def source_version(reader):

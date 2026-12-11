@@ -8,7 +8,7 @@
 ## 保存内容与行单位
 
 准备保存 `wide.csv`、少量 `preparation.json` 元数据和 manifest；没有重复行数据 JSON、多表包或逐观察 context。
-源库、[变量卡片](../../technical-manual/materials-and-measurement.md#来源测量及其观察单位)与[完整目录](../../technical-manual/sample-and-analysis.md#准备宽表与冻结输入)仍是共享固定资源。
+源库、[变量卡片](../../system-design/materials-and-measurement.md#来源测量及其观察单位)与[完整目录](../../system-design/sample-and-analysis.md#准备宽表与冻结输入)仍是共享固定资源。
 
 | 物理列 | 含义 |
 |---|---|
@@ -77,6 +77,8 @@ family_languages 按语言，area_societies 按社会；跨地区语言可能重
 `source_missing`／`unknown`／`not_applicable`／`uncertain`／`mixed`／`undetermined`。
 没有配对不能标成源缺失；源有效0仍是可用值，Grambank没有独立 NA 码，不能从 ? 或0推断 NA。
 当前紧凑宽表对不可用单元格保存空值和状态，不保存该不可用观察的原始码全文。
+
+如需判断另一项测量能否为缺值单位提供信息，可在开放计算中读取含候选及排除记录的冻结样本或原材料。先按研究的观测单位和已确认配对对齐，明确目标测量已观测和适用但缺值的两组单位。统计包的 `auxiliary_coverage` 分别计算每个辅助变量在两组中的可用数，同时保留两个分母。完整共同样本仅含入选成员，单独使用会漏掉第二组。遮盖已知值的预测检验和多重插补可由开放计算单独执行，所得情景保存在计算产物中。[统计包的样本与缺失接口](../../../../research-methods/docs/measurements.md#sample-selection-and-missing-data)
 
 `review_value_availability(reader, query=None)` 返回 `variable-value-availability-v1`，
 也可用 `reader.availability(query)`，直接入口位于 `grammosaic.data.samples.value_availability`。它在分页前计算整个当前范围：

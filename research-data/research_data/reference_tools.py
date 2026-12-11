@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from .linking.language_references import open_language_references
+from .source_catalog import OBJECT_SOURCES
 from .tool_response import ENCODING, continuation, json_safe, next_offset
 
 FORMS = (
@@ -98,13 +99,8 @@ def catalog(
             "use source and society_collection_id for objects"
         )
     with open_resource(**location) as data:
-        if source_filter is not None and source_filter not in {
-            "dplace",
-            "grambank",
-            "wals",
-            "autotyp",
-        }:
-            raise ValueError("source must be dplace, grambank, wals or autotyp")
+        if source_filter is not None and source_filter not in OBJECT_SOURCES:
+            raise ValueError("source must be one of " + ", ".join(OBJECT_SOURCES))
         if kind == "datasets":
             if source_filter is not None or collection is not None or excluded:
                 raise ValueError(
@@ -260,13 +256,8 @@ def rows(data, query):
         raise ValueError(
             "raw/representation/include_ancestors do not apply to language-references"
         )
-    if query["source"] is not None and query["source"] not in {
-        "dplace",
-        "grambank",
-        "wals",
-        "autotyp",
-    }:
-        raise ValueError("source must be dplace, grambank, wals or autotyp")
+    if query["source"] is not None and query["source"] not in OBJECT_SOURCES:
+        raise ValueError("source must be one of " + ", ".join(OBJECT_SOURCES))
     if query["object_ids"] is not None:
         known = {r["object_id"] for r in data.objects(include_excluded=True)}
         unknown = set(query["object_ids"]) - known

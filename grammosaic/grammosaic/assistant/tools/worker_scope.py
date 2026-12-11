@@ -1,6 +1,6 @@
 """Bounded child tasks reuse domain tools without inheriting coordinator authority."""
 
-from grammosaic.assistant.tools.types import ToolFailure
+from grammosaic.assistant.tools.types import ToolFailure, supports_read, tool_effect
 
 PRIVATE_READS = {
     "research.context",
@@ -92,7 +92,7 @@ def allowed_worker_tools(tools, allow_computation=False):
     allowed = {
         name
         for name, tool in tools.items()
-        if tool.effect == "read"
+        if supports_read(tool)
         and name not in PRIVATE_READS
         and not name.startswith("research.worker.")
         and not name.startswith("research.review.")
@@ -130,6 +130,8 @@ def check_worker_call(ctx, tools, name, arguments):
     allowed = stage_tools(scope, allowed)
     if name not in allowed:
         raise ToolFailure("invalid_authorization", "Tool outside this bounded worker task")
+    if name == "code.workspace" and tool_effect(tools[name], arguments) != "read":
+        raise ToolFailure("invalid_authorization", "Worker tasks may only inspect script files")
     if (
         scope.get("review")
         and name == "workspace.report.read"

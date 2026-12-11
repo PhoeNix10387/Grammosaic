@@ -13,15 +13,21 @@ from grammosaic.app.storage import (
     RelationshipPlanRow,
     RelationshipResultRow,
     RelationshipRevisionRow,
-    ResearchRecord,
 )
 from grammosaic.assistant.tools.handlers.analysis import AnalysisTools, PredictiveInput
 from grammosaic.errors import AssetChangedError, ConflictError, InvalidAuthorizationError
 from grammosaic.modeling.methods.additive_contracts import CONTRACT
 from tests.fixtures.modeling.predictive_review import request
+from tests.fixtures.workspace import clients as clients  # noqa: F401
 
 
-def published_focus(status="running"):
+@pytest.fixture
+def published_focus(clients):
+    from tests.fixtures.workspace import create
+
+    client = clients[0]
+    research_id = create(client)["id"]
+    foreign_id = create(client)["id"]
     focus = {
         "analysis_contract": CONTRACT,
         "analysis_plan": "plan",
@@ -31,47 +37,35 @@ def published_focus(status="running"):
         "analysis_result": "result-handle",
         "analysis_content_result_id": "original-result",
     }
-    result = NS(
-        id="result-handle",
-        run_id="run",
-        payload={
-            "generation": 1,
-            "input_job_id": "input-job",
-            "input_id": "frozen-input",
-            "content_result_id": "original-result",
-        },
-    )
-    run = NS(
-        kind="run",
-        research_id="research",
-        plan_id="plan",
-        status=status,
-        generation=1,
-        payload={**result.payload, "result_handle": result.id, "revision": 1},
-    )
-    records = {
-        (ResearchRecord, "research"): NS(),
-        (RelationshipPlanRow, "plan"): NS(id="plan", research_id="research"),
-        (RelationshipRevisionRow, ("plan", 1)): NS(
-            payload={"specification": {"version": CONTRACT}}
-        ),
-        (RelationshipResultRow, "result-handle"): result,
-        (RelationshipJobRow, "run"): run,
-        (RelationshipJobRow, "input-job"): NS(
-            kind="input",
-            status="ready",
-            research_id="research",
-            plan_id="plan",
-            payload={"revision": 1, "input_id": "frozen-input"},
-        ),
-    }
-    return NS(get=lambda kind, key: records.get((kind, key))), focus, run, result
+    with client.app.state.database.session() as session:
+        plan = {"specification": {"version": CONTRACT}}
+        session.add(RelationshipPlanRow(id="plan", research_id=research_id, revision=1, payload=plan))
+        session.add(RelationshipPlanRow(id="other-plan", research_id=foreign_id, revision=1, payload=plan))
+        session.flush()
+        session.add(RelationshipRevisionRow(plan_id="plan", revision=1, payload=plan))
+        seal = {"input_job_id": "input-job", "input_id": "frozen-input", "content_result_id": "original-result"}
+        session.add(RelationshipJobRow(id="input-job", kind="input", status="ready", research_id=research_id,
+                                       plan_id="plan", generation=1, binding={}, payload={"revision": 1, "input_id": "frozen-input"}))
+        run = RelationshipJobRow(id="run", kind="run", status="running", research_id=research_id,
+                                 plan_id="plan", generation=1, binding={}, payload={**seal, "result_handle": "result-handle", "revision": 1})
+        session.add(run)
+        session.flush()
+        result = RelationshipResultRow(id="result-handle", run_id=run.id, payload={**seal, "generation": 1})
+        session.add(result)
+        session.flush()
+
+        def configured(status="running"):
+            run.status = status
+            session.flush()
+            return session, focus, run, foreign_id
+
+        yield configured
 
 
 @pytest.mark.parametrize("status", ["running", "succeeded", "failed", "stopped", "interrupted"])
-def test_published_result_focus_remains_selectable_after_fit(status):
-    session, focus, _, _ = published_focus(status)
-    assert freeze_focus(session, "research", focus) is not None
+def test_published_result_focus_remains_selectable_after_fit(published_focus, status):
+    session, focus, run, _ = published_focus(status)
+    assert freeze_focus(session, run.research_id, focus) is not None
 
 
 @pytest.mark.parametrize(
@@ -88,16 +82,32 @@ def test_published_result_focus_remains_selectable_after_fit(status):
         ("result_handle", "other-result"),
     ],
 )
-def test_published_focus_keeps_status_ownership_generation_and_content_checks(field, value):
+def test_published_focus_keeps_status_ownership_generation_and_content_checks(published_focus, field, value):
     from grammosaic.errors import NotFoundError
 
-    session, focus, run, _ = published_focus()
+    session, focus, run, foreign_id = published_focus()
+    research_id = run.research_id
     if field in {"status", "generation", "research_id", "plan_id"}:
-        setattr(run, field, value)
+        setattr(run, field, foreign_id if field == "research_id" else value)
     else:
-        run.payload[field] = value
+        run.payload = {**run.payload, field: value}
     with pytest.raises((ConflictError, NotFoundError)):
-        freeze_focus(session, "research", focus)
+        freeze_focus(session, research_id, focus)
+
+
+def test_assistant_result_reference_tracks_published_generation(clients, published_focus):
+    from grammosaic.errors import StaleVersionError
+
+    session, _, run, _ = published_focus()
+    client = clients[0]
+    owner = client.get("/api/auth/me").json()["id"]
+    reference = client.app.state.relationships.owned_result_reference
+    session.commit()
+    assert reference(owner, run.research_id, "result-handle")["input_id"] == "frozen-input"
+    run.generation += 1
+    session.commit()
+    with pytest.raises(StaleVersionError):
+        reference(owner, run.research_id, "result-handle")
 
 
 @pytest.fixture

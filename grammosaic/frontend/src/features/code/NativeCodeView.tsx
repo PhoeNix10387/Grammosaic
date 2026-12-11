@@ -11,6 +11,7 @@ import {
 } from "../../shared/api/code";
 import { dragSelectedMark, ResearchElement, requestResearchAttachment } from "../../shared/ResearchElement";
 import { NativeChartEditor } from "./NativeChartEditor";
+import { chartMemberTables } from "./chartMemberTables";
 import { NativeSourceTable } from "./NativeSourceTable";
 import { FigureTools } from "./FigureTools";
 import { Icon } from "../../shared/Icon";
@@ -187,8 +188,9 @@ export function NativeCodeView({
 }) {
   const [distribution, setDistribution] = useState<{
     key: string; runId: string; name: string; glottocodeColumn?: string; rows?: number[]; label?: string;
-    groups?: {label: string; rows: number[]}[]; initialGroup?: string;
+    memberUnit?: string; groups?: {label: string; rows: number[]}[]; initialGroup?: string;
   }>();
+  const [memberKey, setMemberKey] = useState<string>();
   const [editing, setEditing] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
   const restoreEditFocus = useRef(false);
@@ -253,7 +255,7 @@ export function NativeCodeView({
     setSelection({ ids: selectionIds ?? [], origin: "original" });
     appliedObjects.current =
       selectionIds != null || selectionRequest ? linkedSelection : undefined;
-  }, [JSON.stringify(selectionIds), selectionRequest]);
+  }, [JSON.stringify(selectionIds ?? []), selectionRequest]);
   useEffect(() => {
     if (
       !linkedSelection ||
@@ -331,7 +333,7 @@ export function NativeCodeView({
     title={value.title} origin="图表"
     path={tableDistributionPath(run.research_id, distribution.runId, distribution.name, distribution.glottocodeColumn)}
     source={{researchId: run.research_id, runId: distribution.runId, name: distribution.name}}
-    rows={distribution.rows} groups={distribution.groups} initialGroup={distribution.initialGroup} scopeLabel={distribution.label}
+    rows={distribution.rows} memberUnit={distribution.memberUnit} groups={distribution.groups} initialGroup={distribution.initialGroup} scopeLabel={distribution.label}
     onReference={onReference} back={() => setDistribution(undefined)} />;
   const { chart, columns, rows } = value;
   const column = (name?: string | null) => (name ? columns.indexOf(name) : -1);
@@ -545,42 +547,11 @@ export function NativeCodeView({
         (source.run_id ?? run.id) === sourceRunId && source.artifact_name === chart.source.artifact_name)
       .flatMap((source) => source.row_indices),
   ))].sort((a, b) => a - b);
-  const selectionTitle = selectedItems.length === 1 ? selectedItems[0].label : undefined;
-  type MemberScope = {label: string; rows: number[]};
-  const distributionTargets = new Map<string, {runId: string; name: string; glottocodeColumn?: string; rows?: number[]; scopes?: MemberScope[]}>();
-  if (!invalid && (!selected.length || selection.origin !== "linked")) {
-    // Only an explicitly declared member table common to every selected mark can
-    // supply the population of an aggregate. General evidence tables can differ.
-    for (const binding of selectedItems[0]?.sources ?? []) {
-      if (!binding.sample_members) continue;
-      const runId = binding.run_id ?? run.id, name = binding.artifact_name;
-      const glottocodeColumn = binding.glottocode_column ?? "glottocode";
-      const tableKey = JSON.stringify([runId, name, glottocodeColumn]);
-      if (distributionTargets.has(tableKey)) continue;
-      const sourcesPerMark = selectedItems.map(item => item.sources
-        .filter(s => s.sample_members && (s.run_id ?? run.id) === runId && s.artifact_name === name &&
-          (s.glottocode_column ?? "glottocode") === glottocodeColumn));
-      if (sourcesPerMark.every(sources => sources.length)) {
-        const sources = sourcesPerMark.flat();
-        const byGroup = new Map<string, Set<number>>();
-        for (const s of sources) {
-          if (!s.member_group) continue;
-          if (!byGroup.has(s.member_group)) byGroup.set(s.member_group, new Set());
-          for (const i of s.row_indices) byGroup.get(s.member_group)!.add(i);
-        }
-        distributionTargets.set(tableKey, {
-          runId, name, glottocodeColumn, rows: [...new Set(sources.flatMap(s => s.row_indices))].sort((a,b) => a-b),
-          scopes: byGroup.size ? [...byGroup].map(([label, indices]) => ({label, rows: [...indices].sort((a,b)=>a-b)})) : undefined,
-        });
-      }
-    }
-    if (!distributionTargets.size && !selectedItems.some(item => item.sources.some(source => source.sample_members)) &&
-        columns.includes("glottocode") &&
-        (!selected.length || selectedSourceRowIndices.length)) {
-      distributionTargets.set("chart", {runId: sourceRunId, name: chart.source.artifact_name,
-        rows: selected.length ? selectedSourceRowIndices : undefined});
-    }
-  }
+  const canExploreSelection = !invalid && (!selected.length || selection.origin !== "linked");
+  const memberTables = canExploreSelection ? chartMemberTables(selectedItems, run.id) : [];
+  const member = memberTables.find(table => table.key === memberKey) ?? memberTables[0];
+  const canExplorePlot = canExploreSelection && !member && columns.includes("glottocode")
+    && (!selected.length || selectedSourceRowIndices.length > 0);
   const plotGroupRows = new Map<string, number[]>();
   if (!selected.length && columns.includes("glottocode") && gi >= 0) {
     for (const point of points) {
@@ -710,13 +681,18 @@ export function NativeCodeView({
           <h3 className="scientific-reading-title">{value.title}</h3>
         </div>
         {!draft && <FigureTools slot={figureToolbar}>
-          {!editing && [...distributionTargets.entries()].map(([key, target]) =>
-            <button key={key} onClick={() => setDistribution({
-              key: artifactKey, ...target, label: selectionTitle,
-              groups: target.scopes ?? spatialGroups,
+          {!editing && (member?.glottocodeColumn || canExplorePlot) && (
+            <button onClick={() => setDistribution(member ? {
+              key: artifactKey, runId: member.runId, name: member.name,
+              glottocodeColumn: member.glottocodeColumn ?? undefined, memberUnit: member.memberUnit ?? undefined, rows: member.rows, label: member.label,
+              groups: member.groups.length ? member.groups : undefined,
+            } : {
+              key: artifactKey, runId: sourceRunId, name: chart.source.artifact_name,
+              rows: selected.length ? selectedSourceRowIndices : undefined, groups: spatialGroups,
             })}>
-              {selected.length ? "探索选区分布" : "探索分布"}{distributionTargets.size > 1 ? ` · ${target.name}${target.glottocodeColumn && target.glottocodeColumn !== "glottocode" ? ` (${target.glottocodeColumn})` : ""}` : ""}
-            </button>)}
+              {member ? "探索选区分布" : selected.length ? "探索绘图记录分布" : "探索分布"}
+            </button>
+          )}
           {onSaved && !editing && (
             <button ref={editButton} type="button" className="native-code-edit" onClick={() => {
               restoreEditFocus.current = true;
@@ -768,6 +744,17 @@ export function NativeCodeView({
               onOpen={() => requestResearchAttachment(run.research_id, selectedReference)}
             />
           ) : null}
+          {member && (memberTables.length > 1 ? (
+            <label className="native-member-choice">查看成员
+              <select value={member.key} onChange={event => setMemberKey(event.target.value)}>
+                {memberTables.map(table => (
+                  <option key={table.key} value={table.key}>
+                    {table.label}（{table.name}{table.glottocodeColumn && table.glottocodeColumn !== "glottocode" ? "，语言列：" + table.glottocodeColumn : ""}，{table.rows.length} 条记录{table.memberUnit ? "，单位：" + table.memberUnit : ""}）
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : selectedItems.length > 1 ? <span>可查成员来自{member.label}</span> : null)}
           {selected.length > 0 && (
             <button
               className="icon-button"
@@ -1173,9 +1160,7 @@ export function NativeCodeView({
           runId={sourceRunId}
           name={chart.source.artifact_name}
           rowIndices={selectedSourceRowIndices}
-          members={Array.from(distributionTargets).flatMap(([key, entry]) =>
-            key !== "chart" && entry.rows?.length ? [{...entry, key, rows: entry.rows}] : []
-          )}
+          member={member}
         />
       </footer>}
     </section>

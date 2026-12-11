@@ -8,7 +8,7 @@ from uuid import uuid4
 from grammosaic.app.evidence.references import reading_target
 from grammosaic.assistant.tools.dispatcher import ResearchTools, ToolFailure
 from grammosaic.assistant.tools.handlers.frozen_reviews import FROZEN_REVIEW_READS
-from grammosaic.assistant.tools.types import IssuedObservation
+from grammosaic.assistant.tools.types import IssuedObservation, tool_effect
 
 
 class Journal(list):
@@ -32,6 +32,7 @@ class Journal(list):
 
 class DurableTools(ResearchTools):
     report_review_resume = False
+    workspace_reads_only = False
 
     def __init__(self, runtime, row, generation, emit):
         super().__init__(
@@ -74,6 +75,12 @@ class DurableTools(ResearchTools):
             raise ToolFailure("cancelled", "Task stopped; late output discarded")
 
     def call(self, ctx, name, arguments):
+        tool = self.tools.get(name)
+        if tool is None:
+            return super().call(ctx, name, arguments)
+        effect = tool_effect(tool, arguments)
+        if name in {"code.workspace", "code.edit"} and self.workspace_reads_only and effect != "read":
+            raise ToolFailure("invalid_authorization", "This task may only inspect script files")
         if self.comparison_delivery is not None:
             references = [
                 reference for pair in self.comparison_delivery for reference in pair.values()
@@ -108,7 +115,7 @@ class DurableTools(ResearchTools):
                 )
                 or self.row.get("preparation_overview")
             )
-            and self.tools[name].effect != "read"
+            and effect != "read"
             and name != "research.ask"
             and name != "workspace.activity.update"
         ):
@@ -213,6 +220,8 @@ class DurableTools(ResearchTools):
         # This invocation already committed this exact selection. The new event
         # records another attempt without serializing or updating its artifact.
         repeated_read = name == "evidence.result" and isinstance(ctx.results.get(result.result_ref), IssuedObservation)
+        tool = self.tools.get(name)
+        effect = tool_effect(tool, arguments) if tool else None
         accepted = self.runtime.store.write(
             self.row["id"],
             self.generation,
@@ -225,7 +234,7 @@ class DurableTools(ResearchTools):
                 **({"object_ref": result.object_ref} if result.object_ref else {}),
                 "error": result.error.model_dump() if result.error else None,
                 **({"workspace_changed": True} if result.status == "ok"
-                   and self.tools[name].effect in {"workspace_write", "research_action"}
+                   and effect in {"workspace_write", "research_action"}
                    and name != "research.ask" else {}),
                 **(
                     {"operation_id": arguments["operation_id"]}
@@ -273,14 +282,11 @@ class LoggedClient:
     async def respond(self, **kwargs):
         if self.usage is None:
             return await self._respond(**kwargs)
-        async with self.usage.slot(self.research_id, self.cancelled):
-            try:
-                result = await self._respond(**kwargs)
-            except Exception as error:
-                # Some incomplete/provider-failed responses carry billable usage too.
-                if (getattr(error, "metrics", None) or {}).get("response_id"):
-                    self.usage.check(self.research_id, before=False)
-                raise
+        async with self.usage.slot(
+            self.research_id, self.cancelled,
+            on_wait=lambda: self.emit("model_progress", {"state": "queued"}),
+        ):
+            result = await self._respond(**kwargs)
             self.usage.check(self.research_id, before=False)
             return result
 
@@ -288,16 +294,17 @@ class LoggedClient:
         kwargs.setdefault("max_output_tokens", 8192)
         call_id = str(uuid4())
         declared_tools = getattr(self.client, "declared_tools", None)
-        tools = (
-            declared_tools(kwargs.get("tools"), schema=kwargs.get("schema"))
-            if callable(declared_tools)
-            else kwargs.get("tools")
-        )
+        project_tools = getattr(self.client, "project_tools", None)
         from grammosaic.platform.deepseek import DeepSeekResponseError, check_model_input
 
         try:
             if self.usage is not None:
                 self.usage.check(self.research_id)
+            tools = kwargs.get("tools")
+            if callable(project_tools):
+                tools = project_tools(tools, schema=kwargs.get("schema"))
+            elif callable(declared_tools):
+                tools = declared_tools(tools, schema=kwargs.get("schema"))
             input_metrics = check_model_input(kwargs["input"], tools, kwargs.get("schema"))
         except DeepSeekResponseError as exc:
             self.emit(
@@ -329,11 +336,21 @@ class LoggedClient:
         )
         if not accepted:
             raise RuntimeError("Task stopped before provider dispatch")
+
+        def on_progress(state, code=None):
+            self.emit("model_progress", {
+                "state": state,
+                **({"code": code} if code else {}),
+            })
+
+        reports_progress = hasattr(self.client, "on_progress")
+        if reports_progress:
+            self.client.on_progress = on_progress
         try:
             call = asyncio.create_task(self.client.respond(**kwargs))
             while not call.done():
                 await asyncio.wait({call}, timeout=0.2)
-                if self.cancelled.is_set():
+                if self.cancelled.is_set() and not call.done():
                     call.cancel()
                     await asyncio.gather(call, return_exceptions=True)
                     raise RuntimeError("Provider outcome unknown after cancellation")
@@ -354,13 +371,21 @@ class LoggedClient:
             if "call" in locals() and not call.done():
                 call.cancel()
                 await asyncio.gather(call, return_exceptions=True)
-            self.emit(
-                "model_failed",
-                {
-                    "call_id": call_id,
-                    "code": getattr(exc, "code", type(exc).__name__),
-                    "metrics": getattr(exc, "metrics", None),
-                    "outcome": "unknown",
-                },
-            )
+            metrics = getattr(exc, "metrics", None)
+            if metrics is None and ("call" in locals() and call.cancelled()):
+                snapshot = getattr(self.client, "failure_metrics", None)
+                if callable(snapshot):
+                    metrics = snapshot()
+            failure = {
+                "call_id": call_id,
+                "code": getattr(exc, "code", type(exc).__name__),
+                "metrics": metrics,
+                "outcome": "unknown",
+            }
+            if isinstance(exc, DeepSeekResponseError) and exc.response_body is not None:
+                failure["response_body"] = exc.response_body
+            self.emit("model_failed", failure)
             raise
+        finally:
+            if reports_progress:
+                self.client.on_progress = None

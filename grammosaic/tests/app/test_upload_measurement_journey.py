@@ -70,6 +70,83 @@ rows=list(csv.DictReader(open(source['path'])))
     return run, f.root + "/code-runs/" + run["id"] + "/measurements"
 
 
+def test_upload_derived_missing_value_keeps_same_evidence_across_sample_reads(journey):
+    from grammosaic.data.exploration.missing_records import read_missing_records
+    from grammosaic.data.exploration.types import ExplorationResult
+
+    f = journey
+    objects = f.assets.connections.objects(source="dplace")
+    mapping = {
+        obj["source_id"]: obj["object_id"] for obj in objects if obj["source_id"] in {"s1", "s2"}
+    }
+    uploaded = upload(f, b"id,score,note\ns1,3.50,original-s1\ns2,4.50,original-s2\n")
+    run, endpoint = emit(
+        f,
+        uploaded,
+        mapping=mapping,
+        mutation="declaration['values'][0].update(value=None, reason='withheld')",
+    )
+    state = ok(f.a.post(endpoint, json={"name": "score.measurement.json"}))
+    material = next(m for m in state["materials"] if m["name"] == "Uploaded score doubled")
+    result = ExplorationResult.model_validate(
+        ok(
+            f.a.post(
+                f.root + "/exploration/read",
+                json={"variables": [material["id"]]},
+            )
+        )
+    )
+    page = read_missing_records(result, missing_pattern={material["id"]: "transform_undefined"})
+    [missing] = page.members
+    [column] = missing.columns
+    [derived] = column.observations
+    [direct] = derived.inputs
+    ledger = ok(
+        f.a.post(
+            f.root + "/samples/read",
+            json={
+                "sample_ref": result.descriptive.sample_ref,
+                "view": "formation",
+                "stage": "source_records",
+                "column_id": material["id"],
+            },
+        )
+    )
+    [saved] = [r for r in ledger["formation_rows"] if r["society_key"] == missing.site.society_key]
+    assert saved["observation_id"] == derived.observation.observation_id
+    assert saved["kind"] == derived.record_kind == "derived"
+    assert saved["execution_ref"] == derived.execution_ref == run["id"]
+    assert saved["location"] is derived.location is None
+    [original] = saved["inputs"]
+    assert original["measurement_ref"] == direct.measurement_ref.model_dump()
+    assert (
+        original["location"]
+        == direct.location.model_dump(mode="json")
+        == {
+            "table": "records",
+            "path": ["score"],
+            "ordinal": 1,
+            "source": {"source": "uploaded", "version": uploaded["sha256"]},
+        }
+    )
+    assert (
+        original["uploaded_file"]
+        == direct.uploaded_file
+        == {
+            "file": "raw.csv",
+            "file_id": uploaded["id"],
+            "sha256": uploaded["sha256"],
+            "ordinal": 1,
+        }
+    )
+    assert direct.observation.raw_record["record"] == {
+        "id": "s1",
+        "score": "3.50",
+        "note": "original-s1",
+    }
+    assert direct.observation.object_key == original["object_key"] == mapping["s1"]
+
+
 @pytest.mark.parametrize("object_kind", ["society", "language"])
 @pytest.mark.parametrize("canonical_keys", [False, True])
 def test_uploaded_score_keeps_file_and_mapping_through_explore_prepare_and_input(

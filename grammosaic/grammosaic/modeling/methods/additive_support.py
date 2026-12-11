@@ -50,6 +50,7 @@ CORE_FILES = (
     "grammosaic/modeling/methods/additive_contracts.py",
     "grammosaic/modeling/methods/additive_support.py",
     "grammosaic/modeling/methods/model_construction.py",
+    "grammosaic/modeling/methods/sample_formation.py",
     "research_methods/models/binary/family_decomposition.py",
     "research_methods/models/binary/design.py",
     "research_methods/models/binary/schema.py",
@@ -282,6 +283,7 @@ def collect_support(reader, specification, *, common_pairs=None, allow_alternate
     completed.append(stage)
     stage = "wide_rows"
     candidates, wide_exclusions, expanded = [], Counter(), {}
+    dispositions = []
     seen_languages = set()
     common_languages = (
         {language for language, _ in common_pairs}
@@ -293,6 +295,7 @@ def collect_support(reader, specification, *, common_pairs=None, allow_alternate
         lk, sk = row.get("language_object_key"), row.get("society_object_key")
         if lk is None or (needs_social and sk is None):
             wide_exclusions["unpaired_endpoint"] += 1
+            dispositions.append(("unpaired_endpoint",))
             continue
         if lk not in languages or (
             needs_social and (sk not in societies or assignment.get(sk) != lk)
@@ -303,12 +306,14 @@ def collect_support(reader, specification, *, common_pairs=None, allow_alternate
         if not needs_social:
             sk = None
             if lk in seen_languages:
+                dispositions.append(("collapsed_to_language",))
                 continue
         if common_pairs is not None and (
             (needs_social and (lk, sk) not in common_pairs)
             or (not needs_social and lk not in common_languages)
         ):
             wide_exclusions["outside_comparison_sample"] += 1
+            dispositions.append(("outside_comparison_sample",))
             continue
         lo = context[lk]
         so = context[sk] if sk is not None else None
@@ -322,21 +327,25 @@ def collect_support(reader, specification, *, common_pairs=None, allow_alternate
         area = so["area"].get("area") if so else None
         if not within_groups(spec.scope, family, area, lo["glottocode"]):
             wide_exclusions["outside_group_scope"] += 1
+            dispositions.append(("outside_group_scope",))
             continue
+        dependence_exclusions = []
         if needs_phylogeny and not lo.get("phylogeny", {}).get("reference_id"):
-            wide_exclusions["missing_phylogeny"] += 1
-            continue
+            dependence_exclusions.append("missing_phylogeny")
         if needs_family and not family:
-            wide_exclusions["missing_family_classification"] += 1
-            continue
+            dependence_exclusions.append("missing_family_classification")
         if spec.parameters.spatial is not None:
             point = so.get("analysis_point", {})
             if (
                 point.get("state") != "valid"
                 or valid_area_point(point.get("latitude"), point.get("longitude")) is None
             ):
-                wide_exclusions["missing_society_location"] += 1
-                continue
+                dependence_exclusions.append("missing_society_location")
+        if dependence_exclusions:
+            # Preserve the first-error tally; the frozen member keeps all component reasons.
+            wide_exclusions[dependence_exclusions[0]] += 1
+            dispositions.append(tuple(dependence_exclusions))
+            continue
         seen_languages.add(lk)
         cells = {}
         for vid in selected:
@@ -375,6 +384,7 @@ def collect_support(reader, specification, *, common_pairs=None, allow_alternate
             wide_locations=[reader.location(f"/rows/{ri}")],
         )
         candidates.append(pair)
+        dispositions.append(())
         identity = (lk, sk)
         retained = expanded.setdefault(identity, dict(wide_record_ids=[], correspondence_ids=[]))
         retained["wide_record_ids"].append(row["record_id"])
@@ -460,6 +470,8 @@ def collect_support(reader, specification, *, common_pairs=None, allow_alternate
         rows=contributions,
         candidate_rows=candidates,
         counts=eligibility,
+        wide_dispositions=dispositions,
+        needs_social=needs_social,
         terms=resolved_terms(preview),
         design=design_review(preview),
         y_inventory=ycodes,

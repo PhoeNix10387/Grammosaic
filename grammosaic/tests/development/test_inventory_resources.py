@@ -6,6 +6,8 @@ import sqlite3
 from types import SimpleNamespace
 
 import pytest
+from research_data.source_catalog import PUBLIC_SOURCES
+from research_data.source_tools import ASSOCIATIONS
 
 from grammosaic.config import ResourceConfig
 from scripts.ops import inventory_resources as resources
@@ -41,7 +43,7 @@ def installed(tmp_path, monkeypatch):
         data_root=tmp_path / "unused-legacy-data",
         variable_search_root=tmp_path / "custom-search",
     )
-    for name in resources.DATABASES:
+    for name in PUBLIC_SOURCES:
         database(
             config.research_data_root / "databases" / name / "prepared/data.sqlite",
             {"observations": 3},
@@ -51,7 +53,7 @@ def installed(tmp_path, monkeypatch):
                 "source": {"snapshot_commit": "selected-source"},
             },
         )
-    for name in resources.CONNECTIONS:
+    for name in ASSOCIATIONS:
         database(
             config.research_data_root / "associations" / name / "prepared/data.sqlite",
             {"objects": 2},

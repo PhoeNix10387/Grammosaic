@@ -9,7 +9,7 @@ import {
   spatialNumericBounds,
   spatialPointColor,
 } from "./explorationMap";
-import { availabilityLabel } from "./wideMap";
+import { availabilityLabel, sampleReason } from "./sampleReasons";
 import "./CorrespondenceLens.css";
 
 type Observation = ExplorationResult["observations"][number];
@@ -49,7 +49,7 @@ function Measurement({
     return (
       <span className="correspondence-absent">
         {reason
-          ? (availabilityLabel[reason as Observation["status"]] ?? reason)
+          ? sampleReason(reason)
           : "当前读取未含原观察"}
       </span>
     );

@@ -5,6 +5,7 @@ for every requested variable. It performs no descriptive statistics or new match
 """
 
 from collections import Counter, defaultdict
+from math import fsum
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -47,6 +48,8 @@ def object_source(variable, observations):
 def reason(rows):
     if len(rows) != 1:
         return "multiple_observations"
+    if getattr(rows[0], "outside_measurement_scope", False):
+        return "outside_saved_measurement_scope"
     if not rows[0].unit_usable:
         return rows[0].status
     return "usable" if rows[0].selection_eligible else "outside_category_selection"
@@ -61,6 +64,11 @@ def sample_variables(query):
     return required
 
 
+def has_source_record(row):
+    """An original with a physical ordinal still exists if its published ID is absent."""
+    return row.observation_id is not None or row.ordinal is not None
+
+
 def coverage_stages(population, sample=None):
     """Summarize independent columns; a joint count requires an evaluated counterpart."""
     observed = defaultdict(set)
@@ -70,7 +78,7 @@ def coverage_stages(population, sample=None):
     codes = defaultdict(set)
     for row in population.observations:
         col = row.column_id
-        if row.observation_id is not None:
+        if has_source_record(row):
             observed[col].add(row.object_key)
             if row.unit_observation_count > 1:
                 repeated[col].add(row.object_key)
@@ -85,10 +93,13 @@ def coverage_stages(population, sample=None):
         columns = sample["sample_column_ids"]
         units = {v.column_id: v.unit for v in population.variables}
         joint = {
-            "column_ids": columns, "unit": sample["candidate_unit"],
+            "column_ids": columns,
+            "unit": "language_society_pair" if sample["matching"] else sample["candidate_unit"],
             "column_names": {
-                v.column_id: v.column_name or (v.measurement.name if v.measurement else v.variable_id)
-                for v in population.variables if v.column_id in columns
+                v.column_id: v.column_name
+                or (v.measurement.name if v.measurement else v.variable_id)
+                for v in population.variables
+                if v.column_id in columns
             },
             "language_columns": [
                 col for col in columns if units[col] == "original_language_record"
@@ -101,12 +112,15 @@ def coverage_stages(population, sample=None):
         }
     return {
         "columns": [
-            {"column_id": v.column_id, "unit": v.unit,
-             "source_observed_objects": len(observed[v.column_id]),
-             "multiple_observation_objects": len(repeated[v.column_id]),
-             "usable_objects": len(usable[v.column_id]),
-             "usable_objects_with_glottocode": len(keyed[v.column_id]),
-             "distinct_usable_glottocodes": len(codes[v.column_id])}
+            {
+                "column_id": v.column_id,
+                "unit": v.unit,
+                "source_observed_objects": len(observed[v.column_id]),
+                "multiple_observation_objects": len(repeated[v.column_id]),
+                "usable_objects": len(usable[v.column_id]),
+                "usable_objects_with_glottocode": len(keyed[v.column_id]),
+                "distinct_usable_glottocodes": len(codes[v.column_id]),
+            }
             for v in population.variables
         ],
         "matched_sample": joint,
@@ -136,6 +150,7 @@ def _joint_society_collection(cards, observations, assets, language_source, requ
         keys = {o.object_key for o in observations if o.column_id in variables}
         objects = assets.connections.objects(keys) if keys else []
         collections = {row["collection_id"] for row in objects}
+        collections.update(card.collection_id for card in cards if card.collection_id is not None)
         if requested is not None:
             if collections - {requested}:
                 raise InvalidInputError(
@@ -231,9 +246,11 @@ def select_sample(
     if not required or len(required) != len(set(required)) or not set(required) <= by_id.keys():
         raise InvalidInputError("Sample variables must be nonempty, unique, known identifiers")
     rows = {v: defaultdict(list) for v in by_id}
-    sources_by_column = {v: object_source(card, observations) for v, card in by_id.items()}
     for observation in observations:
         rows[observation.column_id][observation.object_key].append(observation)
+    sources_by_column = {
+        v: object_source(by_id[v], (row for rs in rows[v].values() for row in rs)) for v in required
+    }
     languages = [v for v in required if by_id[v].unit == "original_language_record"]
     societies = [v for v in required if by_id[v].unit == "original_society_record"]
     if matching_language_source is not None and not (languages and societies):
@@ -247,6 +264,7 @@ def select_sample(
     )
     candidates = []
     qualifications = {}
+    fixed_matches = {}
     binding = None
 
     # Within a source, use original object keys. Across language sources only an
@@ -276,11 +294,23 @@ def select_sample(
         return groups
 
     lang_groups, society_groups = aligned(languages), aligned(societies)
+    language_sources = {sources_by_column[v] for v in languages}
 
-    def unwrap(group, variables):
+    def ambiguous_sources(group):
+        if len(language_sources) < 2:
+            return set()
+        keys_by_source = defaultdict(set)
+        for v in languages:
+            keys_by_source[sources_by_column[v]].update(key for key, _ in group.get(v, []))
+        return {source for source, keys in keys_by_source.items() if len(keys) > 1}
+
+    def unwrap(group, variables, ambiguous, language_anchor):
         values, reasons, keys, ids = {}, {}, {}, {}
         for v in variables:
             matches = group.get(v, [])
+            if matches and sources_by_column[v] in ambiguous and v in languages:
+                reasons[v] = "ambiguous_language_identity"
+                continue
             if len(matches) != 1:
                 scope = scope_keys[v]
                 domain_keys = {
@@ -290,11 +320,23 @@ def select_sample(
                     and sources_by_column[other] == sources_by_column[v]
                     for key, _ in entries
                 }
+                if language_anchor is not None and v in matching_columns:
+                    domain_keys.add(language_anchor)
                 reasons[v] = (
                     "ambiguous_language_identity"
                     if matches
                     else "outside_material_scope"
                     if scope is not None and domain_keys and not domain_keys.intersection(scope)
+                    else "missing_glottocode"
+                    if v in languages
+                    and len(language_sources) > 1
+                    and not domain_keys
+                    and any(
+                        not row.glottocode
+                        for other in languages
+                        for _, matches in group.get(other, [])
+                        for row in matches
+                    )
                     else "no_observation"
                 )
                 continue
@@ -308,10 +350,10 @@ def select_sample(
                 ids[v] = originals[0].observation_id
         return values, reasons, keys, ids
 
+    matching_columns = []
     if languages and societies:
-        sources = {sources_by_column[v] for v in languages}
         language_source = matching_language_source or next(
-            (source for source in ("grambank", "wals") if source in sources), None
+            (source for source in ("grambank", "wals") if source in language_sources), None
         )
         if language_source is None:
             raise InvalidInputError(
@@ -332,8 +374,18 @@ def select_sample(
         )
         if hasattr(assets, "connections"):
             saved = assets.connections.decisions(language_source, collection)
-            qualifications = {row["society_object_id"]: row.get("qualification") for row in saved["matches"]}
+            qualifications = {
+                row["society_object_id"]: row.get("qualification") for row in saved["matches"]
+            }
             profile_id = saved["profile"]["profile_id"]
+            fixed_matches = {
+                row["society_object_id"]: {
+                    "state": row["state"],
+                    "selected_candidate_id": row.get("selected_candidate_id"),
+                    "qualification": row.get("qualification"),
+                }
+                for row in saved["matches"]
+            }
             population = SimpleNamespace(id=profile_id)
             matching = SimpleNamespace(
                 id=profile_id,
@@ -348,6 +400,15 @@ def select_sample(
             )
         else:
             population, matching = assets.matching_profile(language_source, collection)
+            for match in matching.societies:
+                selected = next(
+                    (candidate for candidate in match.candidates if candidate.selected), None
+                )
+                fixed_matches[match.society_object_key] = {
+                    "state": match.state,
+                    "correspondence_id": selected.correspondence_id if selected else None,
+                    "qualification": selected.qualification if selected else None,
+                }
         binding = SampleMatchingBinding(
             language_source=language_source,
             society_collection_id=collection,
@@ -369,7 +430,9 @@ def select_sample(
                 language_lookup[key] = (identity, group)
         linked_languages = set()
         for society_key, group in society_groups.items():
-            assignment = assignments[society_key]
+            assignment = assignments.get(society_key)
+            if assignment is None:
+                raise InvalidInputError("Society has no decision in the installed matching")
             language_key = assignment.language_object_key
             identity, language_group = language_lookup.get(language_key, (None, {}))
             link_reason = None
@@ -401,13 +464,34 @@ def select_sample(
     points = []
     sample_sites = []
     inspected = []
-    for language_key, society_key, group, link_reason in candidates:
-        values, reasons, keys, ids = unwrap(group, required)
+    for language_key, society_key, group, link_reason in sorted(
+        candidates, key=lambda row: (row[0] or "", row[1] or "")
+    ):
+        ambiguous = ambiguous_sources(group)
+        anchor = language_key if binding is not None and society_key is not None else None
+        values, reasons, keys, ids = unwrap(group, required, ambiguous, anchor)
+        if binding is not None:
+            actual_correspondence = link_reason is None
+        else:
+            actual_correspondence = not ambiguous and (
+                {sources_by_column[v] for v in group} == language_sources if languages else True
+            )
         if link_reason is not None:
             reasons["__link__"] = link_reason
-        originals = [
-            original for matches in group.values() for _, records in matches for original in records
-        ]
+        originals = sorted(
+            (
+                original
+                for matches in group.values()
+                for _, records in matches
+                for original in records
+            ),
+            key=lambda row: (
+                row.object_key,
+                row.column_id,
+                getattr(row, "ordinal", None) or 0,
+                row.observation_id or "",
+            ),
+        )
         # Match the position's actual domain: a missing society coordinate never
         # falls back to the language location for an existing fixed connection.
         located = [
@@ -461,6 +545,8 @@ def select_sample(
         inspected.append(
             dict(
                 site_index=len(sample_sites) - 1,
+                actual_correspondence=actual_correspondence,
+                fixed_match=fixed_matches.get(society_key),
                 values=values,
                 object_keys=keys,
                 observation_ids=ids,
@@ -505,7 +591,7 @@ def select_sample(
             site["complete_societies"] = None if language in unknown_languages else counts[language]
             if site["common_usable"] is True:
                 site["weight"] = 1 / counts[language]
-    total_weight = sum(p["weight"] for p in points)
+    total_weight = fsum(p["weight"] for p in points)
     unit = (
         "fixed_link_or_unlinked_original"
         if languages and societies
@@ -525,7 +611,15 @@ def select_sample(
             for c in inspected
         ],
         members=points,
-        **({"pair_qualifications": {p["society_key"]: qualifications[p["society_key"]] for p in points}} if qualifications else {}),
+        **(
+            {
+                "pair_qualifications": {
+                    p["society_key"]: qualifications[p["society_key"]] for p in points
+                }
+            }
+            if qualifications
+            else {}
+        ),
         sample_sites=sample_sites,
         common_member_keys=sorted({key for p in points for key in p["object_keys"].values()}),
         counts=dict(

@@ -247,17 +247,22 @@ def test_conversation_correction_supersedes_live_research_without_reviving_old_t
         StartTask(
             **op(
                 expected_version=current["version"],
-                question="Correct that term and continue the original work.",
+                question="Change the research target; stop the previous work.",
                 parent_id=parent_id,
             )
         ),
     )
-    assert child["delegation_id"] == delegation["id"]
+    assert child.get("delegation_id") is None
+    assert child["interrupted_work"] == {"task_id": parent_id, "generation": 1}
+    assert actions.tasks.get(owner, research_id, parent_id)["status"] == "running"
+    assert actions.tasks.write(child["id"], 1, "result", {
+        "disposition": "answer", "interrupted_work_disposition": "superseded",
+    }, status="succeeded")
     source = actions.tasks.get(owner, research_id, parent_id)
     assert source["status"] == "stopped" and source["generation"] == 2
     assert not actions.tasks.write(parent_id, 1, "result", {}, status="succeeded")
     latest = read(ordinary)["delegations"][0]
-    assert latest["request"] == delegation["request"] and latest["task_id"] == child["id"]
+    assert latest["request"] == delegation["request"] and latest["status"] == "stopped"
     stale_parent = actions.tasks.command(
         owner,
         research_id,
@@ -304,10 +309,14 @@ def test_nonblocking_question_stays_answerable_after_explicit_research_correctio
             )
         ),
     )
-    pending = actions.pending_questions(owner, research_id, task_id=child["id"])
+    assert child["interrupted_work"] == {"task_id": first, "generation": 1}
+    assert actions.tasks.write(child["id"], 1, "result", {
+        "disposition": "answer", "interrupted_work_disposition": "continue",
+    }, status="succeeded")
+    pending = actions.pending_questions(owner, research_id, task_id=first)
     assert [value.id for value in pending] == [question["id"]]
     assert not pending[0].blocking and pending[0].origin.task_id == first
-    assert actions.pending_questions(owner, research_id, task_id=first) == []
+    assert actions.pending_questions(owner, research_id, task_id=child["id"]) == []
     response = actions.reply_user(
         owner,
         research_id,
@@ -320,10 +329,11 @@ def test_nonblocking_question_stays_answerable_after_explicit_research_correctio
         ),
     )
     latest = actions.tasks.get(owner, research_id, response["continuation_task_id"])
-    assert latest["parent_id"] == child["id"]
+    assert latest["parent_id"] == first
     assert latest["delegation_id"] == delegation["id"]
-    assert actions.tasks.get(owner, research_id, child["id"])["status"] == "stopped"
-    assert not actions.tasks.write(child["id"], 1, "result", {}, status="succeeded")
+    assert actions.tasks.get(owner, research_id, child["id"])["status"] == "succeeded"
+    assert actions.tasks.get(owner, research_id, first)["status"] == "stopped"
+    assert not actions.tasks.write(first, 1, "result", {}, status="succeeded")
     assert actions.pending_questions(owner, research_id) == []
     assert read(ordinary)["delegations"][0]["request"] == delegation["request"]
 
@@ -829,3 +839,29 @@ def test_new_expert_evidence_reopens_related_work_without_rewriting_completed_de
         assert memory[changed.id].status == "active"
         assert memory[ended.id].closure_review.answer == "The measure describes norms."
         assert session.get(ReportRow, "original-delivery").payload == saved_report
+
+
+def test_fulfilled_turn_leaves_wider_research_mandate_open(ordinary):
+    from grammosaic.assistant.tasks.store import StartTask
+
+    actions, owner, research_id, _, _ = ordinary
+    study, _ = start(ordinary)
+    delegation = study["delegations"][0]
+    source = delegation["task_id"]
+    assert actions.tasks.write(source, 1, "progress", {}, status="running")
+    question = actions.tasks.command(
+        owner, research_id, "start", StartTask(**op(
+            parent_id=source, expected_version=read(ordinary)["version"],
+            question="解释刚才的对照，并在这里核对完这一轮。",
+        ))
+    )
+    assert actions.tasks.write(question["id"], 1, "result", {
+        "disposition": "answer", "text": "本轮核对已完成。",
+        "interrupted_work_disposition": "fulfilled",
+    }, status="succeeded")
+    original = actions.tasks.get(owner, research_id, source)
+    assert original["status"] == "succeeded"
+    assert original["work_resolution"]["by"] == {"task_id": question["id"], "generation": 1}
+    saved = read(ordinary)["delegations"][0]
+    assert saved["status"] == "active"
+    assert saved["task_id"] == source

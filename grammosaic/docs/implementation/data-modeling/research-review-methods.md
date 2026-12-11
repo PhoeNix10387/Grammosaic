@@ -53,3 +53,7 @@ read_local_ess(directory, *, expected_input_id, expected_result_id) -> Condition
 `ResultView` 中未计算为 `not_computed`，退化为 `unavailable` 并保留原因；前置支持与输入不增加ESS步骤。
 接近语言数只说明相对该参照的信息差异小，不证明稀疏类别精确、依赖项可删或区间已校准。
 当前缺失分布与候选共同可用性使用[单宽表](analysis-wide.md)，不从ESS推断缺失机制。
+
+## 方法文献
+
+后验预测检查将观测到的特征与模型产生的重复观测对照。留一预测比较在共同观察单位上比较预测分数，Pareto 诊断说明相应近似的数值可靠性。本页的局部 ESS 则以本页所链接的冻结设计和方差比定义为依据。[Gelman、Meng 与 Stern，1996](https://www3.stat.sinica.edu.tw/statistica/j6n4/j6n41/j6n41.htm)、[Vehtari 等，2017](https://doi.org/10.1007/s11222-016-9696-4)、[Vehtari 等，2024](https://www.jmlr.org/papers/v25/19-556.html)

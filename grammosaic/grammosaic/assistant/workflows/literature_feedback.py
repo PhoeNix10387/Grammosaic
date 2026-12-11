@@ -14,20 +14,25 @@ def literature_units_view(result):
         if units and key in units[0] and all(key in row and row[key] == units[0][key] for row in units):
             shared[key] = units[0][key]
     projected = []
-    for unit in units:
+    units_ref = result["result_ref"] + "#/data/value/units"
+    for index, unit in enumerate(units):
         deferred = {"bbox", "block_index", "block_ordinal"}
         if unit.get("text"):
             deferred.update(("raw", "segments"))
-        projected.append({k: v for k, v in unit.items() if k not in shared and k not in deferred})
+        row = {k: v for k, v in unit.items() if k not in shared and k not in deferred}
+        row["unit_ref"] = f"{units_ref}/{index}"
+        if unit.get("text"):
+            row["text_ref"] = row["unit_ref"] + "/text"
+        projected.append(row)
     return {
         **result,
         "data": {**result["data"], "value": {
             **page, "units": projected, "shared_unit_metadata": shared,
-            "full_units_ref": result["result_ref"] + "#/data/value/units",
+            "full_units_ref": units_ref,
             "locate_text": {"tool": "evidence.find_passages", "result_ref": result["result_ref"]},
         }},
         "reading_note": "All requested units retain their saved text and order. Shared "
-        "metadata applies to every unit. Append /INDEX to full_units_ref for its "
+        "metadata applies to every unit. Use unit_ref for its "
         "complete extraction record, including raw content and segments. "
         "Use locate_text with the terms needed to find wording in these saved units.",
     }
@@ -141,6 +146,7 @@ def literature_search_view(result):
                 if hit.get(key) is not None
             },
             "excerpt": excerpt.strip(),
+            "context_ref": result["result_ref"] + f"#/data/items/{index}/context",
             "source_ref": result["result_ref"] + f"#/data/items/{index}",
         })
     return {
@@ -151,7 +157,7 @@ def literature_search_view(result):
             "Each source_index selects a zero-based entry in sources. Excerpts locate candidates. hit_ref, when present, retains this query-specific hit. "
             "Read source_ref with evidence.result for the full matched passage, bibliographic source and location. "
             "Use the same source_ref with workspace.literature.add to retain the work. "
-            "Use literature.read for the wider saved reading context. Follow quote_mode when quoting exact wording."
+            "Use context_ref for the original search context. Follow quote_mode when quoting exact wording."
         ),
     }
 

@@ -13,10 +13,12 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { components } from "../../shared/api/generated";
 import type { Study } from "../../shared/study";
+import { filesApi } from "../../shared/api/files";
 import { useResearchActions } from "./useResearchActions";
 import { ResearchActions } from "./ResearchActions";
 import type { Task } from "./taskState";
@@ -96,6 +98,73 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("keeps a requested upload pending until the researcher submits that file to the question", async () => {
+  const uploadQuestion: Schema["QuestionOut"] = {
+    ...question,
+    researcher_action: "upload_file",
+    options: [],
+  };
+  const upload = vi.spyOn(filesApi, "upload").mockResolvedValue({
+    id: "uploaded-dataset",
+    filename: "data.csv",
+  } as Schema["ResearchFile"]);
+  const reply = vi.fn();
+  const props = {
+    study: {
+      server: { id: "r" },
+      flush: vi.fn().mockResolvedValue(undefined),
+      refresh: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Study,
+    task,
+    onFollow: vi.fn(),
+    onWriteReply: vi.fn(),
+  };
+  const { rerender } = render(
+    <ResearchActions
+      {...props}
+      actions={{
+        state: state([uploadQuestion, { ...question, id: "other", question: "如何检查来源？" }]),
+        reply,
+      } as never}
+    />,
+  );
+  expect(screen.getByRole("region", { name: "待你处理" })).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "上传文件" })).toHaveLength(1);
+  const otherCard = screen.getAllByRole("region", { name: "助手的正式问题" }).find(
+    (card) => within(card).queryByRole("heading", { name: "如何检查来源？" }),
+  )!;
+  fireEvent.click(within(otherCard).getByRole("button", { name: "填写回答" }));
+  expect(props.onWriteReply).toHaveBeenCalledWith("other");
+  fireEvent.change(screen.getByLabelText("选择上传文件"), {
+    target: { files: [new File(["a\n1"], "data.csv")] },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "确认上传" }));
+  const submit = await screen.findByRole("button", { name: /提交文件作为回答/ });
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(reply).not.toHaveBeenCalled();
+  fireEvent.click(submit);
+  expect(reply).toHaveBeenCalledWith({
+    outcome: "free_text",
+    question_id: question.id,
+    text: "已上传本问题所需文件：data.csv（文件 ID：uploaded-dataset）",
+  });
+  rerender(
+    <ResearchActions
+      {...props}
+      actions={{
+        state: {
+          ...state([uploadQuestion]),
+          choices: [choice(reply.mock.calls[0][0])],
+        },
+        reply,
+      } as never}
+    />,
+  );
+  expect(screen.queryByRole("region", { name: "待你处理" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "上传文件" })).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain("data.csv");
 });
 
 it("waits for a slow job read before polling and leaves failures for manual retry", async () => {
@@ -620,7 +689,7 @@ it("uses the actual execute choice as one run request, follows once, and never a
   });
   fireEvent.click(button);
   fireEvent.click(button);
-  expect(await screen.findByText("已回复 · 已选择")).toBeTruthy();
+  expect(await screen.findByText("已选择")).toBeTruthy();
   await waitFor(() => expect(follow).toHaveBeenCalledOnce());
   view.rerender(<View />);
   expect(follow).toHaveBeenCalledWith("child");
@@ -796,7 +865,7 @@ it("keeps the scientific question and answer without generic workflow explanatio
   expect(
     screen.queryByText("相关工作等待你的判断；不依赖此回答的工作可以继续。"),
   ).toBeNull();
-  expect(screen.getByText("推荐")).toBeTruthy();
+  expect(screen.getByText("保留可核查的原始定义")).toBeTruthy();
   expect(screen.getByText("对后续工作的影响：接续原资料讨论")).toBeTruthy();
   rerender(
     <ResearchActions
@@ -828,8 +897,56 @@ it("keeps the scientific question and answer without generic workflow explanatio
     />,
   );
   expect(screen.queryByRole("button", { name: /已回复的建议/ })).toBeNull();
-  expect(screen.getByText("已回复 · 自己的方案")).toBeTruthy();
+  expect(screen.getByText("已提交回答")).toBeTruthy();
   expect(screen.getByText("只讨论实际使用")).toBeTruthy();
+});
+
+it("offers a refusal only for a single saved proposal and keeps skipped clarifications open", () => {
+  const reply = vi.fn();
+  const onWriteReply = vi.fn();
+  const props = {
+    study: { server: { id: "r" } } as Study,
+    task,
+    onFollow: vi.fn(),
+    onWriteReply,
+  };
+  const proposal = {
+    ...question.options[0],
+    action: "adopt_proposal" as const,
+    target: { proposal_id: "saved-proposal" },
+  };
+  const { rerender } = render(
+    <ResearchActions {...props} actions={{ state: state(), reply } as never} />,
+  );
+  expect(screen.queryByRole("button", { name: "不采用此方案" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /跳过|暂缓/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "填写回答" }));
+  expect(onWriteReply).toHaveBeenCalledWith(question.id);
+  rerender(
+    <ResearchActions
+      {...props}
+      answeringQuestionId={question.id}
+      actions={{ state: state(), reply } as never}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "填写回答" })).toBeNull();
+  expect(reply).not.toHaveBeenCalled();
+  rerender(
+    <ResearchActions
+      {...props}
+      actions={{
+        state: state([{ ...question, options: [proposal] }]),
+        reply,
+      } as never}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "填写回答" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "不采用此方案" }));
+  expect(reply).toHaveBeenCalledExactlyOnceWith({
+    question_id: question.id,
+    text: "",
+    outcome: "refuse",
+  });
 });
 
 it("backs off completed action context reads and refreshes when task progress changes", async () => {

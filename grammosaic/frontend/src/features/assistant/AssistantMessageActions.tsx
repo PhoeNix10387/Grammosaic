@@ -1,5 +1,5 @@
 import { Icon } from "../../shared/Icon";
-import { useState } from "react";
+import { useState, type Ref } from "react";
 
 async function copyMessage(text: string, button: HTMLButtonElement) {
   if (navigator.clipboard?.writeText) {
@@ -53,13 +53,22 @@ async function copyMessage(text: string, button: HTMLButtonElement) {
 export function AssistantMessageActions({
   text,
   onDiscuss,
+  onEdit,
+  editButtonRef,
 }: {
   text: string;
   onDiscuss: (excerpt: string) => void;
+  onEdit?: () => void;
+  editButtonRef?: Ref<HTMLButtonElement>;
 }) {
   const [copyStatus, setCopyStatus] = useState("");
   return (
     <div className="assistant-message-actions" role="group" aria-label="消息操作">
+      {onEdit && (
+        <button ref={editButtonRef} type="button" aria-label="修改最近一条消息" title="修改最近一条消息" onClick={onEdit}>
+          <Icon name="edit" size={15} />
+        </button>
+      )}
       <button
         type="button"
         aria-label="复制" title={copyStatus || "复制"}

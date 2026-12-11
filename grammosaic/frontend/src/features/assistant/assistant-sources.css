@@ -1,0 +1,48 @@
+.assistant-sources {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.assistant-source {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-block: 6px;
+  border-top: 1px solid var(--color-border);
+}
+
+.assistant-source-work {
+  display: flex;
+  align-items: start;
+  gap: 6px;
+}
+
+.assistant-source-work .research-element {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1;
+  text-align: start;
+}
+
+.assistant-source-work .research-element-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.assistant-source-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.assistant-source-pages button {
+  font-size: var(--text-small);
+}
+
+.assistant-source-pages small[role="status"] {
+  display: block;
+}

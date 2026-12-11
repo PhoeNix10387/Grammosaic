@@ -1,12 +1,11 @@
 """A selected subset or an older figure keeps its membership on the shared workbench."""
 
-import json
 from uuid import uuid4
 
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.research.common_samples import CommonSampleRead, read_sample
-from tests.fixtures.assistant.native import current_frame, response
+from tests.fixtures.assistant.native import current_frame, response, tool_receipts, user_text
 from tests.fixtures.assistant.tools import create
 from tests.fixtures.assistant.tools import tools as tools
 
@@ -43,10 +42,8 @@ def test_cross_domain_detour_keeps_selected_scope_and_its_source_coverage(tools)
         async def respond(self, **request):
             inputs = request["input"]
             frame = current_frame(inputs)
-            previous = [
-                json.loads(m["output"]) for m in inputs if m.get("type") == "function_call_output"
-            ]
-            question = next(m["content"] for m in inputs if m.get("role") == "user")
+            previous = list(tool_receipts(inputs))
+            question = user_text(inputs)
 
             def ask(tool, arguments):
                 assert tool.replace(".", "__") in {t["name"] for t in request["tools"]}

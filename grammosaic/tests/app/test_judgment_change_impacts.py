@@ -465,3 +465,55 @@ def test_explicit_null_reuses_dependency_without_transcribing_content_hash(lab):
     assert updated.material_dependencies == previous.material_dependencies
     cleared = record(lab, **correction, supersedes=updated.id, material_dependencies=[])
     assert cleared.material_dependencies == []
+
+
+def test_sample_change_projects_expert_correction_to_every_reader(lab):
+    from grammosaic.app.reports import _cited_judgment_updates
+    from grammosaic.assistant.tasks.memory import snapshot
+    from grammosaic.research.memory_contracts import record_reading
+
+    prior = finding(lab, aspects=["scope"])
+    group = lab.client.post(lab.root + "/activities", json=op(title="专家核对")).json()
+    response = lab.client.post(lab.root + "/activities/sources", json=op(
+        activity_id=group["id"], sources=[{"kind": "record", "id": prior.id}], primary=True,
+    ))
+    assert response.status_code == 200, response.text
+    memory = lab.client.get(lab.root + "/memory").json()
+    response = lab.client.post(lab.root + "/memory", json=op(
+        expected_version=memory["version"], snapshot_token=memory["snapshot_token"],
+        entry_id=prior.id, action="correct", text="该判断仅适用于已核对的共同样本。",
+    ))
+    assert response.status_code == 200, response.text
+    correction = next(item["id"] for item in response.json()["entries"] if item["supersedes"] == prior.id)
+    markup = f'<span data-cited-judgment="{prior.id}"></span><span data-cited-judgment="{correction}"></span>'
+
+    def check(pending):
+        response = lab.client.get(lab.root + "/history/work")
+        assert response.status_code == 200, response.text
+        catalog = response.json()
+        path = catalog["research_path"]
+        findings = {entry["id"] for entry in path["findings"]}
+        assert prior.id not in findings and (correction in findings) == (not pending)
+        if not pending:
+            current = next(entry for entry in path["findings"] if entry["id"] == correction)
+            assert current["activity_ids"] == [group["id"]]
+        assert (correction in (path["pending_judgments"] or {})) == pending
+        change = catalog["activities"][0]["reviewed_change"]
+        assert change["record_id"] == correction and change["needs_review"] == pending
+        with lab.service.database.session() as session:
+            study = session.get(ResearchRecord, lab.research_id)
+            memory = {item.id: record_reading(item) for item in snapshot(session, study).entries}
+            assert memory[prior.id] == "history"
+            assert memory[correction] == ("pending" if pending else "current")
+            notes = _cited_judgment_updates(session, lab.research_id, markup)
+            assert notes[prior.id]["current_id"] == correction
+            assert notes[prior.id].get("needs_review", False) == pending
+            assert (correction in notes) == pending
+
+    check(False)
+    change_scope(lab)
+    check(True)
+    revised = read(lab.service, lab.owner, lab.research_id, correction)
+    (trigger,) = triggers(lab, revised)
+    retain(lab, revised, trigger)
+    check(False)

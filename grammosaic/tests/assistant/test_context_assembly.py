@@ -140,6 +140,7 @@ def test_worker_keeps_user_nonce_private_and_sends_measurement_definition_once()
         assert item == {
             **{key: original[key] for key in ("measurement", "definition", "interpretations")},
             "definition_ref": item["definition_ref"],
+            "value_domain_ref": f"read#/data/items/{index}/definition/value_domain",
         }
         assert "card" not in item
     assert mixed["data"]["items"][0]["definition"] == card["definition"]

@@ -3,9 +3,19 @@
 import pytest
 
 from grammosaic.app.storage import ArtifactRow, CodeRunRow, MemoryRow, TaskRow
+from grammosaic.research.records import task_citation_index
 from tests.fixtures.modeling.additive_saved import saved as saved  # noqa: F401
 from tests.fixtures.relationships import owned as owned  # noqa: F401
 from tests.fixtures.workspace import clients as clients  # noqa: F401
+
+
+def seal_finding(session, research_id):
+    task = session.get(TaskRow, "finding-task")
+    session.flush()
+    task.payload = {
+        **task.payload,
+        **task_citation_index(session, research_id, task.id, task.payload["result"]),
+    }
 
 
 @pytest.fixture
@@ -59,6 +69,7 @@ def findings(owned):
                 },
             )
         )
+        seal_finding(session, o.research["id"])
         session.commit()
     return o
 
@@ -78,6 +89,16 @@ def test_findings_require_exact_run_even_with_same_filename(findings):
     assert values[0]["claim"]["qualification"] == "Intervals were not recalculated"
     assert o.b.get(o.root_findings + "/current-run/findings").status_code == 404
     assert o.a.get(o.root_findings + "/missing/findings").status_code == 404
+
+
+def test_findings_do_not_rebuild_unsealed_citations_from_tool_receipts(findings):
+    with findings.service.database.session() as session:
+        task = session.get(TaskRow, "finding-task")
+        task.payload = {
+            key: value for key, value in task.payload.items() if key != "citation_locations"
+        }
+        session.commit()
+    assert read(findings) == []
 
 
 def test_analysis_findings_keep_exact_figure_targets_across_runs(findings):
@@ -137,6 +158,7 @@ def test_only_original_code_tool_returns_bind_findings(findings, tool):
                 }
             },
         }
+        seal_finding(session, o.research["id"])
         session.commit()
     assert len(read(o)) == (0 if tool == "workspace.report.read" else 1)
 
@@ -209,6 +231,7 @@ def test_artifact_name_must_exist_in_bound_run(findings):
             "tool": "code.artifact",
             "data": {"value": {"run_id": "current-run", "name": "unknown.html"}},
         }
+        seal_finding(session, o.research["id"])
         session.commit()
     assert read(o) == []
 
@@ -223,6 +246,7 @@ def test_unresolved_claims_remain_needing_review_and_program_facts_are_kept(find
             "citation_status": "unresolved",
         }
         row.payload = {**row.payload, "result": {"claims": [claim]}}
+        seal_finding(session, o.research["id"])
         session.commit()
     assert read(o)[0]["status"] == "needs_review"
 
@@ -232,6 +256,7 @@ def test_artifact_evidence_from_another_research_cannot_bind(findings):
     with o.service.database.session() as session:
         row = session.get(ArtifactRow, ("finding-task", "result:bound"))
         row.payload = {**row.payload, "research_id": "another-research"}
+        seal_finding(session, o.research["id"])
         session.commit()
     assert read(o) == []
 
@@ -245,6 +270,7 @@ def test_claim_reference_fragment_reads_original_artifact(findings):
             "evidence_refs": ["result:bound#/data/value"],
         }
         row.payload = {**row.payload, "result": {"claims": [claim]}}
+        seal_finding(session, o.research["id"])
         session.commit()
     assert len(read(o)) == 1
 
@@ -267,6 +293,7 @@ def test_analysis_interpretation_does_not_gain_known_scope_from_code_run(finding
             "analysis_fact_refs": ["result:bound"],
         }
         row.payload = {**row.payload, "result": {"claims": [claim]}}
+        seal_finding(session, o.research["id"])
         session.commit()
     assert read(o)[0]["status"] == "needs_review"
 
@@ -356,11 +383,12 @@ def test_different_figures_keep_their_original_interpretation(findings, binding)
                     }
                 ],
             }
+        seal_finding(session, o.research["id"])
         session.commit()
     url = o.root_findings + "/current-run/findings?artifact_name="
     first = o.a.get(url + "first.view.json").json()
     second = o.a.get(url + "second.view.json").json()
-    assert len(first) == (0 if binding == "run" else 1)
+    assert len(first) == (1 if binding == "artifact" else 0)
     if first:
         assert first[0]["artifact_names"] == ["first.view.json"]
         assert first[0]["claim"]["qualification"] == "Intervals were not recalculated"
@@ -369,6 +397,69 @@ def test_different_figures_keep_their_original_interpretation(findings, binding)
     assert len(overall) == 1
     assert overall[0]["claim"]["qualification"] == "Intervals were not recalculated"
     assert o.a.get(url + "missing.view.json").status_code == 400
+
+
+def test_sealed_table_citation_returns_current_judgment_without_becoming_a_figure_target(findings):
+    o = findings
+    name = "counts.csv"
+    ref = "result:" + "a" * 64
+    store = o.a.app.state.assistant.store
+    with o.service.database.session() as session:
+        for identity in ("old-run", "current-run"):
+            run = session.get(CodeRunRow, identity)
+            run.payload = {"artifacts": [{"name": name}]}
+        task = session.get(TaskRow, "finding-task")
+        task.status = "running"
+        task.payload = {"created_at": task.payload["created_at"], "origin": "user"}
+        session.commit()
+    observation = {
+        "research_id": o.research["id"], "tool": "code.artifact", "result_ref": ref,
+        "status": "ok", "data": {"value": {
+            "run_id": "current-run", "name": name, "selection": {"row_indices": [3]},
+        }},
+    }
+    assert store.write(
+        "finding-task", 1, "tool_completed", {"tool": "code.artifact", "status": "ok"},
+        artifact=observation,
+    )
+    assert store.write("finding-task", 1, "result", {
+        "text": "The fourth table row is evidence.", "disposition": "deliver",
+        "claims": [{
+            "text": "The fourth table row is evidence.", "basis": "program_fact",
+            "evidence_refs": [ref],
+        }],
+    }, status="succeeded")
+    with o.service.database.session() as session:
+        session.delete(session.get(ArtifactRow, ("finding-task", ref)))
+        session.commit()
+
+    def table(run):
+        response = o.a.get(f"{o.root_findings}/{run}/findings", params={"artifact_name": name})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first, = table("current-run")
+    assert first["id"] == o.claim_id
+    assert first["code_targets"] == []
+    assert first["cited_code_targets"] == [
+        {"kind": "code", "id": "current-run", "artifact_name": name, "row_indices": [3]},
+    ]
+    assert table("old-run") == []
+    for revision, action, prior in [(1, "correct", o.claim_id), (2, "retire", "correct")]:
+        with o.service.database.session() as session:
+            session.add(MemoryRow(
+                id=action, research_id=o.research["id"], revision=revision,
+                payload={"id": action, "kind": "evidence", "record_type": "finding",
+                         "text": action, "content": action, "action": action, "supersedes": prior},
+            ))
+            session.commit()
+        values = table("current-run")
+        if action == "correct":
+            corrected, = values
+            assert corrected["id"] == "correct"
+            assert corrected["cited_code_targets"] == first["cited_code_targets"]
+        else:
+            assert values == []
 
 
 def test_finding_links_preserve_origin_and_unresolved_challenges_across_correction(findings):
@@ -533,17 +624,23 @@ def test_linked_observation_proves_exact_artifact_independently_of_interpretatio
     same = RecordTarget(kind="code", id="current-run", artifact_name="same.html")
     other_run = same.model_copy(update={"id": "old-run"})
     other_file = same.model_copy(update={"artifact_name": "other.html"})
-    checked = MemoryEntry(id="prior", kind="evidence", record_type="finding", text="A scoped observation.",
-                          status="needs_review", targets=[same, other_run, other_file],
-                          source_task="finding-task", evidence_refs=["result:bound"])
+    checked = MemoryEntry(
+        id=findings.claim_id, kind="evidence", record_type="finding",
+        text="A scoped observation.", status="needs_review",
+        targets=[same, other_run, other_file], source_task="finding-task",
+        evidence_refs=["result:bound"],
+    )
     with findings.service.database.session() as session:
         row = session.get(ArtifactRow, ("finding-task", "result:bound"))
         row.payload = {**row.payload, "tool": "code.artifact",
                        "data": {"value": {"run_id": "current-run", "name": "same.html"}}}
+        seal_finding(session, findings.research["id"])
         session.flush()
 
         def reads(record, rid=findings.research["id"]):
-            return _supporting_artifact_reads(session, rid, [record], [same, other_run, other_file])
+            return _supporting_artifact_reads(
+                session, rid, [record.model_copy(deep=True)], [same, other_run, other_file],
+            )
 
         assert reads(checked) == [same]
         assert not reads(checked, "other-study")
@@ -552,5 +649,6 @@ def test_linked_observation_proves_exact_artifact_independently_of_interpretatio
         assert not reads(checked.model_copy(update={"evidence_refs": ["result:bound#/input"]}))
         assert not reads(checked.model_copy(update={"evidence_refs": []}))
         row.payload = {**row.payload, "status": "error"}
+        seal_finding(session, findings.research["id"])
         session.flush()
         assert not reads(checked)

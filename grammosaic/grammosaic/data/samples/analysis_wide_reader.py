@@ -217,7 +217,13 @@ class AnalysisWideReader(FrozenPreparationReader):
                     raise ValueError("Society assigned to more than one language")
                 assignment[sk] = lk
             rows.append(
-                dict(row, record_id=row["row_id"], language_object_key=lk, society_object_key=sk)
+                dict(
+                    row,
+                    record_id=row["row_id"],
+                    language_object_key=lk,
+                    society_object_key=sk,
+                    correspondence_ids=json.loads(row.get("correspondence_ids", "[]")),
+                )
             )
         if len(languages) != header.language_count or len({r["row_id"] for r in rows}) != len(rows):
             raise ValueError("Wide language or row count differs")
@@ -501,6 +507,7 @@ class AnalysisWideReader(FrozenPreparationReader):
             name
             for name in cols
             if name in BASE_COLUMNS
+            or name == "correspondence_ids"
             or name in PHYLOGENY_COLUMNS
             or name in ids
             or any(
@@ -514,6 +521,7 @@ class AnalysisWideReader(FrozenPreparationReader):
                     "__source_status",
                     "__semantic",
                     "__physical_state",
+                    "__observation_ordinal",
                 )
             )
             or name.startswith("__")
@@ -606,6 +614,7 @@ class AnalysisWideReader(FrozenPreparationReader):
     def _project_rows(rows, ids):
         cols = (
             set(BASE_COLUMNS)
+            | {"correspondence_ids"}
             | set(PHYLOGENY_COLUMNS)
             | set(ids)
             | {
@@ -619,6 +628,7 @@ class AnalysisWideReader(FrozenPreparationReader):
                     "__source_status",
                     "__semantic",
                     "__physical_state",
+                    "__observation_ordinal",
                 )
             }
             | {

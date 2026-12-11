@@ -68,17 +68,19 @@ vi.mock("../../shared/api/researchActions", () => ({
 }));
 vi.mock("../code/CodeRunsPanel", () => ({
   CodeRunsPanel: ({
+    selectionRequest,
     discussionRecords,
     figureFindings,
     active,
     onReference,
   }: {
     onReference?: (reference: ResearchObjectReference | null) => void;
+    selectionRequest?: {artifact_name?: string};
     discussionRecords: React.ReactNode;
     figureFindings?: React.ReactNode;
     active: boolean;
   }) => (
-    <div data-testid="code-reader" data-active={active}>
+    <div data-testid="code-reader" data-active={active} data-request={selectionRequest?.artifact_name}>
       已保存的研究图形
       {figureFindings}
       <button
@@ -208,6 +210,57 @@ it("shows the exact analysis interpretation and keeps unrelated questions out of
   );
 });
 
+it("shows judgments citing the selected original table without presenting them as figure findings", async () => {
+  const table = { kind: "code" as const, id: "current", artifact_name: "counts.csv", row_indices: [3] };
+  vi.mocked(codeApi.findings).mockResolvedValue([
+    {
+      ...claim,
+      code_targets: [{ kind: "code", id: "current", artifact_name: "contrast.view.json" }],
+      cited_code_targets: [table],
+    },
+    {
+      ...claim,
+      id: "cross-figure",
+      summary: "跨图综合引用原表",
+      code_targets: [
+        { kind: "code", id: "current", artifact_name: "contrast.view.json" },
+        { kind: "code", id: "current", artifact_name: "second.view.json" },
+      ],
+      cited_code_targets: [table],
+    },
+    {
+      ...claim,
+      id: "whole-run",
+      summary: "运行判断引用原表",
+      code_targets: [{ kind: "code", id: "current" }],
+      cited_code_targets: [table],
+    },
+    {
+      ...claim,
+      id: "other-run",
+      claim: { ...claim.claim, text: "另一次运行的判断" },
+      cited_code_targets: [{ kind: "code", id: "earlier", artifact_name: "counts.csv" }],
+    },
+  ]);
+  const view = render(
+    <ResearchResults {...props} reading={{ run_id: "current", artifact_name: "counts.csv" }} />,
+  );
+  const section = await screen.findByRole("region", { name: "引用此文件的判断" });
+  expect(section.textContent).toContain(claim.claim.text);
+  expect(section.textContent).toContain("跨图综合引用原表");
+  expect(section.textContent).toContain("运行判断引用原表");
+  expect(screen.getAllByText("跨图综合引用原表")).toHaveLength(1);
+  expect(screen.getAllByText("运行判断引用原表")).toHaveLength(1);
+  expect(screen.queryByRole("heading", { name: "图中发现" })).toBeNull();
+  expect(screen.queryByText("另一次运行的判断")).toBeNull();
+
+  view.rerender(
+    <ResearchResults {...props} reading={{ run_id: "current", artifact_name: "contrast.view.json" }} />,
+  );
+  expect(await screen.findByRole("heading", { name: "图中发现" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "引用此文件的判断" })).toBeNull();
+});
+
 it("never displays an old run's interpretation while the newly selected run loads", async () => {
   const view = render(<ResearchResults {...props} />);
   await screen.findAllByText(claim.claim.text);
@@ -230,13 +283,13 @@ it("keeps run-wide findings separate and shows only the selected artifact's inte
     {
       ...claim,
       id: "a",
-      artifact_names: ["a.view.json"],
+      code_targets: [{ kind: "code", id: "current", artifact_name: "a.view.json" }],
       claim: { ...claim.claim, text: "图 A 解读" },
     },
     {
       ...claim,
       id: "b",
-      artifact_names: ["b.view.json"],
+      code_targets: [{ kind: "code", id: "current", artifact_name: "b.view.json" }],
       claim: { ...claim.claim, text: "图 B 解读" },
     },
   ]);
@@ -284,11 +337,11 @@ it("reads program facts with the substantive interpretation without a records di
   const artifact = "a.view.json";
   const fact = "共同样本已核对为原始对象交集";
   vi.mocked(codeApi.findings).mockResolvedValue([
-    { ...claim, artifact_names: [artifact] },
+    { ...claim, code_targets: [{ kind: "code", id: "current", artifact_name: artifact }] },
     {
       ...claim,
       id: "fact",
-      artifact_names: [artifact],
+      code_targets: [{ kind: "code", id: "current", artifact_name: artifact }],
       claim: { ...claim.claim, basis: "program_fact", text: fact },
     },
   ]);
@@ -574,7 +627,7 @@ it("keeps the current figure's answer, limits and saved scientific concern toget
   vi.mocked(codeApi.findings).mockResolvedValue([
     {
       ...claim,
-      artifact_names: ["current.view.json"],
+      code_targets: [{ kind: "code", id: "current", artifact_name: "current.view.json" }],
       research_question: "区域差异能否解释？",
       limitations: ["只覆盖原始样本"],
       concern: {
@@ -590,7 +643,7 @@ it("keeps the current figure's answer, limits and saved scientific concern toget
     {
       ...claim,
       id: "other",
-      artifact_names: ["other.view.json"],
+      code_targets: [{ kind: "code", id: "current", artifact_name: "other.view.json" }],
       claim: { ...claim.claim, text: "其他图的不同解释" },
     },
   ] as ResearchFinding[]);
@@ -633,7 +686,7 @@ it("shows linked expert guidance without claiming a new computation and keeps di
   vi.mocked(codeApi.findings).mockResolvedValue([
     {
       ...claim,
-      artifact_names: ["a.view.json"],
+      code_targets: [{ kind: "code", id: "current", artifact_name: "a.view.json" }],
       corrected: true,
       claim: {
         ...claim.claim,
@@ -756,13 +809,13 @@ it("reads every current finding without an explanation directory", async () => {
     ...claim,
     id: "one",
     claim: { ...claim.claim, text: "原范围内的解释" },
-    artifact_names: ["a.view.json"],
+    code_targets: [{ kind: "code", id: "current", artifact_name: "a.view.json" }],
   } as ResearchFinding;
   const two = {
     ...claim,
     id: "two",
     claim: { ...claim.claim, text: "最近保存的补充" },
-    artifact_names: ["a.view.json"],
+    code_targets: [{ kind: "code", id: "current", artifact_name: "a.view.json" }],
   } as ResearchFinding;
   vi.mocked(codeApi.findings).mockResolvedValue([one, two]);
   const view = render(
@@ -886,4 +939,13 @@ it("keeps revised interpretation and its check beside the unchanged numerical re
   expect(screen.queryByText("总体模型不能单独回答语系内关系。")).toBeNull();
   expect(screen.getByTestId("model-reader").dataset.active).toBe("true");
   expect(screen.getByText("数值模型")).toBeTruthy();
+});
+
+
+it("passes an explicit opening request only to the figure it addresses", () => {
+  const position = {kind: "code", run_id: "current", artifact_name: "first.view.json", scroll: 0} as const;
+  const {rerender} = render(<ResearchResults {...props} requestedReading={position} reading={position}/>);
+  expect(screen.getByTestId("code-reader").dataset.request).toBe("first.view.json");
+  rerender(<ResearchResults {...props} requestedReading={position} reading={{...position, artifact_name: "second.view.json"}}/>);
+  expect(screen.getByTestId("code-reader").dataset.request).toBeUndefined();
 });

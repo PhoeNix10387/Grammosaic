@@ -4,7 +4,12 @@ _OWNED_PAGES = {
     "data.wide_page": "rows",
     "inclusion.members": "members",
 }
-BULK_READS = {"data.connections", "analysis.contributions", "exploration.sample"} | _OWNED_PAGES.keys()
+BULK_READS = {
+    "exploration.pairing",
+    "data.connections",
+    "analysis.contributions",
+    "exploration.sample",
+} | _OWNED_PAGES.keys()
 _INLINE_ROWS = 5
 _PREVIEW_ROWS = 3
 _TREE_COLLECTIONS = ("nodes", "edges", "leaves", "group_references", "independent_references")
@@ -40,7 +45,25 @@ _IDENTITIES = {
         "society_name",
         "weight",
     ),
-    "exploration.sample": ("language_key", "society_key", "qualification"),
+    "exploration.pairing": (
+        "society_key",
+        "society_name",
+        "language_key",
+        "language_name",
+        "common_usable",
+        "actual_correspondence",
+        "group",
+        "before_language_key",
+        "after_language_key",
+        "before_included",
+        "after_included",
+        "dimension",
+        "changed",
+        "status",
+        "run_id",
+        "input_job_id",
+    ),
+    "exploration.sample": ("language_key", "society_key", "object_key", "qualification"),
     "inclusion.members": ("language_key", "language_name", "included", "spatial_group"),
 }
 
@@ -51,15 +74,24 @@ def _rows_view(rows, reference, kind, *, offset=0):
     if kind == "profiles":
         # These rows form the menu for the next read. Sampling that menu can hide
         # an entire language source even when its profile is installed.
-        fields = ("language_source", "collection_id", "matched_language_count", "matched_society_count")
+        fields = (
+            "language_source",
+            "collection_id",
+            "matched_language_count",
+            "matched_society_count",
+        )
         return {
-            "count": len(rows), "offset": offset,
+            "count": len(rows),
+            "offset": offset,
+            "rows_ref": reference,
             "columns": ["language_source", "society_collection_id", *fields[2:]],
             "rows": [[row[key] for key in fields] for row in rows],
             "row_ref_template": reference + "/INDEX",
-            "reading_note": "Each row names an installed matching profile. Counts cover the profile. "
-                            "For joint coverage of particular measurements, read kind=coverage with "
-                            "measurement_ids. INDEX is the zero-based row on this page.",
+            "reading_note": (
+                "Each row names an installed matching profile. Counts cover the profile. "
+                "For joint coverage of particular measurements, read kind=coverage with "
+                "measurement_ids. INDEX is the zero-based row on this page."
+            ),
         }
     identities = _IDENTITIES.get(kind, ())
     return {
@@ -91,21 +123,35 @@ def _page(value, reference, field, kind):
     rows = value[field]
     if not isinstance(rows, list):
         return value
-    return {
-        **value,
-        field: _rows_view(rows, reference + "/" + field, kind, offset=value.get("offset", 0)),
-    }
+    location = reference + "/" + field
+    view = _rows_view(rows, location, kind, offset=value.get("offset", 0))
+    return {**value, field: view, **({field + "_ref": location} if isinstance(view, list) else {})}
 
 
 def _tree(tree, reference):
-    return {
-        **tree,
-        **{
-            field: _rows_view(tree[field], reference + "/" + field, "tree")
-            for field in _TREE_COLLECTIONS
-            if isinstance(tree.get(field), list)
-        },
-    }
+    view = tree
+    for field in _TREE_COLLECTIONS:
+        if isinstance(tree.get(field), list):
+            view = _page(view, reference, field, "tree")
+    return view
+
+
+_IMPACT_COLLECTIONS = {"inputs", "runs", "mounts", "results", "pair_changes"}
+
+
+def _impact_view(value, reference, field="", offset=0):
+    if isinstance(value, dict):
+        return {
+            key: _impact_view(item, f"{reference}/{key}", key)
+            if key in _IMPACT_COLLECTIONS
+            else item
+            for key, item in value.items()
+        }
+    if isinstance(value, list) and field in _IMPACT_COLLECTIONS:
+        if len(value) > _INLINE_ROWS:
+            return _rows_view(value, reference, "exploration.pairing", offset=offset)
+        return [_impact_view(row, f"{reference}/{i}") for i, row in enumerate(value)]
+    return value
 
 
 def _value_view(name, value, reference):
@@ -115,8 +161,27 @@ def _value_view(name, value, reference):
         if field in page:
             return {**value, "value": _page(page, reference + "/value", field, name)}
         return value
+    if name == "exploration.pairing":
+        for field in ("inputs", "runs"):
+            if field in value:
+                return {
+                    **value,
+                    field: _impact_view(
+                        value[field], f"{reference}/{field}", field, value["offset"]
+                    ),
+                }
+        for field in ("items", "rows", "candidates"):
+            if isinstance(value.get(field), list):
+                return _page(value, reference, field, name)
+        return value
     if name == "exploration.sample":
-        return _page(value, reference, "members", name) if isinstance(value.get("members"), list) else value
+        if isinstance(value.get("formation_rows"), list):
+            return _page(value, reference, "formation_rows", name)
+        return (
+            _page(value, reference, "members", name)
+            if isinstance(value.get("members"), list)
+            else value
+        )
     if name == "analysis.contributions":
         return _page(value, reference, "rows", name) if "rows" in value else value
     if "items" in value:
@@ -149,8 +214,21 @@ def bulk_parent(name, original, pointer, selected, reference):
             return _page(selected, reference, field, name)
         if pointer == "/data/value/value/" + field and isinstance(selected, list):
             return _rows_view(selected, reference, name, offset=value["value"]["offset"])
+    elif name == "exploration.pairing":
+        if pointer.startswith(("/data/value/inputs", "/data/value/runs")):
+            field = pointer.rsplit("/", 1)[-1]
+            offset = value.get("offset", 0) if field in {"inputs", "runs"} else 0
+            return _impact_view(selected, reference, field, offset)
+        if pointer in {
+            "/data/value/items",
+            "/data/value/rows",
+            "/data/value/candidates",
+        } and isinstance(selected, list):
+            return _rows_view(selected, reference, name, offset=value.get("offset", 0))
     elif name == "exploration.sample":
-        if pointer == "/data/value/members" and isinstance(selected, list):
+        if pointer in {"/data/value/members", "/data/value/formation_rows"} and isinstance(
+            selected, list
+        ):
             return _rows_view(selected, reference, name, offset=value["offset"])
     elif name == "analysis.contributions":
         if pointer == "/data/value/rows" and isinstance(selected, list):

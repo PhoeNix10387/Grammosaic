@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from grammosaic.platform.deepseek import DeepSeekClient, DeepSeekResponseError
+from tests.fixtures.provider import stub_responses_client
 
 
 def structured_response(**changes):
@@ -53,7 +53,7 @@ def structured_response(**changes):
 def test_structured_request_uses_schema_identity_and_explicit_thinking(thinking, effort):
     client = DeepSeekClient(api_key="secret", model="deepseek-v4-pro", base_url="https://example")
     create = AsyncMock(return_value=structured_response())
-    client.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    client.client = stub_responses_client(create)
     schema = {"type": "object", "properties": {}, "additionalProperties": False}
     content, metrics = asyncio.run(
         client.structured(
@@ -130,9 +130,7 @@ def test_structured_request_uses_schema_identity_and_explicit_thinking(thinking,
 def test_native_response_cache_usage_preserves_unknown_and_checks_split(usage, expected):
     client = DeepSeekClient(api_key="secret", model="configured-model", base_url="https://example")
     response = structured_response(usage=usage)
-    client.client = SimpleNamespace(
-        responses=SimpleNamespace(create=AsyncMock(return_value=response))
-    )
+    client.client = stub_responses_client(AsyncMock(return_value=response))
     result, metrics = asyncio.run(client.respond(owner_id="alice", input=[]))
     assert (metrics["cache_hit_tokens"], metrics["cache_miss_tokens"]) == expected
     assert metrics["input_tokens"] == (usage or {}).get("input_tokens")
@@ -141,17 +139,12 @@ def test_native_response_cache_usage_preserves_unknown_and_checks_split(usage, e
 
 def test_incomplete_response_keeps_cache_usage():
     client = DeepSeekClient(api_key="secret", model="configured-model", base_url="https://example")
-    client.client = SimpleNamespace(
-        responses=SimpleNamespace(
-            create=AsyncMock(
-                return_value=structured_response(
-                    status="incomplete",
-                    incomplete_details={"reason": "max_output_tokens"},
-                    usage={"input_tokens": 100, "input_tokens_details": {"cached_tokens": 40}},
-                )
-            )
-        )
+    response = structured_response(
+        status="incomplete",
+        incomplete_details={"reason": "max_output_tokens"},
+        usage={"input_tokens": 100, "input_tokens_details": {"cached_tokens": 40}},
     )
+    client.client = stub_responses_client(AsyncMock(return_value=response))
     with pytest.raises(DeepSeekResponseError) as caught:
         asyncio.run(client.respond(owner_id="alice", input=[]))
     assert caught.value.metrics["cache_hit_tokens"] == 40
@@ -173,9 +166,7 @@ def test_incomplete_response_keeps_cache_usage():
 )
 def test_structured_response_never_accepts_empty_or_incomplete_output(response, code):
     client = DeepSeekClient(api_key="secret", model="deepseek-v4-pro", base_url="https://example")
-    client.client = SimpleNamespace(
-        responses=SimpleNamespace(create=AsyncMock(return_value=response))
-    )
+    client.client = stub_responses_client(AsyncMock(return_value=response))
     with pytest.raises(DeepSeekResponseError) as error:
         asyncio.run(client.structured(owner_id="alice", messages=[], schema={}, name="Review"))
     assert error.value.code == code
@@ -195,7 +186,7 @@ def test_schema_rejection_does_not_fallback():
         api_key="secret", model="DeepSeek-V4.1-Flash", base_url="https://example"
     )
     create = AsyncMock(side_effect=error)
-    client.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    client.client = stub_responses_client(create)
     with pytest.raises(DeepSeekResponseError):
         asyncio.run(client.structured(owner_id="alice", messages=[], schema={}, name="Review"))
     assert create.call_count == 1
@@ -216,7 +207,7 @@ def test_provider_access_error_keeps_status_without_exposing_response_body(statu
     )
     client = DeepSeekClient(api_key="secret", model="configured-model", base_url="https://example")
     create = AsyncMock(side_effect=error)
-    client.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    client.client = stub_responses_client(create)
     with pytest.raises(DeepSeekResponseError) as caught:
         asyncio.run(client.respond(owner_id="alice", input=[]))
     assert caught.value.code == code
@@ -271,7 +262,7 @@ def test_native_response_preserves_items_without_visible_text(output):
     client = DeepSeekClient(api_key="secret", model="deepseek-v4-pro", base_url="https://example")
     response = structured_response(output=output)
     create = AsyncMock(return_value=response)
-    client.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    client.client = stub_responses_client(create)
     inputs = [{"type": "function_call_output", "call_id": "previous-call", "output": "data"}]
     tools = [{"type": "function", "name": "read_material", "parameters": {"type": "object"}}]
     result, metrics = asyncio.run(client.respond(owner_id="alice", input=inputs, tools=tools))
@@ -287,7 +278,7 @@ def test_native_response_preserves_items_without_visible_text(output):
 def test_native_request_omits_tools_unless_supplied():
     client = DeepSeekClient(api_key="secret", model="deepseek-v4-pro", base_url="https://example")
     create = AsyncMock(return_value=structured_response())
-    client.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    client.client = stub_responses_client(create)
     asyncio.run(client.respond(owner_id="alice", input=[]))
     assert "tools" not in create.call_args.kwargs
 
@@ -300,9 +291,7 @@ def test_structured_ignores_reasoning_and_function_arguments():
             {"type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}"},
         ]
     )
-    client.client = SimpleNamespace(
-        responses=SimpleNamespace(create=AsyncMock(return_value=response))
-    )
+    client.client = stub_responses_client(AsyncMock(return_value=response))
     with pytest.raises(DeepSeekResponseError) as error:
         asyncio.run(client.structured(owner_id="alice", messages=[], schema={}, name="Review"))
     assert error.value.code == "empty_provider_response"
@@ -419,7 +408,7 @@ def test_native_web_output_and_billing_survive_sdk_roundtrip():
         api_key="secret", model="deepseek-flash", base_url="https://example", native_web=True
     )
     create = AsyncMock(return_value=structured_response(output=[web, message], usage=usage))
-    client.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    client.client = stub_responses_client(create)
     result, metrics = asyncio.run(
         client.respond(owner_id="alice", input=[], tools=[], thinking="high")
     )
@@ -431,15 +420,7 @@ def test_native_web_output_and_billing_survive_sdk_roundtrip():
     assert (metrics["cache_hit_tokens"], metrics["cache_miss_tokens"]) == (40, 60)
 
 
-def test_web_capability_is_off_for_paratera_and_can_be_disabled():
-    from grammosaic.config import ResourceConfig
-
-    assert ResourceConfig(
-        _env_file=None, model_provider="deepseek", deepseek_native_web=True
-    ).model_native_web
-    assert not ResourceConfig(
-        _env_file=None, model_provider="paratera", deepseek_native_web=True
-    ).model_native_web
-    assert not ResourceConfig(
-        _env_file=None, model_provider="deepseek", deepseek_native_web=False
-    ).model_native_web
+def test_api_client_does_not_expose_native_web_by_default():
+    client = DeepSeekClient(api_key="test", model="deepseek-flash", base_url="https://example")
+    assert not client.native_web
+    assert client.declared_tools([]) == []

@@ -1,0 +1,167 @@
+"""Foreground questions can arrive after a provider has chosen the original turn's finish."""
+
+# ruff: noqa: F401,F811
+import json
+
+import pytest
+
+from grammosaic.platform.codex_cli import ContinuousCodexSol
+from tests.fixtures.assistant.actions import action_lab, clients, owned, saved, start, task
+from tests.fixtures.assistant.native import response
+
+
+@pytest.mark.parametrize(
+    ("disposition", "hosted"),
+    [
+        ("continue", False),
+        ("superseded", False),
+        ("fulfilled", True),
+        ("stopped", False),
+        ("continue", True),
+    ],
+)
+def test_question_during_final_call_precedes_delivery(action_lab, disposition, hosted):
+    lab = action_lab
+    original = start(lab, "Describe the remaining analysis")
+    followups = []
+    prompts = []
+
+    class Client:
+        client = None
+
+        async def respond(self, **kwargs):
+            prompt = json.dumps(kwargs["input"], ensure_ascii=False)
+            prompts.append(prompt)
+            args = {"kind": "finish", "disposition": "answer"}
+            if len(prompts) == 1:
+                followups.extend(
+                    [start(lab, "Explain the first chart"), start(lab, "Explain the second chart")]
+                )
+                args["text"] = "Outdated final answer"
+            elif len(prompts) in (2, 3):
+                index = len(prompts) - 2
+                if not hosted or index == 0:
+                    assert original["question"] in prompt
+                assert followups[index]["question"] in prompt
+                if not hosted or index == 0:
+                    assert "interrupted_work" in prompt
+                args.update(
+                    text=f"Explanation {index + 1}",
+                    interrupted_work_disposition=disposition if index else "continue",
+                )
+            else:
+                assert len(prompts) == 4
+                assert original["question"] in prompt and "resume_original_work" in prompt
+                assert "Explanation 1" in prompt and "Explanation 2" in prompt
+                if hosted:
+                    assert "original_task_operation_receipts" in prompt
+                    assert not any(
+                        item.get("type") == "function_call_output" for item in kwargs["input"]
+                    )
+                args["text"] = "Resumed final answer"
+            return response({"step": args}), {}
+
+        async def close(self):
+            pass
+
+    if hosted:
+
+        class HostedClient(Client):
+            bind_research_thread = ContinuousCodexSol.bind_research_thread
+            _get_thread = ContinuousCodexSol._get_thread
+            open_prompt_state = ContinuousCodexSol.open_prompt_state
+            save_prompt_state = ContinuousCodexSol.save_prompt_state
+            release_for_interjection = ContinuousCodexSol.release_for_interjection
+            refresh_after_interjection = ContinuousCodexSol.refresh_after_interjection
+            restart_missing_thread = ContinuousCodexSol.restart_missing_thread
+
+            async def respond(self, **kwargs):
+                if prompts:
+                    assert self.thread_id == "shared-thread"
+                else:
+                    self.thread_id = "shared-thread"
+                    self.binding.save(self.thread_id)
+                return await super().respond(**kwargs)
+
+        lab.runtime.client_factory = HostedClient
+    else:
+        lab.runtime.client_factory = Client
+    lab.runtime._execute(lab.owner, lab.research["id"], original)
+    for row in followups:
+        lab.runtime._execute(lab.owner, lab.research["id"], row)
+    assert [task(lab, row["id"])["result"]["text"] for row in followups] == [
+        "Explanation 1",
+        "Explanation 2",
+    ]
+    final = task(lab, original["id"])
+    if disposition == "continue":
+        assert final["result"]["text"] == "Resumed final answer", final.get("error")
+        assert len(prompts) == 4
+    else:
+        assert final["status"] == ("succeeded" if disposition == "fulfilled" else "stopped")
+        assert final["work_resolution"]["by"]["task_id"] == followups[-1]["id"]
+        assert len(prompts) == 3
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_question_after_saved_tool_runs_before_next_parent_decision(
+    action_lab, monkeypatch, batched
+):
+    from grammosaic.assistant.tasks.execution import DurableTools
+
+    lab = action_lab
+    original = start(lab, "Read the study context")
+    questions = []
+    replies = []
+    original_call = DurableTools.call
+
+    def call(self, ctx, name, arguments):
+        result = original_call(self, ctx, name, arguments)
+        if replies == ["parent"] and name == "research.context" and not questions:
+            assert result.status == "ok"
+            questions.append(start(lab, "Please stop after this reading"))
+        return result
+
+    monkeypatch.setattr(DurableTools, "call", call)
+
+    class Client:
+        client = None
+
+        async def respond(self, **kwargs):
+            if not replies:
+                replies.append("parent")
+                first = response(
+                    {"step": {"kind": "tool", "name": "research.context", "arguments": {}}}
+                )
+                if batched:
+                    first["output"] += response(
+                        {
+                            "step": {
+                                "kind": "finish",
+                                "disposition": "answer",
+                                "text": "Obsolete",
+                            }
+                        }
+                    )["output"]
+                return first, {}
+            replies.append("question")
+            assert questions[0]["question"] in json.dumps(kwargs["input"])
+            return response(
+                {
+                    "step": {
+                        "kind": "finish",
+                        "disposition": "answer",
+                        "interrupted_work_disposition": "stopped",
+                        "text": "Stopped after the reading.",
+                    }
+                }
+            ), {}
+
+        async def close(self):
+            pass
+
+    lab.runtime.client_factory = Client
+    lab.runtime._execute(lab.owner, lab.research["id"], original)
+    assert replies == ["parent", "question"]
+    assert task(lab, questions[0]["id"])["result"]["text"] == "Stopped after the reading."
+    assert task(lab, original["id"])["status"] == "stopped"

@@ -150,6 +150,19 @@ def test_directional_relationships_and_missing_coordinates(prepared):
         )
 
 
+def test_objects_filter_namespaced_ids_within_profile_and_side(prepared):
+    path, _ = prepared
+    with pairing.open_language_society(path=path) as db:
+        rows = db.objects("grambank:c", object_ids=["grambank:a", "dplace:c:exact", "grambank:a"])
+        assert {row["object_id"] for row in rows} == {"grambank:a", "dplace:c:exact"}
+        assert len(rows) == 2
+        assert db.objects("grambank:c", side="language", object_ids=[]) == []
+        with pytest.raises(ValueError, match="dplace:other:repeated"):
+            db.objects("grambank:c", object_ids=["dplace:other:repeated"])
+        with pytest.raises(ValueError, match="grambank:a"):
+            db.objects("grambank:c", side="society", object_ids=["grambank:a"])
+
+
 def test_multiple_candidates_need_all_distances_and_nearest_is_selected(synthetic, tmp_path):
     root, languages, societies, _ = synthetic
     languages[:] = [

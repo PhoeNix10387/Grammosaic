@@ -14,3 +14,21 @@
 .common-sample-reading thead th { background: var(--color-surface-soft); }
 .common-sample-reading th:not(:first-child), .common-sample-reading td { text-align: center; }
 .common-sample-reading nav { justify-content: center; }
+
+.common-sample-formation { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; min-width: 0; }
+.common-sample-formation p, .common-sample-formation ul { margin: 0; }
+.common-sample-formation ul { padding-inline-start: 1.2em; text-align: start; }
+.common-sample-formation table { table-layout: fixed; }
+.common-sample-formation table:first-of-type col:first-child { width: 56%; }
+.common-sample-formation table:first-of-type col:nth-child(2) { width: 26%; }
+.common-sample-formation table:last-of-type:not(:first-of-type) col:first-child { width: 28%; }
+.common-sample-formation table:last-of-type:not(:first-of-type) col:nth-child(2) { width: 28%; }
+.common-sample-formation table:last-of-type:not(:first-of-type) td { text-align: start; }
+.common-sample-formation th, .common-sample-formation td { vertical-align: top; }
+.common-sample-formation th button { white-space: normal; text-align: start; }
+.common-sample-formation code, .formation-record span { display: block; }
+.formation-total-weight { display: block; color: var(--color-text-secondary); }
+.formation-record + .formation-record { margin-top: .45rem; }
+.common-sample-formation button[aria-pressed="true"] { background: var(--color-selected-surface); font-weight: 700; }
+.common-sample-formation details { text-align: start; }
+.common-sample-formation summary { cursor: pointer; }

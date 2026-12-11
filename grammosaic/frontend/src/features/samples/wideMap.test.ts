@@ -75,7 +75,7 @@ it("unknown validity remains unknown, duplicate observations do not increase the
   expect(sites).toHaveLength(3);
   expect(sites.every((s) => s.completeSocieties === null)).toBe(true);
   expect(sites[1].fraction).toBeNull();
-  expect(wideSiteValue(sites[1], "X", [], true).label).toBe("多个原观察，未确定");
+  expect(wideSiteValue(sites[1], "X", [], true).label).toBe("多条原观察");
   expect(wideSiteCoordinates(sites[1])).toBeUndefined();
 });
 it("Y-only without pairing uses saved language coordinates and not-applicable eligibility", () => {

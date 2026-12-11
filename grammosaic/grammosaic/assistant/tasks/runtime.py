@@ -26,6 +26,10 @@ from grammosaic.assistant.tasks.context import (
 from grammosaic.assistant.tasks.execution import DurableTools, Journal, LoggedClient
 from grammosaic.assistant.tasks.retrieval import Retrieval
 from grammosaic.assistant.tasks.store import ACTIVE, TaskResult, TaskStore, located_source
+from grammosaic.assistant.tasks.surrogate_threads import (
+    ResearchThreadBinding,
+    ResearchThreadClaimRejected,
+)
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.dispatcher import REUSABLE_READS, Invocation, ToolFailure, digest
 from grammosaic.assistant.tools.handlers.actions import ACTION_TOOLS, ActionHandoff
@@ -33,10 +37,15 @@ from grammosaic.assistant.tools.handlers.frozen_reviews import (
     FROZEN_REVIEW_READS,
 )
 from grammosaic.assistant.tools.native_bindings import direct_readers, opening_tools
+from grammosaic.assistant.tools.types import supports_read
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from grammosaic.config import ResourceConfig
 from grammosaic.errors import ConflictError
+from grammosaic.platform.codex_cli import CodexSol, ContinuousCodexSol
 from grammosaic.platform.deepseek import MODEL_INPUT_LIMIT_MESSAGE, DeepSeekClient
+
+
+RESEARCH_TASK_WORKERS = 4
 
 
 class AssistantRuntime:
@@ -44,14 +53,14 @@ class AssistantRuntime:
         self.store = TaskStore(service, config)
         self.usage = self.store.usage
         self.config = config
-        self.client_factory = client_factory
-        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="research-task")
+        self.client_factory = client_factory if client_factory is not None else ContinuousCodexSol
+        if isinstance(self.client_factory, type) and issubclass(self.client_factory, CodexSol):
+            self.usage.provider = "codex"
+        self.pool = ThreadPoolExecutor(max_workers=RESEARCH_TASK_WORKERS, thread_name_prefix="research-task")
         self.gpu = threading.Lock()
         self.retrieval = Retrieval(config, catalog=service.evidence)
         self.lock = threading.RLock()
         self.active = {}
-        # Submitted user turns may borrow a bounded fit reader's slot at its next safe point.
-        self.pending_questions = {}
         self.contexts = {}
         self.research_locks = {}
         self.closing = False
@@ -88,8 +97,6 @@ class AssistantRuntime:
             self.active = {k: f for k, f in self.active.items() if not f.done()}
             if key in self.active:
                 return
-            if task.get("origin") == "user" and not task.get("worker"):
-                self.pending_questions[key] = (owner, research_id, task)
             self.active[key] = self.pool.submit(self._execute, owner, research_id, task)
 
     def cancel(self, task_id):
@@ -115,9 +122,13 @@ class AssistantRuntime:
             with self.lock:
                 serial = self.research_locks.setdefault(research_id, threading.Lock())
             with serial:
-                with self.lock:
-                    self.pending_questions.pop((row["id"], row["generation"]), None)
-                if self.store.live(row["id"], row["generation"]):
+                if link := row.get("interrupted_work"):
+                    parent = self.store.get(owner, research_id, link["task_id"])
+                    if parent["generation"] == link["generation"] and parent["status"] == "queued":
+                        self._execute(owner, research_id, parent, owns_slot=True)
+                    while question := self._next_question(owner, research_id, link):
+                        self._execute(owner, research_id, question, owns_slot=True)
+                elif self.store.live(row["id"], row["generation"]):
                     self._work(owner, research_id, row)
         except Exception as exc:
             self.store.write(
@@ -128,29 +139,54 @@ class AssistantRuntime:
                 status="failed",
             )
         finally:
-            if row.get("worker"):
-                from grammosaic.assistant.tasks.workers import after_turn
+            if assistant.MULTI_AGENT_ENABLED and row.get("worker"):
+                from grammosaic.assistant.tasks.worker_continuation import after_turn
 
                 after_turn(self, owner, research_id, row["id"], row["generation"])
 
-    def _serve_waiting_questions(self, owner, research_id, tools, ctx):
-        # The caller still owns this research's serial lock. Borrow its slot only
-        # between provider requests, when the automatic reader has no operation in flight.
-        while True:
+    def _next_question(self, owner, research_id, link, *, fit_reader=False):
+        from sqlalchemy import and_, or_, select
+
+        from grammosaic.app.storage import TaskRow
+        from grammosaic.assistant.tasks.store import task_output
+
+        with self.store.database.session() as session:
+            relation = TaskRow.payload["interrupted_work"]
+            stmt = select(TaskRow).where(
+                TaskRow.research_id == research_id,
+                TaskRow.status == "queued",
+                TaskRow.payload["owner"].as_string() == owner,
+                TaskRow.payload["origin"].as_string() == "user",
+            )
+            target = and_(
+                relation["task_id"].as_string() == link["task_id"],
+                relation["generation"].as_integer() == link["generation"],
+            )
+            if fit_reader:
+                target = or_(target, relation["task_id"].as_string().is_(None))
+            stmt = stmt.where(target).order_by(
+                TaskRow.payload["session_context"]["through_event"].as_integer()
+            )
+            question = session.scalar(stmt.limit(1))
+            return task_output(question) if question is not None else None
+
+    def _serve_waiting_questions(self, owner, research_id, tools, ctx, question, *, fit_reader):
+        exchanges = []
+        link = {"task_id": ctx.task_id, "generation": ctx.task_generation}
+        while question:
             with self.lock:
-                key = next(
-                    (
-                        key
-                        for key, (who, study, _) in self.pending_questions.items()
-                        if who == owner and study == research_id
-                    ),
-                    None,
-                )
-                if key is None or self.closing:
-                    return
-                _, _, question = self.pending_questions.pop(key)
+                if self.closing:
+                    break
             self._execute(owner, research_id, question, owns_slot=True)
             tools.check(ctx)
+            saved = self.store.get(owner, research_id, question["id"])
+            result = saved.get("result") or {}
+            exchanges.append({
+                "task_id": saved["id"], "question": question["question"],
+                "status": saved["status"], "reply": result.get("text") or result.get("question"),
+            })
+            question = self._next_question(owner, research_id, link, fit_reader=fit_reader)
+        return exchanges
 
     def _work(self, owner, research_id, row):
         generation = row["generation"]
@@ -300,6 +336,8 @@ class AssistantRuntime:
         ctx.progress = len(ctx.results)
         with self.lock:
             self.contexts[key] = ctx
+            if self.closing:
+                ctx.cancel()
         try:
             tools.check(ctx)
             if not row.get("worker"):
@@ -346,11 +384,17 @@ class AssistantRuntime:
                 explained_fit=ctx.explained_fit,
                 issued=ctx.results,
             )
+        except ResearchThreadClaimRejected:
+            # An invalid or duplicate executor cannot end another executor's attempt.
+            return
         except ActionHandoff:
             # The shared transaction saved the receipt, stopped this generation and queued
             # its successor. No writes or automatic continuation on the old task.
             return
         except Exception as exc:
+            if self.closing and ctx.cancelled.is_set():
+                # Startup retires this attempt and preserves the original request.
+                return
             code = getattr(exc, "code", "no_progress" if "no_progress" in str(exc) else "failed")
             if isinstance(exc, OperationalError) and (
                 getattr(exc.orig, "sqlite_errorcode", 0) & 0xFF
@@ -374,6 +418,20 @@ class AssistantRuntime:
                     if code == "provider_access_denied"
                     else "模型服务凭据无效。请联系管理员更新凭据后继续，研究内容已保留。"
                     if code == "provider_authentication"
+                    else "模型服务请求受限。研究记录已保存，请稍后重试。"
+                    if code == "provider_rate_limit"
+                    else "模型服务已达到用量上限。研究记录已保存，请在额度恢复后重试。"
+                    if code == "provider_usage_limit"
+                    else "模型服务繁忙。研究记录已保存，请稍后重试。"
+                    if code == "provider_overloaded"
+                    else "模型连接中断。研究记录已保存，请重试。"
+                    if code == "provider_connection"
+                    else "等待模型响应超时。研究记录已保存，请重试。"
+                    if code == "provider_timeout"
+                    else "当前模型不可用。研究记录已保存，请联系管理员。"
+                    if code == "model_unavailable"
+                    else "原讨论的模型会话已无法接续。研究资料已保存，可重试并重新读取依据。"
+                    if code == "conversation_not_found"
                     else "助手未返回可读答复，可重试。"
                     if code == "provider_empty_response"
                     else "数据概述未完成；已取得的准备资料仍可查看。"
@@ -401,30 +459,35 @@ class AssistantRuntime:
             from grammosaic.assistant.tasks.code_continuation import after_turn
 
             after_turn(self, owner, research_id, row["id"], generation)
-            from grammosaic.assistant.tasks.workers import after_turn as worker_after_turn
+            if assistant.MULTI_AGENT_ENABLED and not row.get("worker"):
+                from grammosaic.assistant.tasks.worker_continuation import after_turn as worker_after_turn
 
-            if not row.get("worker"):
                 worker_after_turn(self, owner, research_id, row["id"], generation)
 
     async def _assist(self, tools, ctx, row, emit):
-        if self.client_factory:
-            client = self.client_factory()
-        else:
-            api_key = self.config.model_api_key
-            client = DeepSeekClient(
-                api_key=api_key.get_secret_value() if api_key else None,
-                model=self.config.model_name,
-                base_url=self.config.model_base_url,
-                native_web=self.config.model_native_web,
-            )
+        client = self.client_factory()
+        if isinstance(client, CodexSol):
+            client.codex_home = self.config.codex_home
         if getattr(client, "client", None):
             client.client = client.client.with_options(max_retries=0)
         logged = LoggedClient(
             client, emit, ctx.cancelled,
-            usage=self.usage if isinstance(client, DeepSeekClient) else None,
+            usage=self.usage if isinstance(client, (CodexSol, DeepSeekClient)) else None,
             research_id=ctx.research_id,
         )
         try:
+            bind_research_thread = getattr(client, "bind_research_thread", None)
+            if callable(bind_research_thread):
+                bind_research_thread(
+                    ResearchThreadBinding(
+                        self.store.database,
+                        ctx.owner,
+                        ctx.research_id,
+                        row["id"],
+                        row["generation"],
+                        cwd=self.config.runtime_root.resolve() / "codex-surrogate",
+                    )
+                )
             if row.get("worker"):
                 return await self._assist_worker(tools, ctx, row, emit, logged)
             from grammosaic.assistant.tasks import reviewers
@@ -523,19 +586,23 @@ class AssistantRuntime:
                     row.get("background_delivery"),
                 )
             )
+            open_state = getattr(client, "open_prompt_state", None)
+            prompt_state = open_state() if callable(open_state) else None
+            continuing_thread = bool(prompt_state)
+
+            def read_history():
+                return recent_history(
+                    tools.service, ctx.owner, ctx.research_id, ctx.task_id,
+                    index_errors=local_request, branch_only=prompt_state is not None,
+                )
+
             history = (
                 []
-                if report_resume or comparison_group
-                else recent_history(
-                    tools.service,
-                    ctx.owner,
-                    ctx.research_id,
-                    ctx.task_id,
-                    index_errors=local_request,
-                )
+                if report_resume or comparison_group or continuing_thread
+                else read_history()
             )
             focused_request = local_request and bool(
-                history or ctx.references or row.get("screen_focus_at_send")
+                continuing_thread or history or ctx.references or row.get("screen_focus_at_send")
             )
             if not comparison_group and not focused_request:
                 context = tools.call(ctx, "research.context", {})
@@ -586,7 +653,7 @@ class AssistantRuntime:
 
             allowed = permitted(tools.tools, delegation)
             if review_delivery:
-                allowed = {name for name in allowed if tools.tools[name].effect == "read"
+                allowed = {name for name in allowed if supports_read(tools.tools[name])
                            or name in {"research.record.save", "research.review.resolve", "workspace.activity.update"}}
             tools.research_delegation = (delegation or {}).get("deliverable") == "research"
             if request is None and not tools.research_delegation:
@@ -600,7 +667,7 @@ class AssistantRuntime:
                 allowed = {
                     name
                     for name in allowed
-                    if tools.tools[name].effect == "read"
+                    if supports_read(tools.tools[name])
                     or name == "research.ask"
                     or name == "workspace.activity.update"
                     or (name == "workspace.report.generate" and report_request is not None)
@@ -609,7 +676,7 @@ class AssistantRuntime:
                 allowed = {
                     name
                     for name in permitted(tools.tools, delegation)
-                    if tools.tools[name].effect == "read"
+                    if supports_read(tools.tools[name])
                     or name in {
                         "research.ask",
                         "research.record.save",
@@ -620,6 +687,9 @@ class AssistantRuntime:
                     }
                 }
                 tools.report_review_resume = True
+            tools.workspace_reads_only = bool(
+                background_delivery or overview or review_delivery or report_resume
+            )
             result_binding = (
                 (delegation or {}).get("result") if row.get("background_delivery") else None
             )
@@ -766,7 +836,7 @@ class AssistantRuntime:
                     "analysis.job", "data.wide_schema", "data.wide_summary",
                     "data.wide_page", "data.availability",
                 })
-            if history:
+            if history or continuing_thread:
                 initial.add("research.history")
             if saved_draft:
                 initial.add("workspace.report.read")
@@ -786,8 +856,19 @@ class AssistantRuntime:
             )
             if requirements.result_ids:
                 emit("interpretation_started", {"result_ids": requirements.result_ids})
-            driver = ResearchAgent(tools, ctx, requirements, skills=registry)
+            driver = ResearchAgent(
+                tools, ctx, requirements, skills=registry,
+                thread_addresses=(prompt_state or {}).get("addresses"),
+            )
+            if prompt_state is not None:
+                from grammosaic.assistant.workflows.hosted_prompt import hosted_conversation
+
+                driver.open_conversation = hosted_conversation(
+                    prompt_state, client.save_prompt_state, driver.handles,
+                    restart_thread=client.restart_missing_thread, read_branch=read_history,
+                )
             driver.reference_kinds = {ref["kind"] for ref in references}
+            driver.interrupted_work = row.get("interrupted_work")
             if ctx.pending_fit or result_binding or comparison_results:
                 driver.reference_kinds.add("result")
             driver.draft_delivery = draft_delivery
@@ -866,18 +947,54 @@ class AssistantRuntime:
             if report_resume:
                 frame["report_review_resume"] = report_resume
                 driver.activate("reporting", "entry")
-            if background_delivery and (delegation or {}).get("deliverable") == "analysis_result":
+            if link := row.get("interrupted_work"):
+                interrupted = self.store.get(ctx.owner, ctx.research_id, link["task_id"])
+                frame["interrupted_work"] = {
+                    **link, "original_request": interrupted["question"],
+                    "instruction": "Answer this follow-up first. Use "
+                    "finish.interrupted_work_disposition when this reply delivers the outstanding "
+                    "original request (fulfilled), or the researcher replaces or withdraws it. "
+                    "Plain text answers continue the original work.",
+                }
+            else:
+                fit_reader = (
+                    background_delivery
+                    and (delegation or {}).get("deliverable") == "analysis_result"
+                )
+                original = {"task_id": ctx.task_id, "generation": ctx.task_generation}
 
-                async def yield_slot():
-                    with self.lock:
-                        if not self.pending_questions:
-                            return
-                    await asyncio.to_thread(
-                        self._serve_waiting_questions, ctx.owner, ctx.research_id, tools, ctx
+                async def yield_slot(conversation):
+                    question = self._next_question(
+                        ctx.owner, ctx.research_id, original, fit_reader=fit_reader
                     )
+                    if question is None:
+                        return False
+                    release = getattr(client, "release_for_interjection", None)
+                    if release:
+                        client.save_prompt_state({
+                            **conversation.surface.state,
+                            "addresses": driver.handles.thread_addresses(),
+                        })
+                        await release()
+                    exchanges = await asyncio.to_thread(
+                        self._serve_waiting_questions, ctx.owner, ctx.research_id, tools, ctx,
+                        question, fit_reader=fit_reader,
+                    )
+                    if release:
+                        cursor = client.refresh_after_interjection() or {}
+                        conversation.surface.state = cursor
+                        driver.handles.restore_addresses(cursor.get("addresses", {}))
+                    if exchanges:
+                        resume = conversation.surface.frame.setdefault("resume_original_work", {
+                            "original_request": text, "answered_followups": [],
+                            "instruction": "Resume the remaining original work using these "
+                            "intervening replies and the saved operation receipts.",
+                        })
+                        resume["answered_followups"].extend(exchanges)
+                    return bool(exchanges)
 
                 driver.before_reading_step = yield_slot
-                if standard_fit:
+                if fit_reader and standard_fit:
                     frame["fit_explanation"] = (
                         "The workbench displays the saved estimates. Use the supplied findings "
                         "to explain the measured relationship, uncertainty and remaining "
@@ -981,6 +1098,7 @@ class AssistantRuntime:
             result = await driver.run(
                 logged,
                 frame,
+                user_turn=row.get("origin") in {"initial_question", "user"},
                 initial_actions=state,
                 history=[
                     {

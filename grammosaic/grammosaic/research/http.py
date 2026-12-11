@@ -25,6 +25,8 @@ from grammosaic.research.choices import (
 from grammosaic.research.common_samples import CommonSampleRead, CommonSampleView, read_sample
 from grammosaic.research.comparison_delivery import CommonSampleReading, read_common_sample
 from grammosaic.research.data_connections import ConnectionQuery, read_connections
+from grammosaic.research.pairing_review import PairingReview, read_pairing
+from grammosaic.research.pairing_scenarios import PairingScenarioEvaluate, evaluate_scenario
 from grammosaic.research.delegations import StartResearchDelegation, start_research
 from grammosaic.research.delivery import ReportDelivery
 from grammosaic.research.history_reading import ActivityWorkCatalog, HistoryReading, activity_work
@@ -437,6 +439,14 @@ def install_routes(app, research, user):
     @app.post(base + "/samples/read", response_model=CommonSampleView, response_model_exclude_unset=True)
     def sample_read(research_id: str, body: CommonSampleRead, current: CurrentUser):
         return read_sample(research, current.id, research_id, body)
+
+    @app.post(base + "/samples/pairing/read")
+    def pairing_read(research_id: str, body: PairingReview, current: CurrentUser):
+        return read_pairing(research, current.id, research_id, body)
+
+    @app.post(base + "/samples/pairing/compare")
+    def pairing_compare(research_id: str, body: PairingScenarioEvaluate, current: CurrentUser):
+        return evaluate_scenario(research, current.id, research_id, body)
 
     @app.post(base + "/exploration/read", response_model=ExplorationResult)
     def explore(research_id: str, body: ResearchExplorationQuery, current: CurrentUser):

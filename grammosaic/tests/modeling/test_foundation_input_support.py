@@ -6,6 +6,7 @@ import pytest
 
 from grammosaic.modeling.methods.additive_support import collect_support
 from grammosaic.modeling.methods.inclusion_core import language_states
+from grammosaic.modeling.methods.sample_formation import build_membership
 from tests.fixtures.modeling.additive import fixture, prepared
 
 
@@ -47,6 +48,32 @@ def test_enabled_component_reports_missing_frozen_evidence(component, reason):
     facts = collect_support(reader, spec)
     assert facts["counts"].wide_exclusions[reason] == excluded
     assert facts["counts"].contributions == 16 - excluded
+
+
+def test_wide_member_keeps_two_applicable_component_exclusions():
+    source, catalog, spec, _ = fixture(["continuous"])
+    reader, spec = prepared(source, catalog, spec)
+    target = reader.source.rows[0]
+    reader._contexts[target["language_object_key"]].pop("phylogeny")
+    reader._contexts[target["society_object_key"]].pop("analysis_point")
+    facts = collect_support(reader, spec)
+    summary, members = build_membership(
+        reader,
+        ["Y", "X1"],
+        facts["wide_dispositions"],
+        facts["rows"],
+        needs_social=True,
+    )
+    assert [item.reason for item in members["wide_rows"][0].exclusions] == [
+        "missing_phylogeny",
+        "missing_society_location",
+    ]
+    assert summary.stages[0].exclusion_counts == {
+        "missing_phylogeny": 2,
+        "missing_society_location": 1,
+    }
+    assert summary.stages[-1].count == 14
+    assert summary.stages[-1].total_weight == 7
 
 
 def test_explicit_graft_reference_needs_no_donor_fiction():

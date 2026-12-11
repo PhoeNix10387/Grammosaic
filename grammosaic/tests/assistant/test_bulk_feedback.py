@@ -39,6 +39,24 @@ def code_selection(directory, results):
     return resolve(results, args.input_refs[0].reference)
 
 
+def test_formation_page_returns_addressable_rows_and_preserves_the_stage_denominator():
+    rows = [
+        {"language_key": f"L{i}", "exclusions": [{"column_id": "A", "reason": "no_observation"}]}
+        for i in range(10)
+    ]
+    stages = {"stages": [{"stage": "candidate_pairs", "count": 180}]}
+    original = receipt(
+        "exploration.sample", {"formation_rows": rows, "formation": stages, "offset": 20}
+    )
+    view = compact(original)["data"]["value"]
+    assert view["formation"] == stages
+    directory = view["formation_rows"]
+    assert directory["count"] == 10 and directory["offset"] == 20
+    assert code_selection(directory, {original["result_ref"]: original}) == rows
+    _, read = select(original, "/data/value/formation_rows/7")
+    assert read["data"]["value"] == rows[7]
+
+
 def test_bulk_connections_keep_saved_matching_rule_examples_and_code_rows():
     rows = [
         {
@@ -127,7 +145,14 @@ def test_small_connection_reads_preserve_source_details():
         },
     ):
         original = receipt("data.connections", value)
-        assert compact(original) == original
+        shown = compact(original)["data"]["value"]
+        if "items" in value:
+            ref = shown["items_ref"]
+            assert ref == original["result_ref"] + "#/data/value/items"
+            assert resolve({original["result_ref"]: original}, ref) == shown["items"] == value["items"]
+            assert "items_ref" not in value
+        else:
+            assert shown == value
 
 
 @pytest.mark.parametrize("kind,field", [("classification", "nodes"), ("phylogeny", "edges")])

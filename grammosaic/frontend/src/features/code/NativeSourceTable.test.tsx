@@ -73,7 +73,7 @@ it("opens the selected members from their source table and preserves their origi
   vi.spyOn(codeApi, "text").mockImplementation(async (url) => url === "/api/original"
     ? "language,code\nFirst,A\nSecond,B\nThird,C" : "category,n\nBoth,2");
   render(<NativeSourceTable researchId="r" runId="plot" name="counts.csv" rowIndices={[0]}
-    members={[{key:"languages", runId:"original", name:"languages.csv", rows:[0, 2]}]} />);
+    member={{key:"members",runId:"original", name:"languages.csv", rows:[0, 2]}} />);
   fireEvent.click(screen.getByRole("button", {name:"查看所选成员 · 2 条"}));
   await screen.findByRole("cell", {name:"Third"});
   expect(screen.queryByText("Second")).toBeNull();

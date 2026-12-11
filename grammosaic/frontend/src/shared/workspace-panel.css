@@ -1,4 +1,5 @@
 .workspace-panel-host {
+  --floating-right: 24px;
   flex: 0 0 0;
   width: 0;
   min-width: 0;
@@ -50,6 +51,24 @@
 }
 .workspace-auxiliary.expanded {
   width: min(720px, calc(100vw - 80px));
+}
+/* Keep the default floating conversation alongside interactive code figures.
+   Moving the window manually releases the space reserved at its original edge. */
+@media (min-width: 901px) {
+  .workbench:has(> .central-stage .native-code-figure:not([hidden], [hidden] *))
+    > .workspace-panel-host[data-floating-edge="right"]:has(> #workspace-assistant) {
+    --chart-panel-width: var(--floating-width);
+    --chart-panel-limit: 44vw;
+    order: 1;
+    flex-basis: calc(min(var(--chart-panel-width), var(--chart-panel-limit)) + var(--floating-right));
+  }
+  .workbench:has(> .central-stage .native-code-figure:not([hidden], [hidden] *))
+    > .workspace-panel-host[data-floating-edge="right"]:has(> #workspace-assistant.expanded) {
+    --chart-panel-width: 720px;
+  }
+  .workspace-panel-host[data-floating-edge="right"] > #workspace-assistant.floating {
+    max-width: var(--chart-panel-limit, calc(100vw - 80px));
+  }
 }
 .workspace-auxiliary.floating[data-dragging-object] {
   opacity: 0.12;

@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { workspaceApi, type ResearchPath } from "../../shared/api/workspace";
+import { workspaceApi } from "../../shared/api/workspace";
 
 /** Keep a readable graph while one request completes; coalesce newer changes. */
-export function useResearchPath(
+function useHistoryRead<T>(
   research: string,
   version: string,
   active: boolean,
+  load: (research: string, signal?: AbortSignal) => Promise<T>,
 ) {
   const [retry, setRetry] = useState(0);
   const [settled, setSettled] = useState(0);
   const [state, setState] = useState<{
     research: string;
-    value?: ResearchPath;
+    value?: T;
     busy: boolean;
     error: string;
   }>({ research, busy: false, error: "" });
@@ -35,8 +36,7 @@ export function useResearchPath(
       busy: true,
       error: "",
     }));
-    workspaceApi
-      .path(research, controller.signal)
+    load(research, controller.signal)
       .then(
         (value) => {
           if (!controller.signal.aborted)
@@ -57,11 +57,19 @@ export function useResearchPath(
         pending.current = null;
         setSettled((value) => value + 1);
       });
-  }, [research, key, active, settled]);
+  }, [research, key, active, settled, load]);
   return {
     value: state.research === research ? state.value : undefined,
     busy: state.research === research ? state.busy : active,
     error: state.research === research ? state.error : "",
     retry: () => setRetry((value) => value + 1),
   };
+}
+
+export function useResearchPath(research: string, version: string, active: boolean) {
+  return useHistoryRead(research, version, active, workspaceApi.path);
+}
+
+export function useHistoryCatalog(research: string, version: string, active: boolean) {
+  return useHistoryRead(research, version, active, workspaceApi.activityWork);
 }

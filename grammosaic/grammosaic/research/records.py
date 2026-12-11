@@ -436,9 +436,12 @@ def task_citation_index(session, research_id, task_id, output, issued=None):
 
 
 def project_evidence_objects(session, research_id, entries, *, object_ids=None, record_ids=None):
-    """Look up the sealed citation index of selected task judgments; detailed receipts stay on disk."""
+    """Read the sealed citation index of selected task judgments."""
     selected = [entry for entry in entries if record_ids is None or entry.id in record_ids]
-    task_ids = {e.source_task for e in selected if e.id.startswith(f"task:{e.source_task}:") and e.evidence_refs}
+    task_ids = {
+        entry.source_task for entry in selected
+        if entry.id.startswith(f"task:{entry.source_task}:") and entry.evidence_refs
+    }
     indices = dict(session.execute(select(TaskRow.id, TaskRow.payload["citation_locations"]).where(
         TaskRow.research_id == research_id, TaskRow.id.in_(task_ids)
     )).all()) if task_ids else {}
@@ -451,7 +454,28 @@ def project_evidence_objects(session, research_id, entries, *, object_ids=None, 
                     if target not in entry.evidence_objects:
                         entry.evidence_objects.append(target)
         if object_ids is not None:
-            entry.evidence_objects = [target for target in entry.evidence_objects if target.id in object_ids]
+            entry.evidence_objects = [
+                target for target in entry.evidence_objects if target.id in object_ids
+            ]
+
+
+def read_record_relations(session, research, *, targets=None, discussion_target=None):
+    """Resolve original scientific records, corrections and their cited objects for both readers.
+
+    The overview reads the full relation index. A focused assistant turn needs only
+    citation locations for the addressed objects. Neither reader loads source files.
+    """
+    entries = read_records(
+        session, research, discussion_target=discussion_target, include_citations=targets is None
+    )
+    searchable = {
+        target.id
+        for target in targets or ()
+        if target.kind in {"result", "code", "job", "common_sample"}
+    }
+    if searchable:
+        project_evidence_objects(session, research.id, entries, object_ids=searchable)
+    return entries
 
 
 def _scope_assessment(details, discussion_target, *, require_result_binding=False):
@@ -654,25 +678,18 @@ def _reasons(session, research_id):
     return list(grouped.values())
 
 
-def apply_corrections(
-    session, research_id, entries, *, interpretation_origins=None, discussion_target=None
-):
+def _apply_corrections(entries, saved, *, interpretation_origins, discussion_target):
     from grammosaic.assistant.tasks.interpretation_memory import scope_text
 
-    origins = interpretation_origins if interpretation_origins is not None else {}
-    version = 0
-    for row in session.scalars(
-        select(MemoryRow).where(MemoryRow.research_id == research_id).order_by(MemoryRow.revision)
-    ):
-        version = row.revision
-        item = MemoryEntry.from_saved(row.payload)
+    origins = interpretation_origins
+    for payload, item in saved:
         prior = next((e for e in entries if e.id == item.supersedes), None)
         same_evidence = prior is not None and (
             not item.evidence_refs or set(item.evidence_refs) == set(prior.evidence_refs)
         )
         if prior:
             for field in _PRESERVED_SCIENTIFIC_FIELDS:
-                if field not in row.payload:
+                if field not in payload:
                     setattr(item, field, getattr(prior, field))
             if same_evidence and not item.quantity_readings:
                 item.quantity_readings = prior.quantity_readings
@@ -747,19 +764,18 @@ def apply_corrections(
                     )
                 )
         entries.append(item)
-    return version
 
 
-def read_records(session, research, *, discussion_target=None, extra_entries=()):
+def read_records(
+    session, research, *, discussion_target=None, extra_entries=(), include_citations=False,
+):
     entries = list(extra_entries)
-    durable = [
-        MemoryEntry.from_saved(payload)
-        for payload in session.scalars(
-            select(MemoryRow.payload)
-            .where(MemoryRow.research_id == research.id)
-            .order_by(MemoryRow.revision)
-        )
-    ]
+    payloads = session.scalars(
+        select(MemoryRow.payload)
+        .where(MemoryRow.research_id == research.id)
+        .order_by(MemoryRow.revision)
+    ).all()
+    durable = [MemoryEntry.from_saved(payload) for payload in payloads]
     # An already addressed historical claim retains its own correction/relationship
     # identity. Only unreferenced repetitions can disappear from this projection.
     addressed_ids = {
@@ -914,10 +930,14 @@ def read_records(session, research, *, discussion_target=None, extra_entries=())
         origins.update(provenance)
     entries.extend(_guidance(research))
     entries.extend(_reasons(session, research.id))
-    apply_corrections(
-        session,
-        research.id,
+    if include_citations:
+        project_evidence_objects(
+            session, research.id,
+            [entry for entry in entries if entry.record_type == "finding"],
+        )
+    _apply_corrections(
         entries,
+        zip(payloads, durable, strict=True),
         interpretation_origins=origins,
         discussion_target=discussion_target,
     )
@@ -1322,7 +1342,7 @@ def _code_read_runs(observations):
 
 
 def _supporting_artifact_reads(session, research_id, records, targets):
-    """Use only the original locations sealed with the supporting finding."""
+    """Check that a supporting finding cites the exact original location."""
     project_evidence_objects(session, research_id, records)
     return [
         target for target in targets

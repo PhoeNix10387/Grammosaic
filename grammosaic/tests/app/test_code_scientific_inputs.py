@@ -55,7 +55,7 @@ def test_model_input_exports_full_original_design_basis_mappings_and_native_file
     assert (tmp_path / "files" / "model.json").stat().st_mode & 0o222 == 0
 
 
-def test_posterior_exports_original_joint_axes_draws_and_binding_only_in_file(owned, tmp_path):
+def test_posterior_exports_original_joint_draws_and_describes_them_in_receipt(owned, tmp_path):
     receipt, payload = export(
         owned,
         PosteriorInput(kind="posterior", name="posterior.json", result_id="saved-result"),
@@ -74,7 +74,24 @@ def test_posterior_exports_original_joint_axes_draws_and_binding_only_in_file(ow
     assert receipt.rows == 2000
     assert receipt.provenance["sampling_seed"] == original["sampling_seed"]
     assert all(not isinstance(value, (dict, list)) for value in receipt.provenance.values())
-    assert "linear_predictors" not in receipt.model_dump_json()
+    assert receipt.layout["fields"]["posterior"] == "object"
+    objects = receipt.preview["structure"]["objects"]
+    assert objects["axes"]["example_fields"]["linear_predictors"] == {"type": "array", "count": 2}
+    assert "linear_predictors" in objects["posterior"]["fields"]
+    posterior_examples = objects["posterior"]["example_fields"]
+    assert posterior_examples["language_keys"] == {
+        "type": "array",
+        "count": len(original["language_keys"]),
+    }
+    assert all(
+        example == {"type": "array", "count": len(original[key])}
+        for key, example in posterior_examples.items()
+        if isinstance(original[key], list)
+    )
+    assert '"first_item"' not in json.dumps(objects["posterior"])
+    assert json.dumps(original["linear_predictors"], separators=(",", ":")) not in (
+        receipt.model_dump_json()
+    )
 
 
 @pytest.mark.parametrize("kind", ["model_input", "posterior"])

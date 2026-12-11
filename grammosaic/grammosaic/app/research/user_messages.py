@@ -57,7 +57,7 @@ def record_user_message(session, research, task, *, operation_id, text, source="
     event = EventRow(
         task_id=task.id,
         generation=task.generation,
-        payload={"kind": "message", "at": now(), "data": data},
+        payload={"kind": "message", "at": now(), "data": data, "replacement_tracking": True},
     )
     session.add(event)
     session.flush()

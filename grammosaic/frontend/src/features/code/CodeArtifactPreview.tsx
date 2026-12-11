@@ -49,6 +49,7 @@ export function CodeArtifactPreview({
   locateSelection = false,
   visibleRowIndices,
   glottocodeColumn = "glottocode",
+  memberUnit,
   pairingCounts,
 }: {
   pairingCounts?: Record<string, number> | null;
@@ -61,7 +62,8 @@ export function CodeArtifactPreview({
   rowIndices?: number[] | null;
   locateSelection?: boolean;
   visibleRowIndices?: number[];
-  glottocodeColumn?: string;
+  glottocodeColumn?: string | null;
+  memberUnit?: string;
   onReference?: (reference: ResearchObjectReference | null) => void;
 }) {
   const [selected, setSelected] = useState<number[]>(rowIndices ?? []);
@@ -93,10 +95,10 @@ export function CodeArtifactPreview({
     try {
       const [columns = [], ...rows] = csvRows(text);
       const selectable = !!researchId && !!runId;
-      const path = researchId && runId && columns.includes(glottocodeColumn)
+      const path = researchId && runId && glottocodeColumn && columns.includes(glottocodeColumn)
         ? tableDistributionPath(researchId, runId, name, glottocodeColumn) : null;
       if (path && distribution?.path === path) return <SavedSampleDistribution
-        origin="数表" title={name} path={path} source={{researchId: researchId!, runId: runId!, name}} onReference={onReference} rows={distribution.rows} back={() => setDistribution(undefined)} />;
+        origin="数表" title={name} path={path} source={{researchId: researchId!, runId: runId!, name}} onReference={onReference} rows={distribution.rows} memberUnit={memberUnit} back={() => setDistribution(undefined)} />;
       const chosen = selected;
       const chosenRows = new Set(chosen);
       const wholeTable = { kind: "code", run_id: runId!, artifact_name: name } as const;

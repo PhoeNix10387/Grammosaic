@@ -6,6 +6,12 @@ Read the relevant part for the current question:
 
 - `materials/discovery`: concept search, definition checks, and material adoption.
 - `materials/data`: objects, matching, scope, missingness, and actual calculation inputs.
+- `materials/sample-formation`: trace a denominator, explain losses, or compare exploratory and frozen model membership.
+- `materials/pairing`: audit pairing quality, compare alternative correspondences and trace affected analyses.
+- `materials/missingness`: diagnose missing-chart selections, overlapping reasons, original rows and differences in group coverage.
+- `materials/sample-validation`: compare estimates under alternate samples, pairings and weights, or test auxiliary predictions on held-out observed units.
+- `materials/imputation`: nominate auxiliaries, assess missing-unit support, validate and pool a fixed target under explicit missingness assumptions.
+- `materials/uploads`: establish the row unit, keys, missing codes and provenance of an uploaded table before joining or adopting it.
 - `materials/transforms`: the meaning of recoding, derived scales, and dimensional reduction.
 - `materials/measurement-format`: saveable measurements produced through open code.
 

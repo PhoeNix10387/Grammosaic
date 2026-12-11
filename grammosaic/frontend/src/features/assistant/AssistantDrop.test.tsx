@@ -234,6 +234,7 @@ it("keeps attachment overflow in a window and preserves draft, exact objects and
   const dialog = screen.getByRole("dialog", { name: "另 2 项" });
   expect(screen.queryByRole("button", { name: "原对象与技术身份" })).toBeNull();
   expect(dialog.textContent).toContain("GB:3");
+  expect(within(dialog).queryByLabelText("移除引用 1")).toBeNull();
   fireEvent.click(screen.getByLabelText("移除引用 3"));
   expect(remove).toHaveBeenCalledWith(2);
   fireEvent.click(
@@ -242,7 +243,7 @@ it("keeps attachment overflow in a window and preserves draft, exact objects and
     )!,
   );
   fireEvent.click(screen.getByRole("button", { name: "查看变量定义" }));
-  expect(openCard).toHaveBeenCalledWith(original.measurement.id);
+  expect(openCard).toHaveBeenCalledWith("GB:3");
   expect((screen.getByLabelText("助手消息") as HTMLTextAreaElement).value).toBe(
     "保留附件草稿",
   );
@@ -326,7 +327,7 @@ it("shows a quoted viewing object once and keeps both roles when sending", () =>
   }));
 });
 
-it("reveals one prior turn at a time and quotes its answer and selected chart into the existing draft", () => {
+it("previews selected words and their evidence beside the draft, with cancellable attachment and original parent", () => {
   const chart = {
     kind: "code",
     run_id: "run",
@@ -339,7 +340,9 @@ it("reveals one prior turn at a time and quotes its answer and selected chart in
   } as const;
   const tasks = [1, 2, 3].map((id) => ({
     id: String(id), generation: 1, research_id: "r", origin: "user", status: "succeeded",
-    question: `第 ${id} 轮问题`, result: { text: `第 ${id} 轮原话` },
+    question: `第 ${id} 轮问题`, result: {
+      text: id === 2 ? "第 2 轮原话，以及未选中的内容。" : `第 ${id} 轮原话`,
+    },
     references: id === 2 ? [{ request: chart, label: "原对比图", kind: "code" }] : [],
   })) as unknown as Task[];
   const sendDraft = vi.fn(() => new Promise(() => {}));
@@ -361,8 +364,10 @@ it("reveals one prior turn at a time and quotes its answer and selected chart in
     );
   }
   const { container } = render(<Chat />);
+  const excerpt = "第 2 轮原话";
+  const originalAnswer = "第 2 轮原话，以及未选中的内容。";
   expect(screen.getByText("第 3 轮原话")).toBeTruthy();
-  expect(screen.queryByText("第 2 轮原话")).toBeNull();
+  expect(screen.queryByText(originalAnswer)).toBeNull();
   const current = container.querySelector<HTMLElement>(".assistant-current-message")!;
   const output = container.querySelector<HTMLElement>(".assistant-output")!;
   vi.spyOn(current, "getBoundingClientRect")
@@ -370,21 +375,44 @@ it("reveals one prior turn at a time and quotes its answer and selected chart in
     .mockReturnValueOnce({ top: 220 } as DOMRect);
   fireEvent.wheel(output, { deltaY: -80 });
   expect(output.scrollTop).toBe(170);
-  expect(screen.getByText("第 2 轮原话")).toBeTruthy();
   expect(screen.queryByText("第 1 轮原话")).toBeNull();
-  const message = screen.getByText("第 2 轮原话").closest(".assistant-message") as HTMLElement;
-  fireEvent.click(within(message).getByRole("button", { name: "从这里继续讨论" }));
+  const answer = screen.getByText(originalAnswer);
+  const message = answer.closest<HTMLElement>(".assistant-message")!;
+  const discuss = within(message).getByRole("button", { name: "从这里继续讨论" });
+  const quoteSelection = () => {
+    const range = document.createRange();
+    range.setStart(answer.firstChild!, 0);
+    range.setEnd(answer.firstChild!, excerpt.length);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.click(discuss);
+    selection.removeAllRanges();
+  };
+  quoteSelection();
   const input = screen.getByRole("textbox", { name: "助手消息" }) as HTMLTextAreaElement;
-  expect(input.value).toBe("正在起草的问题\n\n> 第 2 轮原话\n\n");
-  expect(screen.getByText("当前查看")).toBeTruthy();
-  expect(screen.getByText("图形 · 所选 2 个对象")).toBeTruthy();
+  const composer = within(input.closest("form")!);
+  expect(input.value).toBe("正在起草的问题");
+  expect(composer.getAllByLabelText("正在回复")).toHaveLength(1);
+  expect(within(composer.getByLabelText("正在回复")).getByText(excerpt)).toBeTruthy();
+  expect(composer.queryByText(originalAnswer)).toBeNull();
+  expect(composer.queryByText("当前查看")).toBeNull();
+  expect(screen.getByText("图形（选中 2 项）")).toBeTruthy();
   expect(screen.getByText("GB:1")).toBeTruthy();
   expect(sendDraft).not.toHaveBeenCalled();
-  fireEvent.change(input, { target: { value: input.value + "想追问原图的两个点" } });
+  fireEvent.click(composer.getByRole("button", { name: "取消引用" }));
+  expect(composer.queryByLabelText("正在回复")).toBeNull();
+  expect(composer.queryByText("图形（选中 2 项）")).toBeNull();
+  expect(composer.getByText("GB:1")).toBeTruthy();
+  expect(composer.getByText("当前查看")).toBeTruthy();
+  expect(input.value).toBe("正在起草的问题");
+  quoteSelection();
+  expect(composer.getAllByText(excerpt)).toHaveLength(1);
+  fireEvent.change(input, { target: { value: "想追问原图的两个点" } });
   fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
   expect(sendDraft).toHaveBeenCalledExactlyOnceWith(
-    "正在起草的问题\n\n> 第 2 轮原话\n\n想追问原图的两个点",
-    { references: [original, chart], viewing: focus, parentTaskId: "2" },
+    "> 第 2 轮原话\n\n想追问原图的两个点",
+    { references: [original, chart], parentTaskId: "2" },
   );
   fireEvent.click(screen.getByRole("button", { name: "查看上一轮" }));
   expect(screen.getByText("第 1 轮原话")).toBeTruthy();
@@ -454,7 +482,7 @@ it("labels selected CSV attachments with their record count without sending", ()
   fireEvent.drop(screen.getByRole("textbox", { name: "助手消息" }), {
     dataTransfer: transfer("r", reference),
   });
-  expect(screen.getByText("数表 · 所选 2 条记录")).toBeTruthy();
+  expect(screen.getByText("objects.csv（选中 2 条记录）")).toBeTruthy();
   expect(add).toHaveBeenCalledExactlyOnceWith(reference);
   expect(send).not.toHaveBeenCalled();
 });
@@ -473,7 +501,7 @@ it("distinguishes a whole file attachment from its code run", () => {
       ]}
     />,
   );
-  expect(screen.getByText("原始数表（整表）")).toBeTruthy();
+  expect(screen.getByText("objects.csv")).toBeTruthy();
   expect(screen.getByText("代码运行")).toBeTruthy();
 });
 

@@ -178,6 +178,17 @@ def connection_facts(value):
     return None
 
 
+def pairing_locator(tool, value):
+    if tool in {"exploration.pairing", "exploration.pairing_compare"} and value.get("scenario_ref"):
+        return {
+            **fields(value, "scenario_ref", "sample_ref", "kind", "exact_only"),
+            "read": {"tool": "exploration.pairing", "arguments": {
+                "scenario_ref": value["scenario_ref"], "view": "overview"
+            }},
+        }
+    return None
+
+
 def scientific_facts(receipt):
     """Only recognized producer shapes contribute facts. Reopening a locator need not copy them."""
     tool = receipt.get("tool")
@@ -215,6 +226,8 @@ def scientific_facts(receipt):
                     measurement_meaning(item, include_codes=len(items) == 1) for item in items
                 ]
             }
+    if located := pairing_locator(tool, value):
+        return {"pairing_scenario": located}
     if tool in {"exploration.sample", "exploration.read"}:
         sample = common_sample_locator(tool, value)
         if sample:

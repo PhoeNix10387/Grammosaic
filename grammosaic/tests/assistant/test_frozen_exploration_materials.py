@@ -145,7 +145,14 @@ def test_explicit_exploration_keeps_send_time_scope(clients, monkeypatch, change
     def empty_selection(assets, population, rows, required):
         assert not rows
         assert list(required) == population.query.sample_column_ids
-        return {"sample_column_ids": required, "members": [], "matching": None, "basis": "language_equal_paired"}
+        return {
+            "sample_column_ids": required,
+            "members": [],
+            "matching": None,
+            "basis": "language_equal_paired",
+            "candidates": [],
+            "candidate_unit": "language_society_pair",
+        }
     monkeypatch.setattr("grammosaic.data.exploration.sampling.select_population_sample", empty_selection)
     from grammosaic.data.exploration.types import (
         DescriptiveSummary,
@@ -219,6 +226,13 @@ def test_explicit_exploration_keeps_send_time_scope(clients, monkeypatch, change
             else v.scope["society_areas"] == []
             for v in current.variables
         )
-        assert calls[-3].family_roots == []
-        assert all(q.society_areas == [] for q in calls[-2:])
+        # A live scoped read and an unscoped formation-source read serve different stages.
+        assert [(q.variables[0], q.family_roots, q.society_areas) for q in calls[3:]] == [
+            ("grambank:Y", [], None),
+            ("grambank:Y", None, None),
+            ("dplace:X", None, []),
+            ("dplace:X", None, None),
+            ("dplace:Z", None, []),
+            ("dplace:Z", None, None),
+        ]
     assert service.get(owner, identity)["bag"] == []

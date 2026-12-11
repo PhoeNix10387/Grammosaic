@@ -2,6 +2,7 @@ from sqlalchemy import (
     JSON,
     LargeBinary,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -66,7 +67,60 @@ class CommonSampleRow(Base):
     members: Mapped[bytes] = mapped_column(LargeBinary)
 
 
-TABLES.append(CommonSampleRow.__table__)
+class SampleFormationPage(Base):
+    __tablename__ = "workspace_sample_formation_pages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["research_id", "sample_ref"],
+            ["workspace_common_samples.research_id", "workspace_common_samples.ref"],
+            ondelete="CASCADE",
+        ),
+    )
+    research_id: Mapped[str] = mapped_column(String, primary_key=True)
+    sample_ref: Mapped[str] = mapped_column(String, primary_key=True)
+    stage: Mapped[str] = mapped_column(String, primary_key=True)
+    column_id: Mapped[str] = mapped_column(String, primary_key=True)
+    start: Mapped[int] = mapped_column(Integer, primary_key=True)
+    rows: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class PairingScenarioRow(Base):
+    __tablename__ = "workspace_pairing_scenarios"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["research_id", "sample_ref"],
+            ["workspace_common_samples.research_id", "workspace_common_samples.ref"],
+            ondelete="CASCADE",
+        ),
+    )
+    research_id: Mapped[str] = mapped_column(String, primary_key=True)
+    ref: Mapped[str] = mapped_column(String, primary_key=True)
+    sample_ref: Mapped[str] = mapped_column(String)
+    overview: Mapped[dict] = mapped_column(JSON)
+
+
+class PairingScenarioPage(Base):
+    __tablename__ = "workspace_pairing_scenario_pages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["research_id", "scenario_ref"],
+            ["workspace_pairing_scenarios.research_id", "workspace_pairing_scenarios.ref"],
+            ondelete="CASCADE",
+        ),
+    )
+    research_id: Mapped[str] = mapped_column(String, primary_key=True)
+    scenario_ref: Mapped[str] = mapped_column(String, primary_key=True)
+    view: Mapped[str] = mapped_column(String, primary_key=True)
+    start: Mapped[int] = mapped_column(Integer, primary_key=True)
+    rows: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+TABLES.extend([
+    CommonSampleRow.__table__,
+    SampleFormationPage.__table__,
+    PairingScenarioRow.__table__,
+    PairingScenarioPage.__table__,
+])
 
 
 class MeasurementDefinitionRow(Base):
@@ -153,6 +207,14 @@ class ModelRequestRow(Base):
     compressed: Mapped[bytes] = mapped_column(LargeBinary)
 
 
+class ModelResponseRow(Base):
+    __tablename__ = "workspace_model_responses"
+    event_id: Mapped[int] = mapped_column(
+        ForeignKey("workspace_task_events.id", ondelete="CASCADE"), primary_key=True
+    )
+    compressed: Mapped[bytes] = mapped_column(LargeBinary)
+
+
 class AttemptRow(Base):
     __tablename__ = "workspace_task_attempts"
     task_id: Mapped[str] = mapped_column(ForeignKey("workspace_tasks.id"), primary_key=True)
@@ -229,7 +291,10 @@ PROPOSAL_START_INDEX = Index(
     sqlite_where=text(PROPOSAL_START_FILTER),
 )
 
-TASK_TABLES = [TaskRow.__table__, EventRow.__table__, ModelRequestRow.__table__, AttemptRow.__table__, ArtifactRow.__table__]
+TASK_TABLES = [
+    TaskRow.__table__, EventRow.__table__, ModelRequestRow.__table__, ModelResponseRow.__table__,
+    AttemptRow.__table__, ArtifactRow.__table__,
+]
 
 
 TABLES += TASK_TABLES
@@ -373,6 +438,29 @@ class CodeRunRow(Base):
 TABLES += [CodeRunRow.__table__]
 
 
+class CodeFileRevisionRow(Base):
+    __tablename__ = "workspace_code_file_revisions"
+    __table_args__ = (UniqueConstraint("research_id", "name", "generation"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE")
+    )
+    name: Mapped[str] = mapped_column(String)
+    generation: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    total_lines: Mapped[int] = mapped_column(Integer)
+    source_run_id: Mapped[str | None] = mapped_column(String)
+    parent_name: Mapped[str | None] = mapped_column(String)
+    parent_revision: Mapped[str | None] = mapped_column(
+        ForeignKey("workspace_code_file_revisions.id")
+    )
+    created_at: Mapped[str] = mapped_column(String)
+    withdrawn: Mapped[bool] = mapped_column(default=False)
+
+
+TABLES += [CodeFileRevisionRow.__table__]
+
+
 class ResearchActivityRow(Base):
     __tablename__ = "workspace_research_activities"
     id: Mapped[str] = mapped_column(String, primary_key=True)
@@ -401,3 +489,18 @@ class ActivitySourceRow(Base):
 
 
 TABLES += [ResearchActivityRow.__table__, ActivitySourceRow.__table__]
+
+
+class TurnChangeRow(Base):
+    __tablename__ = "workspace_turn_changes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE"), index=True
+    )
+    task_id: Mapped[str] = mapped_column(String)
+    generation: Mapped[int] = mapped_column(Integer)
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
+TABLES += [TurnChangeRow.__table__]

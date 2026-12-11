@@ -1,10 +1,53 @@
-"""Build an independent decision from completed local reads, without replaying deliberation."""
+"""Build an independent decision from completed local work."""
 
 import json
 
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _context_update(item):
+    if item.get("role") != "developer" or not isinstance(item.get("content"), str):
+        return False
+    try:
+        payload = json.loads(item["content"])
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and payload.get("source") == "research_context_update"
+
+
+def _observation(source, receipt, *, code_work):
+    identity = source["call_id"]
+    name = source.get("name")
+    if isinstance(name, str):
+        name = name.replace("__", ".")
+    submitted = source.get("arguments")
+    try:
+        arguments = json.loads(submitted)
+    except (ValueError, TypeError):
+        arguments = submitted
+    observation = {"call_id": identity, "tool": name}
+    if (
+        code_work
+        and isinstance(arguments, dict)
+        and (
+            name in {"code.edit", "code.execute"}
+            or (name == "code.workspace" and arguments.get("action") in {"create", "fork"})
+        )
+        and receipt.get("status") == "ok"
+        and (ref := receipt.get("result_ref"))
+    ):
+        # These tools save the dispatched arguments as the observation input.
+        observation["arguments_read"] = {
+            "tool": "evidence.result",
+            "arguments": {"result_ref": ref + "#/input"},
+        }
+    elif code_work and receipt.get("status") in {"invalid_parameters", "unknown_tool", "error"}:
+        observation["arguments"] = submitted
+    else:
+        observation["arguments"] = arguments
+    return {**observation, "receipt": receipt}
 
 
 class ReadSegment:
@@ -15,9 +58,10 @@ class ReadSegment:
         self.context_end = 0
         self.retired_envelope_chars = 0
         self.state_size_change = 0
+        self.code_work = False
 
-    def close(self, events, start):
-        """Only called for host-dispatched reads. Leave any unresolved native suffix intact."""
+    def close(self, events, start, *, code_work=False):
+        """Retire only complete local tool batches. Leave native dependencies intact."""
         if start != self.context_end:
             return
         calls = []
@@ -28,7 +72,7 @@ class ReadSegment:
                 calls.append(item["call_id"])
             elif kind == "function_call_output":
                 result = json.loads(item["output"])
-                if result.get("status", "ok") not in {"ok", "no_matches"}:
+                if not (code_work or self.code_work) and result.get("status", "ok") not in {"ok", "no_matches"}:
                     return
                 # These receipts explicitly point to the state *before* the call.
                 # They must stay next to that edition, even after an expert correction.
@@ -44,6 +88,7 @@ class ReadSegment:
             elif kind != "reasoning":
                 return
         if calls and len(set(calls)) == len(calls) and sorted(calls) == sorted(replies):
+            self.code_work |= code_work
             self.end = len(events)
             self.pending = True
 
@@ -52,13 +97,22 @@ class ReadSegment:
             return [*opening, *events]
         if self.pending:
             # Any delta appended while building this request is already in current.
+            context_end = self.end
+            while context_end < len(events) and _context_update(events[context_end]):
+                context_end += 1
+            if context_end != len(events):
+                return [*opening, *events]
             self.retired_envelope_chars += sum(
                 len(_json(event)) + 1
-                for event in events[self.context_end :]
+                for event in events[self.context_end : context_end]
                 if event.get("type") != "function_call_output"
             )
-            self.context_end = len(events)
+            self.context_end = context_end
             first = json.loads(opening[1]["content"])
+            if self.code_work:
+                from grammosaic.assistant.tasks.followup import continuation_memory_frame
+
+                current = continuation_memory_frame(current)
             if current == first:
                 self.state = opening[1]
             else:
@@ -89,14 +143,7 @@ class ReadSegment:
                 identity = item["call_id"]
                 source = calls[identity]
                 receipt = json.loads(item["output"])
-                observations.append(
-                    {
-                        "call_id": identity,
-                        "tool": source["name"].replace("__", "."),
-                        "arguments": json.loads(source["arguments"]),
-                        "receipt": receipt,
-                    }
-                )
+                observations.append(_observation(source, receipt, code_work=self.code_work))
         # The original question remains a distinct text part. Source prose keeps
         # attachment-level authority; it must never become a developer instruction.
         researcher = opening[-1]

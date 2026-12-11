@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+from .source_catalog import MEASUREMENT_SOURCES
 from .source_tools import source_metadata
 from .tool_response import ENCODING, continuation, json_safe, next_offset
 
 KINDS = {"measurements", "codes", "documents", "sections", "links"}
-SOURCES = {"dplace", "grambank", "wals"}
 
 
 def _supported(database):
-    if database not in SOURCES:
-        raise ValueError("Discovery supports dplace, grambank and wals only")
+    if database not in MEASUREMENT_SOURCES:
+        raise ValueError("Discovery supports " + ", ".join(MEASUREMENT_SOURCES) + " only")
 
 
 def _reject(values):

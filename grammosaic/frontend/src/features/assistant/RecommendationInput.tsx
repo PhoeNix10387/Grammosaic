@@ -10,12 +10,14 @@ export type NextStep = NonNullable<
 export function RecommendationInput({
   steps,
   progressing,
+  independent = false,
   disabled,
   hasDraft,
   onUse,
 }: {
   steps: NextStep[];
   progressing: boolean;
+  independent?: boolean;
   disabled: boolean;
   hasDraft: boolean;
   onUse: (index: number) => void;
@@ -23,8 +25,7 @@ export function RecommendationInput({
   const [replacementIndex, setReplacementIndex] = useState<number>();
   const [primary, ...alternatives] = steps;
   if (!primary) return null;
-  const replacement =
-    replacementIndex === undefined ? undefined : steps[replacementIndex];
+  const multiple = alternatives.length > 0;
   const stepContent = (step: NextStep, index: number) => (
     <>
       {progressing ? (
@@ -33,7 +34,7 @@ export function RecommendationInput({
         <button
           type="button"
           title="填入输入框，编辑后发送"
-          aria-label={`填入输入框：${step.message}`}
+          aria-label={`填入输入框：${step.title}`}
           disabled={disabled}
           className="recommendation-title"
           onClick={() => {
@@ -41,7 +42,10 @@ export function RecommendationInput({
             else onUse(index);
           }}
         >
-          <span className="recommendation-text">{step.message}</span>
+          <span className="recommendation-text">{step.title}</span>
+          {step.reason.trim() !== step.title.trim() && (
+            <span className="recommendation-reason">{step.reason}</span>
+          )}
           <Icon
             name="arrow-right"
             size={16}
@@ -49,49 +53,25 @@ export function RecommendationInput({
           />
         </button>
       )}
-      <p>{step.reason}</p>
-    </>
-  );
-  return (
-    <section
-      className="assistant-recommendation"
-      aria-label={progressing ? "研究接续" : "下一步建议"}
-    >
-      <span className="recommendation-label">
-        {progressing ? "研究接续" : "下一步建议"}
-      </span>
-      {stepContent(primary, 0)}
-      {!progressing && alternatives.length > 0 && (
-        <details>
-          <summary>其他建议</summary>
-          <ul>
-            {alternatives.map((step, index) => (
-              <li key={index}>{stepContent(step, index + 1)}</li>
-            ))}
-          </ul>
-        </details>
+      {progressing && step.reason.trim() !== step.title.trim() && (
+        <p>{step.reason}</p>
       )}
-      {!progressing && replacementIndex !== undefined && replacement && (
+      {!progressing && replacementIndex === index && (
         <div
           className="recommendation-confirmation"
           role="group"
           aria-label="替换草稿"
         >
-          <p>
-            当前有未发送的草稿。使用「{replacement.title}」将替换文字和引用。
-          </p>
+          <p>使用此建议会替换未发送的文字和引用。</p>
           <div>
-            <button
-              type="button"
-              onClick={() => setReplacementIndex(undefined)}
-            >
+            <button type="button" onClick={() => setReplacementIndex(undefined)}>
               保留草稿
             </button>
             <button
               type="button"
               disabled={disabled}
               onClick={() => {
-                onUse(replacementIndex);
+                onUse(index);
                 setReplacementIndex(undefined);
               }}
             >
@@ -99,6 +79,27 @@ export function RecommendationInput({
             </button>
           </div>
         </div>
+      )}
+    </>
+  );
+  return (
+    <section
+      className={`assistant-recommendation${!progressing && !multiple ? " recommendation-inline" : ""}`}
+      aria-label={progressing ? "研究接续" : "下一步建议"}
+    >
+      {(progressing || independent || multiple) && (
+        <span className="recommendation-label">
+          {progressing ? "研究接续" : independent ? "也可以先做" : "接下来可以"}
+        </span>
+      )}
+      {!progressing && multiple ? (
+        <ul>
+          {steps.map((step, index) => (
+            <li key={index}>{stepContent(step, index)}</li>
+          ))}
+        </ul>
+      ) : (
+        stepContent(primary, 0)
       )}
     </section>
   );

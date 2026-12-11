@@ -30,7 +30,10 @@ def test_real_source_projection(database, variable):
         definition = source.definition(variable)
         observations = list(source.observations(definition))
         assert observations
-        from grammosaic.data.measurements.semantics import numeric_measurement
+        from grammosaic.data.measurements.semantics import (
+            compile_interpretation,
+            numeric_measurement,
+        )
 
         assert numeric_measurement(definition) is (variable == "BirdRichness")
         if database == "dplace":
@@ -59,6 +62,17 @@ def test_real_source_projection(database, variable):
             unknown = next(item for item in observations if item.conditions["raw_value"] == "?")
             assert unknown.physical_state == "null"
             assert "?" in definition.value_domain.missing_markers
+            read = compile_interpretation(definition)
+            meaning = read(unknown)
+            assert meaning.semantic == "unknown"
+            assert meaning.support == "source_declared"
+            assert meaning.observation == unknown
+            no_marker = unknown.model_copy(
+                update={"conditions": {**unknown.conditions, "raw_value": ""}}
+            )
+            assert read(no_marker).semantic == "uninterpreted"
+            coded = unknown.model_copy(update={"code": "GB059-0"})
+            assert read(coded).semantic != "unknown"
         if database == "wals":
             assert source.describe(variable)["chapter"]["chapter_id"] == "81"
 

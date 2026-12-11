@@ -298,7 +298,9 @@ def test_task_readers_authorize_by_identity_before_loading_the_requested_object(
             for read in readers(owner, research):
                 with pytest.raises(NotFoundError):
                     read()
-        assert queries and all("workspace_tasks.payload" not in query for query in queries)
+        projections = [query.split("\nFROM ", 1)[0] for query in queries]
+        assert projections
+        assert all("workspace_tasks.payload" not in projection for projection in projections)
     finally:
         event.remove(store.database.engine, "before_cursor_execute", capture)
 

@@ -1,0 +1,64 @@
+.assistant-edit-message {
+  display: grid;
+  gap: 12px;
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface-soft);
+}
+
+.assistant-edit-message h3,
+.assistant-edit-message p {
+  margin: 0;
+}
+
+.assistant-edit-message h3 { font-size: var(--text-body); }
+
+.assistant-edit-message textarea {
+  box-sizing: border-box;
+  min-height: 5.5em;
+  width: 100%;
+  padding: 9px 11px;
+  resize: vertical;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-body);
+  line-height: 1.65;
+}
+
+.assistant-edit-message p {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+
+.assistant-edit-message-actions,
+.assistant-edit-message-references {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.assistant-edit-message-references {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.assistant-edit-message-actions { justify-content: flex-end; }
+
+.assistant-edit-message-actions button[type="button"] {
+  background: transparent;
+  border-color: transparent;
+}
+
+.assistant-edit-message-actions button[type="submit"]:not(:disabled) {
+  color: var(--color-primary);
+  background: var(--color-selected-surface);
+  font-weight: 650;
+}

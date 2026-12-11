@@ -4,7 +4,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 from grammosaic.assistant.tools.contracts import CardInput
-from grammosaic.assistant.tools.handlers.variables import VariablesTools
+from grammosaic.assistant.tools.handlers.variables import VariableSourceRead, VariablesTools
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -45,7 +45,7 @@ def test_card_and_multi_read_keep_original_coding_and_scale():
 
     tools = Reader()
     single = tools.card(None, CardInput(measurement=reference))["value"]
-    multiple = tools.read_variables(None, SimpleNamespace(ids=[card["id"]]))["items"][0]
+    multiple = tools.read_variables(None, VariableSourceRead(ids=[card["id"]]))["items"][0]
     assert single == multiple
     assert single["definition"] == definition
     assert "card" not in single

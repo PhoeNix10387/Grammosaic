@@ -265,6 +265,55 @@
         }
       }
     },
+    "/api/researches/{research_id}/messages/replace": {
+      "post": {
+        "summary": "Replace Message",
+        "operationId": "replace_message_api_researches__research_id__messages_replace_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceUserMessage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/tasks/{task_id}": {
       "get": {
         "summary": "Task",
@@ -2326,6 +2375,101 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SampleDistribution"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/relationships/inputs/{job_id}/sample-membership": {
+      "get": {
+        "summary": "Sample Membership",
+        "operationId": "sample_membership_api_researches__research_id__relationships_inputs__job_id__sample_membership_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "input_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Input Id"
+            }
+          },
+          {
+            "name": "stage",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "wide_rows",
+                "candidates",
+                "included"
+              ],
+              "type": "string",
+              "default": "included",
+              "title": "Stage"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SampleMembershipPage"
                 }
               }
             }
@@ -5463,6 +5607,64 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CodeRun"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/code-runs/{run_id}/scripts/{name}": {
+      "get": {
+        "summary": "Run Script",
+        "operationId": "run_script_api_researches__research_id__code_runs__run_id__scripts__name__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "title": "Response Run Script Api Researches  Research Id  Code Runs  Run Id  Scripts  Name  Get"
                 }
               }
             }
@@ -9178,6 +9380,100 @@
         }
       }
     },
+    "/api/researches/{research_id}/samples/pairing/read": {
+      "post": {
+        "summary": "Pairing Read",
+        "operationId": "pairing_read_api_researches__research_id__samples_pairing_read_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingReview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/samples/pairing/compare": {
+      "post": {
+        "summary": "Pairing Compare",
+        "operationId": "pairing_compare_api_researches__research_id__samples_pairing_compare_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingScenarioEvaluate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/exploration/read": {
       "post": {
         "summary": "Explore",
@@ -10446,6 +10742,16 @@
               }
             ],
             "title": "Finding Titles"
+          },
+          "research_path": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuestionFindings"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -12307,6 +12613,39 @@
         ],
         "title": "CategorySupport"
       },
+      "CellOrigin": {
+        "properties": {
+          "wide_cell": {
+            "$ref": "#/components/schemas/FrozenLocation"
+          },
+          "source_record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "derived_observation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "wide_cell"
+        ],
+        "title": "CellOrigin"
+      },
       "CenteredIndexPrior": {
         "properties": {
           "version": {
@@ -13368,11 +13707,27 @@
             ],
             "title": "Language"
           },
-          "code": {
-            "type": "string",
-            "maxLength": 100000,
-            "minLength": 1,
-            "title": "Code"
+          "workspace_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inherit_inputs_from_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inherit Inputs From Run Id"
           },
           "inputs": {
             "additionalProperties": true,
@@ -13393,6 +13748,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/CommonSampleInput"
+                },
+                {
+                  "$ref": "#/components/schemas/PairingScenarioInput"
                 },
                 {
                   "$ref": "#/components/schemas/AttributesInput"
@@ -13437,6 +13795,7 @@
                   "materials": "#/components/schemas/MaterialsInput",
                   "model_input": "#/components/schemas/ModelInput",
                   "observations": "#/components/schemas/ObservationsInput-Input",
+                  "pairing_scenario": "#/components/schemas/PairingScenarioInput",
                   "phylogeny": "#/components/schemas/PhylogenyInput",
                   "posterior": "#/components/schemas/PosteriorInput",
                   "preparation": "#/components/schemas/PreparationInput-Input",
@@ -13482,6 +13841,19 @@
             "minimum": 1.0,
             "title": "Timeout Seconds",
             "default": 30
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
           }
         },
         "additionalProperties": false,
@@ -13489,8 +13861,7 @@
         "required": [
           "operation_id",
           "title",
-          "language",
-          "code"
+          "language"
         ],
         "title": "CodeCommand"
       },
@@ -14251,11 +14622,27 @@
             ],
             "title": "Language"
           },
-          "code": {
-            "type": "string",
-            "maxLength": 100000,
-            "minLength": 1,
-            "title": "Code"
+          "workspace_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inherit_inputs_from_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inherit Inputs From Run Id"
           },
           "inputs": {
             "additionalProperties": true,
@@ -14276,6 +14663,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/CommonSampleInput"
+                },
+                {
+                  "$ref": "#/components/schemas/PairingScenarioInput"
                 },
                 {
                   "$ref": "#/components/schemas/AttributesInput"
@@ -14320,6 +14710,7 @@
                   "materials": "#/components/schemas/MaterialsInput",
                   "model_input": "#/components/schemas/ModelInput",
                   "observations": "#/components/schemas/ObservationsInput-Output",
+                  "pairing_scenario": "#/components/schemas/PairingScenarioInput",
                   "phylogeny": "#/components/schemas/PhylogenyInput",
                   "posterior": "#/components/schemas/PosteriorInput",
                   "preparation": "#/components/schemas/grammosaic__research__code_inputs__PreparationInput-Output",
@@ -14365,6 +14756,10 @@
             "minimum": 1.0,
             "title": "Timeout Seconds",
             "default": 30
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
           },
           "resolved_operation_basis": {
             "additionalProperties": true,
@@ -15102,10 +15497,38 @@
             "enum": [
               "overview",
               "members",
-              "table"
+              "table",
+              "formation",
+              "levels"
             ],
             "title": "View",
             "default": "overview"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage",
+            "description": "Stage from formation.stages; omit to read just the denominators."
+          },
+          "column_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Id",
+            "description": "Frozen column for levels or a per-material formation stage."
           },
           "column_ids": {
             "anyOf": [
@@ -15379,6 +15802,20 @@
             "type": "object",
             "title": "Columns"
           },
+          "levels": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Levels"
+          },
           "members": {
             "anyOf": [
               {
@@ -15416,6 +15853,33 @@
                 "type": "null"
               }
             ]
+          },
+          "formation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleFormationStages"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "formation_rows": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/JsonValue"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formation Rows"
           }
         },
         "additionalProperties": false,
@@ -18924,6 +19388,22 @@
           "target": {
             "$ref": "#/components/schemas/PathTarget"
           },
+          "artifact_category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "figure",
+                  "table",
+                  "work"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Category"
+          },
           "comparison_progress": {
             "anyOf": [
               {
@@ -19479,6 +19959,23 @@
               }
             ],
             "title": "Cause Groups"
+          },
+          "additional_exclusions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Additional Exclusions"
           }
         },
         "additionalProperties": false,
@@ -20443,6 +20940,119 @@
         ],
         "title": "EditResearch"
       },
+      "EditableUserMessage": {
+        "properties": {
+          "event_id": {
+            "type": "integer",
+            "title": "Event Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "references": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ActivityReference"
+                },
+                {
+                  "$ref": "#/components/schemas/CommonSampleReference"
+                },
+                {
+                  "$ref": "#/components/schemas/ResearchPathReference"
+                },
+                {
+                  "$ref": "#/components/schemas/VisualizationReference"
+                },
+                {
+                  "$ref": "#/components/schemas/CodeReference"
+                },
+                {
+                  "$ref": "#/components/schemas/ReportReference"
+                },
+                {
+                  "$ref": "#/components/schemas/ComparisonReference"
+                },
+                {
+                  "$ref": "#/components/schemas/ReductionReference"
+                },
+                {
+                  "$ref": "#/components/schemas/TransformReference"
+                },
+                {
+                  "$ref": "#/components/schemas/LiteratureReference"
+                },
+                {
+                  "$ref": "#/components/schemas/InputReference"
+                },
+                {
+                  "$ref": "#/components/schemas/VariableReference"
+                },
+                {
+                  "$ref": "#/components/schemas/MaterialReference"
+                },
+                {
+                  "$ref": "#/components/schemas/PlanReference"
+                },
+                {
+                  "$ref": "#/components/schemas/TrialReference-Output"
+                },
+                {
+                  "$ref": "#/components/schemas/ExplorationReference"
+                },
+                {
+                  "$ref": "#/components/schemas/ResultDiscussion"
+                },
+                {
+                  "$ref": "#/components/schemas/PredictiveDiscussion"
+                },
+                {
+                  "$ref": "#/components/schemas/WideDiscussion-Output"
+                },
+                {
+                  "$ref": "#/components/schemas/InclusionDiscussion"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "kind",
+                "mapping": {
+                  "activity": "#/components/schemas/ActivityReference",
+                  "code": "#/components/schemas/CodeReference",
+                  "common_sample": "#/components/schemas/CommonSampleReference",
+                  "comparison": "#/components/schemas/ComparisonReference",
+                  "exploration": "#/components/schemas/ExplorationReference",
+                  "inclusion": "#/components/schemas/InclusionDiscussion",
+                  "input": "#/components/schemas/InputReference",
+                  "literature": "#/components/schemas/LiteratureReference",
+                  "material": "#/components/schemas/MaterialReference",
+                  "plan": "#/components/schemas/PlanReference",
+                  "predictive": "#/components/schemas/PredictiveDiscussion",
+                  "reduction": "#/components/schemas/ReductionReference",
+                  "report": "#/components/schemas/ReportReference",
+                  "research_path": "#/components/schemas/ResearchPathReference",
+                  "result": "#/components/schemas/ResultDiscussion",
+                  "transform": "#/components/schemas/TransformReference",
+                  "trial": "#/components/schemas/TrialReference-Output",
+                  "variable": "#/components/schemas/VariableReference",
+                  "visualization": "#/components/schemas/VisualizationReference",
+                  "wide": "#/components/schemas/WideDiscussion-Output"
+                }
+              }
+            },
+            "type": "array",
+            "title": "References"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "event_id",
+          "text",
+          "references"
+        ],
+        "title": "EditableUserMessage"
+      },
       "Eligibility": {
         "properties": {
           "wide_rows": {
@@ -20586,6 +21196,31 @@
           "id"
         ],
         "title": "ExcludeResearchObject"
+      },
+      "Exclusion": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "variable_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variable Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "Exclusion"
       },
       "ExecutionInput": {
         "properties": {
@@ -21807,6 +22442,20 @@
               }
             ]
           },
+          "missing_diagnosis": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Diagnosis"
+          },
           "coverage_scope": {
             "type": "string",
             "const": "query",
@@ -21949,6 +22598,13 @@
             "type": "string",
             "title": "Column Id",
             "default": ""
+          },
+          "input_sources": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/InputObservationSource"
+            },
+            "type": "object",
+            "title": "Input Sources"
           },
           "column_name": {
             "anyOf": [
@@ -22812,6 +23468,34 @@
         ],
         "title": "FileContent"
       },
+      "FindingEvidence": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "figure",
+              "table",
+              "work"
+            ],
+            "title": "Kind"
+          },
+          "target": {
+            "$ref": "#/components/schemas/PathTarget"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "kind",
+          "target"
+        ],
+        "title": "FindingEvidence"
+      },
       "FormulaMethod": {
         "properties": {
           "kind": {
@@ -23190,6 +23874,10 @@
       },
       "GroupProgress": {
         "properties": {
+          "baseline_readable": {
+            "type": "boolean",
+            "title": "Baseline Readable"
+          },
           "result_ids": {
             "items": {
               "type": "string"
@@ -23213,6 +23901,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "baseline_readable",
           "result_ids",
           "total",
           "presented_at",
@@ -25587,6 +26276,32 @@
         ],
         "title": "IndexTermView"
       },
+      "InputObservationSource": {
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/SourceBinding"
+            },
+            "type": "array",
+            "title": "Bindings"
+          },
+          "execution_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "InputObservationSource",
+        "description": "Frozen source bindings or generating execution for one direct input measurement."
+      },
       "InputReference": {
         "properties": {
           "kind": {
@@ -25696,6 +26411,16 @@
           },
           "sample": {
             "$ref": "#/components/schemas/Eligibility"
+          },
+          "sample_formation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleFormationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "design": {
             "$ref": "#/components/schemas/DesignReview"
@@ -27847,6 +28572,145 @@
         ],
         "title": "MeasurementReading"
       },
+      "Member": {
+        "properties": {
+          "language_object_key": {
+            "type": "string",
+            "title": "Language Object Key"
+          },
+          "society_object_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Object Key"
+          },
+          "original_language_id": {
+            "type": "string",
+            "title": "Original Language Id"
+          },
+          "original_society_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Society Id"
+          },
+          "language_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language Name"
+          },
+          "society_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Name"
+          },
+          "family_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Family Root"
+          },
+          "society_area": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Area"
+          },
+          "wide_record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Wide Record Ids"
+          },
+          "correspondence_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Correspondence Ids"
+          },
+          "origin_rows": {
+            "items": {
+              "$ref": "#/components/schemas/FrozenLocation"
+            },
+            "type": "array",
+            "title": "Origin Rows"
+          },
+          "cell_origins": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/CellOrigin"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Cell Origins"
+          },
+          "exclusions": {
+            "items": {
+              "$ref": "#/components/schemas/Exclusion"
+            },
+            "type": "array",
+            "title": "Exclusions"
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "language_object_key",
+          "original_language_id",
+          "wide_record_ids",
+          "correspondence_ids",
+          "origin_rows",
+          "cell_origins",
+          "exclusions"
+        ],
+        "title": "Member"
+      },
       "MemoryBinding": {
         "properties": {
           "analysis_contract": {
@@ -29064,7 +29928,7 @@
             "type": "string",
             "minLength": 1,
             "title": "Reason",
-            "description": "Which uncertainty this choice would resolve, in terms meaningful to the researcher"
+            "description": "Why this choice is useful now and how its outcome could change the interpretation or subsequent research decision"
           },
           "message": {
             "type": "string",
@@ -29565,6 +30429,97 @@
           "value"
         ],
         "title": "OutputsUpdate"
+      },
+      "OverviewFinding": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "judgment_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "hypothesis",
+                  "observation",
+                  "interpretation"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgment Kind"
+          },
+          "qualification": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qualification"
+          },
+          "evidence_scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Scope"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          },
+          "activity_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Activity Ids"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/FindingEvidence"
+            },
+            "type": "array",
+            "title": "Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "summary",
+          "question",
+          "limitations",
+          "activity_ids",
+          "evidence"
+        ],
+        "title": "OverviewFinding"
       },
       "OwnedAvailability": {
         "properties": {
@@ -30488,6 +31443,223 @@
           "uncertainty"
         ],
         "title": "PairedScoreSemantics"
+      },
+      "PairingChange": {
+        "properties": {
+          "society_key": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Society Key",
+            "description": "Original D-PLACE society object key."
+          },
+          "language_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language Key",
+            "description": "Original key in the baseline language source, or null to leave it unpaired."
+          },
+          "basis": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Basis",
+            "description": "Reason for this assignment or for withholding it."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "society_key",
+          "language_key",
+          "basis"
+        ],
+        "title": "PairingChange"
+      },
+      "PairingReview": {
+        "properties": {
+          "view": {
+            "type": "string",
+            "enum": [
+              "quality",
+              "evidence",
+              "overview",
+              "members",
+              "changes",
+              "groups",
+              "impacts",
+              "code_impacts"
+            ],
+            "title": "View",
+            "default": "quality"
+          },
+          "sample_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Ref",
+            "description": "Original paired sample for quality or evidence."
+          },
+          "scenario_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Ref",
+            "description": "Saved comparison for all other views."
+          },
+          "quality_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Group",
+            "description": "Page a named group from quality."
+          },
+          "society_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Key",
+            "description": "Society from the sample, for evidence."
+          },
+          "language_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 100,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language Keys",
+            "description": "Specific languages to inspect, including unselected alternatives."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 20
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PairingReview"
+      },
+      "PairingScenarioEvaluate": {
+        "properties": {
+          "sample_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Sample Ref",
+            "description": "Original unrestricted paired sample."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "alternative",
+              "expert_correction"
+            ],
+            "title": "Kind",
+            "default": "alternative"
+          },
+          "decision_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Ref",
+            "description": "Verbatim researcher decision authorizing the proposed expert corrections."
+          },
+          "exact_only": {
+            "type": "boolean",
+            "title": "Exact Only",
+            "description": "Compare the baseline with only its fixed exact Glottocode assignments.",
+            "default": false
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/PairingChange"
+            },
+            "type": "array",
+            "title": "Changes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sample_ref"
+        ],
+        "title": "PairingScenarioEvaluate"
+      },
+      "PairingScenarioInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "const": "pairing_scenario",
+            "title": "Kind"
+          },
+          "scenario_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Scenario Ref",
+            "description": "Saved pairing comparison with both member sets, observations and weights."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "scenario_ref"
+        ],
+        "title": "PairingScenarioInput"
       },
       "ParameterESS": {
         "properties": {
@@ -34140,6 +35312,19 @@
           "context": {
             "$ref": "#/components/schemas/ActionContext"
           },
+          "researcher_action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "upload_file"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Researcher Action",
+            "description": "Use upload_file when the researcher needs to supply a file for this question."
+          },
           "rationale": {
             "anyOf": [
               {
@@ -34250,8 +35435,62 @@
         ],
         "title": "QueryBranch"
       },
+      "QuestionFindings": {
+        "properties": {
+          "research_id": {
+            "type": "string",
+            "title": "Research Id"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/OverviewFinding"
+            },
+            "type": "array",
+            "title": "Findings"
+          },
+          "pending_judgments": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Judgments"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "research_id",
+          "question",
+          "findings"
+        ],
+        "title": "QuestionFindings"
+      },
       "QuestionOut": {
         "properties": {
+          "researcher_action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "upload_file"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Researcher Action",
+            "description": "Use upload_file when the researcher needs to supply a file for this question."
+          },
           "rationale": {
             "anyOf": [
               {
@@ -35436,6 +36675,128 @@
         ],
         "title": "RenameMaterial"
       },
+      "ReplaceUserMessage": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "event_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Event Id"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "references": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ActivityReference"
+                },
+                {
+                  "$ref": "#/components/schemas/CommonSampleReference"
+                },
+                {
+                  "$ref": "#/components/schemas/ResearchPathReference"
+                },
+                {
+                  "$ref": "#/components/schemas/VisualizationReference"
+                },
+                {
+                  "$ref": "#/components/schemas/CodeReference"
+                },
+                {
+                  "$ref": "#/components/schemas/ReportReference"
+                },
+                {
+                  "$ref": "#/components/schemas/ComparisonReference"
+                },
+                {
+                  "$ref": "#/components/schemas/ReductionReference"
+                },
+                {
+                  "$ref": "#/components/schemas/TransformReference"
+                },
+                {
+                  "$ref": "#/components/schemas/LiteratureReference"
+                },
+                {
+                  "$ref": "#/components/schemas/InputReference"
+                },
+                {
+                  "$ref": "#/components/schemas/VariableReference"
+                },
+                {
+                  "$ref": "#/components/schemas/MaterialReference"
+                },
+                {
+                  "$ref": "#/components/schemas/PlanReference"
+                },
+                {
+                  "$ref": "#/components/schemas/TrialReference-Input"
+                },
+                {
+                  "$ref": "#/components/schemas/ExplorationReference"
+                },
+                {
+                  "$ref": "#/components/schemas/ResultDiscussion"
+                },
+                {
+                  "$ref": "#/components/schemas/PredictiveDiscussion"
+                },
+                {
+                  "$ref": "#/components/schemas/WideDiscussion-Input"
+                },
+                {
+                  "$ref": "#/components/schemas/InclusionDiscussion"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "kind",
+                "mapping": {
+                  "activity": "#/components/schemas/ActivityReference",
+                  "code": "#/components/schemas/CodeReference",
+                  "common_sample": "#/components/schemas/CommonSampleReference",
+                  "comparison": "#/components/schemas/ComparisonReference",
+                  "exploration": "#/components/schemas/ExplorationReference",
+                  "inclusion": "#/components/schemas/InclusionDiscussion",
+                  "input": "#/components/schemas/InputReference",
+                  "literature": "#/components/schemas/LiteratureReference",
+                  "material": "#/components/schemas/MaterialReference",
+                  "plan": "#/components/schemas/PlanReference",
+                  "predictive": "#/components/schemas/PredictiveDiscussion",
+                  "reduction": "#/components/schemas/ReductionReference",
+                  "report": "#/components/schemas/ReportReference",
+                  "research_path": "#/components/schemas/ResearchPathReference",
+                  "result": "#/components/schemas/ResultDiscussion",
+                  "transform": "#/components/schemas/TransformReference",
+                  "trial": "#/components/schemas/TrialReference-Input",
+                  "variable": "#/components/schemas/VariableReference",
+                  "visualization": "#/components/schemas/VisualizationReference",
+                  "wide": "#/components/schemas/WideDiscussion-Input"
+                }
+              }
+            },
+            "type": "array",
+            "title": "References"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "event_id",
+          "text"
+        ],
+        "title": "ReplaceUserMessage"
+      },
       "ReportDelivery": {
         "properties": {
           "research_id": {
@@ -35622,6 +36983,13 @@
             "type": "array",
             "title": "Final Review Limitations"
           },
+          "judgment_updates": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReportJudgmentUpdate"
+            },
+            "type": "object",
+            "title": "Judgment Updates"
+          },
           "narrative": {
             "anyOf": [
               {
@@ -35674,6 +37042,11 @@
       },
       "ReportJudgmentUpdate": {
         "properties": {
+          "needs_review": {
+            "type": "boolean",
+            "title": "Needs Review",
+            "default": false
+          },
           "current_id": {
             "type": "string",
             "title": "Current Id"
@@ -37001,6 +38374,13 @@
             "type": "array",
             "title": "Code Targets"
           },
+          "cited_code_targets": {
+            "items": {
+              "$ref": "#/components/schemas/RecordTarget"
+            },
+            "type": "array",
+            "title": "Cited Code Targets"
+          },
           "limitations": {
             "items": {
               "type": "string"
@@ -37744,6 +39124,7 @@
               "context",
               "sample",
               "common_sample",
+              "pairing_scenario",
               "observations",
               "source_table",
               "attributes",
@@ -37794,6 +39175,18 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Layout"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview"
           },
           "read_examples": {
             "additionalProperties": {
@@ -38588,6 +39981,11 @@
             ],
             "title": "Record Id"
           },
+          "needs_review": {
+            "type": "boolean",
+            "title": "Needs Review",
+            "default": false
+          },
           "previous_title": {
             "anyOf": [
               {
@@ -39093,6 +40491,135 @@
         ],
         "title": "SampleDistribution"
       },
+      "SampleFormationStage": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "column_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Id"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "language_count": {
+            "type": "integer",
+            "title": "Language Count"
+          },
+          "society_count": {
+            "type": "integer",
+            "title": "Society Count"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
+          "total_weight": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Weight"
+          },
+          "exclusion_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Exclusion Counts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "unit",
+          "count",
+          "language_count",
+          "society_count"
+        ],
+        "title": "SampleFormationStage"
+      },
+      "SampleFormationStages": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "weighting": {
+            "type": "string",
+            "title": "Weighting"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/SampleFormationStage"
+            },
+            "type": "array",
+            "title": "Stages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "weighting",
+          "stages"
+        ],
+        "title": "SampleFormationStages"
+      },
+      "SampleFormationSummary": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "const": "model-sample-formation-v1",
+            "title": "Version",
+            "default": "model-sample-formation-v1"
+          },
+          "source_preparation_id": {
+            "type": "string",
+            "title": "Source Preparation Id"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/StageSummary"
+            },
+            "type": "array",
+            "title": "Stages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_preparation_id",
+          "stages"
+        ],
+        "title": "SampleFormationSummary"
+      },
       "SampleMatchingBinding": {
         "properties": {
           "language_source": {
@@ -39252,6 +40779,58 @@
           "object_keys"
         ],
         "title": "SampleMemberIdentity"
+      },
+      "SampleMembershipPage": {
+        "properties": {
+          "input_id": {
+            "type": "string",
+            "title": "Input Id"
+          },
+          "source_preparation_id": {
+            "type": "string",
+            "title": "Source Preparation Id"
+          },
+          "denominator": {
+            "$ref": "#/components/schemas/StageSummary"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "input_id",
+          "source_preparation_id",
+          "denominator",
+          "offset",
+          "limit",
+          "rows"
+        ],
+        "title": "SampleMembershipPage"
       },
       "SampleSupport": {
         "properties": {
@@ -41587,6 +43166,72 @@
         ],
         "title": "Specification"
       },
+      "StageSummary": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "wide_rows",
+              "candidates",
+              "included"
+            ],
+            "title": "Stage"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "wide_record",
+              "language",
+              "language_society_pair"
+            ],
+            "title": "Unit"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Count"
+          },
+          "language_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Language Count"
+          },
+          "society_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Society Count"
+          },
+          "total_weight": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Weight"
+          },
+          "exclusion_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Exclusion Counts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "unit",
+          "count",
+          "language_count",
+          "society_count",
+          "exclusion_counts"
+        ],
+        "title": "StageSummary"
+      },
       "StartCommonSample": {
         "properties": {
           "operation_id": {
@@ -42787,6 +44432,13 @@
             "type": "array",
             "title": "Products"
           },
+          "reply_links": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PathTarget"
+            },
+            "type": "object",
+            "title": "Reply Links"
+          },
           "worker_continuation_task_id": {
             "anyOf": [
               {
@@ -42865,6 +44517,26 @@
               }
             ],
             "title": "Delegation Id"
+          },
+          "interrupted_work": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActionContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "work_resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "background_delivery": {
             "type": "boolean",
@@ -43265,6 +44937,23 @@
       },
       "TaskResult": {
         "properties": {
+          "interrupted_work_disposition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "continue",
+                  "fulfilled",
+                  "superseded",
+                  "stopped"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interrupted Work Disposition"
+          },
           "discussion_only": {
             "anyOf": [
               {
@@ -43551,6 +45240,13 @@
             "type": "array",
             "title": "Products"
           },
+          "reply_links": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PathTarget"
+            },
+            "type": "object",
+            "title": "Reply Links"
+          },
           "worker_continuation_task_id": {
             "anyOf": [
               {
@@ -43629,6 +45325,26 @@
               }
             ],
             "title": "Delegation Id"
+          },
+          "interrupted_work": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActionContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "work_resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "background_delivery": {
             "type": "boolean",
@@ -43787,6 +45503,16 @@
             "type": "string",
             "title": "Input Question",
             "default": ""
+          },
+          "editable_message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EditableUserMessage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -46605,6 +48331,19 @@
       },
       "ViewSource": {
         "properties": {
+          "member_unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Unit",
+            "description": "What one original member row represents, when known. A mark's unit describes the plotted object separately."
+          },
           "glottocode_column": {
             "anyOf": [
               {
@@ -46616,7 +48355,7 @@
               }
             ],
             "title": "Glottocode Column",
-            "description": "CSV column containing the member language Glottocode. Defaults to glottocode for sample_members."
+            "description": "Optional CSV column containing member Glottocodes. A column named glottocode is recognized automatically when present."
           },
           "member_group": {
             "anyOf": [
@@ -46634,7 +48373,7 @@
           "sample_members": {
             "type": "boolean",
             "title": "Sample Members",
-            "description": "True when these exact CSV records identify the subjects represented by this mark, using a glottocode column. Supporting evidence alone does not establish membership."
+            "description": "True when these exact CSV records identify the subjects represented by this mark. A language key enables geographic and family exploration."
           },
           "run_id": {
             "anyOf": [
@@ -47420,31 +49159,49 @@
       },
       "VisualSourceSnapshot": {
         "properties": {
-          "glottocode_column": {
+          "member_unit": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Glottocode Column"
+            "title": "Member Unit",
+            "description": "What one original member row represents, when known. A mark's unit describes the plotted object separately."
+          },
+          "glottocode_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glottocode Column",
+            "description": "Optional CSV column containing member Glottocodes. A column named glottocode is recognized automatically when present."
           },
           "member_group": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Member Group"
+            "title": "Member Group",
+            "description": "Optional label for this subset of sample_members, e.g. the outcome category within a denominator."
           },
           "sample_members": {
             "type": "boolean",
-            "title": "Sample Members"
+            "title": "Sample Members",
+            "description": "True when these exact CSV records identify the subjects represented by this mark. A language key enables geographic and family exploration."
           },
           "reference": {
             "$ref": "#/components/schemas/CodeReference"
@@ -48792,6 +50549,35 @@
         ],
         "title": "WideSummaryRequest"
       },
+      "WorkResolution": {
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Generation"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "fulfilled",
+              "superseded",
+              "stopped"
+            ],
+            "title": "Disposition"
+          },
+          "by": {
+            "$ref": "#/components/schemas/ActionContext"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "generation",
+          "disposition",
+          "by"
+        ],
+        "title": "WorkResolution"
+      },
       "WorkspacePlan": {
         "properties": {
           "title": {
@@ -48922,6 +50708,29 @@
           "preparation"
         ],
         "title": "WorkspacePlanStartOut"
+      },
+      "WorkspaceSnapshot": {
+        "properties": {
+          "entry": {
+            "type": "string",
+            "title": "Entry"
+          },
+          "files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "minProperties": 1,
+            "title": "Files"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entry",
+          "files"
+        ],
+        "title": "WorkspaceSnapshot"
       },
       "grammosaic__app__preparations__contracts__PreparationInput": {
         "properties": {

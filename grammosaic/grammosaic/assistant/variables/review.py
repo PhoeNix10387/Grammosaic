@@ -131,7 +131,7 @@ def review_groups(reviews, results, *, measurement_references=None):
         for description in [*review.candidates, *review.adjacent_candidates]:
             identity = description.measurement_id
             if identity not in issued or identity in seen:
-                raise ValueError("Candidate must be a unique issued Grambank/WALS/D-PLACE variable")
+                raise ValueError("Candidate must be a unique issued measurement from the discovery catalogue")
             seen.add(identity)
             item, ref, read, query = issued[identity]
             card = item.get("card", {}) if not read else {}

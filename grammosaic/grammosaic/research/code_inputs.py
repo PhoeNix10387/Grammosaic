@@ -5,6 +5,8 @@ import csv
 import hashlib
 import io
 import json
+import math
+from itertools import islice
 from typing import Annotated, Literal
 
 from pydantic import AliasChoices, Field, model_validator
@@ -76,6 +78,11 @@ class CommonSampleInput(NamedInput):
     kind: Literal["common_sample"]
     sample_ref: str = Field(min_length=1, description="Mount exact previously evaluated members, with original identities and values.")
     weighting: Literal["members", "equal_language"] = "members"
+
+
+class PairingScenarioInput(NamedInput):
+    kind: Literal["pairing_scenario"]
+    scenario_ref: str = Field(min_length=1, description="Saved pairing comparison with both member sets, observations and weights.")
 
 
 class AttributesInput(NamedInput):
@@ -174,6 +181,7 @@ CodeFileInput = Annotated[
     | ObservationsInput
     | SourceTableInput
     | CommonSampleInput
+    | PairingScenarioInput
     | AttributesInput
     | MatchingInput
     | PhylogenyInput
@@ -204,6 +212,7 @@ class ResolvedCodeFile(Model):
         "context",
         "sample",
         "common_sample",
+        "pairing_scenario",
         "observations",
         "source_table",
         "attributes",
@@ -223,6 +232,7 @@ class ResolvedCodeFile(Model):
     rows: int | None = None
     provenance: dict
     layout: dict = Field(default_factory=dict)
+    preview: dict | None = None
     read_examples: dict[str, str] = Field(default_factory=dict)
 
 
@@ -337,7 +347,7 @@ def file_layout(data, fmt):
     if fmt == "json":
         try:
             return json_layout(json.loads(data))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
             # User artifacts may declare JSON while containing other bytes.
             return {"type": "unparsed", "declared_format": fmt}
     if fmt in {"csv", "tsv"}:
@@ -346,9 +356,91 @@ def file_layout(data, fmt):
                 io.StringIO(data.decode("utf-8-sig")), delimiter="\t" if fmt == "tsv" else ","
             )
             return {"type": "table", "columns": reader.fieldnames or [], "cell_type": "string"}
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, csv.Error):
             return {"type": "unparsed", "declared_format": fmt}
     return {"type": "file", "format": fmt}
+
+
+def preview_value(value, depth=0):
+    """Small samples of complete values, with structure and omissions made explicit."""
+    if isinstance(value, dict):
+        fields = [key for key in islice(value, 12) if len(key) <= 100]
+        view = {"type": "object", "field_count": len(value), "fields": fields}
+        if depth < 3:
+            view["example_fields"] = {
+                key: preview_value(value[key], depth + 1)
+                for key in fields[:6]
+                if isinstance(value[key], (list, dict)) or depth > 0
+            }
+        return view
+    if isinstance(value, list):
+        view = {"type": "array", "count": len(value)}
+        if value and depth < 3:
+            view["first_item"] = preview_value(value[0], depth + 1)
+        return view
+    if isinstance(value, str) and len(value) > 120:
+        return {"type": "string", "characters": len(value), "omitted": True}
+    if isinstance(value, float) and not math.isfinite(value):
+        return {"type": "number", "omitted": True}
+    return value
+
+
+def file_preview(data, fmt, payload=None):
+    if fmt == "json":
+        try:
+            value = json.loads(data) if payload is None else payload
+        except (ValueError, RecursionError):
+            return {"status": "unavailable", "reason": "unsupported_json"}
+        if isinstance(value, dict):
+            # Name actual top-level collections independently of metadata order.
+            view = preview_value(value, depth=3)
+            view["collections"] = {
+                key: preview_value(items, depth=0)
+                for key, items in islice(
+                    ((key, items) for key, items in value.items()
+                     if len(key) <= 100 and isinstance(items, list)), 6
+                )
+            }
+            view["objects"] = {
+                key: preview_value(value[key], depth=2)
+                for key in view["fields"][:6] if isinstance(value[key], dict)
+            }
+        else:
+            view = preview_value(value)
+        if len(json.dumps(view, ensure_ascii=False)) > 6000:
+            collections = view.get("collections")
+            view = preview_value(value, depth=3)
+            if collections:
+                view["collections"] = {
+                    key: {"type": item["type"], "count": item["count"]}
+                    for key, item in collections.items()
+                }
+            view["examples_omitted"] = True
+        return {"status": "available", "structure": view}
+    if fmt in {"csv", "tsv"}:
+        try:
+            reader = csv.reader(
+                io.StringIO(data.decode("utf-8-sig"), newline=""),
+                delimiter="\t" if fmt == "tsv" else ",",
+            )
+            columns = next(reader, [])
+            positions = list(islice((i for i, name in enumerate(columns) if len(name) <= 100), 12))
+            view = {
+                "status": "available",
+                "column_count": len(columns),
+                "columns": [{"position": i, "name": columns[i]} for i in positions],
+            }
+            try:
+                view["first_rows"] = [
+                    {str(i): preview_value(row[i]) for i in positions if i < len(row)}
+                    for row in islice(reader, 2)
+                ]
+            except csv.Error:
+                view["rows_unavailable"] = True
+            return view
+        except (UnicodeDecodeError, csv.Error):
+            return {"status": "unavailable", "reason": "unsupported_table"}
+    return None
 
 
 class CodeValueInput(Model):
@@ -378,15 +470,20 @@ def resolve_files(service, owner, research_id, requests, directory):
     directory.mkdir()
     resolved = []
     populations = {}
+    previous_files = {}
     foundation = None
     connections = None
     for item in requests:
         if item.kind == "run_input":
-            prior = code.read_run(service, owner, research_id, item.run_id)
-            original = next((f for f in prior.resolved_files if f.name == item.name), None)
+            if item.run_id not in previous_files:
+                fields = code.read_run_fields(service, owner, research_id, item.run_id, "resolved_files")
+                previous_files[item.run_id] = {
+                    f["name"]: ResolvedCodeFile.model_validate(f) for f in fields["resolved_files"]
+                }
+            original = previous_files[item.run_id].get(item.name)
             if original is None:
-                raise InvalidInputError(f"Choose a resolved_files name from run {prior.id}")
-            path = code._safe_file(code._root(service, prior.id) / "files", original.name)
+                raise InvalidInputError(f"Choose a resolved_files name from run {item.run_id}")
+            path = code._safe_file(code._root(service, item.run_id) / "files", original.name)
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != original.sha256:
                 raise ConflictError("Saved code input changed")
@@ -394,6 +491,8 @@ def resolve_files(service, owner, research_id, requests, directory):
             target.write_bytes(data)
             target.chmod(0o444)
             # Downstream adoption and sample readers use the original kind and provenance.
+            if original.preview is None:
+                original = original.model_copy(update={"preview": file_preview(data, original.format)})
             resolved.append(original)
             continue
         rows = None
@@ -492,6 +591,15 @@ def resolve_files(service, owner, research_id, requests, directory):
                 provenance["row_meaning"] = payload["candidate_unit"]
                 provenance["matching"] = payload["matching"]
                 rows = payload["counts"]["candidate_units"]
+            data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+            fmt = "json"
+        elif item.kind == "pairing_scenario":
+            from grammosaic.research.pairing_review import scenario_data
+
+            overview, members = scenario_data(service, owner, research_id, item.scenario_ref, "members")
+            payload = {"overview": overview, "members": members}
+            provenance = {key: overview[key] for key in ("sample_ref", "scenario_ref", "matching", "read_assets_id")}
+            rows = len(members)
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
         elif item.kind == "common_sample":
@@ -701,7 +809,9 @@ def resolve_files(service, owner, research_id, requests, directory):
                             "row_index": index, "values": values, "memberships": [],
                         })
                         membership = {"mark_id": mark.id, "group": source.member_group,
-                                      "glottocode_column": source.glottocode_column or "glottocode"}
+                                      "glottocode_column": source.glottocode_column}
+                        if source.member_unit:
+                            membership["member_unit"] = source.member_unit
                         if membership not in row["memberships"]:
                             row["memberships"].append(membership)
             for table in tables.values():
@@ -778,6 +888,7 @@ def resolve_files(service, owner, research_id, requests, directory):
                 rows=rows,
                 provenance=provenance,
                 layout=layout,
+                preview=file_preview(data, fmt, payload),
                 read_examples=read_examples("/work/files/" + item.name, fmt),
             )
         )

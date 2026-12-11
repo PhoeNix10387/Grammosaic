@@ -1,0 +1,9 @@
+# How a sample was formed
+
+The question determines which observations count. Identify whom the measurement applies to and which observed cases could support or challenge the claim. A related measurement may encode the same fact; check its definition before treating it as independent evidence. Count in the unit of the comparison (source observations, languages, societies or weighted contributions).
+
+For a saved common sample, read its original sample_ref with exploration.sample. The formation overview names each stage, its unit and the material column when applicable. To explain a loss, page that stage with view=formation, its stage and its column_id as supplied. Read original records or derivations for the members at issue. A source record may have a missing value; an object in scope can have no source observation. Candidate membership does not establish an accepted correspondence. Multiple missing measurements can exclude the same member only once. Before reporting a difference between counts, check that both count the same unit and that one set is a subset of the other.
+
+For a fitted result, follow its input job to analysis.input. Use analysis.contributions with a returned formation stage for the original wide rows, candidate rows or included input. The frozen input determines the comparison, contribution weights and data-dependent exclusions. Where one language contributes several societies, identify both counts and the language's total weight. When checking consistency with an exploration, compare the actual endpoint keys, material definitions and eligibility conditions. Equal totals alone cannot identify the same members.
+
+Give the researcher the size that matters for their comparison, where membership changed, and which saved members show why. Read further evidence where the choice or explanation depends on it.

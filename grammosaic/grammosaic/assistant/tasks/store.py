@@ -40,9 +40,12 @@ from grammosaic.app.research.discussion_contracts import (
     ResearchObjectSnapshot,
 )
 from grammosaic.app.research.user_messages import UserMessage
-from grammosaic.app.storage import ArtifactRow, EventRow, ModelRequestRow, ReceiptRecord, ResearchRecord, TaskRow
+from grammosaic.app.storage import (
+    ArtifactRow, EventRow, ModelRequestRow, ModelResponseRow, ReceiptRecord, ResearchRecord, TaskRow,
+)
+from grammosaic.assistant.tasks.interjections import InterruptionDisposition, WorkResolution
 from grammosaic.assistant.tasks.preparation_overview import PreparationOverview
-from grammosaic.assistant.tasks.usage import ResearchUsage
+from grammosaic.assistant.tasks.usage import ResearchUsage, is_codex_receipt
 from grammosaic.assistant.tools.contracts import (
     FactExplanation,
     LiteratureSynthesis,
@@ -61,12 +64,22 @@ from grammosaic.assistant.workflows.sample_coverage import CoverageFigure
 from grammosaic.config import ResourceConfig, variable_search_root
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.research.claims import Claim
+from grammosaic.research.path import PathTarget
 from grammosaic.research.delivery import DeliveryArtifact
 from grammosaic.research.memory_contracts import ResearchMemory
 from grammosaic.research.workspace import now
 
 ACTIVE = ("queued", "running", "waiting_for_input", "stopping")
 logger = logging.getLogger(__name__)
+
+
+def _split_response_archive(kind, data):
+    """Keep the provider's JSON bytes out of event projections and assistant context."""
+    if kind != "model_failed" or "response_body" not in data:
+        return data, None
+    event_data = dict(data)
+    body = event_data.pop("response_body")
+    return event_data, zlib.compress(body, level=1)
 
 
 class StartTask(Operation):
@@ -85,6 +98,12 @@ class StartTask(Operation):
         description="Zero-based selected next step from the completed parent task",
     )
     origin: Literal["user", "initial_question"] = "user"
+
+
+class ReplaceUserMessage(Operation):
+    event_id: int = Field(ge=1)
+    text: str = Field(min_length=1, max_length=20000)
+    references: list[ResearchObjectReference] = Field(default_factory=list)
 
 
 class TaskCommand(Operation):
@@ -137,6 +156,7 @@ class ReportReviewWait(Model):
 
 
 class TaskResult(Model):
+    interrupted_work_disposition: InterruptionDisposition | None = None
     discussion_only: bool | None = None  # Set by the host on completed deliveries.
     report_review_wait: ReportReviewWait | None = None
     sample_coverage: CoverageFigure | None = None
@@ -189,6 +209,7 @@ class TaskPresentation(Model):
     activity_ids: list[str] = Field(default_factory=list)
     primary_activity_id: str | None = None
     products: list[DeliveryArtifact] = Field(default_factory=list)
+    reply_links: dict[str, PathTarget] = Field(default_factory=dict, exclude_if=lambda value: not value)
     worker_continuation_task_id: str | None = None
     worker_completion_task_id: str | None = None
     worker_consumed_by: ActionContext | None = None
@@ -196,6 +217,8 @@ class TaskPresentation(Model):
     review_resolution: dict | None = None
     worker: dict | None = None
     delegation_id: str | None = None
+    interrupted_work: ActionContext | None = None
+    work_resolution: WorkResolution | None = None
     background_delivery: bool = False
     partial_data_overview: PreparationOverview | None = None
     id: str
@@ -234,9 +257,16 @@ class TaskReferenceSummary(Model):
     label: str
 
 
+class EditableUserMessage(Model):
+    event_id: int
+    text: str
+    references: list[ResearchObjectReference]
+
+
 class TaskSummary(TaskPresentation):
     references: list[TaskReferenceSummary]
     input_question: str = ""
+    editable_message: EditableUserMessage | None = None
 
 
 class TaskOut(TaskPresentation):
@@ -404,7 +434,9 @@ class TaskStore:
         query = select(TaskRow.id).join(ResearchRecord, ResearchRecord.id == TaskRow.research_id).where(
             TaskRow.id == task_id, TaskRow.research_id == research_id, ResearchRecord.owner_id == owner,
         )
-        if session.scalar(query) is None:
+        if session.scalar(query.where(
+            func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False)
+        )) is None:
             raise NotFoundError
 
     def resources(self):
@@ -429,13 +461,14 @@ class TaskStore:
     def owned(self, session, owner, research_id, task_id):
         self.service.require_owner(session, owner, research_id)
         row = session.get(TaskRow, task_id)
-        if row is None or row.research_id != research_id:
+        if row is None or row.research_id != research_id or row.payload.get("withdrawn"):
             raise NotFoundError
         return row
 
     def summaries(self, owner, research_id, *, workbench=False) -> list[TaskSummary]:
+        from grammosaic.app.research.user_messages import _user_message, latest_research_user_event
         from grammosaic.research.activities import task_memberships
-        from grammosaic.research.delivery import task_products
+        from grammosaic.research.delivery import research_deliveries
 
         columns = ["id", "research_id", "kind", "status", "version", "generation"]
         generation_column = columns.index("generation")
@@ -497,6 +530,8 @@ class TaskStore:
         ).scalar_subquery()
         with self.database.session() as s:
             research = self.service.owned(s, owner, research_id)
+            event = s.get(EventRow, latest_research_user_event(s, research_id))
+            latest = _user_message(event) if event and event.payload.get("replacement_tracking") else None
             memberships = task_memberships(s, research_id)
             rows = s.execute(
                 select(
@@ -506,7 +541,8 @@ class TaskStore:
                     func.json_type(TaskRow.payload, "$.worker"),
                     func.json_type(TaskRow.payload, "$.worker.review"),
                 )
-                .where(TaskRow.research_id == research_id)
+                .where(TaskRow.research_id == research_id,
+                       func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False))
                 .order_by(TaskRow.id)
             ).all()
             deliveries = {
@@ -515,7 +551,7 @@ class TaskStore:
                 if (delivery := row[len(columns)][-1]) is not None
                 and delivery.get("generation") == row[generation_column]
             }
-            products = task_products(s, research, deliveries)
+            directory = research_deliveries(s, research, deliveries)
             result = []
             for row in rows:
                 projected = dict(zip(fields, row[len(columns)][: len(fields)], strict=True))
@@ -553,8 +589,17 @@ class TaskStore:
                             "worker": worker,
                             "activity_ids": memberships.get(row[0], ([], None))[0],
                             "primary_activity_id": memberships.get(row[0], ([], None))[1],
-                            "products": products.get(row[0], []),
+                            "products": directory.by_task.get(row[0], []),
+                            "reply_links": directory.reply_links((projected.get("result") or {}).get("text")),
                             "references": row[len(columns) + 1],
+                            "editable_message": (
+                                EditableUserMessage(
+                                    event_id=latest.event_id,
+                                    text=latest.text,
+                                    references=[ref.request for ref in latest.references],
+                                )
+                                if latest and latest.task_id == row[0] else None
+                            ),
                         }
                     )
                 )
@@ -565,7 +610,7 @@ class TaskStore:
 
     def get(self, owner, research_id, task_id, *, include_products=False):
         from grammosaic.research.activities import task_memberships
-        from grammosaic.research.delivery import task_products
+        from grammosaic.research.delivery import research_deliveries
 
         with self.database.session() as s:
             row = self.owned(s, owner, research_id, task_id)
@@ -579,13 +624,15 @@ class TaskStore:
                 return output
             research = self.service.owned(s, owner, research_id)
             membership = task_memberships(s, research_id).get(task_id, ([], None))
+            directory = research_deliveries(s, research)
             return {
                 **output,
+                "reply_links": directory.reply_links((output.get("result") or {}).get("text")),
                 "activity_ids": membership[0],
                 "primary_activity_id": membership[1],
                 "products": [
                     item.model_dump(mode="json")
-                    for item in task_products(s, research).get(task_id, [])
+                    for item in directory.by_task.get(task_id, [])
                 ],
             }
 
@@ -606,10 +653,15 @@ class TaskStore:
         with self.database.session() as s:
             self._require_task_owner(s, owner, research_id, task_id)
             events = [
-                {"id": r.id, "generation": r.generation, **r.payload}
+                {
+                    "id": r.id,
+                    "generation": r.generation,
+                    **{key: r.payload[key] for key in ("kind", "at", "data")},
+                }
                 for r in s.scalars(
                     select(EventRow)
-                    .where(EventRow.task_id == task_id, EventRow.id > after)
+                    .where(EventRow.task_id == task_id, EventRow.id > after,
+                           EventRow.payload["kind"].as_string() != "withdrawn")
                     .order_by(EventRow.id)
                     .limit(100)
                 )
@@ -812,6 +864,7 @@ class TaskStore:
                         "source": "assistant",
                         "historical_context_only": True,
                     }
+                from grammosaic.assistant.tasks.interjections import foreground_target
                 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
 
                 activity_ids = {
@@ -819,13 +872,22 @@ class TaskStore:
                     for ref in references
                     if ref["kind"] == "activity" and ref["request"].get("activity_id")
                 }
+                interrupted = (
+                    foreground_target(s, research_id, parent)
+                    if body["origin"] == "user" and recommendation_index is None
+                    else None
+                )
+                parent_id = body["parent_id"] or (interrupted.id if interrupted else None)
                 row = new_turn(
                     s,
                     research,
                     owner=owner,
                     question=body["question"],
                     resources=resources,
-                    parent_id=body["parent_id"],
+                    parent_id=parent_id,
+                    extra={
+                        "interrupted_work": {"task_id": interrupted.id, "generation": interrupted.generation}
+                    } if interrupted else None,
                     activity_id=body["activity_id"]
                     or (next(iter(activity_ids)) if len(activity_ids) == 1 else None),
                     kind=body["kind"],
@@ -833,7 +895,7 @@ class TaskStore:
                     request=body,
                     references=references,
                 )
-                if parent is not None and body["origin"] == "user":
+                if parent is not None and interrupted is None and body["origin"] == "user":
                     from grammosaic.research.delegations import find, put
 
                     delegation_id = parent.payload.get("delegation_id")
@@ -860,13 +922,15 @@ class TaskStore:
                     source="user_request" if body["origin"] == "user" else "initial_question",
                     message=body["question"],
                     operation_id=body["operation_id"],
-                    continuation_from={"task_id": body["parent_id"], "reason": "start"}
-                    if body["parent_id"]
+                    continuation_from={"task_id": parent_id, "reason": "start"}
+                    if parent_id
                     else None,
                     selected_recommendation=selected_recommendation,
                 )
             else:
                 row = self.owned(s, owner, research_id, task_id)
+                if row.payload.get("withdrawn_from_generation"):
+                    raise ConflictError("这项工作已由修改后的消息接替。")
                 if row.version != body["expected_version"]:
                     raise ConflictError("任务状态已变化。")
                 if action == "stop":
@@ -944,6 +1008,7 @@ class TaskStore:
                         "question": row.payload["question"]
                         + ("\n研究者补充：" + body["reply"] if body["reply"] else ""),
                         "user_message_event_id": None,
+                        "work_resolution": None,
                     }
                     if row.payload.get("worker"):
                         row.payload = {
@@ -992,6 +1057,19 @@ class TaskStore:
             s.commit()
             return result
 
+    def resolve_interrupted_work(self, question_id, generation, disposition):
+        from grammosaic.assistant.tasks.interjections import resolve
+
+        with self.database.session() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            question = session.get(TaskRow, question_id)
+            if (
+                question and question.generation == generation and question.status == "succeeded"
+                and (question.payload.get("result") or {}).get("interrupted_work_disposition") == disposition
+            ):
+                resolve(self, session, question, disposition)
+                session.commit()
+
     def live(self, task_id, generation):
         with self.database.session() as s:
             return s.scalar(
@@ -1013,9 +1091,12 @@ class TaskStore:
         web_results = []
         delivered_visualization = visualization_delivery(artifact)
         if kind == "tool_completed" and artifact and artifact.get("status") == "ok":
-            from grammosaic.assistant.workflows.object_facts import common_sample_locator
+            from grammosaic.assistant.workflows.object_facts import common_sample_locator, pairing_locator
 
-            if sample := common_sample_locator(artifact["tool"], (artifact.get("data") or {}).get("value") or {}):
+            value = (artifact.get("data") or {}).get("value") or {}
+            if scenario := pairing_locator(artifact["tool"], value):
+                data = {**data, "pairing_scenario": scenario}
+            if sample := common_sample_locator(artifact["tool"], value):
                 data = {**data, "common_sample": sample}
         if kind == "model_completed":
             web_results = web_artifacts(data.get("response", {}), research_id=None)
@@ -1037,6 +1118,7 @@ class TaskStore:
         web_encoded = [(item["result_ref"], json.dumps(item)) for item in web_results]
         # Events and artifacts may contain large scientific reads. Encode before taking
         # SQLite's writer lock; the live-generation check still gates persistence.
+        data, response_archive = _split_response_archive(kind, data)
         compressed = None
         if kind == "model_started":
             fields = {key: data[key] for key in ("input", "tools", "schema") if key in data}
@@ -1101,6 +1183,8 @@ class TaskStore:
                 s.execute(ModelRequestRow.__table__.insert().values(
                     event_id=inserted.inserted_primary_key[0], compressed=compressed
                 ))
+            if response_archive is not None:
+                s.add(ModelResponseRow(event_id=inserted.inserted_primary_key[0], compressed=response_archive))
             for reference, payload in web_encoded:
                 s.execute(
                     text(
@@ -1237,11 +1321,18 @@ class TaskStore:
                     },
                 }
             if status:
+                from grammosaic.assistant.tasks.turn_changes import record_turn_changes
+
+                record_turn_changes(s, row)
                 row.status = status
                 row.version += 1
                 row.payload = {**row.payload, "updated_at": now()}
                 if kind == "result":
                     row.payload = {**row.payload, "result": data, **citation_index}
+                    if data.get("interrupted_work_disposition") and status == "succeeded":
+                        from grammosaic.assistant.tasks.interjections import resolve
+
+                        resolve(self, s, row, data["interrupted_work_disposition"])
                 if kind == "error":
                     row.payload = {**row.payload, "error": data["message"]}
                 from grammosaic.research.delegations import update_from_task
@@ -1269,31 +1360,46 @@ class TaskStore:
                     kind,
                     wait,
                     hold,
-                    len(event_json) + len(artifact_json or "") + len(compressed or b""),
+                    len(event_json) + len(artifact_json or "") + len(compressed or b"") + len(response_archive or b""),
                 )
             return True
 
     def late_audit(self, task_id, generation, kind, data):
         if kind not in {"model_completed", "model_failed"}:
             return
+        data, response_archive = _split_response_archive(kind, data)
         with self.database.session() as s:
+            s.execute(text("BEGIN IMMEDIATE"))
             row = s.get(TaskRow, task_id)
             if row is None:
                 return
-            s.add(
-                EventRow(
-                    task_id=task_id,
-                    generation=generation,
-                    payload={
-                        "kind": "late_" + kind,
-                        "at": now(),
-                        "data": {**data, "discarded": True},
-                    },
-                )
+            if row.payload.get("withdrawn") or generation >= row.payload.get(
+                "withdrawn_from_generation", generation + 1
+            ):
+                metrics = data.get("metrics") or {}
+                if not is_codex_receipt(metrics):
+                    return
+                # The withdrawn attempt owns no deliverable, but its usage belongs
+                # to the study. Retain only its provider accounting fields.
+                data = {
+                    "call_id": data.get("call_id"),
+                    "metrics": {key: value for key, value in metrics.items() if key.startswith("codex_")},
+                }
+                response_archive = None
+            event = EventRow(
+                task_id=task_id,
+                generation=generation,
+                payload={"kind": "late_" + kind, "at": now(), "data": {**data, "discarded": True}},
             )
+            s.add(event)
+            if response_archive is not None:
+                s.flush()
+                s.add(ModelResponseRow(event_id=event.id, compressed=response_archive))
             s.commit()
 
     def recover(self):
+        from grammosaic.assistant.tasks.session import preserve_user_request
+
         with self.database.session() as s:
             s.execute(text("BEGIN IMMEDIATE"))
             for row in s.scalars(
@@ -1304,21 +1410,23 @@ class TaskStore:
                         EventRow.payload["kind"].as_string(),
                         EventRow.payload["data"]["call_id"].as_string(),
                         EventRow.payload["data"]["name"].as_string(),
+                        EventRow.payload["data"]["source"].as_string(),
                     ).where(
                         EventRow.task_id == row.id, EventRow.generation == row.generation,
                         EventRow.payload["kind"].as_string().in_(
-                            ("model_started", "model_completed", "model_failed")
+                            ("model_started", "model_completed", "model_failed",
+                             "late_model_completed", "late_model_failed")
                         ),
                     ).order_by(EventRow.id)
                 )
                 starts, ends = [], []
-                for kind, call_id, name in calls:
+                for kind, call_id, name, source in calls:
                     if kind == "model_started":
-                        starts.append((call_id, name))
+                        starts.append((call_id, name, source))
                     else:
                         ends.append(call_id)
                 completed = set(ends)
-                for index, (call_id, name) in enumerate(starts):
+                for index, (call_id, name, source) in enumerate(starts):
                     if (call_id and call_id not in completed) or (
                         not call_id and index >= len(ends)
                     ):
@@ -1331,12 +1439,15 @@ class TaskStore:
                                 "name": name,
                                 "outcome": "unknown",
                                 "automatic_replay": False,
+                                **({"metrics": {"codex_usage_incomplete": True}}
+                                   if source == "surrogate" else {}),
                             },
                         )
+                preserve_user_request(s, row)
                 row.status = "interrupted"
                 row.version += 1
                 row.generation += 1
-                row.payload = {**row.payload, "updated_at": now()}
+                row.payload = {**row.payload, "user_message_event_id": None, "updated_at": now()}
                 from grammosaic.research.delegations import update_from_task
 
                 update_from_task(s, self.service, row, row.status)

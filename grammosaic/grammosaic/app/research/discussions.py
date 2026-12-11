@@ -522,7 +522,8 @@ def selected_sample_sites(sites, object_keys):
     ]
 
 
-def missing_pattern_members(data, request):
+def missing_pattern_members(data, request, *, diagnose=False):
+    from grammosaic.data.exploration.missing_diagnosis import diagnose_missing_pattern
     from grammosaic.data.exploration.types import DescriptiveMissingPattern
 
     if request.coverage is not None or request.missing_pattern is None:
@@ -541,8 +542,12 @@ def missing_pattern_members(data, request):
     keys = {key for site in sites for key in site.object_keys}
     if request.object_keys is not None and set(request.object_keys) != keys:
         raise ConflictError("所选对象与缺失组合不一致，请重新选择。")
+    diagnosis = None
+    if diagnose:
+        diagnosis = diagnose_missing_pattern(data, request.missing_pattern, sites=sites)
     return dict(
         missing_pattern=pattern,
+        missing_diagnosis=diagnosis,
         read_assets_id=data.read_assets_id,
         object_keys=sorted(keys),
         variables=data.variables,
@@ -728,7 +733,7 @@ def freeze_reference(researches, owner, research_id, request):
         )
         members = None
         if request.missing_pattern is not None:
-            members = ExplorationSelection(**missing_pattern_members(value.data, request))
+            members = ExplorationSelection(**missing_pattern_members(value.data, request, diagnose=True))
         elif request.coverage is not None:
             members = ExplorationSelection(**coverage_members(value.data, request))
         elif request.object_keys is not None:
@@ -1022,13 +1027,13 @@ def freeze_reference(researches, owner, research_id, request):
             )
             original = researches.read_exploration(owner, research_id, query, full_population=True)
             selected = set(request.object_keys or [])
-            if selected - {row.object_key for row in original.observations}:
+            if request.missing_pattern is None and selected - {row.object_key for row in original.observations}:
                 raise ConflictError("所选原对象不属于原探索查询范围。")
             from grammosaic.research.visualizations import joint_sample_summary
 
             if request.missing_pattern is not None:
                 members = ExplorationSelection(
-                    **missing_pattern_members(original, request),
+                    **missing_pattern_members(original, request, diagnose=True),
                     sample=joint_sample_summary(original.descriptive),
                 )
             elif request.coverage is not None:

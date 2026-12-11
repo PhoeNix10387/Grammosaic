@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from grammosaic.app.relationships.http import install_routes
 from grammosaic.app.retained import _json_archive
 from grammosaic.data.sources.frozen import digest
+from grammosaic.modeling.methods.sample_formation import MEMBERSHIP_FILE, write_membership
 
 
 def files(tmp_path, *, result=False):
@@ -86,6 +87,29 @@ def test_result_retains_original_json_and_requires_saved_input_identity(tmp_path
         assert result.read("result.json") == original
     with pytest.raises(ValueError, match="input identity"):
         _json_archive(tmp_path, "result-original", expected_input_id="replacement-input")
+
+
+def test_retained_result_includes_exact_sealed_original_membership(tmp_path):
+    input_dir, result_dir = tmp_path / "input", tmp_path / "result"
+    input_dir.mkdir()
+    result_dir.mkdir()
+    membership = input_dir / MEMBERSHIP_FILE
+    write_membership(membership, {})
+    files(input_dir)
+    files(result_dir, result=True)
+    original = (input_dir / "manifest.json").read_bytes()
+    (result_dir / "input-manifest.json").write_bytes(original)
+    manifest = json.loads((result_dir / "manifest.json").read_bytes())
+    manifest["files"]["input-manifest.json"] = digest(result_dir / "input-manifest.json")
+    (result_dir / "manifest.json").write_text(json.dumps(manifest))
+    with ZipFile(io.BytesIO(_json_archive(input_dir, "input-original"))) as archive:
+        assert archive.read(MEMBERSHIP_FILE) == membership.read_bytes()
+    request = dict(expected_input_id="input-original", input_directory=input_dir)
+    with ZipFile(io.BytesIO(_json_archive(result_dir, "result-original", **request))) as archive:
+        assert archive.read(MEMBERSHIP_FILE) == membership.read_bytes()
+    membership.write_bytes(b"tampered")
+    with pytest.raises(ValueError):
+        _json_archive(result_dir, "result-original", **request)
 
 
 def test_manifest_cannot_escape_owned_directory(tmp_path):

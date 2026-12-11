@@ -2,7 +2,7 @@ import { groupProgress, GroupProgressContext } from "../features/analysis/groupP
 import { useAssistantExpansion } from "../features/assistant/useAssistantExpansion";
 import fieldNotes from "../assets/field-notes.webp";
 import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
-import { useResearchPath } from "../features/research-history/useResearchPath";
+import { useHistoryCatalog, useResearchPath } from "../features/research-history/useResearchPath";
 import { bagMaterials, measurementExcluded } from "../shared/materials";
 import { Icon } from "../shared/Icon";
 import { useAnalysisSessions } from "./useAnalysisSessions";
@@ -56,6 +56,7 @@ import { processingReference, resumeMaterialIds } from "./processingPages";
 import { useCodeRuns } from "../features/code/useCodeRuns";
 import type { ProgressReport } from "../shared/api/report";
 import {
+  researchReferenceKey,
   ResearchElement,
   RESEARCH_ATTACHMENT_EVENT,
   requestResearchAttachment,
@@ -657,12 +658,17 @@ export function Workspace({
     preparations.map((prep) => [prep.id, prep.status]),
     codeRuns.runs.map((run) => [run.id, run.status, run.finished_at]),
   ]);
+  const catalog = useHistoryCatalog(study.server.id, pathVersion, history.isOpen);
+  const [fullPathFor, setFullPathFor] = useState<string>();
+  useEffect(() => {
+    if (!history.isOpen) setFullPathFor(undefined);
+  }, [history.isOpen]);
   const {
     value: researchPath,
     busy: pathBusy,
     error: pathError,
     retry: retryPath,
-  } = useResearchPath(study.server.id, pathVersion, history.isOpen);
+  } = useResearchPath(study.server.id, pathVersion, history.isOpen && fullPathFor === study.server.id);
   useEffect(() => {
     const controller = new AbortController();
     visualizationsApi
@@ -1061,7 +1067,7 @@ export function Workspace({
   }, [study.updateContext]);
   const addReference = (value: ResearchObjectReference) => {
     setReferences((old) =>
-      old.some((item) => JSON.stringify(item) === JSON.stringify(value))
+      old.some((item) => researchReferenceKey(item) === researchReferenceKey(value))
         ? old
         : [...old, structuredClone(value)],
     );
@@ -1128,7 +1134,7 @@ export function Workspace({
       onExplore={openExploration}
       expanded={assistantExpanded}
       embeddedHeader
-      activityNames={Object.fromEntries((researchPath?.activities ?? []).map(item => [item.id, item.title]))}
+      activityNames={Object.fromEntries((catalog.value?.activities ?? []).map(item => [item.id, item.title]))}
       variableNames={variableNames}
       requestedTask={requestedTask}
       deliveredTaskId={reportOpen ? undefined : historyArrival?.taskId}
@@ -1424,6 +1430,7 @@ export function Workspace({
           codeRuns={codeRuns.runs}
           activity={activity}
           usagePaused={assistance.usagePaused}
+          usagePauseReason={assistance.usagePauseReason}
           connectionError={assistance.connectionError || undefined}
           onStopTask={(task) => assistance.command(task, "stop")}
           onContinueTask={(task) => assistance.command(task, "continue")}
@@ -1571,16 +1578,19 @@ export function Workspace({
           <ResearchHistoryWindow
             close={history.close}
             openDirectory={() => { history.close(); setAnalysisPicker(true); }}
-            busy={pathBusy}
-            pathError={pathError}
+            busy={catalog.busy || pathBusy}
+            pathError={catalog.error || pathError}
             bookmark={history.bookmark}
-            retryPath={retryPath}
+            retryPath={catalog.error ? catalog.retry : retryPath}
             deliveryError={deliveryError}
             retryDelivery={() => setDeliveryRetry(value => value + 1)}
             research={study.server.id}
             question={study.server.question}
             version={pathVersion}
-            path={researchPath?.research_id === study.server.id ? researchPath : undefined}
+            catalog={catalog.value}
+            requestSavedWork={analyses.length || codeRuns.runs.length || relationships.jobs.length || delivery
+              ? () => setFullPathFor(study.server.id) : undefined}
+            path={fullPathFor === study.server.id ? researchPath : undefined}
             selection={history.selection}
             arrival={historyArrival && { ...historyArrival, activity: progressTurn?.primary_activity_id ?? historyArrival.activity, related: progressTurn?.activity_ids ?? historyArrival.related, products: progressTurn?.products?.map(item => item.target) }}
             onOpenLatest={newestPage}

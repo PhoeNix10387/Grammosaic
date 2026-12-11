@@ -10,6 +10,27 @@ from tests.fixtures.modeling.additive_saved import saved
 from tests.fixtures.workspace import clients
 
 
+def test_method_sources_travel_with_only_the_loaded_skill_part():
+    from grammosaic.assistant.skills.registry import SkillRegistry
+    from grammosaic.assistant.tasks.session import SessionPrompt
+    from tests.fixtures.assistant.native import current_frame
+
+    registry = SkillRegistry()
+    question = {"current_request": {"source": "actual_user_message", "text": "Compare samples."}}
+    skill = registry.load("materials", "sample-validation")
+    urls = {item["url"] for item in skill["method_references"]}
+    assert "https://doi.org/10.1515/lingty-2016-0006" in urls
+    assert "https://doi.org/10.1111/ecog.02881" in urls
+    assert "https://doi.org/10.1002/9780470316696" not in urls
+    assert all(r["citation"] and r["supports"] for r in skill["method_references"])
+    prompt = SessionPrompt(question, [], registry)
+    opening = prompt.messages("Guidance", [], [])
+    assert not any(url in str(opening) for url in urls)
+    projection = current_frame(SessionPrompt(question, [], registry).messages("Guidance", [skill], []))
+    assert projection["active_skills"][0]["method_references"] == skill["method_references"]
+
+
+
 @pytest.mark.parametrize(
     "kinds,expected",
     [

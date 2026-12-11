@@ -33,6 +33,21 @@ class IssuedObservation(dict):
     """Detached tool observation whose contents the host treats as fixed after issue."""
 
 
+CODE_WORKSPACE_READ_ACTIONS = ("list", "read", "search")
+
+
+def tool_effect(tool, arguments):
+    if getattr(tool, "name", None) == "code.workspace" and (
+        arguments.get("action") in CODE_WORKSPACE_READ_ACTIONS
+    ):
+        return "read"
+    return tool.effect
+
+
+def supports_read(tool):
+    return tool.effect == "read" or getattr(tool, "name", None) == "code.workspace"
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -82,6 +97,8 @@ class Invocation:
     # Lazy evidence can support a claim without becoming a tool action of this task.
     loaded_evidence_refs: set[str] = field(default_factory=set)
     unavailable_tools: dict[str, str] = field(default_factory=dict)
+    # Exact source revisions delivered by this invocation, excluding loaded evidence.
+    observed_script_revisions: dict[str, str] = field(default_factory=dict)
 
     def cancel(self):
         with self.lock:

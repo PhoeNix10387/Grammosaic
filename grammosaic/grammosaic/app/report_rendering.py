@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from markdown_it import MarkdownIt
 
-from grammosaic.app.relationships.assistance import PUBLISHED_RESULT_STATUSES
 from grammosaic.app.relationships.contracts import PlanOut
 from grammosaic.app.report_contracts import ProgressReport
 from grammosaic.app.report_narrative import (
@@ -859,9 +858,7 @@ def render_report(materials, relationships, owner, *, plan_id=None, report_id=No
             ]
         has_result = False
         for job in jobs:
-            if job["kind"] != "run" or job["status"] not in PUBLISHED_RESULT_STATUSES:
-                continue
-            if job["status"] != "succeeded" and not job.get("result_handle"):
+            if job["kind"] != "run" or not job.get("result_handle"):
                 continue
             binding = (job.get("result_handle"), job.get("input_id"), job.get("content_result_id"))
             if not all(binding):

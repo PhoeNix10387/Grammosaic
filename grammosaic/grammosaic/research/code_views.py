@@ -96,18 +96,22 @@ class ViewMembers(Model):
     keys: list[str] = Field(min_length=1)
 
 
-class ViewSource(Model):
-    glottocode_column: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="CSV column containing the member language Glottocode. Defaults to glottocode for sample_members.")
+class MemberBinding(Model):
+    member_unit: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="What one original member row represents, when known. A mark's unit describes the plotted object separately.")
+    glottocode_column: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="Optional CSV column containing member Glottocodes. A column named glottocode is recognized automatically when present.")
     member_group: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="Optional label for this subset of sample_members, e.g. the outcome category within a denominator.")
-    sample_members: bool = Field(default_factory=bool, exclude_if=lambda value: not value, description="True when these exact CSV records identify the subjects represented by this mark, using a glottocode column. Supporting evidence alone does not establish membership.")
+    sample_members: bool = Field(default_factory=bool, exclude_if=lambda value: not value, description="True when these exact CSV records identify the subjects represented by this mark. A language key enables geographic and family exploration.")
+
+
+class ViewSource(MemberBinding):
     run_id: str | None = None
     artifact_name: str = Field(min_length=1)
     row_indices: list[Annotated[StrictInt, Field(ge=0)]] = Field(min_length=1)
 
     @model_validator(mode="after")
     def records(self):
-        if (self.member_group or self.glottocode_column) and not self.sample_members:
-            raise ValueError("Member groups and language columns require sample_members=true")
+        if (self.member_unit or self.member_group or self.glottocode_column) and not self.sample_members:
+            raise ValueError("Member units, groups and language columns require sample_members=true")
         if not self.artifact_name.lower().endswith(".csv"):
             raise ValueError("View sources must name original CSV records")
         if len(set(self.row_indices)) != len(self.row_indices):
@@ -120,6 +124,12 @@ class ViewSource(Model):
             artifact_name=self.artifact_name,
             row_indices=self.row_indices,
         )
+
+    def resolved(self, current_run, columns):
+        column = self.glottocode_column
+        if self.sample_members and column is None and "glottocode" in columns:
+            column = "glottocode"
+        return self.model_copy(update={"run_id": self.run_id or current_run, "glottocode_column": column})
 
 
 class ViewObject(Model):
@@ -251,10 +261,7 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
     return artifact
 
 
-class VisualSourceSnapshot(Model):
-    glottocode_column: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    member_group: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    sample_members: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
+class VisualSourceSnapshot(MemberBinding):
     reference: CodeReference
     selection: CodeTableSelection
 
@@ -304,7 +311,7 @@ def read_findings(service, owner, research_id, run_id, artifact_name=None, *, an
                     for identity, items in runs
                 })
         return project_findings(
-            read_records(session, research),
+            read_records(session, research, include_citations=True),
             lambda target: (
                 target.kind == "code"
                 and target.id in artifacts
@@ -334,8 +341,8 @@ def _read_sources(service, owner, research_id, run, objects, *, collecting=False
         for source in item.sources:
             key = (source.run_id or run.id, source.artifact_name)
             requests.setdefault(key, set()).update(source.row_indices)
-            if source.sample_members:
-                member_columns.setdefault(key, set()).add(source.glottocode_column or "glottocode")
+            if source.glottocode_column:
+                member_columns.setdefault(key, set()).add(source.glottocode_column)
     tables = {}
     for (run_id, name), indices in requests.items():
         if collecting and run_id == run.id:
@@ -392,7 +399,7 @@ def _scatter_offsets(amplitude, row_keys):
     ]
 
 
-def _resolve_chart(service, owner, research_id, run, view, *, collecting=False):
+def _resolve_chart(service, owner, research_id, run, view, *, collecting=False, source_tables=None):
     import csv
     import math
     from collections import Counter
@@ -523,15 +530,12 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False):
                 row.object_key for row in original.data.observations
             }:
                 raise InvalidInputError("Linked members must belong to the saved domain view")
-        selections.append(
-            item.model_copy(
-                update={
-                    "sources": [
-                        s.model_copy(update={"run_id": s.run_id or run.id}) for s in item.sources
-                    ]
-                }
-            )
-        )
+        bindings = []
+        for binding in item.sources:
+            key = binding.run_id or run.id, binding.artifact_name
+            headers = source_tables[key][0] if source_tables is not None else ()
+            bindings.append(binding.resolved(run.id, headers))
+        selections.append(item.model_copy(update={"sources": bindings}))
     keys = [str(i) for i in range(len(rows))]
     if chart.point_key is not None:
         key_index = columns.index(chart.point_key)
@@ -620,8 +624,8 @@ def read_view(service, owner, research_id, run_id, name):
     path, _ = read_artifact(service, owner, research_id, run_id, name)
     view = CodeView.model_validate_json(path.read_text())
     view.primary = artifact.view.primary
-    _read_sources(service, owner, research_id, run, view.selections)
-    return _resolve_chart(service, owner, research_id, run, view)
+    tables = _read_sources(service, owner, research_id, run, view.selections)
+    return _resolve_chart(service, owner, research_id, run, view, source_tables=tables)
 
 
 def chart_mark_directory(view, query):
@@ -712,11 +716,10 @@ def read_visual_selection(service, owner, research_id, run_id, name, selection_i
         for source in item.sources:
             reference = source.reference(run.id)
             columns, rows = tables[(reference.run_id, reference.artifact_name)]
+            binding = source.resolved(run.id, columns)
             sources.append(
                 VisualSourceSnapshot(
-                    glottocode_column=source.glottocode_column,
-                    member_group=source.member_group,
-                    sample_members=source.sample_members,
+                    **binding.model_dump(include=set(MemberBinding.model_fields)),
                     reference=reference,
                     selection=CodeTableSelection(
                         columns=columns,

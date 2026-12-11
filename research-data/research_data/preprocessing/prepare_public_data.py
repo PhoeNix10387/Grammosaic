@@ -13,6 +13,7 @@ from urllib.request import urlopen
 
 from research_data.linking import geographic_areas, language_references, language_society
 from research_data.preprocessing import discovery
+from research_data.source_catalog import MEASUREMENT_SOURCES
 
 
 def build(root, cache):
@@ -49,7 +50,7 @@ def build(root, cache):
         module = importlib.import_module(f"research_data.preprocessing.{name}")
         module.prepare(source, base / "prepared")
         print(f"Prepared {name}", flush=True)
-    for name in ("dplace", "grambank", "wals"):
+    for name in MEASUREMENT_SOURCES:
         discovery.prepare(name, root=root)
     language_references.prepare(root)
     geographic_areas.prepare(root, seed=0)

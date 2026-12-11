@@ -3,10 +3,12 @@
 import json
 import re
 from datetime import UTC, datetime
+from typing import Literal
 
 from sqlalchemy import case, func, select, true
 
 from grammosaic.app import storage as s
+from grammosaic.app.relationships.published import published_result_binding
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.activities import (
@@ -14,8 +16,14 @@ from grammosaic.research.activities import (
     HistorySource,
     _discussion_events,
     _overview,
+    _result_task,
+    _source_task,
+    _source_title,
+    judgment_activity_sources,
 )
+from grammosaic.research.memory_contracts import JudgmentKind, record_reading
 from grammosaic.research.path import PathTarget
+from grammosaic.research.records import read_record_relations
 
 
 class HistoryReadingSource(HistorySource):
@@ -47,11 +55,38 @@ class AnalysisProgress(Model):
     target: PathTarget | None = None
 
 
+class FindingEvidence(Model):
+    title: str
+    kind: Literal["figure", "table", "work"]
+    target: PathTarget
+
+
+class OverviewFinding(Model):
+    id: str
+    title: str
+    summary: str
+    question: str
+    judgment_kind: JudgmentKind | None = None
+    qualification: str | None = None
+    evidence_scope: str | None = None
+    limitations: list[str]
+    activity_ids: list[str]
+    evidence: list[FindingEvidence]
+
+
+class QuestionFindings(Model):
+    research_id: str
+    question: str
+    findings: list[OverviewFinding]
+    pending_judgments: dict[str, str] | None = None
+
+
 class ActivityWorkCatalog(Model):
     activities: list[Activity]
     items: list[ActivityWorkItem]
     analyses: list[AnalysisProgress]
     finding_titles: dict[str, str] | None = None
+    research_path: QuestionFindings | None = None
 
 
 def _method_runs(session, research_id):
@@ -67,6 +102,10 @@ def _method_runs(session, research_id):
             frozen.payload["workspace_plan"]["id"].as_string().label("method_id"),
             frozen.payload["workspace_plan"]["version"].as_integer().label("method_version"),
             frozen.payload["workspace_plan"]["title"].as_string().label("method_title"),
+            _source_title(job).label("job_title"),
+            _source_task(job).label("task_id"),
+            _result_task(job).label("result_task"),
+            result.payload["created_at"].as_string().label("result_created"),
             job.status,
             result.id.label("result_id"),
             job.payload["revision"].as_integer().label("revision"),
@@ -74,21 +113,14 @@ def _method_runs(session, research_id):
         .select_from(job)
         .outerjoin(frozen, (frozen.plan_id == job.plan_id)
                    & (frozen.revision == job.payload["revision"].as_integer()))
-        .outerjoin(
-            result,
-            (result.run_id == job.id)
-            & (result.id == job.payload["result_handle"].as_string())
-            & (result.payload["generation"].as_integer() == job.generation),
-        )
+        .outerjoin(result, published_result_binding())
         .where(job.research_id == research_id)
         .order_by(job.payload["created_at"].as_string(), job.id)
     ).all()
 
 
-def _analysis_progress(session, record, sources, runs):
+def _analysis_progress(record, sources, runs, records):
     """One visible entry per working method, following its actual frozen binding."""
-    from grammosaic.app.relationships.assistance import PUBLISHED_RESULT_STATUSES
-
     source = {(item.ref.kind, item.ref.id): item for item in sources}
 
     def activity(item):
@@ -123,21 +155,14 @@ def _analysis_progress(session, record, sources, runs):
     )
     discussed = set()
     if any(j.result_id for j in runs):
-        memory = s.MemoryRow.payload
-        for targets, bindings in session.execute(
-            select(memory["targets"], memory["bindings"]).where(
-                s.MemoryRow.research_id == record.id,
-                memory["record_type"].as_string() == "finding",
-                memory["status"].as_string() == "active",
-                memory["judgment_kind"].as_string().in_(("observation", "interpretation")),
-                memory["closure_review"].as_string().is_(None),
-            )
-        ):
-            references = {(ref["kind"], ref["id"]) for ref in targets or []}
+        for entry in records:
+            if record_reading(entry) != "current" or entry.judgment_kind not in {"observation", "interpretation"}:
+                continue
+            references = {(ref.kind, ref.id) for ref in entry.targets}
             discussed.update(identity for kind, identity in references if kind == "result")
-            for binding in bindings or []:
-                result_id = binding.get("analysis_result")
-                plan_id = binding.get("analysis_plan")
+            for binding in entry.bindings:
+                result_id = binding.analysis_result
+                plan_id = binding.analysis_plan
                 spec = specs.get(plan_id)
                 if (
                     result_id
@@ -185,7 +210,7 @@ def _analysis_progress(session, record, sources, runs):
             (
                 j
                 for j in reversed(attempts)
-                if j.kind == "run" and j.result_id and j.status in PUBLISHED_RESULT_STATUSES
+                if j.kind == "run" and j.result_id
             ),
             None,
         )
@@ -209,7 +234,7 @@ def _analysis_progress(session, record, sources, runs):
                     "interrupted": "运行中断",
                     "succeeded": "运行已结束",
                 }.get(current.status, status)
-        count = sum(bool(j.kind == "run" and j.result_id and j.status in PUBLISHED_RESULT_STATUSES)
+        count = sum(bool(j.kind == "run" and j.result_id)
                     for j in attempts)
         if count > 1:
             status = f"{count} 份结果 · 最近一份" + ("已有解读" if published.result_id in discussed else "可读")
@@ -221,43 +246,135 @@ def _analysis_progress(session, record, sources, runs):
     return entries
 
 
-def _activity_finding_titles(session, research_id):
-    """Only attribute a current finding when its own explicit links identify one owner."""
-    memory, link = s.MemoryRow, s.ActivitySourceRow
-    fields = memory.payload
-    rows = session.execute(select(
-        memory.id, fields["title"].as_string(), link.activity_id, link.primary,
-    ).join(link, (link.source_id == memory.id) & (link.research_id == memory.research_id))
-      .where(memory.research_id == research_id, link.kind == "record", link.explicit.is_(True),
-             fields["record_type"].as_string() == "finding", fields["status"].as_string() == "active",
-             fields["closure_review"].as_string().is_(None), fields["superseded_by"].as_string().is_(None))
-      .order_by(fields["created_at"].as_string().desc(), memory.id))
-    by_finding = {}
-    for identity, title, activity, primary in rows:
-        if title and activity:
-            by_finding.setdefault((identity, title), []).append((activity, primary))
-    titles = {}
-    for (_, title), links in by_finding.items():
-        owners = {activity for activity, primary in links if primary} or {activity for activity, _ in links}
-        if len(owners) == 1:
-            titles.setdefault(next(iter(owners)), title)
-    return titles
+def _question_findings(session, record, sources, items, files, entries):
+    # Every navigation target comes from a cited original and the owning
+    # research's catalog. A discussed object or a sibling file is not evidence.
+    originals = {
+        (kind, identity, None): FindingEvidence(
+            title=source.title,
+            kind="figure" if kind == "visualization" else "work",
+            target=PathTarget(kind=kind, id=identity),
+        )
+        for (kind, identity), source in sources.items()
+        if kind
+        in {
+            "analysis",
+            "job",
+            "plan",
+            "code",
+            "report",
+            "visualization",
+            "material",
+            "task",
+            "preparation",
+        }
+    }
+    for item in items:
+        if item.target.result_id:
+            originals["result", item.target.result_id, None] = FindingEvidence(
+                title=item.title, kind="work", target=item.target
+            )
+    for (run_id, name), (title, category) in files.items():
+        originals["code", run_id, name] = FindingEvidence(
+            title=title,
+            kind=category,
+            target=PathTarget(kind="code", id=run_id, artifact_name=name),
+        )
+
+    records = [
+        entry
+        for entry in entries
+        if record_reading(entry) == "current"
+    ]
+    cited_samples = {
+        obj.id for entry in records for obj in entry.evidence_objects if obj.kind == "common_sample"
+    }
+    if cited_samples:
+        sample = s.CommonSampleRow
+        for ref in session.scalars(
+            select(sample.ref).where(sample.research_id == record.id, sample.ref.in_(cited_samples))
+        ):
+            originals["common_sample", ref, None] = FindingEvidence(
+                title="共同样本", kind="work", target=PathTarget(kind="common_sample", id=ref)
+            )
+
+    by_id = {entry.id: entry for entry in entries}
+
+    findings = []
+    tables = {}
+    for entry in sorted(records, key=lambda r: r.created_at or "", reverse=True):
+        evidence = []
+        for obj in entry.evidence_objects:
+            original = originals.get((obj.kind, obj.id, obj.artifact_name))
+            if original is None:
+                continue
+            target = original.target.model_copy(
+                update={"selection_ids": obj.selection_ids, "row_indices": obj.row_indices}
+            )
+            link = original.model_copy(update={"target": target})
+            if link not in evidence:
+                evidence.append(link)
+        activity_ids = []
+        for key in judgment_activity_sources(entry, by_id):
+            source = sources.get(key)
+            if source and source.activity_ids:
+                activity_ids = [source.primary_activity_id] if source.primary_activity_id else source.activity_ids
+                break
+        # A table a finding discusses can be opened as work even when the finding
+        # does not cite its rows. Only sealed citations become evidence links.
+        for obj in (*entry.targets, *entry.evidence_objects):
+            original = originals.get((obj.kind, obj.id, obj.artifact_name))
+            if original and original.kind == "table":
+                key = (obj.id, obj.artifact_name, tuple(activity_ids))
+                tables[key] = ActivityWorkItem(
+                    title=original.title, target=original.target, activity_ids=activity_ids
+                )
+        findings.append(
+            OverviewFinding(
+                id=entry.id,
+                title=entry.title,
+                summary=entry.summary,
+                question=entry.research_question or "",
+                judgment_kind=entry.judgment_kind,
+                evidence_scope=entry.evidence_scope,
+                qualification=entry.qualification,
+                limitations=entry.limitations,
+                evidence=evidence,
+                activity_ids=activity_ids,
+            )
+        )
+    return QuestionFindings(
+        research_id=record.id, question=record.payload.get("question") or "", findings=findings,
+        pending_judgments={entry.id: entry.title or entry.text for entry in entries
+                           if entry.record_type == "finding" and record_reading(entry) == "pending"} or None,
+    ), list(tables.values())
 
 
 def activity_work(service, owner, research_id):
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
+        entries = read_record_relations(session, record)
+        runs = _method_runs(session, research_id)
         overview = _overview(
-            session, record, limit=None, messages=(), include_operations=False,
+            session, record, limit=None, messages=(), include_operations=False, entries=entries, work_runs=runs,
         )
-        from grammosaic.research.delivery import DeliveryArtifact, _code_directory, saved_visualization_readings
+        from grammosaic.research.delivery import (
+            DeliveryArtifact,
+            _code_directory,
+            _code_product_label,
+            saved_visualization_readings,
+        )
 
         figures = {}
-        for run_id, _, title, views, has_outputs in _code_directory(
-            session, research_id, require_task=False
+        files = {}
+        for run_id, _, title, views, has_outputs, _ in _code_directory(
+            session, research_id, require_task=False, include_readable_files=True
         ):
+            for view in views or []:
+                if label := _code_product_label(view):
+                    files[run_id, view["name"]] = label, view["category"]
             if has_outputs:
-                figures[run_id] = [(view["name"], view["title"]) for view in views or []] or [
+                figures[run_id] = [(v["name"], v["title"]) for v in views or [] if v["typed"]] or [
                     (None, title)
                 ]
         sources = {(s.ref.kind, s.ref.id): s for s in overview.sources}
@@ -269,7 +386,6 @@ def activity_work(service, owner, research_id):
                 if product.target.visualization_reading is not None:
                     readings.setdefault(product.target.id, []).append((task, product))
 
-        runs = _method_runs(session, research_id)
         originals = {run.id: run for run in runs if run.kind == "run"}
         items = []
         for source in overview.sources:
@@ -294,7 +410,9 @@ def activity_work(service, owner, research_id):
             elif kind == "result":
                 run_id = source.details["job_id"]
                 run = originals.get(run_id)
-                method_id = run.method_id if run else None
+                if run is None or run.result_id != identity:
+                    continue
+                method_id = run.method_id
                 if run and not ids:
                     # An explicit assignment on the result wins. Otherwise follow the
                     # original run and its frozen numerical/working plan, in that order.
@@ -311,29 +429,18 @@ def activity_work(service, owner, research_id):
                 ))
             elif kind in {"analysis", "report", "visualization"}:
                 items.append(ActivityWorkItem(title=source.title, activity_ids=ids, target=PathTarget(kind=kind, id=identity)))
-        # Promote explicitly cited data tables alongside figures. Intermediate files stay in the run.
-        targets = func.json_each(s.MemoryRow.payload, "$.targets").table_valued("value")
-        for finding_id, run_id, name in session.execute(
-            select(s.MemoryRow.id, func.json_extract(targets.c.value, "$.id"),
-                   func.json_extract(targets.c.value, "$.artifact_name"))
-            .select_from(s.MemoryRow).join(targets, true()).where(
-                s.MemoryRow.research_id == research_id,
-                s.MemoryRow.payload["record_type"].as_string() == "finding",
-                s.MemoryRow.payload["status"].as_string() == "active",
-                func.json_extract(targets.c.value, "$.kind") == "code",
-                func.json_extract(targets.c.value, "$.artifact_name").like("%.csv"),
-            )
-        ):
-            finding = sources.get(("record", finding_id))
-            if finding and run_id in figures:
-                owners = [finding.primary_activity_id] if finding.primary_activity_id else finding.activity_ids
-                items.append(ActivityWorkItem(title=name, activity_ids=owners,
-                             target=PathTarget(kind="code", id=run_id, artifact_name=name)))
+        path, tables = _question_findings(session, record, sources, items, files, entries)
+        items.extend(tables)
+        titles = {}
+        for finding in path.findings:
+            if len(finding.activity_ids) == 1:
+                titles.setdefault(finding.activity_ids[0], finding.title)
         return ActivityWorkCatalog(
+            research_path=path,
             activities=overview.activities,
-            finding_titles=_activity_finding_titles(session, research_id),
+            finding_titles=titles,
             items=items,
-            analyses=_analysis_progress(session, record, overview.sources, runs),
+            analyses=_analysis_progress(record, overview.sources, runs, entries),
         )
 
 

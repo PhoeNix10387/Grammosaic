@@ -23,7 +23,7 @@ import { dragSelectedMark, ResearchElement, requestResearchAttachment } from "..
 import { useRelationshipRead } from "../analysis/useRelationships";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { FrozenRecordMap, worldViewport } from "./FrozenRecordMap";
-import { availabilityLabel } from "./wideMap";
+import { availabilityLabel } from "./sampleReasons";
 import { CommonSampleDialog } from "./CommonSampleDialog";
 import { ExplorationDescription } from "./ExplorationDescription";
 import type { GroupCoverageSelection } from "./GroupCoverageView";
@@ -132,7 +132,7 @@ export function SourceExploration({
   const materialFor = (id: string) =>
     selectedMaterials.find((item) => item.id === id) ??
     selectedMaterials.find((item) => item.measurement.id === id);
-  const [sampleDialog, setSampleDialog] = useState<{ ref: string; axes?: string[]; paired: boolean }>();
+  const [sampleDialog, setSampleDialog] = useState<{ ref: string; axes?: string[]; paired: boolean; single: boolean }>();
   const [page, setPage] = useState<{ focus: string; offset: number }>();
   const [expanded, setExpanded] = useState(false);
   const normalDisplay = useRef<HTMLDivElement>(null);
@@ -163,7 +163,6 @@ export function SourceExploration({
   const [usableOnly, setUsableOnly] = useState(false);
   const [mapSelectionMode, setMapSelectionMode] = useState<"dim" | "isolate">();
   const [active, setActive] = useState<string>();
-  const selectedObjects = reference.object_keys ?? [];
   const selectedCoverage = reference.coverage;
   const selectedPattern = reference.missing_pattern;
   const [inspectedLanguage, setInspectedLanguage] = useState<string | null>(
@@ -248,6 +247,11 @@ export function SourceExploration({
       ? fullMap.value
       : read.value
     : undefined;
+  const selectedObjects = reference.object_keys ?? (
+    selectedPattern != null
+      ? explorationPatternObjects(overview?.descriptive?.sample_sites ?? [], selectedPattern)
+      : []
+  );
   const rawValueLabel = (row: ExplorationResult["observations"][number]) => {
     if (typeof row.raw_value === "object") return JSON.stringify(row.raw_value);
     if (
@@ -296,7 +300,7 @@ export function SourceExploration({
       ]),
     ).values(),
   ], [allMapRows]);
-  const groupAvailable =
+  const groupAvailable = selectedPattern != null ||
     ((
       overview?.descriptive?.sample_column_ids ??
       overview?.descriptive?.sample_variables
@@ -356,7 +360,7 @@ export function SourceExploration({
     const d = overview?.descriptive;
     if (!d?.sample_ref) return;
     setSampleDialog({ref: d.sample_ref, axes: d.pair?.kind === "category_category" ? d.pair.column_ids : undefined,
-      paired: d.basis === "language_equal_paired"});
+      paired: d.basis === "language_equal_paired", single: (d.sample_column_ids ?? d.sample_variables).length === 1});
   };
   const selectedSample = readingReference.common_sample_ref && selectedPattern && Object.keys(selectedPattern).length === 0
     ? {kind: "common_sample" as const, sample_ref: readingReference.common_sample_ref} : undefined;
@@ -931,7 +935,9 @@ export function SourceExploration({
           <button
             aria-label="地图与谱系"
             aria-pressed={mode === "map"}
-            onClick={() => setMode("map")}
+            onClick={() => mode === "missing" && selectedPattern != null
+              ? showSpatial("split")
+              : setMode("map")}
           >
             <Icon name="map" size={16} />
             地图与谱系
@@ -1217,7 +1223,8 @@ export function SourceExploration({
         </Modal>
       )}
       {sampleDialog && <CommonSampleDialog research={study.server.id} sampleRef={sampleDialog.ref}
-        paired={sampleDialog.paired} axes={sampleDialog.axes ?? undefined} close={() => setSampleDialog(undefined)} />}
+        paired={sampleDialog.paired} axes={sampleDialog.axes ?? undefined} startWithFormation={sampleDialog.single}
+        close={() => setSampleDialog(undefined)} />}
       {window === "selected" && (
         <Modal
           discussionReference={readingReference}

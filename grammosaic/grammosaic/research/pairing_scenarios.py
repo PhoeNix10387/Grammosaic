@@ -1,0 +1,609 @@
+"""Save and compare explicitly selected pairings over an immutable common sample."""
+
+import json
+import zlib
+from collections import Counter, defaultdict
+from hashlib import sha256
+from math import fsum
+from typing import Literal
+
+from pydantic import Field, model_validator
+from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert
+
+from grammosaic.app.storage import PairingScenarioPage, PairingScenarioRow
+from grammosaic.data.exploration.sampling import UNRESOLVED_REASONS
+from grammosaic.data.sources.frozen import FrozenAssetChangedError
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.platform.contracts import Model
+from grammosaic.research.common_samples import CommonSampleRead, _formation_rows, materialize
+
+_PAGE_SIZE = 128
+_LANGUAGE = "original_language_record"
+_UNCERTAIN_LINK = {"coordinate_unresolved", "unresolved_glottocode"}
+
+
+class PairingChange(Model):
+    society_key: str = Field(min_length=1, description="Original D-PLACE society object key.")
+    language_key: str | None = Field(
+        description="Original key in the baseline language source, or null to leave it unpaired."
+    )
+    basis: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="Reason for this assignment or for withholding it.",
+    )
+
+
+class PairingScenarioEvaluate(Model):
+    sample_ref: str = Field(min_length=1, description="Original unrestricted paired sample.")
+    kind: Literal["alternative", "expert_correction"] = "alternative"
+    decision_ref: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4000,
+        description="Verbatim researcher decision authorizing the proposed expert corrections.",
+    )
+    exact_only: bool = Field(
+        default=False,
+        description="Compare the baseline with only its fixed exact Glottocode assignments.",
+    )
+    changes: list[PairingChange] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def selection(self):
+        if "/" in self.sample_ref:
+            raise ValueError("Select the original unrestricted paired sample.")
+        if bool(self.changes) == self.exact_only:
+            raise ValueError("Select explicit changes or a fixed exact-only comparison.")
+        if self.kind == "expert_correction" and (not self.decision_ref or not self.changes):
+            raise ValueError("Expert corrections need explicit changes and a researcher decision.")
+        if self.kind == "alternative" and self.decision_ref is not None:
+            raise ValueError("A researcher decision is used for expert corrections.")
+        if len({c.society_key for c in self.changes}) != len(self.changes):
+            raise ValueError("Specify at most one change per society.")
+        if any(not c.basis.strip() for c in self.changes):
+            raise ValueError("Supply a reason for each change.")
+        return self
+
+
+class PairingScenarioRead(Model):
+    scenario_ref: str = Field(min_length=1)
+    view: Literal["overview", "members", "changes", "groups"] = "overview"
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+def _selection_rows(service, study, sample, stage, column=None):
+    count = next(
+        (
+            row["count"]
+            for row in sample["formation"]["stages"]
+            if row["stage"] == stage and row.get("column_id") == column
+        ),
+        0,
+    )
+    for offset in range(0, count, 1000):
+        yield from _formation_rows(
+            service,
+            study,
+            CommonSampleRead(
+                sample_ref=sample["sample_ref"],
+                view="formation",
+                stage=stage,
+                column_id=column,
+                offset=offset,
+                limit=1000,
+            ),
+            sample["formation"],
+        )
+
+
+class _Endpoints:
+    def __init__(self, service, study, sample):
+        self.columns = sample["columns"]
+        self.applicable = {}
+        self.source = {}
+        self.sources = {}
+        self.linkable = {}
+        self.originals = {}
+        self.locations = {}
+        for column, definition in self.columns.items():
+            applicable = self.applicable[column] = {
+                row["object_key"]: row
+                for row in _selection_rows(service, study, sample, "applicable_population", column)
+            }
+            source = self.source[column] = defaultdict(list)
+            for row in _selection_rows(service, study, sample, "source_records", column):
+                source[row["object_key"]].append(row)
+            self.sources[column] = {
+                key.partition(":")[0] for key in applicable.keys() | source.keys()
+            }
+            self.linkable[column] = defaultdict(set)
+            for key, row in applicable.items():
+                if row["glottocode"]:
+                    self.linkable[column][row["glottocode"]].add(key)
+            for key, rows in source.items():
+                row = rows[0]
+                if definition["unit"] == _LANGUAGE and row["family_root"] is not None:
+                    self.originals[key] = row
+                elif definition["unit"] != _LANGUAGE and row["society_area"] is not None:
+                    self.locations[key] = row
+                if row["glottocode"] and not any(
+                    reason["reason"] == "outside_material_scope" for reason in row["exclusions"]
+                ):
+                    self.linkable[column][row["glottocode"]].add(key)
+            for key, row in applicable.items():
+                if definition["unit"] == _LANGUAGE:
+                    self.originals.setdefault(key, row)
+                else:
+                    self.locations.setdefault(key, row)
+
+    def assess(self, language_key, society_key, language_source, language_glottocode):
+        availability = {}
+        matched = {}
+        language_columns = {
+            column for column, definition in self.columns.items() if definition["unit"] == _LANGUAGE
+        }
+        cross_source = len(set().union(*(self.sources[c] for c in language_columns))) > 1
+        for column, definition in self.columns.items():
+            use_language = definition["unit"] == _LANGUAGE
+            identity = language_key if use_language else society_key
+            keys = {identity} if identity is not None else set()
+            if use_language and identity and language_source not in self.sources[column]:
+                keys = self.linkable[column][language_glottocode]
+            matched[column] = keys
+        # A Glottocode can identify multiple originals across the language columns.
+        # Do not resolve a tie separately within each column.
+        keys_by_source = defaultdict(set)
+        if cross_source and language_glottocode:
+            for column in language_columns:
+                for key in self.linkable[column][language_glottocode] | matched[column]:
+                    keys_by_source[key.partition(":")[0]].add(key)
+        for column, keys in matched.items():
+            if len(keys) > 1 or (
+                cross_source
+                and self.columns[column]["unit"] == _LANGUAGE
+                and any(len(keys_by_source[key.partition(":")[0]]) > 1 for key in keys)
+            ):
+                availability[column] = dict(
+                    status="ambiguous_language_identity",
+                    object_keys=sorted(keys),
+                    applicable=None,
+                    records=[],
+                )
+                continue
+            key = next(iter(keys), None)
+            applicable = self.applicable[column].get(key)
+            original = self.source[column].get(key, [])
+            if applicable is None:
+                causes = {e["reason"] for row in original for e in row["exclusions"]}
+                status = (
+                    "outside_material_scope"
+                    if "outside_material_scope" in causes
+                    else "outside_saved_measurement_scope"
+                    if "outside_saved_measurement_scope" in causes
+                    else "not_applicable"
+                    if original and all(row["status"] == "not_applicable" for row in original)
+                    else "missing_glottocode"
+                    if column in language_columns
+                    and language_key
+                    and not key
+                    and not language_glottocode
+                    else "no_observation"
+                )
+                availability[column] = dict(
+                    status=status,
+                    exclusions=sorted(causes),
+                    object_key=key,
+                    applicable=False,
+                    records=original,
+                )
+                continue
+            records = applicable["records"]
+            causes = {e["reason"] for e in applicable["exclusions"]}
+            if len(records) > 1:
+                status = "multiple_observations"
+            elif not records:
+                status = next(iter(causes)) if len(causes) == 1 else "no_observation"
+            else:
+                # The frozen exclusions preserve the saved measurement scope after adoption.
+                status = (
+                    "outside_saved_measurement_scope"
+                    if "outside_saved_measurement_scope" in causes
+                    else "outside_category_selection"
+                    if records[0]["status"] == "usable" and not records[0]["selection_eligible"]
+                    else records[0]["status"]
+                )
+            availability[column] = dict(
+                status=status,
+                exclusions=sorted(causes),
+                object_key=key,
+                applicable=True,
+                records=records,
+            )
+        return availability
+
+    def member(self, language_key, society_key, availability, qualification, objects):
+        records = {column: entry["records"][0] for column, entry in availability.items()}
+        return {
+            "language_key": language_key,
+            "society_key": society_key,
+            "language_name": objects.get(language_key, {}).get("name")
+            or self.originals.get(language_key, {}).get("label"),
+            "society_name": objects.get(society_key, {}).get("name")
+            or self.locations.get(society_key, {}).get("label"),
+            "qualification": qualification,
+            "object_keys": {column: row["object_key"] for column, row in records.items()},
+            "observation_ids": {column: row["observation_id"] for column, row in records.items()},
+            "values": {column: row["value"] for column, row in records.items()},
+        }
+
+
+def _weight(members):
+    languages = Counter(row["language_key"] for row in members.values())
+    for row in members.values():
+        row["weight"] = 1 / languages[row["language_key"]]
+
+
+def _counts(members):
+    rows = list(members)
+    return dict(
+        count=len(rows),
+        language_count=len({row["language_key"] for row in rows}),
+        society_count=len({row["society_key"] for row in rows}),
+        total_weight=fsum(row["weight"] for row in rows),
+    )
+
+
+def _before(row, member):
+    match = row.get("fixed_match") or {}
+    state = match.get("state")
+    if member is not None:
+        status = "included"
+    elif state in _UNCERTAIN_LINK or row["common_usable"] is None:
+        status = "uncertain"
+    elif row["actual_correspondence"]:
+        status = "unavailable"
+    else:
+        status = "unpaired"
+    return dict(
+        status=status,
+        member=member,
+        assignment=match or None,
+        exclusions=row["exclusions"],
+        actual_correspondence=row["actual_correspondence"],
+    )
+
+
+def _pair_states(before, after):
+    if before is None and after is None:
+        return "excluded"
+    if before is None:
+        return "added"
+    if after is None:
+        return "removed"
+    return "reweighted" if before["weight"] != after["weight"] else "unchanged"
+
+
+def _groups(endpoints, baseline, scenario, language_source):
+    def by(dimension, key):
+        if dimension == "family_root":
+            return endpoints.originals.get(key, {}).get("family_root")
+        return endpoints.locations.get(key, {}).get("society_area")
+
+    result = []
+    for dimension, pair_key, unit in (
+        ("family_root", "language_key", "original_language"),
+        ("society_area", "society_key", "original_society"),
+    ):
+        population = defaultdict(set)
+        for column, applicable in endpoints.applicable.items():
+            is_language = endpoints.columns[column]["unit"] == _LANGUAGE
+            if is_language != (unit == "original_language"):
+                continue
+            for key in applicable:
+                if not is_language or key.partition(":")[0] == language_source:
+                    population[by(dimension, key)].add(key)
+        sides = []
+        for members in (baseline, scenario):
+            grouped = defaultdict(list)
+            for member in members.values():
+                grouped[by(dimension, member[pair_key])].append(member)
+            sides.append(grouped)
+        for group in sorted(
+            population.keys() | sides[0].keys() | sides[1].keys(),
+            key=lambda k: (k is None, k or ""),
+        ):
+            rows = []
+            eligible = population[group]
+            for grouped in sides:
+                items = grouped[group]
+                covered = {row[pair_key] for row in items}
+                rows.append(
+                    dict(
+                        **_counts(items),
+                        covered_in_population=len(covered & eligible),
+                        covered_outside_population=len(covered - eligible),
+                        fraction=len(covered & eligible) / len(eligible) if eligible else None,
+                    )
+                )
+            result.append(
+                dict(
+                    dimension=dimension,
+                    group=group,
+                    population_unit=unit,
+                    applicable_population=len(eligible),
+                    baseline=rows[0],
+                    scenario=rows[1],
+                    changed=rows[0] != rows[1],
+                )
+            )
+    # Put the affected populations on the first page, retaining zero-support groups.
+    return sorted(result, key=lambda row: not row["changed"])
+
+
+def _encoded(value):
+    return json.dumps(
+        value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
+    ).encode()
+
+
+def _save(service, owner, study, overview, pages):
+    digest = sha256(_encoded(overview))
+    stored = []
+    for view, entries in sorted(pages.items()):
+        for start in range(0, len(entries), _PAGE_SIZE):
+            content = _encoded(entries[start : start + _PAGE_SIZE])
+            digest.update(_encoded([view, start, sha256(content).hexdigest()]))
+            stored.append(
+                dict(research_id=study, view=view, start=start, rows=zlib.compress(content))
+            )
+    ref = "pairing-scenario:" + digest.hexdigest()
+    overview = {**overview, "scenario_ref": ref}
+    with service.database.session() as session:
+        service.require_owner(session, owner, study)
+        result = session.execute(
+            insert(PairingScenarioRow)
+            .values(
+                research_id=study, ref=ref, sample_ref=overview["sample_ref"], overview=overview
+            )
+            .on_conflict_do_nothing()
+        )
+        if result.rowcount and stored:
+            session.execute(
+                insert(PairingScenarioPage),
+                [{**row, "scenario_ref": ref} for row in stored],
+            )
+        session.commit()
+    return overview
+
+
+def read_scenario(service, owner, study, query):
+    query = PairingScenarioRead.model_validate(query)
+    with service.database.session() as session:
+        service.require_owner(session, owner, study)
+        overview = session.scalar(
+            select(PairingScenarioRow.overview).where(
+                PairingScenarioRow.research_id == study,
+                PairingScenarioRow.ref == query.scenario_ref,
+            )
+        )
+        if overview is None:
+            raise NotFoundError(
+                "Pairing scenario does not belong to this study or no longer exists."
+            )
+        if query.view == "overview":
+            return overview
+        start = query.offset // _PAGE_SIZE * _PAGE_SIZE
+        stop = query.offset + query.limit
+        parts = session.scalars(
+            select(PairingScenarioPage.rows)
+            .where(
+                PairingScenarioPage.research_id == study,
+                PairingScenarioPage.scenario_ref == query.scenario_ref,
+                PairingScenarioPage.view == query.view,
+                PairingScenarioPage.start >= start,
+                PairingScenarioPage.start < stop,
+            )
+            .order_by(PairingScenarioPage.start)
+        ).all()
+    rows = [row for part in parts for row in json.loads(zlib.decompress(part))]
+    total = overview["pages"][query.view]
+    return {
+        "scenario_ref": query.scenario_ref,
+        "view": query.view,
+        "items": rows[query.offset - start : stop - start],
+        "total": total,
+        "offset": query.offset,
+        "next_offset": stop if stop < total else None,
+    }
+
+
+def _installed_evidence(service, sample, changes):
+    if not changes:
+        return {}
+    from grammosaic.research.pairing_evidence import read_pairing_evidence
+
+    evidence = {}
+    try:
+        foundation = service.exploration_assets()
+        if foundation.id != sample["read_assets_id"]:
+            raise ConflictError("Reopen the same source release to inspect pairing alternatives.")
+        for change in changes:
+            evidence[change.society_key] = read_pairing_evidence(
+                foundation.root,
+                sample["matching"]["matching_id"],
+                change.society_key,
+                language_object_ids=[change.language_key] if change.language_key else None,
+                limit=1 if change.language_key else 20,
+            )
+        foundation.check()
+    except FrozenAssetChangedError as error:
+        raise ConflictError(
+            "Reopen the same source release to inspect pairing alternatives."
+        ) from error
+    except (KeyError, ValueError) as error:
+        raise InvalidInputError(str(error)) from error
+    return evidence
+
+
+def _alternative(endpoints, change, evidence, language_source):
+    language, society = change.language_key, change.society_key
+    if language is None:
+        return None, dict(
+            status="unpaired",
+            assignment_status="withheld",
+            member=None,
+            endpoint_availability=endpoints.assess(None, society, language_source, None),
+        )
+    (selected,) = evidence["candidates"]
+    candidate = selected["recorded_candidate"]
+    objects = {language: selected["language"], society: evidence["society"]}
+    availability = endpoints.assess(
+        language, society, language_source, objects[language]["glottocode"]
+    )
+    exclusions = {a["status"] for a in availability.values()} - {"usable"}
+    member = None
+    if not exclusions:
+        status = "included"
+        member = endpoints.member(
+            language,
+            society,
+            availability,
+            candidate["relationship"] if candidate else None,
+            objects,
+        )
+    elif exclusions <= UNRESOLVED_REASONS:
+        status = "uncertain"
+    else:
+        status = "unavailable"
+    return candidate, dict(
+        status=status,
+        assignment_status="recorded_candidate" if candidate else "unrecorded_proposal",
+        member=member,
+        endpoint_availability=availability,
+    )
+
+
+def evaluate_scenario(service, owner, study, query):
+    query = PairingScenarioEvaluate.model_validate(query)
+    sample = materialize(service, owner, study, query.sample_ref, weighting="equal_language")
+    if not sample["matching"] or not sample.get("formation"):
+        raise InvalidInputError("Select a paired sample with a saved formation ledger.")
+    decision = None
+    if query.kind == "expert_correction":
+        from grammosaic.research.pairing_authority import verify_pairing_decision
+
+        decision = verify_pairing_decision(service, owner, study, query.decision_ref)
+    endpoints = _Endpoints(service, study, sample)
+    language_source = sample["matching"]["language_source"]
+    rows = list(_selection_rows(service, study, sample, "candidate_pairs"))
+    by_society = {row["society_key"]: row for row in rows if row["society_key"]}
+    edits = {change.society_key: change for change in query.changes}
+    for society, change in edits.items():
+        if society not in by_society:
+            raise InvalidInputError(
+                f"{society} is outside the original sample's candidate population."
+            )
+        if change.language_key == by_society[society]["language_key"]:
+            raise InvalidInputError(f"Choose a different assignment for {society}.")
+    evidence = _installed_evidence(service, sample, query.changes)
+    baseline = {(row["language_key"], row["society_key"]): row for row in sample["members"]}
+    scenario = {key: row.copy() for key, row in baseline.items()}
+    before_states = {}
+    changed_states = {}
+    change_rows = []
+    for row in rows:
+        key = row["language_key"], row["society_key"]
+        society = row["society_key"]
+        before = before_states[key] = _before(row, baseline.get(key))
+        fixed = row.get("fixed_match") or {}
+        if society in edits:
+            edit = edits[society]
+            after_key = edit.language_key, society
+            candidate, after = _alternative(endpoints, edit, evidence[society], language_source)
+            basis = edit.basis
+        elif (
+            query.exact_only
+            and society is not None
+            and fixed.get("state") == "matched"
+            and fixed.get("qualification") != "exact_glottocode"
+        ):
+            if fixed.get("qualification") is None:
+                raise InvalidInputError(
+                    "The baseline does not identify its fixed pair qualifications."
+                )
+            after_key = None, society
+            candidate = None
+            after = dict(status="excluded_non_exact", member=None)
+            basis = "Fixed assignment does not have exact Glottocode qualification."
+        else:
+            continue
+        scenario.pop(key, None)
+        if after["member"] is not None:
+            scenario[after_key] = after["member"]
+        if after_key != key:
+            changed_states[key] = dict(status="retired_assignment", member=None)
+        changed_states[after_key] = after
+        change_rows.append(
+            dict(
+                society_key=society,
+                before_language_key=key[0],
+                after_language_key=after_key[0],
+                before_included=before["member"] is not None,
+                after_included=after["member"] is not None,
+                before={**before, "endpoint_records": row["materials"]},
+                after=after,
+                basis=basis,
+                candidate=candidate,
+                evidence=evidence.get(society),
+            )
+        )
+    change_rows.sort(key=lambda row: not (row["before_included"] or row["after_included"]))
+    _weight(scenario)
+    comparisons = []
+    for language, society in sorted(
+        before_states.keys() | changed_states.keys(), key=lambda key: (key[0] or "", key[1] or "")
+    ):
+        key = language, society
+        before = before_states.get(key)
+        after = changed_states.get(key, before)
+        comparisons.append(
+            dict(
+                language_key=language,
+                society_key=society,
+                baseline=({**before, "member": baseline.get(key)} if before is not None else None),
+                scenario=({**after, "member": scenario.get(key)} if after is not None else None),
+                membership=_pair_states(baseline.get(key), scenario.get(key)),
+            )
+        )
+    groups = _groups(endpoints, baseline, scenario, language_source)
+    before_status = Counter(
+        state["status"] for (_, society), state in before_states.items() if society
+    )
+    after_status = Counter(
+        state["status"]
+        for key in before_states.keys() | changed_states.keys()
+        if key[1] is not None
+        and (state := changed_states.get(key, before_states.get(key))) is not None
+        and state["status"] != "retired_assignment"
+    )
+    pages = {"members": comparisons, "changes": change_rows, "groups": groups}
+    overview = dict(
+        version="pairing-scenario-v1",
+        sample_ref=sample["sample_ref"],
+        read_assets_id=sample["read_assets_id"],
+        matching=sample["matching"],
+        kind=query.kind,
+        exact_only=query.exact_only,
+        researcher_decision=decision,
+        weighting="equal_language",
+        candidate_societies=len(by_society),
+        baseline={**_counts(baseline.values()), "society_status_counts": dict(before_status)},
+        scenario={**_counts(scenario.values()), "society_status_counts": dict(after_status)},
+        membership_changes=dict(Counter(row["membership"] for row in comparisons)),
+        changed_groups=dict(Counter(row["dimension"] for row in groups if row["changed"])),
+        pages={view: len(entries) for view, entries in pages.items()},
+    )
+    return _save(service, owner, study, overview, pages)

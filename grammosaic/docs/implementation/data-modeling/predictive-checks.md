@@ -117,6 +117,7 @@ T_b(y)=\frac{\sum_{l<m}W_{lm,b}\mathbf 1(y_l\ne y_m)}{\sum_{l<m}W_{lm,b}}.
 
 ## 方法参考
 
+- 后验预测差异量的依据见 [Gelman、Meng 与 Stern，1996](https://www3.stat.sinica.edu.tw/statistica/j6n4/j6n41/j6n41.htm)。
 - [Stan：Posterior and Prior Predictive Checks](https://mc-stan.org/docs/stan-users-guide/posterior-predictive-checks.html)，支持按数据特征选择检查量，并区分先验、后验和层级mixed replication。
 - [bayesplot：PPC test statistics](https://mc-stan.org/bayesplot/reference/PPC-test-statistics.html)，说明均值本身通常不足以发现有意义的失配，支持整体／分组统计与实际观察并置。
 - [bayesplot：PPC errors](https://mc-stan.org/bayesplot/reference/PPC-errors.html)，提供二值响应分箱误差及按预测变量检查的实践参照。本文的跨社会权重和领域距离定义是本项目采用的设计，不声称这些文档已经验证了本项目的组合方法。

@@ -371,6 +371,17 @@ it("keeps the missing combination exact while restoring joint coverage in spatia
   expect(screen.getByTestId('["L","S2"]').getAttribute("data-selected")).toBe(
     "false",
   );
+  const attachment = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, { once: true });
+  fireEvent.click(screen.getByRole("button", { name: /所选缺失组合/ }));
+  expect(attachment.mock.calls[0][0].detail.references).toEqual([
+    expect.objectContaining({
+      kind: "visualization",
+      reading: "map",
+      missing_pattern: { Z: "null_value" },
+      object_keys: ["L", "S1"],
+    }),
+  ]);
   fireEvent.click(screen.getByRole("button", { name: "查看所选成员" }));
   const members = screen.getByRole("dialog", { name: "所选成员" });
   expect(members.textContent).toContain("Society one");
@@ -381,6 +392,26 @@ it("keeps the missing combination exact while restoring joint coverage in spatia
   expect(onReference).toHaveBeenLastCalledWith(
     expect.objectContaining({ object_keys: null }),
   );
+});
+
+it("restores members and joint coloring from a missing-pattern selector alone", () => {
+  const onReference = vi.fn();
+  render(
+    <DomainVisualization
+      value={{ ...fixture(), color_variable_id: "Y", initial_object_keys: ["S2"] }}
+      initialView="linked"
+      initialPattern={{ Z: "null_value" }}
+      onReference={onReference}
+    />,
+  );
+  expect(screen.getByRole("combobox", { name: "地图与谱系观察测量" }))
+    .toHaveProperty("value", "__common__");
+  expect(screen.getByTestId('["L","S1"]').getAttribute("data-selected")).toBe("true");
+  expect(screen.getByTestId('["L","S2"]').getAttribute("data-selected")).toBe("false");
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({
+    object_keys: ["L", "S1"],
+    missing_pattern: { Z: "null_value" },
+  }));
 });
 
 it("retains a human readable tree selection label in the discussion reference", () => {

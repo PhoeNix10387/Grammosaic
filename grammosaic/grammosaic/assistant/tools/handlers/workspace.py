@@ -208,7 +208,8 @@ def edit_report_text(document, edits):
 
 class ReportCitationEdit(Model):
     claim_path: str = Field(min_length=1, description="Claim path supplied by the saved document or citation issue.")
-    source_refs: list[str] = Field(description="The complete set of exact source readings for this claim after revision.")
+    source_refs: list[str] | None = Field(default=None, description="Replace this claim's source readings. Omit to retain.")
+    method_references: list[str] | None = Field(default=None, description="Replace this claim's method citation URLs. Omit to retain.")
 
 
 class ReportGenerate(Model):
@@ -287,6 +288,30 @@ class MissingColumnReason(Model):
     reason: str
 
 
+class MissingRecordsRead(Model):
+    selection_ref: str = Field(
+        min_length=1, description="Issued missing-selection members address."
+    )
+    view: Literal["records", "members", "groups"] = Field(
+        default="records",
+        description="Read original rows, list selected site names, or compare groups.",
+    )
+    order: Literal["selected_count", "loss_fraction"] | None = Field(
+        default=None,
+        description="Group order: count in selection, or selected fully lost / eligible.",
+    )
+    object_key: str | None = Field(default=None, description="Original member for a records read.")
+    dimension: Literal["family", "area", "source"] | None = Field(
+        default=None, description="Filter group rows by classification, Area or measurement source."
+    )
+    unit: Literal["language", "society"] | None = Field(
+        default=None, description="Endpoint counted in group rows."
+    )
+
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=1, ge=1, le=100)
+
+
 class VisualizationRead(Model):
     coverage: CoverageSelection | None = Field(
         default=None,
@@ -350,6 +375,78 @@ class WorkspaceTools:
                 "sample": sample_overview(view),
             }
         }
+
+    def exploration_missing_records(self, ctx, args: MissingRecordsRead):
+        from grammosaic.app.research.discussion_contracts import ExplorationSelection
+        from grammosaic.data.exploration.missing_records import read_missing_records
+
+        members = self._resolve_reference(ctx, args.selection_ref)
+        if not isinstance(members, dict) or not members.get("missing_diagnosis"):
+            raise ToolFailure(
+                "invalid_reference", "Use the missing selection's issued members address."
+            )
+        if args.view == "groups":
+            if args.object_key is not None:
+                raise ToolFailure("invalid_input", "object_key selects a records read.")
+            diagnosis = members["missing_diagnosis"]
+            rows = [
+                row
+                for row in diagnosis["distributions"]
+                if (args.dimension is None or row["dimension"] == args.dimension)
+                and (args.unit is None or row["unit"] == args.unit)
+            ]
+            if args.order == "loss_fraction":
+                rows.sort(
+                    key=lambda r: (
+                        -(r["selected_not_included"] / r["eligible"] if r["eligible"] else -1),
+                        -r["selected_not_included"],
+                        r["label"],
+                    )
+                )
+            else:
+                rows.sort(key=lambda r: (-r["selected"], -r["eligible"], r["label"]))
+            stop = args.offset + args.limit
+            return {
+                "value": {
+                    "view": "groups",
+                    "total": len(rows),
+                    "offset": args.offset,
+                    "rows": rows[args.offset : stop],
+                    "next_offset": stop if stop < len(rows) else None,
+                }
+            }
+        if args.dimension is not None or args.unit is not None or args.order:
+            raise ToolFailure("invalid_input", "dimension, unit and order select a groups read.")
+        if args.view == "members":
+            sites = members["sample_sites"]
+            if args.object_key:
+                sites = [
+                    s
+                    for s in sites
+                    if args.object_key in s["object_keys"]
+                    or args.object_key in (s["language_key"], s["society_key"])
+                ]
+            stop = args.offset + args.limit
+            return {
+                "value": {
+                    "view": "members",
+                    "total": len(sites),
+                    "offset": args.offset,
+                    "rows": [
+                        {k: site[k] for k in ("name", "language_key", "society_key")}
+                        for site in sites[args.offset : stop]
+                    ],
+                    "next_offset": stop if stop < len(sites) else None,
+                }
+            }
+        page = read_missing_records(
+            ExplorationSelection.model_validate(members),
+            offset=args.offset,
+            limit=args.limit,
+            object_key=args.object_key,
+            column_ids=members["missing_diagnosis"]["sample_column_ids"],
+        )
+        return {"value": page.model_dump(mode="json")}
 
     def workspace_visualization_read(self, ctx, args: VisualizationRead):
         from grammosaic.app.research.discussion_contracts import VisualizationReference
@@ -473,7 +570,7 @@ class WorkspaceTools:
             value = {
                 key: part
                 for key, part in value.items()
-                if key in {"id", "research_id", "title", "created_at", "html"}
+                if key in {"id", "research_id", "title", "created_at", "html", "judgment_updates"}
             }
             html = value.pop("html", None)
             if html is not None:
@@ -493,7 +590,7 @@ class WorkspaceTools:
             value = {
                 key: part
                 for key, part in value.items()
-                if key in {"id", "research_id", "title", "created_at", "html"}
+                if key in {"id", "research_id", "title", "created_at", "html", "judgment_updates"}
             }
         return {"value": value}
 
@@ -803,7 +900,10 @@ class WorkspaceTools:
                 claim = claims_by_path.get(edit.claim_path)
                 if claim is None:
                     raise ToolFailure("invalid_input", f"Unknown claim_path {edit.claim_path!r}. Available: {', '.join(claims_by_path)}")
-                claim.source_refs = list(dict.fromkeys(edit.source_refs))
+                if edit.source_refs is not None:
+                    claim.source_refs = list(dict.fromkeys(edit.source_refs))
+                if edit.method_references is not None:
+                    claim.method_references = list(dict.fromkeys(edit.method_references))
             if caption_change is not None and not args.citation_edits:
                 caption_revision = (base.id, *caption_change)
             args = args.model_copy(update={"report": draft, "report_id": None})
@@ -977,7 +1077,7 @@ class WorkspaceTools:
         except ReportContentError as error:
             raise ToolFailure("invalid_input", str(error)) from error
         summary = report.model_dump(mode="json", exclude={"html", "materials"})
-        source_issues = report_source_issues(args.report, evidence.values())
+        source_issues = report_source_issues(args.report, report.materials.evidence)
         caption_changes = report._checked_caption_changes if caption_revision is not None else None
         return {
             "value": {

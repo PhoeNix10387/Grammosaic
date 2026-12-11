@@ -76,6 +76,12 @@ def _analysis_source_reads(input_view, input_job_id, *, result_id=None, preparat
             "returns": "Saved prior check or explicit not_performed; no calculation.",
         },
     }
+    if input_view.get("sample_formation"):
+        reads["sample_formation"] = {
+            "tool": "analysis.contributions",
+            "arguments": {"input_job_id": input_job_id, "stage": "wide_rows"},
+            "returns": "Frozen members, original row locators and reasons. Choose a stage from sample_formation.stages.",
+        }
     if result_id is not None:
         reads["posterior_predictive"] = {
             "tool": "analysis.predictive",
@@ -272,8 +278,11 @@ def model_result_feedback(result, data, value):
         defer(probabilities, "differences", difference_pointer)
         direction_fields = ["variable_id", "from_code_id", "to_code_id"]
         probabilities["differences"].update(
-            direction_fields=direction_fields,
-            directions=[[row[key] for key in direction_fields] for row in differences],
+            direction_fields=[*direction_fields, "estimate_ref"],
+            directions=[
+                [*(row[key] for key in direction_fields), f"{base}{difference_pointer}/{index}"]
+                for index, row in enumerate(differences)
+            ],
             interval_counts=pairwise_interval_counts(differences),
             interval_scope="Individual posterior intervals. Reversing a pair changes its sign. "
                            "These counts do not estimate a null false-positive rate.",
@@ -343,9 +352,8 @@ def model_result_feedback(result, data, value):
         "reading_note": "The overview shows endpoint probability summaries, diagnostics, "
         "and the adopted input's identity, sample, outcome and design. Use detail_reads for "
         "the full frozen specification, support, contrasts, probability differences, ESS "
-        "and original facts with their citation IDs. Entries in differences.directions "
-        "follow the original array order. Append the zero-based entry index to "
-        "differences.evidence_ref to read the saved estimate for that direction. "
+        "and original facts with their citation IDs. Each estimate_ref in differences.directions "
+        "opens that direction’s original estimate. "
         "quantity_semantics defines the saved statistic, comparison direction, units "
         "and reference population; use the original collection pointers as code.execute "
         "input_refs instead of transcribing values into code. Native report figures "
@@ -501,6 +509,8 @@ def model_sample_feedback(result, name, value):
 
 
 def model_comparison_feedback(result, data, value):
+    from research_methods.method_references import method_references
+
     owned = dict(value)
     comparison = dict(owned["value"])
     if (result.get("input") or {}).get("reading", "scores") == "scores":
@@ -509,6 +519,8 @@ def model_comparison_feedback(result, data, value):
         root = result["result_ref"] + "#/data/value/value"
         overview = fields(comparison, "comparable", "reasons", "elpd_new_minus_old",
                           "paired_se", "score_semantics", "limitations")
+        if comparison.get("elpd_new_minus_old") is not None:
+            overview["method_references"] = method_references("loo")
         details = {}
         for side in ("old", "new"):
             original = comparison[side]

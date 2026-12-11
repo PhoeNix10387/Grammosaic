@@ -24,7 +24,7 @@ def materials(clients, tmp_path):
             CREATE TABLE works(work_id TEXT PRIMARY KEY,payload TEXT);
             CREATE TABLE work_selections(work_id TEXT,selected_document_id TEXT);
             CREATE TABLE documents(document_id TEXT,work_id TEXT,sha256 TEXT,title TEXT,
-                authors TEXT,year INTEGER,doi TEXT,source_path TEXT);
+                authors TEXT,year INTEGER,doi TEXT,source_path TEXT,venue TEXT);
             CREATE TABLE work_classifications(work_id TEXT,record TEXT);
         """)
         for identity in ("available", "metadata"):
@@ -44,7 +44,7 @@ def materials(clients, tmp_path):
             )
         db.execute("INSERT INTO work_selections VALUES ('available','document')")
         db.execute(
-            "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?)",
             (
                 "document",
                 "available",
@@ -54,6 +54,7 @@ def materials(clients, tmp_path):
                 2025,
                 "10.test/available",
                 "document.pdf",
+                "Journal of Synthetic Research",
             ),
         )
     parts = {}
@@ -125,6 +126,8 @@ def test_material_save_deduplicates_removes_and_checks_owner(materials):
     assert saved.status_code == 200, saved.text
     item = saved.json()["literature"][0]
     assert item["title"] == "Authoritative document title"
+    assert item["document_id"] == "document"
+    assert item["file_sha256"] == "a" * 64
     assert item["readable"] is True
     assert item["authors"] == [{"family": "Researcher", "given": "A"}]
     assert len(a.post(route + "/literature", json=body).json()["literature"]) == 1

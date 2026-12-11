@@ -1,6 +1,6 @@
 # 代码地图与维护入口
 
-Grammosaic 保存一次研究的对象、采用与成果。资料、文献与统计三个独立包可由应用或研究代码直接调用。跨项目修改先确定改变的是共享科学规则，还是某次研究使用该规则的方式。[总体设计与科研基础分工](../technical-manual/research-framework.md#研究应用与三个科研基础项目)
+Grammosaic 保存一次研究的对象、采用与成果。资料、文献与统计三个独立包可由应用或研究代码直接调用。跨项目修改先确定改变的是共享科学规则，还是某次研究使用该规则的方式。[总体设计与科研基础分工](../system-design/research-framework.md#研究应用与三个科研基础项目)
 
 应用从本次冻结的目录、语言行和谱系资料建立模型输入，并保存采用的代码身份。数值运行目录、R 子进程与文件清单校验统一由统计包提供。普通结果读取核验整份清单；比较分数的读取核验清单身份和文件存在性，仅对本次消费的文件计算摘要。[应用输入绑定](../../grammosaic/modeling/methods/relationship_runtime.py) · [统计执行接口](../../../research-methods/docs/execution.md#execution-and-frozen-files)
 
@@ -11,6 +11,7 @@ Grammosaic 保存一次研究的对象、采用与成果。资料、文献与统
 | 来源定义、语言与社会配对、Glottolog、EDGE 或 Area 赋值 | [research-data 的消费接口](../../../research-data/docs/consumption.md)，项目内的[资料适配](../../grammosaic/data/)负责将来源接入研究 |
 | 变量召回与排序、文献检索与原文 | [变量索引](../../grammosaic/assistant/variables/)、[变量检索设计](variable-retrieval.md)、[research-literature 读取接口](../../../research-literature/docs/reading.md) |
 | 材料与加工、样本、方案与执行 | [研究层](../../grammosaic/research/)、[研究契约](research-contracts.md)、[冻结的宽表](data-modeling/analysis-wide.md) |
+| 样本流失、缺失与辅助变量估计 | [样本形成](../../grammosaic/data/exploration/formation.py)和[缺失诊断](../../grammosaic/data/exploration/missing_diagnosis.py)核对原始单位。[插补总体](../../grammosaic/research/imputation_population.py)读取冻结范围与配对，[插补工具](../../grammosaic/research/imputation.py)接入[统计方法](../../../research-methods/docs/imputation.md)和[遮盖验证](../../../research-methods/docs/imputation-validation.md)。 |
 | 估计量、后验与预测检查 | [research-methods](../../../research-methods/README.md)负责计算，[应用方法适配](../../grammosaic/modeling/methods/)绑定研究身份及结果读者。专项接口见[预测检查与局部 ESS](data-modeling/research-review-methods.md)、[纳入模型](data-modeling/inclusion-model.md)与[空间先验](data-modeling/spatial-range-prior.md)。 |
 | 助手循环、上下文、工具与用量 | [执行与读取接口](assistant-runtime.md)及[助手实现](../../grammosaic/assistant/) |
 | 上传文件、文献解析与研究内引用 | [文件接口](app/research-files.md)、[准备上传文本](../../grammosaic/research/upload_text.py) |

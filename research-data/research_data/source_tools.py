@@ -1,6 +1,7 @@
 """Source-specific catalog objects, descriptions and provenance."""
 
 from . import geographic_tools, pairing_tools, reference_tools
+from .source_catalog import PUBLIC_SOURCES
 from .source_rows import SUPPLEMENTAL, node_columns
 
 ASSOCIATIONS = {
@@ -8,17 +9,7 @@ ASSOCIATIONS = {
     "geographic-areas": geographic_tools,
     "language-society": pairing_tools,
 }
-DATABASES = {
-    "dplace",
-    "grambank",
-    "wals",
-    "autotyp",
-    "glottolog",
-    "edge",
-    "language-references",
-    "geographic-areas",
-    "language-society",
-}
+DATABASES = {*PUBLIC_SOURCES, *ASSOCIATIONS}
 
 
 def source_metadata(data) -> dict:

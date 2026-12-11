@@ -545,12 +545,21 @@ def resolve(results, reference):
     return value
 
 
+_OBJECT_REFS = {"sample_ref": ("sample:", "sample"), "scenario_ref": ("pairing-scenario:", "pairing")}
+
+
+def _object_ref_field(key, value):
+    if key == "id" and value.get("kind") == "common_sample":
+        return "sample_ref"
+    return key
+
+
 class EvidenceHandles:
     def __init__(self):
         self.references = {}
         self.locations = {}
-        self.sample_handles = {}
-        self.sample_addresses = {}
+        self.object_handles = {key: {} for key in _OBJECT_REFS}
+        self.object_addresses = {key: {} for key in _OBJECT_REFS}
 
     def register(self, result):
         ref = result["result_ref"]
@@ -620,12 +629,13 @@ class EvidenceHandles:
             if isinstance(item, dict):
                 output = {}
                 for key, entry in item.items():
-                    if key == "sample_ref" and isinstance(entry, str) and entry.startswith("sample:"):
-                        handle = self.sample_handles.get(entry)
+                    field = _object_ref_field(key, item)
+                    if field in _OBJECT_REFS and isinstance(entry, str) and entry.startswith(_OBJECT_REFS[field][0]):
+                        handle = self.object_handles[field].get(entry)
                         if handle is None:
-                            handle = f"sample.{len(self.sample_handles) + 1}"
-                            self.sample_handles[entry] = handle
-                            self.sample_addresses[handle] = entry
+                            handle = f"{_OBJECT_REFS[field][1]}.{len(self.object_handles[field]) + 1}"
+                            self.object_handles[field][entry] = handle
+                            self.object_addresses[field][handle] = entry
                         output[key] = handle
                     else:
                         output[key] = visit(entry)
@@ -646,10 +656,15 @@ class EvidenceHandles:
         if isinstance(value, list):
             return [self.decode(v) for v in value]
         if isinstance(value, dict):
-            return {
-                k: self.sample_addresses.get(v, v) if k == "sample_ref" and isinstance(v, str) else self.decode(v)
-                for k, v in value.items()
-            }
+            output = {}
+            for key, item in value.items():
+                field = _object_ref_field(key, value)
+                output[key] = (
+                    self.object_addresses[field].get(item, item)
+                    if field in _OBJECT_REFS and isinstance(item, str)
+                    else self.decode(item)
+                )
+            return output
         return value
 
     def catalogue(self, result):

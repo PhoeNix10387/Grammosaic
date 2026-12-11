@@ -301,12 +301,7 @@ def build_code_measurement(
                     records[vid].extend(record for record in matching if record not in records[vid])
         row.raw_record = {
             "inputs": {
-                vid: [
-                    record.model_dump(mode="json")
-                    if record.source == "uploaded"
-                    else direct_input_record(record)
-                    for record in matching
-                ]
+                vid: [direct_input_record(record) for record in matching]
                 for vid, matching in records.items()
             }
         }
@@ -433,6 +428,14 @@ def external_population(
         file_provenance = {**(file_provenance or {}), "format": file_format}
         if selected_sheet is not None:
             file_provenance["sheet"] = selected_sheet
+        original_file = {}
+        if upload_id := file_provenance.get("upload", {}).get("id"):
+            original_file["file_id"] = upload_id
+        elif file_provenance.get("run_id") and file_provenance.get("artifact", {}).get("name"):
+            original_file = {
+                "run_id": file_provenance["run_id"],
+                "artifact_name": file_provenance["artifact"]["name"],
+            }
         if (
             not isinstance(records, list)
             or not records
@@ -583,6 +586,7 @@ def external_population(
                         raw_code=raw if field.declared_type != "continuous" else None,
                         raw_record={
                             "file": source.file,
+                            **original_file,
                             "sha256": sha256,
                             "ordinal": ordinal,
                             "record": record,

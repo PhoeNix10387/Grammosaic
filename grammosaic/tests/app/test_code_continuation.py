@@ -299,6 +299,136 @@ def test_late_sibling_follows_the_delivery_on_its_own_line(continuation, outcome
             )] == [second]
 
 
+def test_replacing_message_after_notice_commit_does_not_submit_withdrawn_turn(
+    continuation, monkeypatch
+):
+    from grammosaic.app.research.user_messages import latest_research_user_event
+    from grammosaic.assistant.tasks.replacement import replace_message
+    from grammosaic.assistant.tasks.store import ReplaceUserMessage
+
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    store = runtime.store
+    research_id = research["id"]
+    done = run()
+    status("succeeded")
+    with service.database.session() as session:
+        event_id = latest_research_user_event(session, research_id)
+    command = ReplaceUserMessage(
+        operation_id=uuid4().hex,
+        event_id=event_id,
+        text="Replace the question before dispatch.",
+    )
+    read_task = store.get
+
+    def replace_before_dispatch(owner, research_id, task_id):
+        _, retired = replace_message(store, owner, research_id, command)
+        assert retired == {source["id"], task_id}
+        return read_task(owner, research_id, task_id)
+
+    monkeypatch.setattr(store, "get", replace_before_dispatch)
+    service.code_completed(owner, research_id, done, context)
+    pool.drain()
+    assert submitted == []
+    with service.database.session() as session:
+        assert session.get(CodeRunRow, done) is None
+
+
+def test_replacing_inflight_user_turn_discards_old_reply_and_delivers_new_code(continuation):
+    from sqlalchemy import select
+
+    from grammosaic.app.storage import EventRow
+    from grammosaic.assistant.tasks.replacement import replace_message
+    from grammosaic.assistant.tasks.store import ReplaceUserMessage
+    from grammosaic.research.code import CodeCommand, _finish, execute
+
+    runtime, service, owner, research, source, context, pool, submitted, _, _ = continuation
+    store = runtime.store
+    research_id = research["id"]
+    service.numerical_executor = PendingPool()
+    edited = []
+    new_runs = []
+
+    def start_run(task_context):
+        return execute(
+            service,
+            owner,
+            research_id,
+            CodeCommand(
+                operation_id=uuid4().hex,
+                title="Synthetic calculation",
+                language="python",
+                background=True,
+                code="pass",
+            ),
+            task_context,
+        )
+
+    class OldReply:
+        client = None
+
+        async def respond(self, **kwargs):
+            late = start_run(context)
+            message = store.summaries(owner, research_id)[0].editable_message
+            replacement, retired = replace_message(
+                store,
+                owner,
+                research_id,
+                ReplaceUserMessage(
+                    operation_id=uuid4().hex,
+                    event_id=message.event_id,
+                    text="Inspect the revised question.",
+                ),
+            )
+            assert retired == {source["id"]}
+            edited.append(replacement)
+            late.status = "succeeded"
+            assert _finish(service, owner, research_id, late, context).status == "stopped"
+            service.code_completed(owner, research_id, late.id, context)
+            return response({"step": {"kind": "answer", "text": "Reply to superseded input."}}), {}
+
+        async def close(self):
+            pass
+
+    runtime.client_factory = OldReply
+    runtime._execute(owner, research_id, source)
+    pool.drain()
+    assert not submitted
+    (replacement,) = edited
+    new_context = {"task_id": replacement["id"], "generation": replacement["generation"]}
+    with service.database.session() as session:
+        assert session.scalars(select(CodeRunRow)).all() == []
+        old_events = session.scalars(select(EventRow).where(EventRow.task_id == source["id"]))
+        assert {event.payload["kind"] for event in old_events} == {"withdrawn"}
+
+    class NewReply(OldReply):
+        async def respond(self, **kwargs):
+            assert "Reply to superseded input." not in repr(kwargs["input"])
+            run = start_run(new_context)
+            new_runs.append(run.id)
+            return response({"step": {
+                "kind": "finish",
+                "disposition": "wait_background",
+                "text": "Waiting for the revised calculation.",
+            }}), {}
+
+    runtime.client_factory = NewReply
+    runtime._execute(owner, research_id, replacement)
+    assert store.get(owner, research_id, replacement["id"])["status"] == "succeeded"
+    (run_id,) = new_runs
+    finished = read_run(service, owner, research_id, run_id)
+    finished.status = "succeeded"
+    assert _finish(service, owner, research_id, finished, new_context).status == "succeeded"
+    service.code_completed(owner, research_id, run_id, new_context)
+    pool.drain()
+    ((_, _, child),) = submitted
+    assert child["parent_id"] == replacement["id"]
+    assert child["delegated_request"]["text"] == replacement["question"]
+    with service.database.session() as session:
+        assert [item["run_id"] for item in completed_run_reads(
+            session, research_id, child["id"]
+        )] == [run_id]
+
+
 def test_each_ready_run_resumes_research_while_other_work_remains_pending(continuation):
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
     first, second = run(), run("running")
