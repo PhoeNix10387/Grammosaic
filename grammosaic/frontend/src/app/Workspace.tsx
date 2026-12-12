@@ -3,6 +3,8 @@ import { useAssistantExpansion } from "../features/assistant/useAssistantExpansi
 import fieldNotes from "../assets/field-notes.webp";
 import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
 import { WorkspaceNavigation } from "./WorkspaceNavigation";
+import { LayoutMenu } from "./LayoutMenu";
+import { useWorkbenchLayout } from "./useWorkbenchLayout";
 import { analysisPageTitles } from "./workPageTitles";
 import { useHistoryCatalog, useResearchPath } from "../features/research-history/useResearchPath";
 import { bagMaterials, measurementExcluded } from "../shared/materials";
@@ -189,14 +191,7 @@ export function Workspace({
   const [visualizationError, setVisualizationError] = useState("");
   const [choicesOpen, setChoicesOpen] = useState(false);
   const [assistantExpanded, setAssistantExpanded] = useAssistantExpansion();
-  const [focused, setFocused] = useState(false);
   const workStatusHome = useRef<HTMLDivElement>(null);
-  const setAssistantOpen = (open: boolean) => {
-    if (open) setFocused(false);
-    study.updateContext({ inspector_collapsed: !open });
-  };
-  const assistantOpen = !focused && !study.context.inspector_collapsed;
-  const [materialsOpen, setMaterialsOpen] = useState(false);
   const [commonSample, setCommonSample] = useState<string>();
   const [reportOpen, setReportOpen] = useState(false);
   const [reportVisited, setReportVisited] = useState(false);
@@ -219,17 +214,6 @@ export function Workspace({
     components["schemas"]["PreparationOut"][]
   >([]);
   const [shelfFocus, setShelfFocus] = useState<string[]>();
-  const priorShelf = useRef({ research: study.server.id, ids: study.server.bag });
-  useEffect(() => {
-    const prior = priorShelf.current;
-    priorShelf.current = { research: study.server.id, ids: study.server.bag };
-    if (prior.research !== study.server.id) { setShelfFocus(undefined); return; }
-    const added = study.server.bag.filter(id => !prior.ids.includes(id));
-    if (following && added.length) {
-      setShelfFocus(added);
-      setMaterialsOpen(true);
-    }
-  }, [study.server.id, study.server.bag, following]);
   const [remote, setRemote] = useState<Research>();
   const [commandError, setCommandError] = useState("");
   const context = study.context;
@@ -269,6 +253,33 @@ export function Workspace({
               : viewedCenter === "exploration" && activeExploration
                 ? activeExploration.id
                 : "overview";
+  const layout = useWorkbenchLayout(
+    activeTab === "overview" ? "overview" :
+      activeTab === "candidates" || activeTab.startsWith("coverage:") || viewedCenter === "exploration"
+        ? "materials" : viewedCenter === "processing" ? "processing" : "analyses",
+    !!context.inspector_collapsed,
+  );
+  const { focused, setFocused, materialsOpen, setMaterialsOpen, assistantOpen } = layout;
+  const setAssistantOpen = (open: boolean) => {
+    layout.show("assistant", open);
+    if (!layout.narrow) study.updateContext({ inspector_collapsed: !open });
+  };
+  const placeAssistant = (position: typeof layout.assistant) => {
+    layout.place("assistant", position);
+    if (position !== "floating") setAssistantExpanded(false);
+    setAssistantOpen(true);
+  };
+  const priorShelf = useRef({ research: study.server.id, ids: study.server.bag });
+  useEffect(() => {
+    const prior = priorShelf.current;
+    priorShelf.current = { research: study.server.id, ids: study.server.bag };
+    if (prior.research !== study.server.id) { setShelfFocus(undefined); return; }
+    const added = study.server.bag.filter(id => !prior.ids.includes(id));
+    if (following && added.length) {
+      setShelfFocus(added);
+      setMaterialsOpen(true);
+    }
+  }, [study.server.id, study.server.bag, following]);
   const { openAnalyses, visibleAnalyses, readingForOpen, studyForAnalysis } =
     useAnalysisSessions(study, currentAnalysis, activeTab);
   // Keep visited readers mounted so opening another page preserves its reading position.
@@ -1071,7 +1082,7 @@ export function Workspace({
     };
     window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
     return () => window.removeEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
-  }, [study.updateContext]);
+  }, [study.updateContext, layout.narrow]);
   const addReference = (value: ResearchObjectReference) => {
     setReferences((old) =>
       old.some((item) => researchReferenceKey(item) === researchReferenceKey(value))
@@ -1139,7 +1150,7 @@ export function Workspace({
     <Assistant
       study={study}
       onExplore={openExploration}
-      expanded={assistantExpanded}
+      expanded={layout.assistant === "floating" && !layout.narrow && assistantExpanded}
       embeddedHeader
       activityNames={Object.fromEntries((catalog.value?.activities ?? []).map(item => [item.id, item.title]))}
       variableNames={variableNames}
@@ -1624,7 +1635,10 @@ export function Workspace({
           onFollow={() => (following ? pauseFollowing() : resumeFollowing())}
           onChoose={() => run(async () => { await study.flush(); choose(); })}
           onLogout={() => run(async () => { await study.flush(); logout(); })}
-          onSelect={selectWorkPage}
+          onSelect={id => {
+            layout.show("materials", false);
+            selectWorkPage(id);
+          }}
           historyOpen={history.isOpen}
           onHistory={history.open}
           reportOpen={reportOpen}
@@ -1637,18 +1651,30 @@ export function Workspace({
           onMaterials={setMaterialsOpen}
           assistantOpen={assistantOpen}
           onAssistant={setAssistantOpen}
+          layout={!layout.narrow && !focused && <LayoutMenu
+            placement={layout.assistant}
+            onPlace={placeAssistant}
+            onReset={() => { layout.reset(); setAssistantExpanded(false); }}
+            hasWindows={layout.hasWindows}
+            hidden={layout.hiddenWindows}
+            onHide={() => layout.setHiddenWindows(!layout.hiddenWindows)}
+          />}
           onDragOver={allowResearchAttachmentDrop}
           onDrop={dropResearchAttachment}
         />
         <div
-          className={`workbench${context.inspector_collapsed ? " inspector-hidden" : ""}${assistantExpanded ? " assistant-expanded" : ""}`}
+          className="workbench"
+          data-front={layout.narrow && !focused ? layout.front : undefined}
         >
           <WorkspacePanel
             id="workspace-materials"
             title="材料架"
             icon="panel-left"
             side="left"
-            open={materialsOpen && !focused}
+            open={materialsOpen}
+            placement={layout.shelf}
+            onPlacementChange={position => layout.place("materials", position)}
+            fullPage={layout.narrow}
             launcherId="workspace-materials-toggle"
             onOpenChange={setMaterialsOpen}
           >
@@ -2056,7 +2082,13 @@ export function Workspace({
             side="right"
             open={assistantOpen}
             launcherId="workspace-assistant-toggle"
-            expanded={assistantExpanded}
+            bottom
+            draft={prompt}
+            reveal={attachmentRequest ?? requestedTask}
+            placement={layout.assistant}
+            onPlacementChange={placeAssistant}
+            fullPage={layout.narrow}
+            expanded={layout.assistant === "floating" && assistantExpanded}
             floatingHeaderActions={
               <button
                 type="button"

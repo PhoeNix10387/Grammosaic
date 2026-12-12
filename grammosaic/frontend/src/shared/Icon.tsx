@@ -1,6 +1,11 @@
 import type { CSSProperties } from "react";
 
 const paths = {
+  "panel-right": <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></>,
+  "panel-bottom": <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18"/></>,
+  layout: <><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M14 9v12"/></>,
+  show: <><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3" /></>,
+  hide: <path d="M3 3l18 18M9 5q8-2 13 7l-3 4M6 6l-4 6q5 9 14 6M10 10q-2 4 4 4"/>,
   overview: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
   copy: <><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1" /></>,
   reply: <path d="m10 5-7 6 7 6v-4c5 0 8 1 11 5-1-7-4-9-11-9Z" />,

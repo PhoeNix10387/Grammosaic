@@ -193,3 +193,35 @@
   .study-directory[data-expanded="true"] { width: min(196px, 48vw); }
   .study-directory .account-menu > div { position: fixed; left: 12px; bottom: 56px; }
 }
+
+.layout-picker { position: relative; }
+.layout-options {
+  position: absolute;
+  z-index: 110;
+  top: calc(100% + 8px);
+  right: 0;
+  display: grid;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  padding: 6px;
+  width: 206px;
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
+  max-height: calc(100dvh - 60px);
+  overflow: auto;
+}
+.layout-options small { padding: 8px 10px; color: var(--color-text-secondary); font-size: 12px; }
+.layout-options button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: none;
+  padding: 8px 10px;
+}
+.layout-options button[aria-pressed="true"] { background: var(--color-selected-surface); color: var(--color-primary); }
+.layout-options button > svg + svg { margin-left: auto; }
+.layout-options button:last-child { border-top: 1px solid var(--color-border); margin-top: 4px; border-radius: 0; }
+@media (max-width: 759px) {
+  .research-shell .study-directory[data-expanded="true"] { width: 100vw; }
+  .study-directory[data-expanded="true"] + .workbench { display: none; }
+}

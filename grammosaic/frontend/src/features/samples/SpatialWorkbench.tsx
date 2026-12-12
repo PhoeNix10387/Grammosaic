@@ -3,6 +3,9 @@ import "./spatial-workbench.css";
 
 export type SpatialLayout = "map" | "tree" | "split";
 
+const minPane = 384;
+const separator = 9;
+
 // Building a large hidden forest delays the first map. Once opened, keep its reading position.
 function SpatialPane({ visible, children }: { visible: boolean; children: ReactNode }) {
   const [visited, setVisited] = useState(visible);
@@ -30,9 +33,23 @@ export function SpatialWorkbench({
   legend?: ReactNode;
 }) {
   const canvas = useRef<HTMLDivElement>(null);
+  const lastPane = useRef<"map" | "tree">("map");
+  const [bounds, setBounds] = useState<{width: number; height: number}>();
+  useEffect(() => {
+    if (!canvas.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([{contentRect: {width, height}}]) => {
+      if (width && height) setBounds({width, height});
+    });
+    observer.observe(canvas.current);
+    return () => observer.disconnect();
+  }, []);
   const [share, setShare] = useState(50);
-  const resize = (value: number) => setShare(Math.max(20, Math.min(80, value)));
-  const layout = !tree ? "map" : !map ? "tree" : view;
+  const room = !bounds || (bounds.width >= 2 * minPane + separator && bounds.height >= 320);
+  const limit = bounds && room ? Math.max(20, minPane / (bounds.width - separator) * 100) : 20;
+  const clamp = (value: number) => Math.max(limit, Math.min(100 - limit, value));
+  const shown = clamp(share);
+  const resize = (value: number) => setShare(clamp(value));
+  const layout = !tree ? "map" : !map ? "tree" : view === "split" && !room ? lastPane.current : view;
   const hasTools = !!controls || !!(tree && map);
   const selected = selection && <div className="spatial-reading-selection">{selection}</div>;
   return (
@@ -45,7 +62,12 @@ export function SpatialWorkbench({
                 <button
                   key={item}
                   aria-pressed={item === layout}
-                  onClick={() => onView(item)}
+                  disabled={item === "split" && !room}
+                  title={item === "split" && !room ? "画布较小，专注画布或扩大窗口可并列查看" : undefined}
+                  onClick={() => {
+                    if (item !== "split") lastPane.current = item;
+                    onView(item);
+                  }}
                 >
                   {["地图", "谱系", "并列"][i]}
                 </button>
@@ -60,10 +82,14 @@ export function SpatialWorkbench({
       <div
         className="spatial-workbench-canvas"
         ref={canvas}
+        onPointerDownCapture={event => {
+          const pane = (event.target as Element).closest(".spatial-pane");
+          if (pane) lastPane.current = pane === canvas.current?.firstElementChild ? "map" : "tree";
+        }}
         style={{
           gridTemplateColumns:
             layout === "split"
-              ? `minmax(0, ${share}fr) 9px minmax(0, ${100 - share}fr)`
+              ? `minmax(0, ${shown}fr) ${separator}px minmax(0, ${100 - shown}fr)`
               : "minmax(0, 1fr)",
         }}
       >
@@ -77,9 +103,9 @@ export function SpatialWorkbench({
             tabIndex={0}
             aria-label="调整地图与谱系宽度"
             aria-orientation="vertical"
-            aria-valuemin={20}
-            aria-valuemax={80}
-            aria-valuenow={Math.round(share)}
+            aria-valuemin={Math.round(limit)}
+            aria-valuemax={Math.round(100 - limit)}
+            aria-valuenow={Math.round(shown)}
             onPointerDown={(event) => {
               event.preventDefault();
               event.currentTarget.setPointerCapture(event.pointerId);
@@ -95,7 +121,7 @@ export function SpatialWorkbench({
             onKeyDown={(event) => {
               if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
                 event.preventDefault();
-                resize(share + (event.key === "ArrowLeft" ? -5 : 5));
+                resize(shown + (event.key === "ArrowLeft" ? -5 : 5));
               }
             }}
           />

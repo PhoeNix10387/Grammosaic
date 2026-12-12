@@ -211,6 +211,25 @@ export function NativeCodeView({
     ? chartMemberTables((value.selections ?? []).filter(mark => selected.includes(mark.id)), run.id, value)
     : [], [selected, value, run.id]);
   const svg = useRef<SVGSVGElement>(null);
+  const [plotSize, setPlotSize] = useState({width: 800, height: 290});
+  useEffect(() => {
+    const element = svg.current;
+    const reader = element?.closest(".code-runs-panel");
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const width = Math.floor(element.clientWidth);
+      if (!width) return;
+      // Reserve the figure title, tools and labelled axes before fitting the
+      // continuous plot. Categorical rows retain their own measured heights.
+      const height = reader ? Math.max(128, Math.min(340, reader.clientHeight - 294)) : 290;
+      setPlotSize(old => old.width === width && old.height === height ? old : {width, height});
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    if (reader) observer.observe(reader);
+    measure();
+    return () => observer.disconnect();
+  }, [value, distribution, editing, error]);
   const gesture = useRef<BrushGesture | null>(null);
   const ignoreClick = useRef(false);
   const [brush, setBrush] = useState<(PlotBox & { extend: boolean }) | null>(null);
@@ -420,7 +439,7 @@ export function NativeCodeView({
         8 + longestXTick / 2,
         16 + 7 * Math.max(...yTicks.map((tick) => tick.label.length)),
       );
-  const right = Math.min(728, 792 - longestXTick / 2);
+  const right = Math.min(plotSize.width - 52, plotSize.width - 8 - longestXTick / 2);
   const x = axisScale(xDomain, left, right);
   if (longestXTick > (right - left) / 4) xTicks = axisTicks(xDomain, 2).ticks;
   if (bar && !xTicks.some((tick) => tick.value === 0)) {
@@ -451,9 +470,9 @@ export function NativeCodeView({
   let legendHeight = 0;
   let legendRowHeight = 0;
   const legendItems = (showLegend ? groups : []).map((group) => {
-    const lines = labelLines(chart.group_labels?.[group] ?? group, 640);
+    const lines = labelLines(chart.group_labels?.[group] ?? group, plotSize.width - 160);
     const width = 44 + Math.max(...lines.map(labelWidth));
-    if (legendX > 24 && legendX + width > 740) {
+    if (legendX > 24 && legendX + width > plotSize.width - 60) {
       legendHeight += legendRowHeight;
       legendRowHeight = 0;
       legendX = 24;
@@ -470,7 +489,7 @@ export function NativeCodeView({
     (categorical
       ? Math.max(headingLines.length, xLabelLines.length) * 18 + 14
       : headingLines.length * 18 + 8);
-  let bottom = categorical ? top : top + 290;
+  let bottom = categorical ? top : top + plotSize.height;
   const categoryBlocks = categorical
     ? categories.map((category) => {
         const members = byCategory.get(category)!;
@@ -582,7 +601,7 @@ export function NativeCodeView({
     }
     const rect = event.currentTarget.getBoundingClientRect();
     return {
-      x: (event.clientX - rect.left) * 800 / (rect.width || 800),
+      x: (event.clientX - rect.left) * plotSize.width / (rect.width || plotSize.width),
       y: (event.clientY - rect.top) * chartHeight / (rect.height || chartHeight),
     };
   };
@@ -654,7 +673,7 @@ export function NativeCodeView({
     // XMLSerializer writes the SVG namespace from the element itself.
     drawing.removeAttribute("xmlns");
     drawing.setAttribute("width", "800");
-    drawing.setAttribute("height", String(chartHeight));
+    drawing.setAttribute("height", String(Math.round(chartHeight * 800 / plotSize.width)));
     drawing.style.width = "800px";
     const url = URL.createObjectURL(
       new Blob([new XMLSerializer().serializeToString(drawing)], {
@@ -794,7 +813,7 @@ export function NativeCodeView({
         <svg
           ref={svg}
           xmlns="http://www.w3.org/2000/svg"
-          viewBox={`0 0 800 ${chartHeight}`}
+          viewBox={`0 0 ${plotSize.width} ${chartHeight}`}
           role={draft ? "img" : "group"}
           tabIndex={draft ? undefined : 0}
           aria-label={value.title}
@@ -824,7 +843,7 @@ export function NativeCodeView({
                 <g key={category}>
                   {index % 2 === 0 && (
                     <path
-                      d={`M14 ${start}H786V${start + height}H14Z`}
+                      d={`M14 ${start}H${plotSize.width - 14}V${start + height}H14Z`}
                       fill={plotColors.grid}
                       fillOpacity="0.45"
                     />

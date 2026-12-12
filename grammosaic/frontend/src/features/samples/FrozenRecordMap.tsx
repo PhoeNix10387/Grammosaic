@@ -127,6 +127,23 @@ export function FrozenRecordMap({
     () => recordMapProjection(size.width, size.height, dockWidth),
     [size, dockWidth],
   );
+  const previousGeometry = useRef({ projection, size, dockWidth });
+  useEffect(() => {
+    const old = previousGeometry.current;
+    previousGeometry.current = { projection, size, dockWidth };
+    if (old.projection === projection || (viewport.k === 1 && !viewport.x && !viewport.y)) return;
+    // A D3 translation is measured in screen pixels. Keep the same geographic
+    // point at the centre as the underlying projection is fitted to a new pane.
+    const ratio = projection.scale() / old.projection.scale();
+    const translate = (axis: 0 | 1, offset: number, before: number, after: number) =>
+      after / 2 - viewport.k * projection.translate()[axis] -
+      (before / 2 - offset - viewport.k * old.projection.translate()[axis]) * ratio;
+    callbacks.current.onViewport({
+      x: translate(0, viewport.x, old.size.width - old.dockWidth, size.width - dockWidth),
+      y: translate(1, viewport.y, old.size.height, size.height),
+      k: viewport.k,
+    });
+  }, [projection]);
   const path = geoPath(projection);
   const basePaths = useMemo(
     () => (basemap ? basemapPaths(basemap, projection) : undefined),

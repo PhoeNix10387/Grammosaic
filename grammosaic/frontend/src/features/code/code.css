@@ -376,9 +376,10 @@
 
 .code-figure-index {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
+  overflow-x: auto;
   margin-bottom: 10px;
+  scrollbar-width: thin;
 }
 .code-figure-index button {
   display: inline-flex;
@@ -386,16 +387,21 @@
   gap: .55em;
   min-width: 0;
   max-width: 100%;
-  padding: .4em .7em;
+  padding: .3em .6em;
+  font-size: 13px;
   color: var(--color-text-secondary);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
 }
 .code-figure-index button[aria-current="page"] {
-  color: var(--color-text);
-  border-color: currentColor;
+  color: var(--color-primary);
+  border-color: var(--color-border);
+  background: var(--color-surface);
 }
+.code-figure-index button:focus-visible { outline-offset: -2px; }
+.code-figure-index button strong { flex: none; }
+.code-figure-index button[aria-current="page"] strong { color: var(--color-primary); }
 .code-figure-index strong { white-space: nowrap; }
 .code-figure-index button span {
   max-width: 27em;

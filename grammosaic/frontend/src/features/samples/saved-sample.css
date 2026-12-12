@@ -42,7 +42,7 @@
   height: 100%;
 }
 .code-artifact-viewport > .saved-sample .spatial-workbench {
-  min-height: 300px;
+  min-height: 376px;
   height: auto;
 }
 .saved-sample > header { flex-wrap: wrap; }

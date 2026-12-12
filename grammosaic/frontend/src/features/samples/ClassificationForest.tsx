@@ -379,12 +379,27 @@ export function ClassificationForest({
     };
   };
   const homeView = tree ? fitTree(leadingRoot) : zoomIdentity;
+  const previousFrame = useRef<{ size: typeof size; fit: typeof view.current }>(null);
+  const viewFocus = tree ? currentFocus : currentCrownFocus;
   useEffect(() => {
-    if (tree) setView(fitTree(currentFocus ?? leadingRoot));
-  }, [tree, currentFocus, focusRequest, model, size.width, size.height]);
+    previousFrame.current = null;
+  }, [tree, viewFocus, focusRequest, model]);
   useEffect(() => {
-    if (!tree) setView(zoomIdentity);
-  }, [tree, currentCrownFocus, model, size.width, size.height]);
+    const fit = tree ? fitTree(currentFocus ?? leadingRoot) : zoomIdentity;
+    const previous = previousFrame.current;
+    previousFrame.current = { size, fit };
+    const { x, y, k } = view.current;
+    if (!previous || (x === previous.fit.x && y === previous.fit.y && k === previous.fit.k)) {
+      setView(fit);
+    } else {
+      // Branches use fixed coordinates. Crown packing is relative to the pane.
+      setView({
+        k,
+        x: tree ? x + (size.width - previous.size.width) / 2 : x * size.width / previous.size.width,
+        y: tree ? y + (size.height - previous.size.height) / 2 : y * size.height / previous.size.height,
+      });
+    }
+  }, [tree, viewFocus, focusRequest, model, size.width, size.height]);
   useEffect(() => {
     const element = canvas.current;
     if (!element || !visible) return;

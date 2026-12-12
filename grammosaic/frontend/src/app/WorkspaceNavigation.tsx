@@ -33,13 +33,16 @@ type Props = {
 export function WorkspaceNavigation(props: Props) {
   const { title, active, pages, focused, assistantOpen, materialsOpen } = props;
   const [expanded, setExpanded] = useState(false);
+  const dismissNarrowDirectory = () => {
+    if (window.innerWidth < 960) setExpanded(false);
+  };
   const activeTitle = pages.find(page => page.id === active)?.title ?? "研究总览";
   const heading = focused ? activeTitle : title;
   const firstSentence = heading.match(/^.{6,36}?(?=[。？！!?\n])/u)?.[0];
   const focusLabel = focused ? "退出沉浸" : "专注画布";
   const select = (id: string) => {
     props.onSelect(id);
-    if (window.innerWidth < 960) setExpanded(false);
+    dismissNarrowDirectory();
   };
   return <>
     <header className="study-bar" aria-label="当前研究">
@@ -79,7 +82,7 @@ export function WorkspaceNavigation(props: Props) {
           if (hasResearchElementDrag(event.dataTransfer)) props.onAssistant(true);
         }}
         onDragOver={props.onDragOver} onDrop={props.onDrop}
-        onClick={() => props.onAssistant(!assistantOpen)}>
+        onClick={() => { dismissNarrowDirectory(); props.onAssistant(!assistantOpen); }}>
         <Icon name="chat" size={16} /><span>助手</span>
       </button>
     </header>
@@ -102,7 +105,7 @@ export function WorkspaceNavigation(props: Props) {
           onDragEnter={event => {
             if (hasResearchElementDrag(event.dataTransfer)) props.onMaterials(true);
           }}
-          onClick={() => props.onMaterials(!materialsOpen)}>
+          onClick={() => { dismissNarrowDirectory(); props.onMaterials(!materialsOpen); }}>
           <Icon name="library" size={18}/><span>材料</span>
         </button>
         {expanded && pages.length > 0 &&

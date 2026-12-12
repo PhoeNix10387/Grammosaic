@@ -325,3 +325,42 @@ it("retains both dimensions of a resized floating window when reopened and resto
   expect(screen.getByRole("complementary").style.width).toBe("510px");
   expect(screen.getByRole("complementary").style.height).toBe("420px");
 });
+
+it("keeps a draft across bottom docking, folding and keyboard resizing", () => {
+  const mounted = vi.fn();
+  const panel = (
+    <WorkspacePanel id="bottom-chat" title="研究助手" icon="chat" side="right"
+      open bottom draft="我的草稿" onOpenChange={vi.fn()}>
+      <Draft mounted={mounted} />
+    </WorkspacePanel>
+  );
+  const view = render(panel);
+  write("我的草稿");
+  fireEvent.click(screen.getByRole("button", {name:"底部固定研究助手"}));
+  const divider = screen.getByRole("separator", {name:"调整研究助手高度"});
+  expect(divider.getAttribute("aria-orientation")).toBe("horizontal");
+  fireEvent.keyDown(divider, {key:"ArrowUp"});
+  expect(divider.getAttribute("aria-valuenow")).toBe("244");
+  fireEvent.click(screen.getByRole("button", {name:"折叠研究助手"}));
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText("草稿 · 我的草稿")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:"展开研究助手"}));
+  expect(draftValue()).toBe("我的草稿");
+  expect(mounted).toHaveBeenCalledOnce();
+  view.unmount();
+  render(panel);
+  expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("244");
+});
+
+it("preserves a wide dock preference through a smaller viewport", () => {
+  render(<Panel mounted={vi.fn()}/>);
+  fireEvent.click(screen.getByRole("button", {name:"右侧固定研究助手"}));
+  const divider = screen.getByRole("separator");
+  const initial = divider.getAttribute("aria-valuenow");
+  window.innerWidth = 890;
+  fireEvent(window, new Event("resize"));
+  expect(Number(divider.getAttribute("aria-valuenow"))).toBeLessThan(Number(initial));
+  window.innerWidth = 1440;
+  fireEvent(window, new Event("resize"));
+  expect(divider.getAttribute("aria-valuenow")).toBe(initial);
+});

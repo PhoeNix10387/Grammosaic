@@ -2688,3 +2688,40 @@ it("takes an explanation-only arrival to its discussion without reopening the ea
   expect(screen.getByRole("tabpanel", { name: "开放代码分析" })).toBeTruthy();
   expect(state.resultRequests.get(codeAnalysis.id)).toEqual(earlierReading);
 });
+
+it("remembers the assistant dock by page kind and briefly hides floating windows", () => {
+  render(<View/>);
+  selectWorkPage("保存分析");
+  const button = (name: string) => screen.getByRole("button", {name});
+  fireEvent.click(button("工作台布局"));
+  fireEvent.click(button("助手在底部"));
+  expect(screen.getByRole("separator", {name: "调整研究助手高度"})).toBeTruthy();
+  fireEvent.click(button("研究总览"));
+  expect(screen.getByRole("separator", {name: "调整研究助手宽度"})).toBeTruthy();
+  selectWorkPage("保存分析");
+  expect(screen.getByRole("separator", {name: "调整研究助手高度"})).toBeTruthy();
+  fireEvent.click(button("悬浮研究助手"));
+  fireEvent.click(button("暂隐浮窗"));
+  expect(screen.queryByRole("complementary", {name:"研究助手"})).toBeNull();
+  fireEvent.click(button("恢复浮窗"));
+  expect(screen.getByRole("complementary", {name:"研究助手"}).classList.contains("floating")).toBe(true);
+});
+
+it("switches to a single panel on narrow screens without changing the wide dock", () => {
+  const width = window.innerWidth;
+  render(<View/>);
+  const draft = screen.getByLabelText("助手草稿");
+  fireEvent.click(screen.getByRole("button", {name:"底部固定研究助手"}));
+  try {
+    window.innerWidth = 390;
+    fireEvent(window, new Event("resize"));
+    fireEvent.click(screen.getByRole("button", {name:"打开助手"}));
+    expect(screen.getByLabelText("助手草稿")).toBe(draft);
+    expect(screen.getByRole("complementary", {name:"研究助手"}).parentElement?.dataset.placement).toBe("page");
+    fireEvent.click(screen.getByRole("button", {name:"收起助手"}));
+  } finally {
+    window.innerWidth = width;
+    fireEvent(window, new Event("resize"));
+  }
+  expect(screen.getByRole("separator", {name:"调整研究助手高度"})).toBeTruthy();
+});

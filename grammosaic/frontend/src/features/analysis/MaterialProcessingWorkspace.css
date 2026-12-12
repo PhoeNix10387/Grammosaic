@@ -17,46 +17,6 @@
   display: none;
 }
 
-/* While processing, keep both the editor and the discussion reachable. The
- * assistant returns to its preferred placement on the other work pages. */
-.workbench:has(> .central-stage .material-processing-page:not([hidden]))
-  > .workspace-panel-host:has(> #workspace-assistant.floating:not([hidden])) {
-  flex: 0 0 min(var(--aux-width), 44%);
-  border-inline-start: 1px solid var(--color-border);
-}
-.workbench:has(> .central-stage .material-processing-page:not([hidden]))
-  > .workspace-panel-host:has(> #workspace-assistant.floating.expanded:not([hidden])) {
-  flex-basis: min(720px, 44%);
-}
-.workbench:has(> .central-stage .material-processing-page:not([hidden]))
-  #workspace-assistant.floating {
-  position: relative;
-  inset: auto !important;
-  width: 100% !important;
-  height: 100% !important;
-  min-width: 0;
-  min-height: 0;
-  max-width: none;
-  max-height: none;
-  resize: none;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-}
-.workbench:has(> .central-stage .material-processing-page:not([hidden]))
-  #workspace-assistant.floating .workspace-panel-handle {
-  cursor: default;
-  pointer-events: none;
-}
-.workbench:has(> .central-stage .material-processing-page:not([hidden]))
-  #workspace-assistant.floating .workspace-panel-handle > svg:not(:first-child) {
-  display: none;
-}
-.workbench:has(> .central-stage .material-processing-page:not([hidden]))
-  #workspace-assistant.floating .workspace-panel-handle button {
-  pointer-events: auto;
-}
-
 .material-processing-receipt {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

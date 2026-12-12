@@ -908,3 +908,26 @@
   background: transparent;
   border: 0;
 }
+
+/* Both sides remain readable at the shallowest bottom dock. */
+.workspace-panel-host.bottom.is-docked .assistant-panel:has(> .assistant-compose) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 36%);
+  grid-template-rows: auto minmax(0, 1fr);
+  --assistant-gutter: 16px;
+}
+.workspace-panel-host.bottom.is-docked .assistant-output { grid-column: 1; grid-row: 2; }
+.workspace-panel-host.bottom.is-docked .assistant-compose {
+  grid-area: 1 / 2 / 3 / 3;
+  min-height: 0;
+  overflow: auto;
+  margin: 8px 12px;
+  align-content: start;
+}
+.workspace-panel-host.bottom.is-docked .assistant-compose textarea {
+  min-height: 36px;
+}
+.workspace-panel-host.bottom.is-docked .assistant-chrome {
+  max-height: 60px;
+  overflow: auto;
+}
