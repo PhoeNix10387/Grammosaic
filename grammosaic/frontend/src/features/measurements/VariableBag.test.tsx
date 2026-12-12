@@ -655,7 +655,8 @@ it("keeps exploration and removal in a bottom action bar including filtered sele
     card("wals:30A", "语言30", "WALS"),
   ]);
   const onExplore = vi.fn();
-  view.rerender(<VariableBag {...props} onExplore={onExplore} />);
+  const onProcess = vi.fn();
+  view.rerender(<VariableBag {...props} onExplore={onExplore} onProcess={onProcess} />);
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 社会33" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言30" }));
   fireEvent.change(screen.getByRole("searchbox", { name: "查找材料架变量" }), {
@@ -671,6 +672,8 @@ it("keeps exploration and removal in a bottom action bar including filtered sele
   expect(within(footer).getByText("含 1 项未显示")).toBeTruthy();
   fireEvent.click(within(footer).getByRole("button", { name: "探索共同分布" }));
   expect(onExplore).toHaveBeenCalledWith(["dplace:EA033", "wals:30A"]);
+  fireEvent.click(within(footer).getByRole("button", { name: "加工" }));
+  expect(onProcess).toHaveBeenCalledWith(["dplace:EA033", "wals:30A"]);
   fireEvent.click(
     within(footer).getByRole("button", { name: "移除所选（2）" }),
   );

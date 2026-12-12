@@ -1141,3 +1141,39 @@ it("switches between many concept groups by their complete name and retains the 
   fireEvent.change(picker, { target: { value: "group-0" } });
   expect(screen.getByRole("checkbox", { name: "选择 Alienability" })).toHaveProperty("checked", true);
 });
+
+it("keeps problem drafts separate from direct lookup and saves only selected versions", async () => {
+  const study = makeStudy();
+  study.server.exclusions = [{ kind: "measurement", id: "wals:82A", reason: "", origin: { actor: "user" } }];
+  const cards = ["81A", "82A", "85A"].map((code) => ({
+    id: "wals:" + code, database: "wals", name: "Order " + code, description: "", path: "", sha256: code,
+  }));
+  const retry = vi.fn();
+  const save = vi.fn().mockRejectedValueOnce(new Error("保存失败")).mockResolvedValue(undefined);
+  const openCard = vi.fn();
+  render(<Candidates {...{ study, cards, retry, save, openCard }} />);
+  const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+  click("语序与介词");
+  expect(retry).not.toHaveBeenCalled();
+  click("按名称或编号");
+  const query = screen.getByRole("searchbox", { name: "变量名或编号" });
+  expect((screen.getByRole("checkbox", { name: /82A/ }) as HTMLInputElement).disabled).toBe(true);
+  fireEvent.change(query, { target: { value: "ＷＡＬＳ 81a" } });
+  click(/查看原定义.*81A/);
+  expect(openCard).toHaveBeenCalledWith(cards[0]);
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.change(query, { target: { value: "85A" } });
+  fireEvent.click(screen.getByRole("checkbox"));
+  click("加入材料架（2）");
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "保存失败");
+  click("加入材料架（2）");
+  await waitFor(() => expect(screen.queryByLabelText("待加入的目录变量")).toBeNull());
+  expect(save).toHaveBeenLastCalledWith([
+    { id: "wals:81A", sha256: "81A" },
+    { id: "wals:85A", sha256: "85A" },
+  ]);
+  click("按研究问题");
+  expect(screen.getByDisplayValue(/查找描述主语/)).toBeTruthy();
+  expect(retry).not.toHaveBeenCalled();
+});

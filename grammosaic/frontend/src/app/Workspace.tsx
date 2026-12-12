@@ -1733,6 +1733,10 @@ export function Workspace({
           >
             <VariableBag
               onExplore={openMaterialsExploration}
+              onProcess={(ids) => {
+                setMaterialsOpen(false);
+                openProcessing(ids);
+              }}
               embedded
               study={study}
               focusMaterials={shelfFocus}
@@ -1972,6 +1976,7 @@ export function Workspace({
                   hidden={activeTab !== "candidates"}
                 >
                   <Candidates
+                    openCard={setCard}
                     requestedGroup={requestedCandidateGroup}
                     onDiscussionReference={setCandidateReference}
                     study={study}
@@ -2003,7 +2008,7 @@ export function Workspace({
                         await study.flush();
                         const saved = await workspaceApi.add(study.server.id, added);
                         await study.refresh();
-                        setShelfFocus(bagMaterials(saved).filter(m => measurements.some(ref =>
+                        setShelfFocus(bagMaterials(saved).filter(m => added.some(ref =>
                           ref.id === m.measurement.id && ref.sha256 === m.measurement.sha256
                         )).map(m => m.id));
                         setMaterialsOpen(true);

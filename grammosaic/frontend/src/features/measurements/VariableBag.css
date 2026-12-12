@@ -464,3 +464,27 @@
   font-size: 12px;
   color: var(--color-text-secondary);
 }
+
+.bag-empty-shelf > span {
+  max-width: 16em;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--color-text-secondary);
+  text-align: center;
+  margin: 0 auto 12px;
+}
+.bag-selection[data-active] {
+  border-top: 1px solid var(--color-border);
+  border-radius: 0;
+  padding: 8px 0 0;
+  background: transparent;
+}
+.bag-next {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+.bag-next button { min-height: 31px; }
+.bag-next .text-button { margin-left: auto; color: var(--color-text-secondary); }
+.bag-next .primary { flex: 1; }

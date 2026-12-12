@@ -45,6 +45,7 @@ export function VariableBag({
   cards,
   openCard,
   onExplore,
+  onProcess,
   discover,
   focusMaterials,
   openSource,
@@ -54,6 +55,7 @@ export function VariableBag({
   cards: CardRef[];
   openCard: (card: CardRef, materialId: string) => void;
   onExplore?: (materialIds: string[]) => void;
+  onProcess?: (materialIds: string[]) => void;
   discover: () => void;
   focusMaterials?: string[];
   openSource?: (source: { document_id: string; release: string }) => void;
@@ -634,7 +636,12 @@ export function VariableBag({
                 <div className="bag-list-pane" ref={pane}>
                   <ul className="bag-items">{pageItems.map(row)}</ul>
                   {!visible.length && (
-                    <p className="bag-empty">没有匹配的变量</p>
+                    <div className="bag-empty">
+                      <p>没有匹配的变量</p>
+                      <button type="button" onClick={() => { setQuery(""); setGroup("全部"); setPage(0); }}>
+                        显示全部变量
+                      </button>
+                    </div>
                   )}
                 </div>
                 {pages > 1 && (
@@ -679,6 +686,8 @@ export function VariableBag({
                         </span>
                       )}
                     </span>
+                    <button type="button" className="text-button" onClick={() => setSelected([])}>清除</button>
+                    <div className="bag-next">
                     {onExplore && (
                       <button
                         type="button"
@@ -693,6 +702,11 @@ export function VariableBag({
                         {soleSelection ? "探索分布" : "探索共同分布"}
                       </button>
                     )}
+                    {onProcess && (
+                      <button type="button" onClick={() => onProcess(selectedItems.map(identity))}>
+                        加工
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="text-button"
@@ -701,13 +715,7 @@ export function VariableBag({
                     >
                       移除所选（{selectedItems.length}）
                     </button>
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => setSelected([])}
-                    >
-                      清除
-                    </button>
+                    </div>
                   </footer>
                 )}
               </>
@@ -754,6 +762,7 @@ export function VariableBag({
                   <circle cx="60" cy="32" r="2.7" fill="var(--color-decoration-line)" />
                 </svg>
                 <p>暂无变量</p>
+                <span>查找后可核对原定义。选中两项或更多变量，即可查看共同分布。</span>
                 <button
                   type="button"
                   className="bag-discover"
