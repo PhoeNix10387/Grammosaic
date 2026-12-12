@@ -545,13 +545,14 @@ it("navigates successful figures by title while keeping failed attempts and file
     />,
   );
   expect(screen.queryByRole("combobox", { name: "已保存代码执行" })).toBeNull();
-  expect(
-    screen.getByRole("navigation", { name: "研究图形" }).textContent,
-  ).toContain("main comparison");
+  const figures = screen.getByRole("navigation", { name: "研究图形" });
+  expect(figures.closest("header")?.querySelector("h3")?.textContent).toContain("main comparison");
+  const current = screen.getByRole("button", { name: /^图 2 .*main comparison/ });
+  expect(current.title).toContain("main comparison");
   expect(screen.queryByRole("combobox", {name: "代码执行记录", hidden: true})).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /^图 1/ }));
   expect(onOpen).toHaveBeenLastCalledWith("new", "overlap.svg");
-  expect(screen.getByRole("button", { name: /^图 2/ }).getAttribute("aria-current")).toBe("page");
+  expect(current.getAttribute("aria-current")).toBe("page");
   fireEvent.click(screen.getByRole("button", { name: "停止代码执行" }));
   expect(codeApi.stop).toHaveBeenCalledWith("study-1", "running");
 });

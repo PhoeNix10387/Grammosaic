@@ -13,7 +13,7 @@ import { askAboutSelection, dragSelectedMark, ResearchElement, requestResearchAt
 import { NativeChartEditor } from "./NativeChartEditor";
 import { chartMemberTables, memberScopes, type TableExploration } from "./chartMemberTables";
 import { NativeSourceTable } from "./NativeSourceTable";
-import { FigureTools } from "./FigureTools";
+import { FigureTitle, FigureTools } from "./FigureTools";
 import { Icon } from "../../shared/Icon";
 import { categoryColor, plotColors } from "../../shared/scientificVisuals";
 
@@ -220,18 +220,22 @@ export function NativeCodeView({
   useEffect(() => {
     const element = svg.current;
     const reader = element?.closest(".code-runs-panel");
+    const viewport = element?.closest(".code-artifact-viewport");
     if (!element || typeof ResizeObserver === "undefined") return;
     const measure = () => {
       const width = Math.floor(element.clientWidth);
       if (!width) return;
-      // Reserve the figure title, tools and labelled axes before fitting the
-      // continuous plot. Categorical rows retain their own measured heights.
-      const height = reader ? Math.max(128, Math.min(340, reader.clientHeight - 294)) : 290;
+      // Notes can take part of the reader. Only measure the inner viewport
+      // when it scrolls independently, otherwise its height follows the SVG.
+      const frame = viewport && getComputedStyle(viewport).overflowY === "auto" ? viewport : reader;
+      // Reserve the title, tools and labelled axes. Categorical rows size themselves.
+      const height = frame ? Math.max(128, Math.min(340, frame.clientHeight - 294)) : 290;
       setPlotSize(old => old.width === width && old.height === height ? old : {width, height});
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     if (reader) observer.observe(reader);
+    if (viewport) observer.observe(viewport);
     measure();
     return () => observer.disconnect();
   }, [value, distribution, editing, error]);
@@ -759,11 +763,8 @@ export function NativeCodeView({
         choose([]);
       }}
     >
-      {navigation}
       <header className="native-code-heading">
-        <div className="native-code-intro">
-          <h3 className="scientific-reading-title">{value.title}</h3>
-        </div>
+        <FigureTitle title={value.title} navigation={navigation} />
         {!draft && !spatial && <FigureTools slot={figureToolbar}>
           {!editing && ((member?.glottocodeColumn && scope?.rows.length > 0) || canExplorePlot) && (
             <button ref={chartExploreButton} onClick={() => setDistribution(member ? {

@@ -21,7 +21,7 @@ import { Modal } from "../../shared/Modal";
 import { NativeChartEditor } from "./NativeChartEditor";
 import { CodeArtifactPreview, csvRows } from "./CodeArtifactPreview";
 import "./code.css";
-import { FigureTools } from "./FigureTools";
+import { FigureTitle, FigureTools } from "./FigureTools";
 import { NativeChartPreview, NativeCodeView } from "./NativeCodeView";
 import { Icon } from "../../shared/Icon";
 import { CommonSampleDialog } from "../samples/CommonSampleDialog";
@@ -177,12 +177,8 @@ export function SavedCodeArtifact({
   return (
     <>
       {artifact.media_type.startsWith("image/") ? (
-        <>
-        {figureNavigation}
         <header className="native-code-heading">
-          <h3 className="scientific-reading-title">
-            {figureTitle(artifact)}
-          </h3>
+          <FigureTitle title={figureTitle(artifact)} navigation={figureNavigation} />
           <FigureTools slot={figureToolbar}>
             <a className="icon-button" href={artifact.url} download={artifact.name}
               title="下载图形" aria-label={`下载 ${artifact.name}`}>
@@ -190,7 +186,6 @@ export function SavedCodeArtifact({
             </a>
           </FigureTools>
         </header>
-        </>
       ) : (
         <a href={artifact.url} download={artifact.name}>下载 {artifact.name}</a>
       )}
@@ -876,6 +871,7 @@ export function CodeRunsPanel({
         {figures.map(({ run: owner, artifact }, index) => (
           <button key={owner.id + ":" + artifact.name} type="button"
             aria-current={index === figureIndex ? "page" : undefined}
+            aria-label={`图 ${index + 1} ${figureTitle(artifact)}`}
             title={figureTitle(artifact)} onClick={() => openFigure(index)}>
             <strong>图 {index + 1}</strong><span>{figureTitle(artifact)}</span>
           </button>

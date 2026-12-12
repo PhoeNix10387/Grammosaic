@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -77,6 +78,52 @@ it("plots actual table rows and selects only explicitly bound source rows", asyn
     references: [{kind: "code", run_id: "run", artifact_name: artifact.name, selection_ids: ["original"]}],
   });
   expect(document.querySelector("iframe")).toBeNull();
+});
+
+it("uses the space above figure notes and responds when the notes collapse", async () => {
+  const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
+  let measure: (() => void) | undefined;
+  vi.stubGlobal("ResizeObserver", class {
+    callback: () => void;
+    constructor(callback: () => void) { this.callback = callback; }
+    observe(element: Element) {
+      if (element.classList.contains("code-artifact-viewport")) measure = this.callback;
+    }
+    disconnect() {}
+  });
+  try {
+    vi.mocked(codeApi.view).mockResolvedValue({
+      ...value,
+      chart: { kind: "line", show_legend: false, source: value.chart.source, x: "gap", y: "share" },
+      columns: ["gap", "share"],
+      rows: [["0", "1"], ["3", "0.005"]],
+    });
+    const { container } = render(
+      <div className="code-runs-panel">
+        <div className="code-artifact-viewport" style={{ overflowY: "auto" }}>
+          <NativeCodeView run={run} artifact={artifact} />
+        </div>
+      </div>,
+    );
+    const viewport = container.querySelector(".code-artifact-viewport")!;
+    const reader = container.querySelector(".code-runs-panel")!;
+    Object.defineProperty(reader, "clientHeight", { value: 760 });
+    let available = 450;
+    Object.defineProperty(viewport, "clientHeight", { get: () => available });
+    await waitFor(() => expect(measure).toBeDefined());
+    const height = () => Number(container.querySelector(".native-code-chart svg")?.getAttribute("viewBox")?.split(" ")[3]);
+    const expanded = height();
+    expect(expanded).toBeGreaterThan(0);
+    available = 550;
+    await act(() => measure!());
+    expect(height()).toBe(expanded + 100);
+    available = 450;
+    await act(() => measure!());
+    expect(height()).toBe(expanded);
+  } finally {
+    width.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("fits both categorical axes and the cited mark in a narrow original without splitting its unit", async () => {

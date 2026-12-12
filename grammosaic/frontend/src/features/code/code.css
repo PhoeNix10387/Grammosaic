@@ -160,8 +160,15 @@
   margin-bottom: 8px;
 }
 .native-code-view {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   max-width: 68rem;
   margin-inline: auto;
+}
+.research-results-figures .native-code-view {
+  width: 100%;
+  max-width: 80rem;
 }
 .native-code-heading {
   display: grid;
@@ -173,8 +180,16 @@
   justify-content: flex-end;
   flex-wrap: wrap;
 }
+.native-code-intro {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-inline) var(--space);
+  min-width: 0;
+}
 .native-code-heading .scientific-reading-title {
-  font: 600 clamp(21px, 2.9cqi, 32px)/1.38 var(--research-reading-title-font);
+  flex: 1 1 22rem;
+  font: 600 clamp(20px, 2.45cqi, 26px)/1.4 var(--research-reading-title-font);
   text-wrap: balance;
 }
 .native-code-figure { margin: 0; }
@@ -198,11 +213,14 @@
 }
 .native-code-hint p { margin: 0; }
 .native-code-figure figcaption {
-  margin: 10px 0;
-  line-height: 1.65;
-  font-size: 1rem;
+  max-width: 64em;
+  margin: 10px 0 0;
+  line-height: 1.7;
+  font-size: var(--text-reading);
   color: var(--color-text-secondary);
   overflow-wrap: anywhere;
+  text-wrap: pretty;
+  line-break: strict;
 }
 .native-code-chart {
   color: var(--color-plot-ink);
@@ -377,11 +395,14 @@
 
 .code-figure-index {
   display: flex;
-  gap: 8px;
+  gap: var(--space-inline);
   overflow-x: auto;
   margin-bottom: 10px;
   scrollbar-width: thin;
 }
+/* The title shares the row with the figure numbers. Keep full names in the file reader. */
+.native-code-intro .code-figure-index { margin: 0; gap: 4px; }
+.native-code-intro .code-figure-index button span { display: none; }
 .code-figure-index button {
   display: inline-flex;
   align-items: baseline;
@@ -397,8 +418,8 @@
 }
 .code-figure-index button[aria-current="page"] {
   color: var(--color-primary);
-  border-color: var(--color-border);
-  background: var(--color-surface);
+  background: var(--color-selected-surface);
+  font-weight: 600;
 }
 .code-figure-index button:focus-visible { outline-offset: -2px; }
 .code-figure-index button strong { flex: none; }
@@ -417,7 +438,6 @@
   border-color: currentColor;
 }
 
-.native-code-view { display: flex; flex-direction: column; min-width: 0; }
 .native-code-view .native-code-source { padding: 0 0 8px; }
 .native-source-actions {
   min-height: 44px;
@@ -425,6 +445,14 @@
   border-block: 1px solid var(--color-border);
   background: var(--color-surface-soft);
   gap: 6px 10px;
+}
+/* Save vertical space around the plot, without scaling its marks or axes. */
+@media (max-height: 850px) {
+  .research-results-figures .native-code-heading { padding: 0 0 var(--space-inline); }
+  .research-results-figures .native-source-actions { padding-block: 2px; min-height: 38px; }
+  .research-results-figures .native-code-view .native-code-source { padding-block-end: 6px; }
+  .research-results-figures .native-code-chart { padding-block: 5px; }
+  .research-results-figures .native-code-figure figcaption { margin-top: 6px; }
 }
 .native-code-source .native-source-actions > .research-element {
   display: inline-flex;
@@ -494,7 +522,7 @@
 .code-artifact-table tr:not([aria-selected=true]):hover td { background: var(--color-surface-soft); }
 .code-artifact-table input[type=checkbox] { width: 16px; height: 16px; min-height: 0; cursor: pointer; }
 .code-artifact-table .code-table-select-column { text-align: center; width: 52px; }
-.code-artifact-table tr[aria-selected=true] td:first-child { box-shadow: inset 3px 0 var(--color-primary); }
+.code-artifact-table tr[aria-selected=true] td { background: var(--color-selected-surface); }
 
 /* Fit long member tables to the reader, including when a question takes
    part of its height. Keep the scope and table actions outside the scroll. */
