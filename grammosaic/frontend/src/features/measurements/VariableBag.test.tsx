@@ -319,11 +319,12 @@ it("keeps selection across search and height-based pages and drags the selected 
   const { study, openCard } = setup(cards);
   act(() =>
     resize(
-      [{ contentRect: { height: 102 } } as ResizeObserverEntry],
+      [{ contentRect: { height: 120 } } as ResizeObserverEntry],
       {} as ResizeObserver,
     ),
   );
   expect(screen.getByText("1 / 4")).toBeTruthy();
+  expect(screen.queryByRole("group", { name: "变量类型" })).toBeNull();
   expect(screen.getByRole("tab", { name: "变量 · 7" })).toBeTruthy();
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 完整语言名称1" }));
   fireEvent.click(screen.getByRole("button", { name: "材料架下一页" }));
@@ -660,7 +661,7 @@ it("keeps exploration and removal in a bottom action bar including filtered sele
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 社会33" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言30" }));
   fireEvent.change(screen.getByRole("searchbox", { name: "查找材料架变量" }), {
-    target: { value: "社会33" },
+    target: { value: "D-PLACE EA033" },
   });
   const footer = screen.getByRole("contentinfo", { name: "所选材料操作" });
   const list = screen
@@ -669,7 +670,10 @@ it("keeps exploration and removal in a bottom action bar including filtered sele
   expect(
     list.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  expect(within(footer).getByText("含 1 项未显示")).toBeTruthy();
+  fireEvent.click(within(footer).getByText("含 1 项未显示"));
+  const hidden = within(footer).getByRole("list", { name: "未显示的所选材料" });
+  expect(within(hidden).getByText("语言30")).toBeTruthy();
+  expect(within(hidden).queryByText("社会33")).toBeNull();
   fireEvent.click(within(footer).getByRole("button", { name: "探索共同分布" }));
   expect(onExplore).toHaveBeenCalledWith(["dplace:EA033", "wals:30A"]);
   fireEvent.click(within(footer).getByRole("button", { name: "加工" }));

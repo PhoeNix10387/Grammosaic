@@ -1,6 +1,16 @@
 import type { Research } from "./api/client";
 import type { Material } from "./api/workspace";
 
+const databaseNames = new Map([
+  ["grambank", "Grambank"],
+  ["wals", "WALS"],
+  ["dplace", "D-PLACE"],
+]);
+
+export function databaseName(id: string) {
+  return databaseNames.get(id) ?? id;
+}
+
 /** Resolve the shelf against the research's authoritative material catalogue. */
 export function bagMaterials(
   research: Pick<Research, "bag" | "materials">,

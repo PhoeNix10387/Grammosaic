@@ -20,14 +20,16 @@
   flex: 0 0 auto;
 }
 .candidate-status {
-  flex: 0 0 auto;
-  max-width: 35%;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-small);
   color: var(--color-text-secondary);
+  font-size: var(--text-control);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.candidate-toolbar .candidate-status { max-inline-size: 38%; }
+.candidate-status[role="alert"], .variable-lookup .candidate-error {
+  color: var(--color-danger);
+  margin: 0;
 }
 .candidate-supplement-trigger {
   flex: 0 0 auto;
@@ -102,7 +104,7 @@
   margin: 0;
   padding: 12px 8px;
   border: 0;
-  border-bottom: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
   background: transparent;
 }
 .candidate-lane {
@@ -116,8 +118,6 @@
 .candidate-row:focus-within { outline: 1px solid var(--color-border); outline-offset: -1px; }
 
 .candidate-row.candidate-current {
-  border-radius: var(--radius-control);
-  border-bottom-color: transparent;
   background: var(--color-selected-surface);
 }
 .candidate-row input {
@@ -208,21 +208,14 @@
 }
 .candidate-decision {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  flex: 0 0 auto;
-  padding: 8px 12px;
-  border-top: 1px solid var(--color-border);
-  background: var(--color-page);
-  font-size: 13px;
+  gap: var(--space-related);
+  flex: none;
+  padding: var(--space-inline) var(--workbench-gutter) var(--space);
+  background: var(--color-surface);
+  font-size: var(--text-control);
 }
-.candidate-submit {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-}
+.candidate-decision > .primary { flex: none; }
 .candidate-selection-tags {
   display: flex;
   align-items: center;
@@ -244,8 +237,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: 220px;
-  min-height: 32px;
+  max-width: 18rem;
+  min-height: var(--control-height);
   padding: 4px 8px;
   border: 0;
   border-radius: 16px;
@@ -254,9 +247,9 @@
 }
 .candidate-selection-tag > span:first-child {
   min-width: 0;
-  overflow-wrap: anywhere;
-  text-align: left;
-  white-space: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .candidate-selection-tag:hover:not(:disabled) {
   color: var(--color-primary);

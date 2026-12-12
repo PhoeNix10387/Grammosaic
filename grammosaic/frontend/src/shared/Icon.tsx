@@ -104,6 +104,7 @@ const paths = {
     </>
   ),
   filter: <path d="M3 5h18l-7 8v6l-4 2v-8Z" />,
+  sort: <path d="M7 4v16m-4-4 4 4 4-4M17 20V4m-4 4 4-4 4 4" />,
   edit: (
     <>
       <path d="m4 15-1 6 6-1L21 8l-5-5ZM13 6l5 5" />

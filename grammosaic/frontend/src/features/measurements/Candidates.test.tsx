@@ -1142,6 +1142,25 @@ it("switches between many concept groups by their complete name and retains the 
   expect(screen.getByRole("checkbox", { name: "选择 Alienability" })).toHaveProperty("checked", true);
 });
 
+it("keeps a failed initial search beside its editable question without opening an empty candidate reader", async () => {
+  const retry = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("查找服务暂不可用，请稍后重试"));
+  render(<Candidates study={makeStudy()} retry={retry} />);
+  const question = screen.getByRole("textbox", { name: "想查找什么变量？" });
+  fireEvent.change(question, { target: { value: "语序和介词" } });
+  fireEvent.click(screen.getByRole("button", { name: "请助手寻找" }));
+  const error = await screen.findByRole("alert");
+  expect(error.textContent).toContain("查找服务暂不可用");
+  expect(error.closest("form")).toBe(question.closest("form"));
+  expect(question).toHaveProperty("value", "语序和介词");
+  expect(screen.queryByRole("region", { name: "候选列表" })).toBeNull();
+  expect(screen.getByRole("button", { name: "请助手寻找" })).toHaveProperty(
+    "disabled",
+    false,
+  );
+});
+
 it("keeps problem drafts separate from direct lookup and saves only selected versions", async () => {
   const study = makeStudy();
   study.server.exclusions = [{ kind: "measurement", id: "wals:82A", reason: "", origin: { actor: "user" } }];

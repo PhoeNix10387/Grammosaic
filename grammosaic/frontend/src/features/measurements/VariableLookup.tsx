@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CardRef } from "../../shared/contracts";
 import { Icon } from "../../shared/Icon";
+import { databaseName } from "../../shared/materials";
 import "./variable-lookup.css";
 
 type Measurement = Pick<CardRef, "id" | "sha256">;
 const key = (item: Measurement) => JSON.stringify([item.id, item.sha256]);
-const sourceName = (id: string) =>
-  ({ grambank: "Grambank", wals: "WALS", dplace: "D-PLACE" } as Record<string, string>)[id] ?? id;
 const code = (item: CardRef) => item.id.split(":").at(-1)!;
 const normalize = (value: string) => value.normalize("NFKC").toLowerCase().trim();
 const pageSize = 30;
@@ -31,12 +30,18 @@ export function VariableLookup({
   const [error, setError] = useState("");
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
-  const index = useMemo(() => cards.map((card) => ({
-    card,
-    key: key(card),
-    code: normalize(code(card)),
-    full: normalize([card.id, card.name, sourceName(card.database)].join(" ")),
-  })), [cards]);
+  const index = useMemo(
+    () =>
+      cards.map((card) => ({
+        card,
+        key: key(card),
+        code: normalize(code(card)),
+        full: normalize(
+          [card.id, card.name, databaseName(card.database)].join(" "),
+        ),
+      })),
+    [cards],
+  );
   const [sources, matches] = useMemo(() => {
     const counts = new Map<string, number>();
     const terms = normalize(query).split(/\s+/);
@@ -98,20 +103,50 @@ export function VariableLookup({
           onChange={(event) => { setQuery(event.target.value); setPage(0); }}
         />
       </label>
-      <div className="lookup-sources" role="group" aria-label="按数据库筛选">
-        {[["", [...sources.values()].reduce((a, b) => a + b, 0)] as const, ...sources].map(([db, count]) =>
-          <button key={db} type="button" aria-pressed={db === source} onClick={() => { setSource(db); setPage(0); }}>
-            {db ? sourceName(db) : "全部"} <span>{count}</span>
-          </button>
-        )}
-      </div>
-      <div className="lookup-summary">
-        <span>点变量名读原定义，勾选后可一起加入材料架。</span>
-        <span role="status">{matches.length ? `${start + 1}–${start + visible.length} / ${matches.length}` : "0 项"}</span>
-        {pages > 1 && <nav aria-label="变量检索翻页">
-          <button aria-label="上一页变量" disabled={!current} onClick={() => setPage(current - 1)}><Icon name="chevron-left" /></button>
-          <button aria-label="下一页变量" disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}><Icon name="chevron-right" /></button>
-        </nav>}
+      <div className="lookup-filters">
+        <div className="lookup-sources" role="group" aria-label="按数据库筛选">
+          {[
+            ["", [...sources.values()].reduce((a, b) => a + b, 0)] as const,
+            ...sources,
+          ].map(([db, count]) => (
+            <button
+              key={db}
+              type="button"
+              aria-pressed={db === source}
+              onClick={() => {
+                setSource(db);
+                setPage(0);
+              }}
+            >
+              {db ? databaseName(db) : "全部"} <span>{count}</span>
+            </button>
+          ))}
+        </div>
+        <div className="lookup-summary">
+          <span role="status">
+            {matches.length
+              ? `${start + 1}–${start + visible.length} / ${matches.length}`
+              : "0 项"}
+          </span>
+          {pages > 1 && (
+            <nav aria-label="变量检索翻页">
+              <button
+                aria-label="上一页变量"
+                disabled={!current}
+                onClick={() => setPage(current - 1)}
+              >
+                <Icon name="chevron-left" />
+              </button>
+              <button
+                aria-label="下一页变量"
+                disabled={current + 1 >= pages}
+                onClick={() => setPage(current + 1)}
+              >
+                <Icon name="chevron-right" />
+              </button>
+            </nav>
+          )}
+        </div>
       </div>
       <ul className="lookup-list" ref={list}>
         {!visible.length && <li className="lookup-none">
@@ -120,30 +155,77 @@ export function VariableLookup({
         {visible.map(({ card, key: id }) => {
           const state = saved.has(id) ? "已在架上" : blocked.has(card.id) ? "已排除" : "";
           const checked = !state && pending.has(id);
-          return <li key={id} data-selected={checked || undefined}>
-            <input type="checkbox" aria-label={`选择 ${card.name}（${card.id}）`}
-              checked={checked} disabled={saving || !!state} onChange={() => toggle(id)} />
-            <button type="button" onClick={() => openCard(card)} aria-label={`查看原定义 ${card.name}（${card.id}）`}>
-              <span>{sourceName(card.database)} <code>{code(card)}</code></span>
-              <strong>{card.name}</strong>
-              {state ? <small>{state}</small> : <Icon name="book" size={15} />}
-            </button>
-          </li>;
+          return (
+            <li key={id} data-selected={checked || undefined}>
+              <input
+                type="checkbox"
+                aria-label={`选择 ${card.name}（${card.id}）`}
+                checked={checked}
+                disabled={saving || !!state}
+                onChange={() => toggle(id)}
+              />
+              <button
+                type="button"
+                onClick={() => openCard(card)}
+                aria-label={`查看原定义 ${card.name}（${card.id}）`}
+              >
+                <span className="lookup-origin">
+                  <span>{databaseName(card.database)}</span>{" "}
+                  <code>{code(card)}</code>
+                </span>
+                <strong>{card.name}</strong>
+                {state ? (
+                  <small>{state}</small>
+                ) : (
+                  <Icon name="book" size={15} />
+                )}
+              </button>
+            </li>
+          );
         })}
       </ul>
-      {error && <p role="alert">{error}</p>}
-      {selected.length > 0 && <footer className="candidate-decision">
-        <button className="primary" disabled={saving} onClick={() => void submit()}>
-          {saving ? "正在加入…" : `加入材料架（${selected.length}）`}
-        </button>
-        <ul className="candidate-selection-tags" aria-label="待加入的目录变量">
-          {selected.map(({ key: id, card }) => <li key={id}>
-            <button className="candidate-selection-tag" disabled={saving} title={card.name} aria-label={`取消选择 ${card.id}`} onClick={() => toggle(id)}>
-              <span>{sourceName(card.database)} {code(card)}</span><Icon name="close" size={14} />
-            </button>
-          </li>)}
-        </ul>
-      </footer>}
+      {error && (
+        <p role="alert" className="candidate-error">
+          {error}
+        </p>
+      )}
+      {selected.length === 0 && visible.length > 0 && (
+        <p className="lookup-instructions">
+          点变量名读原定义，勾选后可一起加入材料架。
+        </p>
+      )}
+      {selected.length > 0 && (
+        <footer className="candidate-decision">
+          <ul
+            className="candidate-selection-tags"
+            aria-label="待加入的目录变量"
+          >
+            {selected.map(({ key: id, card }) => (
+              <li key={id}>
+                <button
+                  className="candidate-selection-tag"
+                  disabled={saving}
+                  title={card.name}
+                  aria-label={`取消选择 ${card.id}`}
+                  onClick={() => toggle(id)}
+                >
+                  <span>
+                    {databaseName(card.database)} {code(card)}
+                  </span>
+                  <Icon name="close" size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button
+            className="primary"
+            disabled={saving}
+            onClick={() => void submit()}
+          >
+            {saving ? "正在加入…" : `加入材料架（${selected.length}）`}
+          </button>
+        </footer>
+      )}
     </section>
   );
 }

@@ -1,4 +1,4 @@
-import { bagMaterials } from "../../shared/materials";
+import { bagMaterials, databaseName } from "../../shared/materials";
 import { operationId } from "../../shared/api/client";
 import {
   useEffect,
@@ -159,6 +159,7 @@ export function VariableBag({
         : "语言";
   const databaseFor = (material: Material) =>
     cardFor(material)?.database ?? material.measurement.id.split(":")[0];
+  const kinds = new Set(bag.map(kindFor));
   const ordered =
     sort === "added"
       ? bag
@@ -167,14 +168,17 @@ export function VariableBag({
             naturalOrder.compare(databaseFor(left), databaseFor(right)) ||
             naturalOrder.compare(left.measurement.id, right.measurement.id),
         );
+  const searchText = query.trim().toLocaleLowerCase();
   const visible = ordered.filter((measurement) => {
+    if (group !== "全部" && kindFor(measurement) !== group) return false;
+    if (!searchText) return true;
     const card = cardFor(measurement);
-    return (
-      (group === "全部" || kindFor(measurement) === group) &&
-      `${measurement.measurement.id} ${measurement.name} ${card?.name ?? ""} ${card?.database ?? ""}`
-        .toLocaleLowerCase()
-        .includes(query.trim().toLocaleLowerCase())
-    );
+    const id = measurement.measurement.id;
+    const database = databaseName(card?.database ?? id.split(":")[0]);
+    return [id, measurement.name, card?.name, `${database} ${id.split(":").pop()}`]
+      .join(" ")
+      .toLocaleLowerCase()
+      .includes(searchText);
   });
   const selectedItems = bag.filter((measurement) =>
     selected.includes(identity(measurement)),
@@ -227,8 +231,8 @@ export function VariableBag({
     if (!element || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry.contentRect.height > 0)
-        // A compact row is 48px high with a 3px gap. Long names can wrap and scroll.
-        setPageSize(Math.max(1, Math.floor(entry.contentRect.height / 51)));
+        // Long names may wrap. Use the minimum row pitch for pagination.
+        setPageSize(Math.max(1, Math.floor(entry.contentRect.height / 60)));
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -311,19 +315,23 @@ export function VariableBag({
     });
   const filters = () => (
     <div className="bag-filters" role="group" aria-label="变量类型">
-      {groups.map((value) => (
-        <button
-          key={value}
-          type="button"
-          aria-pressed={group === value}
-          onClick={() => {
-            setGroup(value);
-            setPage(0);
-          }}
-        >
-          {value}
-        </button>
-      ))}
+      {groups
+        .filter(
+          (value) => value === "全部" || kinds.has(value) || value === group,
+        )
+        .map((value) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={group === value}
+            onClick={() => {
+              setGroup(value);
+              setPage(0);
+            }}
+          >
+            {value}
+          </button>
+        ))}
     </div>
   );
   const search = (className?: string) => (
@@ -395,7 +403,7 @@ export function VariableBag({
             {kind !== "加工" && (
               <>
                 <span className="bag-item-source">
-                  {card?.database ?? measurement.measurement.id.split(":")[0]}
+                  {databaseName(databaseFor(measurement))}
                 </span>
                 <code>{measurement.measurement.id.split(":").pop()}</code>
               </>
@@ -609,6 +617,28 @@ export function VariableBag({
                     <Icon name="search" size={15} />
                     {search("bag-search-input")}
                   </div>
+                  <label
+                    className="bag-sort"
+                    data-sorted={sort === "database" || undefined}
+                    title={
+                      sort === "added"
+                        ? "材料排序 · 添加顺序"
+                        : "材料排序 · 数据库 / 编号"
+                    }
+                  >
+                    <Icon name="sort" size={16} />
+                    <select
+                      aria-label="材料排序"
+                      value={sort}
+                      onChange={(event) => {
+                        setSort(event.target.value as "added" | "database");
+                        setPage(0);
+                      }}
+                    >
+                      <option value="added">添加顺序</option>
+                      <option value="database">数据库 / 编号</option>
+                    </select>
+                  </label>
                   <button
                     type="button"
                     aria-label="寻找与添加变量"
@@ -619,20 +649,7 @@ export function VariableBag({
                     <Icon name="plus" size={18} />
                   </button>
                 </div>
-                <div className="bag-view-controls">
-                  {filters()}
-                  <select
-                    aria-label="材料排序"
-                    value={sort}
-                    onChange={(event) => {
-                      setSort(event.target.value as "added" | "database");
-                      setPage(0);
-                    }}
-                  >
-                    <option value="added">添加顺序</option>
-                    <option value="database">数据库 / 编号</option>
-                  </select>
-                </div>
+                {(kinds.size > 1 || group !== "全部") && filters()}
                 <div className="bag-list-pane" ref={pane}>
                   <ul className="bag-items">{pageItems.map(row)}</ul>
                   {!visible.length && (
@@ -670,51 +687,62 @@ export function VariableBag({
                   </nav>
                 )}
                 {selectedItems.length > 0 && (
-                  <footer
-                    className="bag-selection"
-                    aria-label="所选材料操作"
-                    data-active
-                  >
-                    <span className="bag-selection-count" aria-live="polite">
-                      <span>已选 {selectedItems.length}</span>
-                      {hiddenSelected.length > 0 && (
-                        <span
-                          className="bag-hidden-selection"
-                          title={hiddenSelected.map((item) => item.name).join("、")}
-                        >
-                          含 {hiddenSelected.length} 项未显示
-                        </span>
-                      )}
-                    </span>
-                    <button type="button" className="text-button" onClick={() => setSelected([])}>清除</button>
-                    <div className="bag-next">
-                    {onExplore && (
+                  <footer className="bag-selection" aria-label="所选材料操作">
+                    <div className="bag-selection-summary">
+                      <span aria-live="polite">
+                        已选 {selectedItems.length}
+                      </span>
                       <button
                         type="button"
-                        className="primary"
-                        aria-label={
-                          soleSelection
-                            ? `探索分布：${soleSelection.name}`
-                            : undefined
-                        }
-                        onClick={() => onExplore(selectedItems.map(identity))}
+                        className="text-button"
+                        onClick={() => setSelected([])}
                       >
-                        {soleSelection ? "探索分布" : "探索共同分布"}
+                        清除选择
                       </button>
-                    )}
-                    {onProcess && (
-                      <button type="button" onClick={() => onProcess(selectedItems.map(identity))}>
-                        加工
+                      <button
+                        type="button"
+                        className="text-button bag-remove"
+                        aria-label={`移除所选（${selectedItems.length}）`}
+                        title="从材料架移除所选材料"
+                        disabled={busy}
+                        onClick={() => void remove(selectedItems)}
+                      >
+                        移除所选
                       </button>
+                    </div>
+                    {hiddenSelected.length > 0 && (
+                      <details className="bag-hidden-selection">
+                        <summary>含 {hiddenSelected.length} 项未显示</summary>
+                        <ul aria-label="未显示的所选材料">
+                          {hiddenSelected.map((item) => (
+                            <li key={item.id}>{item.name}</li>
+                          ))}
+                        </ul>
+                      </details>
                     )}
-                    <button
-                      type="button"
-                      className="text-button"
-                      disabled={busy}
-                      onClick={() => void remove(selectedItems)}
-                    >
-                      移除所选（{selectedItems.length}）
-                    </button>
+                    <div className="bag-next">
+                      {onExplore && (
+                        <button
+                          type="button"
+                          className="primary"
+                          aria-label={
+                            soleSelection
+                              ? `探索分布：${soleSelection.name}`
+                              : undefined
+                          }
+                          onClick={() => onExplore(selectedItems.map(identity))}
+                        >
+                          {soleSelection ? "探索分布" : "探索共同分布"}
+                        </button>
+                      )}
+                      {onProcess && (
+                        <button
+                          type="button"
+                          onClick={() => onProcess(selectedItems.map(identity))}
+                        >
+                          加工
+                        </button>
+                      )}
                     </div>
                   </footer>
                 )}

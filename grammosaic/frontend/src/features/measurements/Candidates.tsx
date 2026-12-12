@@ -448,7 +448,7 @@ export function Candidates({
       study.draft.question;
   const finding = task?.status === "queued" || task?.status === "running";
   const firstSearch = groups.length === 0 && !finding;
-  const starting = firstSearch && !!retry && !error && task?.status !== "failed";
+  const starting = firstSearch && !!retry;
   const status =
     group?.status === "available"
       ? "直接候选已核查"
@@ -465,6 +465,14 @@ export function Candidates({
               : outdated
                 ? "较早的候选"
                 : "";
+  const feedback = (status || error) && (
+    <span
+      className="candidate-status"
+      role={error || status === "查找未完成" ? "alert" : "status"}
+    >
+      {error || status}
+    </span>
+  );
   const reference: CardRef | undefined =
     current &&
     (cards.find(
@@ -540,14 +548,7 @@ export function Candidates({
             ))}
           </nav>
         ) : null}
-        {(status || error) && (
-          <span
-            className="candidate-status"
-            role={error || status === "查找未完成" ? "alert" : "status"}
-          >
-            {error || status}
-          </span>
-        )}
+        {!starting && feedback}
         {retry && !firstSearch && (
           <button
             type="button"
@@ -582,7 +583,6 @@ export function Candidates({
             }
           }}
         >
-          {firstSearch && <p className="lookup-kicker">从研究问题出发</p>}
           <label htmlFor={`${supplementId}-description`}>
             {firstSearch ? "想查找什么变量？" : "描述希望补充寻找的变量或研究概念"}
           </label>
@@ -594,13 +594,6 @@ export function Candidates({
             onChange={(event) => setDescription(event.target.value)}
             autoFocus={supplement}
           />
-          <button
-            className="primary"
-            disabled={!description.trim() || !!busy}
-            type="submit"
-          >
-            {busy === "search" ? "正在提交…" : "请助手寻找"}
-          </button>
           {firstSearch && (
             <div className="lookup-prompts" role="group" aria-label="填入查找示例">
               <span>填入示例</span>
@@ -616,7 +609,15 @@ export function Candidates({
               ))}
             </div>
           )}
-          {firstSearch && <p className="lookup-next">找到候选后，可核对原定义与编码，再勾选要加入材料架的变量。</p>}
+          <button
+            className="primary"
+            disabled={!description.trim() || !!busy}
+            type="submit"
+          >
+            {busy === "search" ? "正在提交…" : "请助手寻找"}
+          </button>
+          {starting && feedback}
+          {firstSearch && !feedback && <p className="lookup-next">找到候选后，可核对原定义与编码，再勾选要加入材料架的变量。</p>}
           {!firstSearch && (
             <button
               type="button"
@@ -957,15 +958,6 @@ export function Candidates({
         </section>
       </div>
       <footer className="candidate-decision" hidden={!pending.length}>
-        <div className="candidate-submit">
-          <button
-            className="primary"
-            disabled={!save || !pending.length || !!busy}
-            onClick={() => void submit()}
-          >
-            {busy === "save" ? "正在加入…" : `加入材料架（${pending.length}）`}
-          </button>
-        </div>
         <ul className="candidate-selection-tags" aria-label="待加入变量">
           {pending.map((measurement) => {
             const name = candidates.get(measurement.id)?.name ?? measurement.id;
@@ -984,6 +976,13 @@ export function Candidates({
             );
           })}
         </ul>
+        <button
+          className="primary"
+          disabled={!save || !pending.length || !!busy}
+          onClick={() => void submit()}
+        >
+          {busy === "save" ? "正在加入…" : `加入材料架（${pending.length}）`}
+        </button>
       </footer>
       </div>
     </section>

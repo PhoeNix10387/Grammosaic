@@ -1005,7 +1005,7 @@ function View({
 }
 function openShelfExploration() {
   fireEvent.click(screen.getByRole("button", { name: "打开材料架" }));
-  const clear = screen.queryByRole("button", { name: "清除" });
+  const clear = screen.queryByRole("button", { name: "清除选择" });
   if (clear) fireEvent.click(clear);
   const checkbox = screen.getByRole<HTMLInputElement>("checkbox", {
     name: "选择 变量一",
