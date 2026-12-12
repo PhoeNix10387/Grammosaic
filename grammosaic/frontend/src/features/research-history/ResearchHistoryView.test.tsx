@@ -164,10 +164,12 @@ function Harness({
   initial,
   researchPath = path,
   onOpenFinding,
+  reader,
   onOpenSource,
 }: {
   version?: string;
   initial?: HistorySelection;
+  reader?: React.ComponentProps<typeof ResearchHistoryView>["reader"];
   researchPath?: ResearchPath;
   onOpenFinding?: React.ComponentProps<typeof ResearchHistoryView>["onOpenFinding"];
   onOpenSource?: React.ComponentProps<typeof ResearchHistoryView>["onOpenSource"];
@@ -178,6 +180,7 @@ function Harness({
       research="research"
       version={version}
       active
+      reader={reader}
       path={researchPath}
       selection={selection}
       onSelect={onSelect}
@@ -281,6 +284,55 @@ it("opens with the immediate semantic groups, then reads judgments, discussion a
     within(local).getByRole("button", { name: /共同样本不能证明关联/ }),
   );
   expect(await screen.findByText("当前记录全文：current-record")).toBeTruthy();
+});
+
+it("makes the activity graph available before the judgment index when both are present", async () => {
+  vi.mocked(workspaceApi.activityWork).mockResolvedValue({
+    activities, analyses: [], items: [], finding_titles: { reading: "只有部分样本可比" },
+    research_path: {
+      research_id: "research", question: "如何比较？",
+      findings: [{ id: "a", title: "只有部分样本可比", summary: "原材料的范围有限。",
+        activity_ids: ["reading"], limitations: [], evidence: [], question: "" }],
+    },
+  });
+  render(<Harness />);
+  const index = await screen.findByText("研究问题与判断");
+  expect(index.closest("details")?.open).toBe(false);
+  const node = await screen.findByRole("button", { name: /^落实专业读法/ });
+  expect(within(node).getByText("判断")).toBeTruthy();
+  fireEvent.click(index);
+  const findings = screen.getByRole("region", { name: "当前研究判断" });
+  fireEvent.click(within(findings).getByRole("button", { name: "只有部分样本可比" }));
+  expect(await screen.findByText("当前记录全文：a")).toBeTruthy();
+});
+
+it("keeps the time index and the source separate when returning to a search", async () => {
+  const message = source("42", "message", "助手交付", {
+    primary_activity_id: null, activity_ids: [], excerpt: "相差 **26.7** 个百分点。",
+  });
+  history.mockResolvedValue(response([message]));
+  const reader: NonNullable<React.ComponentProps<typeof ResearchHistoryView>["reader"]> = {};
+  const page = render(<Harness reader={reader} />);
+  fireEvent.click(screen.getByRole("button", { name: "查找研究原话" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "26.7" } });
+  fireEvent.submit(screen.getByRole("search"));
+  const row = await screen.findByRole("button", { name: /助手交付.*26\.7/ });
+  expect(row.textContent).not.toContain("**");
+  expect(row.textContent).not.toContain("未归组内容");
+  fireEvent.click(row);
+  await screen.findByText(/的有无，不重做已有计算/);
+  expect(row.getAttribute("aria-current")).toBe("true");
+  row.parentElement!.scrollTop = 125;
+  reader.place = reader.capture?.();
+  page.unmount();
+  render(<Harness reader={reader} initial={{ chronological: true, source: message.ref }} />);
+  const restored = await screen.findByRole("button", { name: /助手交付.*26\.7/ });
+  expect(screen.getByRole("searchbox")).toHaveProperty("value", "26.7");
+  expect(restored.parentElement!.scrollTop).toBe(125);
+  fireEvent.click(screen.getByRole("button", { name: "返回原内容列表" }));
+  expect(screen.queryByRole("region", { name: "原内容阅读" })).toBeNull();
+  expect(document.activeElement).toBe(restored);
+  expect(restored.hasAttribute("aria-current")).toBe(false);
 });
 
 it("searches all original text and dates once, highlights the exact source and focuses its Markdown original", async () => {

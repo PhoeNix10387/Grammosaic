@@ -666,12 +666,6 @@
   min-height: 0;
   padding: 0;
 }
-.research-path-window .history-progress-bar {
-  display: flex;
-  flex: none;
-  justify-content: center;
-  padding: 6px 0;
-}
 .research-path-window .history-overview {
   display: flex;
   flex-direction: column;
@@ -681,18 +675,6 @@
   flex: 1 1 0;
   min-height: 0;
   overflow: hidden;
-}
-.research-path-window .history-progress-action {
-  background: var(--color-surface);
-  border: 1px solid var(--color-decoration-line);
-  border-radius: 999px;
-  color: var(--color-primary);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 42px;
-  padding-inline: 22px;
-  font-size: 15px;
 }
 
 .workspace-start {

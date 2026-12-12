@@ -1683,6 +1683,7 @@ export function Workspace({
             busy={catalog.busy || pathBusy}
             pathError={catalog.error || pathError}
             bookmark={history.bookmark}
+            reader={history.reader}
             retryPath={catalog.error ? catalog.retry : retryPath}
             deliveryError={deliveryError}
             retryDelivery={() => setDeliveryRetry(value => value + 1)}
@@ -1704,7 +1705,7 @@ export function Workspace({
             onOpenFinding={openFindingOriginal}
             onOpenSource={(source) => {
               setSourceFromShelf(false);
-              openWorkspaceDestination({ kind: "source", source });
+              openWorkspaceDestination({ kind: "source", source }, "returnable");
             }}
             onDiscuss={(reference) => {
               setNewDiscussion(false);
