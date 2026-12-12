@@ -1,3 +1,4 @@
+import { Wordmark } from "./Wordmark";
 import fieldNotes from "../assets/field-notes.webp";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -18,7 +19,7 @@ export function AuthLoading() {
   return (
     <AuthPage>
       <div className="auth-loading" role="status" aria-live="polite">
-        <span className="auth-wordmark" lang="en">Grammosaic</span>
+        <div className="auth-wordmark"><Wordmark /></div>
         <p>正在连接…</p>
       </div>
     </AuthPage>
@@ -225,7 +226,8 @@ export function Auth({
     <AuthPage>
       <section className="auth-card" aria-labelledby={id + "-heading"}>
         <div className="auth-imprint">
-          <span className="auth-wordmark" lang="en">Grammosaic</span>
+          <div className="auth-wordmark"><Wordmark /></div>
+          <p>语言类型学研究工作台</p>
           <img src={fieldNotes} alt="" />
         </div>
         <div className="auth-account">

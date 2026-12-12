@@ -1,9 +1,17 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { Wordmark } from "./Wordmark";
+import { Icon } from "../shared/Icon";
+import { useEffect, useLayoutEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { ResearchSummary } from "../shared/api/client";
 import { Modal } from "../shared/Modal";
 import fieldNotes from "../assets/field-notes.webp";
 import "./research-picker.css";
+
+const examples = [
+  ["语序与介词", "主宾动和主动宾两类语言中，后置介词各有多常见？按语系比较时，差异还在吗？"],
+  ["亲属称谓", "哪些语言用不同的词称呼母亲的兄弟和父亲的兄弟？这些语言集中在哪些地区？"],
+  ["声调与音系", "有声调和没有声调的语言，元音数量的分布有什么不同？先看看哪些语言同时有这两项记录。"],
+];
 
 type Action = { kind: "create" | "delete" } | { kind: "select"; id: string };
 
@@ -53,6 +61,7 @@ function ResearchChoice({
       <button
         className="research-choice"
         aria-current={current || undefined}
+        title={label}
         disabled={disabled || !research.available}
         onClick={select}
         ref={first}
@@ -69,7 +78,7 @@ function ResearchChoice({
           {opening
             ? "正在打开…"
             : research.updated_at
-              ? `更新于 ${new Date(research.updated_at).toLocaleDateString()}`
+              ? <time dateTime={research.updated_at}>更新于 {new Date(research.updated_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short", hour12: false })}</time>
               : ""}
         </small>
       </button>
@@ -99,7 +108,7 @@ function ResearchChoice({
             aria-label={`删除研究：${research.title}`}
             onClick={(event) => remove(event.currentTarget)}
           >
-            删除
+            <Icon name="trash" size={15} />
           </button>
         )}
       </div>
@@ -151,9 +160,12 @@ export function ResearchPicker({
   const id = useId();
   const locked = busy || !!action;
   const problem = locked ? "" : error || localError;
-  const visible = items.filter((research) =>
-    research.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
-  );
+  const normalize = (s: string) => s.normalize("NFKC").trim().toLocaleLowerCase();
+  const words = normalize(query).split(/\s+/);
+  const visible = items.filter((research) => {
+    const title = normalize(research.title || "尚未填写研究问题");
+    return words.every((word) => title.includes(word));
+  });
   const focusList = () =>
     (search.current ?? firstChoice.current ?? newButton.current)?.focus();
 
@@ -173,7 +185,7 @@ export function ResearchPicker({
       else focusList();
     }
   }, [deleting]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (problem) errorRef.current?.focus();
   }, [problem]);
 
@@ -215,13 +227,14 @@ export function ResearchPicker({
       <Modal
         className="research-picker-dialog"
         title={creating ? "新研究" : "我的研究"}
-        headingContent={!creating && (
-          <div className="picker-heading-actions">
-            <span>{items.length} 项研究</span>
+        headingContent={<>
+          <div className="picker-imprint" aria-hidden="true"><Wordmark /></div>
+          {!creating && <div className="picker-heading-actions">
+            <span aria-live="polite">{query.trim() ? `${visible.length} / ` : ""}{items.length} 项研究</span>
             <button type="button" className="primary" ref={newButton}
-              disabled={locked} onClick={() => changeMode(true)}>新建研究</button>
-          </div>
-        )}
+              disabled={locked} onClick={() => changeMode(true)}><Icon name="plus" size={15} />新建研究</button>
+          </div>}
+        </>}
         close={locked || deleting ? undefined : close}
       >
         {creating ? (
@@ -245,6 +258,7 @@ export function ResearchPicker({
                   id={id + "-question"}
                   ref={input}
                   required
+                  placeholder="写下想比较的语言现象、研究范围，或需要核对的判断。"
                   maxLength={20000}
                   value={question}
                   onChange={(event) => {
@@ -254,7 +268,19 @@ export function ResearchPicker({
                   readOnly={!!pendingQuestion}
                   aria-describedby={id + "-hint"}
                 />
-                <small id={id + "-hint"}>创建后，助手会建议从哪里开始。</small>
+                {!pendingQuestion && (!question.trim() || examples.some(([, text]) => question === text)) && (
+                  <div className="picker-examples" role="group" aria-label="填入研究问题示例">
+                    <span>填入示例</span>
+                    {examples.map(([label, text]) => (
+                      <button key={label} type="button" title={text} disabled={locked}
+                        aria-pressed={question === text} onClick={() => {
+                          setQuestion(text);
+                          input.current?.focus();
+                        }}>{label}</button>
+                    ))}
+                  </div>
+                )}
+                <small id={id + "-hint"}>问题可以继续修改，点击「开始研究」后助手才会收到。</small>
                 {pendingQuestion && !locked && (
                   <p className="picker-pending-note" role="status">
                     前一次创建结果尚未确认，请用原问题重试后再编辑。

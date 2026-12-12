@@ -480,3 +480,17 @@ it("identifies the open study by its identity after filtering the library", () =
   expect(screen.queryByText("当前研究")).toBeNull();
   expect(screen.getByRole("button", {name: /^Relationship question 4/}).hasAttribute("aria-current")).toBe(false);
 });
+
+it("only fills the draft when choosing an example and protects a custom question", async () => {
+  const props = { ...defaults(), items: [] };
+  render(<ResearchPicker {...props} />);
+  const input = screen.getByLabelText("你想研究什么问题？") as HTMLTextAreaElement;
+  fireEvent.click(screen.getByRole("button", { name: "语序与介词" }));
+  expect(input.value).toContain("按语系");
+  expect(document.activeElement).toBe(input);
+  expect(props.create).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "我的问题" } });
+  expect(screen.queryByRole("group", { name: "填入研究问题示例" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+  await waitFor(() => expect(props.create).toHaveBeenCalledWith("我的问题"));
+});

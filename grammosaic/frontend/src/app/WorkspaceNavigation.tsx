@@ -1,3 +1,4 @@
+import { Wordmark } from "./Wordmark";
 import { useState, type DragEventHandler, type ReactNode, type RefObject } from "react";
 import { Icon } from "../shared/Icon";
 import { hasResearchElementDrag } from "../shared/ResearchElement";
@@ -49,11 +50,7 @@ export function WorkspaceNavigation(props: Props) {
     <header className="study-bar" aria-label="当前研究">
       <button className="study-brand" title="我的研究／新研究" aria-label="我的研究／新研究"
         aria-haspopup="dialog" onClick={props.onChoose} hidden={focused}>
-        <svg viewBox="0 0 26 26" width="24" height="24" aria-hidden="true" fill="currentColor">
-          <path d="M1 3h5v20H1zM9 3h5v8H9zM9 14h5v9H9z" />
-          <path d="m16 4 5-1 4 19-5 1z" fill="var(--color-emphasis)" />
-        </svg>
-        <span lang="en">Grammosaic</span>
+        <Wordmark />
       </button>
       <div className="study-heading" title={heading}>
         {focused && <Icon name="expand" size={16}/>}
