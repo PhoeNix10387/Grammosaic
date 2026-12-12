@@ -26,12 +26,14 @@ import {
 import { CodeRunsPanel } from "../code/CodeRunsPanel";
 import "./research-results.css";
 
-function FigureNotes({ findings, citations, renderItem }: {
+function FigureNotes({ findings, citations, renderItem, clearLocation }: {
+  clearLocation?: () => void;
   findings: ResearchFinding[];
   citations: ResearchFinding[];
   renderItem: (item: ResearchFinding) => ReactNode;
 }) {
   const id = useId();
+  const disclosure = useRef<HTMLButtonElement>(null);
   const [panel, setPanel] = useState("findings");
   const [collapsed, setCollapsed] = useState(false);
   const groups = [
@@ -46,12 +48,24 @@ function FigureNotes({ findings, citations, renderItem }: {
         {groups.map((group) => (
           <h3 key={group.key} aria-label={group.label}>
             <button aria-controls={id + group.key} aria-pressed={!collapsed && group === active}
-              onClick={() => { setPanel(group.key); setCollapsed(false); }}>
+              onClick={() => {
+                if (group.key !== active.key) clearLocation?.();
+                setPanel(group.key);
+                setCollapsed(false);
+              }}>
               {group.label} <span>{group.items.length}</span>
             </button>
           </h3>
         ))}
-        <button className="icon-button" aria-expanded={!collapsed} title={toggle}
+        {clearLocation && (
+          <button type="button" className="figure-location-reset" onClick={() => {
+            clearLocation();
+            disclosure.current?.focus({ preventScroll: true });
+          }}>
+            <Icon name="locate" size={15} /> 结束定位
+          </button>
+        )}
+        <button ref={disclosure} className="icon-button" aria-expanded={!collapsed} title={toggle}
           aria-label={toggle} onClick={() => setCollapsed(!collapsed)}>
           <Icon name={collapsed ? "chevron-up" : "chevron-down"} size={16} />
         </button>
@@ -397,6 +411,9 @@ export function ResearchResults({
     const formatNumbers = item.origin?.actor === "assistant";
     const takeaway = item.summary || item.claim.text;
     const qualification = item.claim.qualification?.trim();
+    const comparisons = item.key_comparisons?.map((comparison, index) => (
+      <p className="finding-comparison" key={index}>{comparison.caption}</p>
+    ));
     const limits = [...new Set((item.limitations ?? []).map(text => text.trim()))]
       .filter(text => text && text !== qualification && text !== takeaway.trim());
     return (
@@ -422,9 +439,12 @@ export function ResearchResults({
             <MarkdownReading text={takeaway} formatNumbers={formatNumbers} />
           </div>
         ) : <MarkdownReading text={takeaway} formatNumbers={formatNumbers} />}
-        {item.key_comparisons?.map((comparison, index) => (
-          <p key={index}>{comparison.caption}</p>
-        ))}
+        {selected === "code" && item.summary && comparisons?.length ? (
+          <details className="finding-comparisons">
+            <summary>比较明细{comparisons.length > 1 && ` · ${comparisons.length} 项`}</summary>
+            {comparisons}
+          </details>
+        ) : comparisons}
         {!!item.pending_impacts?.length && <p>{pendingImpactText}</p>}
         {item.status === "needs_review" &&
           !!item.pending_impacts?.length &&
@@ -593,7 +613,8 @@ export function ResearchResults({
               emphasizedIds={activeFinding ? markIds(activeFinding) : undefined}
               figureFindings={selected === "code" && (figureFindings.length || fileCitations.length)
                 ? <FigureNotes key={JSON.stringify([key, artifactName])} findings={figureFindings}
-                    citations={fileCitations} renderItem={finding} />
+                    citations={fileCitations} renderItem={finding}
+                    clearLocation={activeFinding ? () => setEmphasizedFinding(undefined) : undefined} />
                 : undefined}
               active={code.active && selected === "code"}
               linkedSelection={
