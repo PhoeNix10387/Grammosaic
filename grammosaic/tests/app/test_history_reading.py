@@ -16,6 +16,16 @@ def ok(response):
     return response.json()
 
 
+def test_history_excerpt_preserves_decimal_comparisons_and_filenames():
+    from grammosaic.research.history_reading import _excerpt
+
+    sentence = "第一组 11/12（91.7%），第二组 3/10（30.0%）。"
+    text = sentence + "See groups.csv for counts. Results follow."
+    assert _excerpt(text, "") == sentence
+    assert _excerpt(text, "30.0%") == sentence
+    assert _excerpt(text, "groups.csv") == "See groups.csv for counts."
+
+
 def test_normal_history_excludes_internal_worker_replies_and_operation_records(clients):
     a, _, _ = clients
     study = create(a)

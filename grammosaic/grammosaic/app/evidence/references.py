@@ -38,12 +38,23 @@ _PASSAGE_CONTAINERS = {"hit", "context", "units", "adjacent_blocks", "related_un
                        "fragments", "chunks"}
 
 
+def _is_navigation_unit(unit):
+    # The section anchor is assigned to an accepted heading. A tentative
+    # heading label alone can also occur on a paragraph with substantive text.
+    return unit.get("role") in ("marginal", "navigation") or (
+        unit.get("kind") in ("doc_title", "paragraph_title")
+        and unit.get("anchor") is not None and unit["anchor"] == unit.get("section")
+    )
+
+
 def has_source_wording(value):
     if isinstance(value, str):
         return bool(value.strip())
     if isinstance(value, list):
         return any(has_source_wording(item) for item in value)
     if isinstance(value, dict):
+        if _is_navigation_unit(value):
+            return False
         return any(has_source_wording(item) for key, item in value.items()
                    if key in _TEXT_FIELDS or key in _PASSAGE_CONTAINERS)
     return False
@@ -92,7 +103,11 @@ def web_reading_metadata(value):
 
 def web_reading_purpose(value):
     """The acquisition determines what a web reading establishes across entry points."""
-    scope = web_observation(value)["scope"]
+    return web_scope_purpose(web_observation(value)["scope"])
+
+
+def web_scope_purpose(scope):
+    """Use the observed scope even when only the citation will be carried forward."""
     if scope in {"citation_only", "title_only"}:
         return "source_metadata", "Bibliographic identity and address only."
     if scope == "search_snippet":
@@ -209,7 +224,9 @@ def _document_observation(artifact, pointer):
         details = items[index].get("source_details") or {}
         locations = {f"/data/items/{index}/source_details/{key}/text": body.get("text")
                      for key in ("section", "document") if isinstance(body := details.get(key), dict)}
-        if not locations:  # Definitions and code lists have their own structured reading.
+        if not locations:  # A dataset credit in the directory is not a passage.
+            if (details.get("dataset") or {}).get("citation") and details.get("variable"):
+                return {"scope": "citation_only"}
             return None
         scope = "published_source_text"
     present = any(_encloses(pointer, location) and has_source_wording(text)
@@ -292,6 +309,8 @@ def selected_source_observation(artifact, pointer):
                 return None
             piece = piece[int(token)]
         elif isinstance(piece, dict) and token in piece:
+            if _is_navigation_unit(piece):
+                return {"scope": "citation_only"}
             field = token
             if field not in _TEXT_FIELDS and field not in _PASSAGE_CONTAINERS:
                 return {"scope": "citation_only"}
@@ -301,11 +320,14 @@ def selected_source_observation(artifact, pointer):
     if not has_source_wording(piece):
         return {"scope": "citation_only"}
     if value["source"].get("kind") == "web":
+        # Judge the selected passage, not the other text returned by the same fetch.
+        key = path.split("/")[2] if path.startswith("/content/") else None
+        if key:
+            value = {**value, "content": {key: piece}}
         observation = web_observation(value)
-        if path.startswith("/content/") and observation.get("text_origins"):
+        if key and observation.get("text_origins"):
             observation["text_origins"] = {
-                k: origin for k, origin in observation["text_origins"].items()
-                if k == path.split("/")[2]
+                k: origin for k, origin in observation["text_origins"].items() if k == key
             }
         return observation
     if local_search:
@@ -331,11 +353,14 @@ def saved_library_unit(artifact, pointer):
     if index >= len(value.get("units", [])):
         return None
     unit = value["units"][index]
+    source = value["source"]
+    if unit.get("chapter"):
+        source = {**source, "chapter": unit["chapter"]}
     return {
-        "source": value["source"],
+        "source": source,
         "reading": {
-            "scope": "selected_source_unit",
-            "location": {k: unit[k] for k in ("id", "anchor", "page", "section_path") if k in unit},
+            "scope": "selected_source_unit" if has_source_wording(unit) else "citation_only",
+            "location": {k: unit[k] for k in ("id", "anchor", "page", "chapter", "section_path") if k in unit},
         },
         "content": {k: v for k, v in unit.items() if k not in {"raw", "segments"}},
     }

@@ -77,10 +77,11 @@ export function CodeArtifactPreview({
     [name, url, text, researchId, runId, selectionKey],
   );
   useEffect(() => {
-    if (!locateSelection || !rowIndices?.length) return;
-    const index = rowIndices.reduce((first, row) => Math.min(first, row));
-    table.current?.querySelector(`[data-row-index="${index}"]`)?.scrollIntoView?.({
-      block: "nearest",
+    if (!locateSelection) return;
+    // A member table is already filtered. Bring its first actual row above the findings pane.
+    const index = rowIndices?.length ? rowIndices.reduce((first, row) => Math.min(first, row)) : null;
+    table.current?.querySelector(index === null ? "tbody tr" : `[data-row-index="${index}"]`)?.scrollIntoView?.({
+      block: index === null ? "center" : "nearest",
       inline: "nearest",
     });
   }, [locateSelection, selectionKey]);

@@ -378,6 +378,7 @@ def external_population(
     from openpyxl import load_workbook
     from openpyxl.utils.exceptions import InvalidFileException
 
+    from grammosaic.data.exploration.measurement_reading import observation_status
     from grammosaic.data.exploration.transforms import coverage
     from grammosaic.data.exploration.types import (
         ExplorationClassificationTopology,
@@ -390,20 +391,27 @@ def external_population(
         SourceBinding,
         SourceIdentity,
     )
-    from grammosaic.data.measurements.semantics import default_interpretation
+    from grammosaic.data.measurements.semantics import code_key, default_interpretation
+    from grammosaic.data.sources.record_files import delimited_rows, read_record_json
 
     try:
         selected_sheet = None
         if source.sheet is not None and file_format != "xlsx":
             raise ValueError("A sheet may only be selected for an XLSX input")
         if file_format in {"csv", "tsv"}:
-            reader = csv.DictReader(
-                io.StringIO(data.decode("utf-8-sig")),
-                delimiter="\t" if file_format == "tsv" else ",",
-            )
-            if not reader.fieldnames or len(reader.fieldnames) != len(set(reader.fieldnames)):
+            reader = delimited_rows(data, file_format)
+            headers = next(reader, [])
+            if not headers or len(headers) != len(set(headers)):
                 raise ValueError("Delimited input requires unique field names")
-            records = list(reader)
+            records = []
+            for row in reader:
+                if not row:
+                    continue
+                if len(row) != len(headers):
+                    raise ValueError(
+                        f"Line {reader.line_num} has {len(row)} cells for {len(headers)} columns"
+                    )
+                records.append(dict(zip(headers, row, strict=True)))
         elif file_format == "xlsx":
             workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=False)
             try:
@@ -422,7 +430,7 @@ def external_population(
             finally:
                 workbook.close()
         elif file_format == "json":
-            records = json.loads(data)
+            records = read_record_json(data)
         else:
             raise ValueError("External measurement inputs require CSV, TSV, XLSX or JSON records")
         file_provenance = {**(file_provenance or {}), "format": file_format}
@@ -540,20 +548,31 @@ def external_population(
                     )
                 ],
             )
+            reading = default_interpretation(definition)
+            categories = {code_key(rule.code): rule for rule in reading.category_rules}
             field_rows = []
             for ordinal, (record, raw_key) in enumerate(zip(records, raw_keys, strict=True), 1):
                 raw = record[field.field]
                 value = raw
+                semantic, support = "substantive", "project_interpreted"
+                reason = "Explicit external field declaration"
                 if raw is None or raw == "":
                     value = None
+                    semantic = "source_missing"
+                    reason = "Empty external field"
                 elif field.declared_type == "continuous":
                     if isinstance(raw, bool):
                         raise ValueError("Boolean values are not continuous measurements")
                     value = float(raw)
                     if not isfinite(value):
                         raise ValueError("Continuous fields require finite numeric values")
-                elif raw not in [c.code for c in field.categories]:
-                    raise ValueError("Original categories must match explicit category codes")
+                else:
+                    rule = categories.get(code_key(raw))
+                    if rule is None:
+                        raise ValueError("Original categories must match explicit category codes")
+                    semantic, support, reason = rule.semantic, rule.support, rule.basis
+                    if semantic != "substantive":
+                        value = None
                 obj = objects.get(mapping[raw_key], {})
                 code = obj.get("glottocode") or None
                 node = nodes.get(code)
@@ -573,7 +592,7 @@ def external_population(
                         longitude=geo.get("longitude"),
                         society_area=geo.get("area"),
                         value=value,
-                        status="usable" if value is not None else "source_missing",
+                        status=observation_status(value, semantic),
                         unit_observation_count=1,
                         unit_usable=value is not None,
                         source="uploaded",
@@ -597,10 +616,10 @@ def external_population(
                             ),
                             "object_mapping": {raw_key: mapping[raw_key]},
                         },
-                        physical_state="null" if value is None else "present",
-                        semantic="substantive" if value is not None else "source_missing",
-                        support="project_interpreted",
-                        semantic_reason="Explicit external field declaration",
+                        physical_state="null" if raw is None or raw == "" else "present",
+                        semantic=semantic,
+                        support=support,
+                        semantic_reason=reason,
                     )
                 )
             observations.extend(field_rows)
@@ -609,7 +628,7 @@ def external_population(
                     variable_id=identifier,
                     unit=definition.observation_unit,
                     measurement=definition,
-                    interpretation=default_interpretation(definition),
+                    interpretation=reading,
                     collection_id=None,
                     population_basis="frozen_external_file",
                     distribution_kind=field.declared_type,
@@ -642,6 +661,7 @@ def external_population(
             mapping,
         )
     except (
+        csv.Error,
         ValueError,
         TypeError,
         UnicodeDecodeError,

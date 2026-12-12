@@ -834,14 +834,38 @@ it("opens an aggregate's saved population and carries only the requested subset 
     render(<NativeCodeView run={run} artifact={artifact} onReference={onReference} />);
     fireEvent.click(await screen.findByRole("button", {name: "A · two: 0.75"}));
     fireEvent.click(screen.getByRole("button", {name: "探索选区分布"}));
-    await screen.findByText("3 种语言 · 3 条选中记录");
+    await screen.findByText("3 条选中记录中，有 3 个不同的语言标识");
     fireEvent.change(screen.getByRole("combobox", {name: "分布范围"}), {target: {value: "1"}});
-    await screen.findByText("2 种语言 · 2 条选中记录");
+    await screen.findByText("2 条选中记录中，有 2 个不同的语言标识");
     expect(fetch.mock.lastCall?.[0]).toContain("/upstream/distribution/members.csv?glottocode_column=member_code");
     expect(JSON.parse(String(fetch.mock.lastCall?.[1]?.body))).toEqual([1, 5]);
     await waitFor(() => expect(onReference).toHaveBeenLastCalledWith({kind:"code", run_id:"upstream", artifact_name:"members.csv", row_indices:[1,5]}));
     fireEvent.click(screen.getByRole("button", {name:"← 返回图表"}));
     expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({selection_ids:["original"]}));
+  } finally { fetch.mockRestore(); }
+});
+
+it("accounts for both absent identifiers and multiple rows sharing an identifier without changing the source selection", async () => {
+  const original = value.selections![0];
+  const rows = [0, 1, 2, 3, 4, 5];
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value, selections: [{...original, sources: [...original.sources,
+      {run_id: "upstream", artifact_name: "members.csv", sample_members: true, glottocode_column: "glottocode", row_indices: rows},
+    ]}],
+  });
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+    records: 6, unidentified_records: 1, points: [], topology: {languages: [], language_count: 3},
+    source_rows_by_language: {lang1234: [0, 1], lang2345: [3, 5], lang3456: [2]},
+  })));
+  const onReference = vi.fn();
+  try {
+    render(<NativeCodeView run={run} artifact={artifact} onReference={onReference}/>);
+    fireEvent.click(await screen.findByRole("button", {name: "A · two: 0.75"}));
+    fireEvent.click(screen.getByRole("button", {name: "探索选区分布"}));
+    await screen.findByText("6 条选中记录中，1 条缺少语言标识，有 3 个不同的语言标识（4 条记录共用 2 个标识）");
+    await waitFor(() => expect(onReference).toHaveBeenLastCalledWith({
+      kind: "code", run_id: "upstream", artifact_name: "members.csv", row_indices: rows,
+    }));
   } finally { fetch.mockRestore(); }
 });
 
@@ -883,7 +907,7 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
       "按语言（languages.csv，2 条记录，单位：语言）",
       "按配对（pairs.csv，2 条记录，单位：语言—社会配对）",
     ]);
-    fireEvent.click(screen.getByRole("button", {name: "查看所选成员 · 2 条"}));
+    fireEvent.click(screen.getByRole("button", {name: "查看所选成员（2 条）"}));
     expect(await screen.findByRole("cell", {name: "third"})).toBeTruthy();
     expect(screen.queryByRole("cell", {name: "omitted"})).toBeNull();
     fireEvent.change(picker, {target: {value: options[1].value}});
@@ -894,7 +918,7 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
       kind: "code", run_id: "recent", artifact_name: "pairs.csv", row_indices: [0, 1],
     }]);
     fireEvent.click(screen.getByRole("button", {name: "探索选区分布"}));
-    expect(await screen.findByText("1 种语言 · 2 条选中记录（记录单位为语言—社会配对）")).toBeTruthy();
+    expect(await screen.findByText("2 条选中记录（语言—社会配对）中，涉及 1 种语言")).toBeTruthy();
     expect(geography.mock.lastCall?.[0]).toContain("/recent/distribution/pairs.csv");
     expect(JSON.parse(String(geography.mock.lastCall?.[1]?.body))).toEqual([0, 1]);
   } finally {
@@ -915,7 +939,7 @@ it("reads saved members with no mapped language column and offers only the avail
   render(<NativeCodeView run={run} artifact={artifact} />);
   fireEvent.click(await screen.findByRole("button", {name: "A · two: 0.75"}));
   expect(screen.queryByRole("button", {name: /探索.*分布/})).toBeNull();
-  fireEvent.click(screen.getByRole("button", {name: "查看所选成员 · 1 条"}));
+  fireEvent.click(screen.getByRole("button", {name: "查看所选成员（1 条）"}));
   expect(await screen.findByRole("cell", {name: "B"})).toBeTruthy();
   expect(screen.queryByRole("cell", {name: "A"})).toBeNull();
   expect(screen.queryByRole("button", {name: /探索.*分布/})).toBeNull();

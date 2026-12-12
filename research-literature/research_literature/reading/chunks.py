@@ -80,6 +80,7 @@ class ChunkReader:
             "page": unit["page"],
             "bbox": unit["bbox"],
             "anchor": unit["anchor"],
+            **{k: unit[k] for k in ("kind", "role", "section", "section_path") if k in unit},
             "precision": "block",
             "limitations": unit["limitations"],
         }

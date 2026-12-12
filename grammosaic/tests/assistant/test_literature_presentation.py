@@ -257,11 +257,14 @@ def test_selected_reader_directory_and_quote_boundaries():
         following = library.contents(document, offset=page["next_offset"], limit=1)
         assert following["offset"] == 1 and following["total"] == page["total"]
         assert following["units"][0]["id"] != page["units"][0]["id"]
-        unit = page["units"][0]
-        quote = library.quote(document, unit["id"], 0, 1, unit["text_sha256"])
         from grammosaic.app.evidence.references import selected_source_observation
         from grammosaic.assistant.tasks.writing_sources import source_entries
 
+        # Pagination includes page furniture. Select actual prose for the quotation.
+        units = library.contents(document)["units"]
+        unit = next(u for u in units if u["role"] == "body" and u["kind"] == "text" and u["text"])
+        quote = library.quote(document, unit["id"], 0, 1, unit["text_sha256"])
+        assert quote["text"] == unit["text"][:1]
         assert quote["source"]["document_id"] == document
         assert quote["source"]["work_id"] == page["source"]["work_id"]
         receipt = {"status": "ok", "tool": "literature.quote", "result_ref": "E1",
@@ -275,6 +278,12 @@ def test_selected_reader_directory_and_quote_boundaries():
         assert quote["precision"] == "block"
         assert quote["limitations"] == unit["limitations"]
         assert quote["page"] == unit["page"] and quote["file_sha256"] == unit["file_sha256"]
+        for margin in (u for u in units if u["role"] == "marginal" and u["text"]):
+            label = library.quote(document, margin["id"], 0, 1, margin["text_sha256"])
+            label_receipt = {**receipt, "data": {"value": label}}
+            assert label["text"] == margin["text"][:1]
+            assert selected_source_observation(label_receipt, "/data/value/text") == {"scope": "citation_only"}
+            assert not source_entries({"E1": label_receipt})
         with pytest.raises(ValueError, match="checksum"):
             library.quote(document, unit["id"], 0, 1, "bad")
         for start, end in ((-1, 1), (0, 0), (0, len(unit["text"]) + 1)):

@@ -3,7 +3,6 @@
 import csv
 import hashlib
 import io
-import json
 import shutil
 import zipfile
 from pathlib import Path
@@ -15,6 +14,7 @@ from pydantic import Field
 from pymupdf import FileDataError
 from sqlalchemy import text
 
+from grammosaic.data.sources.record_files import delimited_rows, read_record_json, text_encoding
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 
@@ -117,12 +117,6 @@ def verified_original(service, owner, research_id, file_id):
     return item, data
 
 
-def _decode(data):
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return data.decode("utf-16")
-    return data.decode("utf-8-sig")
-
-
 def _cell(value):
     if value is None:
         return ""
@@ -157,7 +151,7 @@ def _content(data, filename, offset, limit, page, sheet=None):
         import openpyxl
 
         with io.BytesIO(data) as handle:
-            book = openpyxl.load_workbook(handle, read_only=True, data_only=True)
+            book = openpyxl.load_workbook(handle, read_only=True, data_only=False)
             try:
                 if sheet is not None and sheet not in book.sheetnames:
                     raise ValueError("工作表不存在，请从返回的工作表名称中选择。")
@@ -183,10 +177,7 @@ def _content(data, filename, offset, limit, page, sheet=None):
             finally:
                 book.close()
     if suffix in {".csv", ".tsv"}:
-        content = _decode(data)
-        iterator = csv.reader(
-            io.StringIO(content, newline=""), delimiter="\t" if suffix == ".tsv" else ","
-        )
+        iterator = delimited_rows(data, suffix[1:])
         columns = next(iterator, [])
         rows = []
         count = 0
@@ -203,7 +194,7 @@ def _content(data, filename, offset, limit, page, sheet=None):
             "next_offset": offset + len(rows) if offset + len(rows) < count else None,
         }
     if suffix == ".json":
-        value = json.loads(_decode(data))
+        value = read_record_json(data)
         if isinstance(value, list):
             columns = list(dict.fromkeys(k for row in value if isinstance(row, dict) for k in row))
             if not columns:
@@ -237,7 +228,7 @@ def _content(data, filename, offset, limit, page, sheet=None):
         lines = ["".join(p.itertext()) for p in xml.findall(".//w:p", ns)]
         fmt = "docx"
     else:
-        lines, fmt = _decode(data).splitlines(), "text"
+        lines, fmt = data.decode(text_encoding(data)).splitlines(), "text"
     selected = lines[offset : offset + limit]
     return {
         "format": fmt,

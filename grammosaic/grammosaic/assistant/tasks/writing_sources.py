@@ -14,6 +14,7 @@ from grammosaic.app.evidence.references import (
     standalone_web_reading,
     web_reading_metadata,
     web_reading_purpose,
+    web_scope_purpose,
 )
 from grammosaic.app.storage import ArtifactRow, TaskRow
 from grammosaic.assistant.workflows.literature_feedback import literature_reading
@@ -84,14 +85,19 @@ def located_writing_source(reference, load):
             **(location or {}),
             **{k: section[k] for k in ("section_id", "document_id", "id") if section.get(k)},
         }
+    kind = "source_text"
+    answers = "Previously read source wording. This location can be cited at the stated scope."
+    body = (artifact.get("data") or {}).get("value") or {}
+    if artifact["tool"] in {"web.search", "web.fetch", "literature.web"} or (
+        artifact["tool"] == "literature.read" and (body.get("source") or {}).get("kind") == "web"
+    ):
+        kind, answers = web_scope_purpose(observed["scope"])
     return {
-        "reading_kind": "source_text",
-        "answers": (
-            "Previously read source wording. This location can be cited at the stated scope."
-        ),
+        "reading_kind": kind,
+        "answers": answers,
         "available_for_writing": True,
         "citation": {
-            "source_ref": exact, "scope": observed["scope"], "bibliography": bibliography,
+            "source_ref": exact, **observed, "bibliography": bibliography,
             **({"location": location} if location else {}),
         },
     }
@@ -151,7 +157,7 @@ def _source_entries(results, receipts):
                     },
                 )
         elif tool == "research.files":
-            if not value.get("file") or not value.get("text"):
+            if (value.get("file") or {}).get("purpose") != "literature" or not value.get("text"):
                 continue
             if value.get("view") not in {None, "passage"}:
                 continue

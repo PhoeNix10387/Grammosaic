@@ -22,6 +22,7 @@ BIBLIOGRAPHY_FIELDS = (
     "year",
     "title",
     "journal",
+    "venue",
     "publisher",
     "doi",
     "bibliographic_url",
@@ -363,13 +364,16 @@ def report_evidence(reference, artifact, resolved):
                     selected_block = content.get("hit", content) if isinstance(content, dict) else {}
                     for position in (part.get("hit"), selected_block, part.get("location"), part):
                         if isinstance(position, dict):
-                            location.update(
-                                {
+                            # A selected neighboring block can use "page" where the
+                            # search hit uses "pages". Its own locator supersedes the hit.
+                            if not native_chapter:
+                                pages = {
                                     key: position[key]
                                     for key in BIBLIOGRAPHY_FIELDS
-                                    if not native_chapter and key.startswith("page") and key in position
+                                    if key.startswith("page") and position.get(key) is not None
                                 }
-                            )
+                                if pages:
+                                    location = pages
                             if native_chapter and position.get("section_path"):
                                 location["section"] = position["section_path"][-1]
                     if isinstance(part.get("chapter"), dict):
@@ -774,8 +778,14 @@ def _literature_sources(evidence):
                 locator = context.get("location") or {}
                 url = chapter.get("url") or source.get("url")
                 doi = source.get("doi")
+                upload = []
+                if source.get("upload_id"):
+                    upload = list(entries({
+                        key: source[key] for key in ("authors", "year", "title") if key in source
+                    }))
+                    upload.append(source.get("filename"))
                 text = list(dict.fromkeys(filter(None, [
-                    citation, url, doi if url != f"https://doi.org/{doi}" else None,
+                    citation, *upload, url, doi if url != f"https://doi.org/{doi}" else None,
                     *entries(locator),
                 ])))
             else:
@@ -992,6 +1002,31 @@ def render_narrative(
         address = escape(target.model_dump_json(exclude_none=True), quote=True)
         return f'<span hidden data-workbench-object="{address}">{escape(label)}</span>'
 
+    run_titles, chart_titles = {}, {}
+    for saved in getattr(materials, "code_artifacts", ()):
+        run_id = saved.get("run_id")
+        if not run_id:
+            continue
+        if title := (saved.get("execution") or {}).get("title"):
+            run_titles[run_id] = title
+        if title := (saved.get("view_manifest") or {}).get("title"):
+            chart_titles[run_id, saved["name"]] = title
+
+    def link_label(target):
+        if target.kind == "common_sample":
+            return "查看共同样本"
+        if target.kind == "result":
+            return "打开原分析结果"
+        if target.selection_ids:
+            return f"查看图中选区（{len(target.selection_ids)} 项）"
+        if target.row_indices:
+            return f"查看原表选区（{len(target.row_indices)} 行）"
+        if target.artifact_name:
+            title = chart_titles.get((target.id, target.artifact_name))
+            return f"查看图表《{title}》" if title else f"查看 {target.artifact_name}"
+        title = run_titles.get(target.id)
+        return f"查看分析《{title}》" if title else "查看代码运行"
+
     def render_claim(claim):
         objects = {}
         judgment_ids = {ref.record_id for ref in claim.comparison_refs}
@@ -1002,14 +1037,7 @@ def render_narrative(
                 for target in item.workbench_objects:
                     if target.kind in {"code", "common_sample", "result"}:
                         objects[target.model_dump_json(exclude_none=True)] = target
-        links = []
-        for target in objects.values():
-            label = ("查看共同样本" if target.kind == "common_sample" else
-                     "打开原分析结果" if target.kind == "result" else
-                     f"查看图中选区（{len(target.selection_ids)} 项）" if target.selection_ids else
-                     f"查看原表选区（{len(target.row_indices)} 行）" if target.row_indices else
-                     f"查看 {target.artifact_name}" if target.artifact_name else "查看代码运行")
-            links.append(workbench_link(target, label))
+        links = [workbench_link(target, link_label(target)) for target in objects.values()]
         body = claim_html(claim, citations, workbench_links=links)
         if judgment_ids:
             body += "".join(judgment_marker(identity) for identity in sorted(judgment_ids))

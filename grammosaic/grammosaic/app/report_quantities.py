@@ -3,24 +3,47 @@
 from grammosaic.app.report_figures import format_number
 
 
+def _comparison_labels(context):
+    designs = context.get("predictors") or {}
+    labels = {}
+    for side, label in (("left", "原方案"), ("right", "对照方案")):
+        if side in designs:
+            terms = "、".join(designs[side]) or "无测量预测项"
+            label += f"（{terms}）"
+        labels[side] = label
+    return f"{labels['right']}减{labels['left']}"
+
+
+def _holdout_warning(context, *, single=False):
+    flagged = context.get("unreliable_holdouts") or {}
+    if not flagged:
+        return ""
+    sides = (("left", "原方案"), ("right", "对照方案"))
+    if single:
+        affected = "和".join(label for key, label in sides if key in flagged)
+        return f"{affected}对这门语言的留出预测不够可靠。"
+    counts = "，".join(
+        f"{label}有 {flagged[key]} 种语言的留出预测不够可靠"
+        for key, label in sides if key in flagged
+    )
+    return f"{counts}，需谨慎解读这项比较。"
+
+
 def quantity_text(reading):
     values = reading.values
     meaning = reading.semantics
     ctx = reading.context
     if reading.kind == "held_out_score_difference":
         delta = format_number(values["elpd_new_minus_old"])
-        return f'单独留出 {ctx["object_key"]} 时，对照方案减原方案的预测评分差为 {delta}。'
+        return (
+            f'单独留出 {ctx["object_key"]} 时，{_comparison_labels(ctx)}的预测评分差为 {delta}。'
+            + _holdout_warning(ctx, single=True)
+        )
     if reading.kind == "paired_elpd_difference":
         unit = {"language": "种语言", "society_contribution": "条社会贡献记录"}.get(
             meaning["observation_unit"], "个留出对象"
         )
-        parts = [f"逐一留出 {meaning['observations']} {unit}"]
-        designs = ctx.get("predictors") or {}
-        if "left" in designs and "right" in designs:
-            old, new = ("、".join(designs[k]) or "无测量预测项" for k in ("left", "right"))
-            parts.append(f"对照方案（{new}）减原方案（{old}）")
-        else:
-            parts.append("对照方案减原方案")
+        parts = [f"逐一留出 {meaning['observations']} {unit}", _comparison_labels(ctx)]
         if "elpd_new_minus_old" in values:
             parts.append("预测总分差为 " + format_number(values["elpd_new_minus_old"]))
         if "paired_se" in values:
@@ -28,7 +51,7 @@ def quantity_text(reading):
             parts.append(
                 "配对标准误无法估计" if se is None else "配对标准误为 " + format_number(se)
             )
-        return "，".join(parts) + "。"
+        return "，".join(parts) + "。" + _holdout_warning(ctx)
 
     difference = reading.kind == "category_probability_difference"
     factor = meaning.get("display_multiplier", 1)

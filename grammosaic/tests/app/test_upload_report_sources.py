@@ -49,6 +49,8 @@ def test_two_pages_group_one_uploaded_source_with_both_locations():
 
 
 def test_catalog_and_data_uploads_do_not_become_literature_readings():
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+
     catalog = {"tool": "research.files", "data": {"value": {"files": [
         {"id": "upload-a", "filename": "paper.pdf", "purpose": "literature"},
     ]}}}
@@ -57,6 +59,7 @@ def test_catalog_and_data_uploads_do_not_become_literature_readings():
     data = report_evidence("data-read", receipt(purpose="data"), "selected data")
     assert data.value["source"]["purpose"] == "data"
     assert literature_sources([item, data]) == []
+    assert not source_entries({"D": dict(receipt(purpose="data"), result_ref="D")})
 
 
 def test_text_line_range_and_original_download_url_are_preserved():
@@ -83,10 +86,26 @@ def test_prepared_passage_materializes_metadata_and_exact_anchor():
     assert item.value["source"]["authors"] == ["A. Researcher"]
     assert item.value["location"]["passage_id"] == "p7-b1"
     entries = literature_sources([item])[0][1]
+    assert {"paper.pdf", "A. Researcher", "2024"}.issubset(entries)
     assert entries.count(value["source"]["url"]) == 1
     assert entries.count("页码：7") == 1
     value["view"] = "search"
     assert report_evidence("search", original, value).value is None
+
+
+def test_upload_bibliography_keeps_distinct_papers_with_the_same_filename():
+    sources = []
+    for name in ("Alpha", "Beta"):
+        original = receipt()
+        value = original["data"]["value"]
+        value["file"].update(id=name, sha256="hash-" + name)
+        value["source"].update(title="Paper " + name, url=f"/api/researches/study-a/files/{name}/original#page=3")
+        value["metadata"] = {"fields": {"authors": [name], "year": 2025}}
+        sources.append(report_evidence(name, original, value))
+    first, second = literature_sources(sources)
+    assert "Paper Alpha" in first[1] and "Paper Beta" not in first[1]
+    assert "Paper Beta" in second[1] and "Paper Alpha" not in second[1]
+    assert all(entries.count("paper.pdf") == 1 for _, entries in (first, second))
 
 
 def test_source_claim_and_bibliographic_pointer_remain_distinct_on_the_same_pdf():
@@ -144,6 +163,7 @@ def test_saved_upload_citation_handoff_keeps_exact_page_without_duplicating_its_
 
 def test_writing_directory_identifies_pdf_passages_by_file_version_and_block():
     from copy import deepcopy
+
     from grammosaic.assistant.tasks.writing_sources import source_entries
 
     direct = dict(receipt(page=8), result_ref="direct")

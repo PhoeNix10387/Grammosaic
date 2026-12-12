@@ -208,6 +208,16 @@ def test_sensitivity_reweights_same_members_when_languages_repeat(tools):
         == ordinary[code]
     )
     assert base_group["weight_denominator"] == 143 and weighted_group["weight_denominator"] == 110
+    for label, group in (("members", base_group), ("languages", weighted_group)):
+        read = result["samples"][label]["source_read"]
+        replay = call(
+            tools, ctx, read["tool"], **read["arguments"], view="members", limit=200
+        ).data["value"]
+        assert replay["weighting"] == result["samples"][label]["weighting"]
+        assert replay["matching"] == result["samples"][label]["matching"]
+        assert fsum(c["weight"] for c in replay["members"]) == pytest.approx(
+            group["weight_denominator"]
+        )
     assert weighted_group["weighted_numerator"] == pytest.approx(weighted[code])
     alternative = result["alternatives"]["languages"]
     assert alternative["decomposition"]["reweighting_delta"] == pytest.approx(expected)

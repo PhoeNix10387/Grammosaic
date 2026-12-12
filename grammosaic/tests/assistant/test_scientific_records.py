@@ -692,9 +692,14 @@ def test_source_scope_follows_its_evidence_on_revision(tools, active):
     ctx, store = active
     refs = ["result:published-study", "result:separate-release"]
     for ref in refs:
-        receipt = {"status": "ok", "tool": "literature.read", "result_ref": ref,
-                   "research_id": ctx.research_id, "data": {"value": {"source": {"kind": "web", "url": "https://example.org"},
-                                                       "content": {"snippet": "Observed scope."}}}}
+        receipt = {
+            "status": "ok", "tool": "literature.read", "result_ref": ref,
+            "research_id": ctx.research_id,
+            "data": {"value": {
+                "source": {"kind": "web", "url": "https://example.org"},
+                "content": {"snippet": "Observed scope."},
+            }},
+        }
         ctx.results[ref] = receipt
         assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=receipt)
     def save(**fields):
@@ -775,12 +780,29 @@ def test_scientific_quantity_survives_fragment_reread_memory_correction_and_repo
     from research_methods.comparison import paired_elpd_difference
 
     from grammosaic.app.report_narrative import ReportDraft, render_narrative
+    from grammosaic.app.report_quantities import quantity_text
     from grammosaic.research.claims import Claim
+    from grammosaic.research.quantity_readings import cited_quantities
 
     ctx, store = active
     before = [{"observation_key": k, "y": 0, "elpd_loo": -4} for k in ("one", "two")]
     after = [dict(row, elpd_loo=v) for row, v in zip(before, [-2, -3], strict=True)]
-    paired = paired_elpd_difference(before, after, old_task="x", new_task="x", observation_unit="language")
+    paired = paired_elpd_difference(
+        before, after, old_task="x", new_task="x", observation_unit="language"
+    )
+    paired["old"] = {
+        "input": {"specification": {"terms": []}},
+        "loo": {"result": {"bad_pareto_k_count": 1, "pareto_k_threshold": 0.7}},
+    }
+    paired["new"] = {
+        "input": {
+            "specification": {"terms": [{"variable_id": "lineage"}]},
+            "measurements": [{"variable_id": "lineage", "name": "世系类型"}],
+        },
+        "loo": {"result": {"bad_pareto_k_count": 0, "pareto_k_threshold": 0.7}},
+    }
+    for row, k in zip(paired["pointwise"], (0.5, 0.7), strict=True):
+        row.update(old_pareto_k=k, new_pareto_k=0.3)
     root = "result:saved-pair"
     ref = root + "#/data/value/value/elpd_new_minus_old"
     wrapper = "result:fragment-copy"
@@ -788,7 +810,8 @@ def test_scientific_quantity_survives_fragment_reread_memory_correction_and_repo
              "value": {**paired, "comparable": True, "reasons": [], "limitations": []}}
     for receipt in [
         {"tool": "analysis.model_comparison", "result_ref": root, "data": {"value": owned}},
-        {"tool": "evidence.result", "result_ref": wrapper, "input": {"result_ref": ref}, "data": {"value": 3}},
+        {"tool": "evidence.result", "result_ref": wrapper,
+         "input": {"result_ref": ref}, "data": {"value": 3}},
     ]:
         receipt.update(status="ok", research_id=ctx.research_id)
         ctx.results[receipt["result_ref"]] = receipt
@@ -803,22 +826,34 @@ def test_scientific_quantity_survives_fragment_reread_memory_correction_and_repo
     expected = saved["quantity_readings"]
     assert expected[0]["values"] == {"elpd_new_minus_old": 3.0}
     assert expected[0]["semantics"]["aggregation"] == "sum"
-    assert expected[0]["context"] == {"left": owned["left"], "right": owned["right"]}
+    assert expected[0]["context"] == {
+        "left": owned["left"], "right": owned["right"],
+        "predictors": {"left": [], "right": ["世系类型"]},
+        "unreliable_holdouts": {"left": 1},
+    }
     memory = call(tools, ctx, "research.memory").data["value"]["entries"]
     assert next(r for r in memory if r["id"] == saved["id"])["quantity_readings"] == expected
 
     read = call(tools, ctx, "research.record.read", record_id=saved["id"])
     ref = read.result_ref + "#/data/value/content"
     evidence = tools._report_evidence(ctx, ref)
-    exact = tools._report_evidence(ctx, read.result_ref + "#/data/value/quantity_readings/0/values/elpd_new_minus_old")
+    exact = tools._report_evidence(
+        ctx, read.result_ref + "#/data/value/quantity_readings/0/values/elpd_new_minus_old"
+    )
     assert exact.quantity_readings == evidence.quantity_readings
     draft = ReportDraft(title="预测比较", answer=Claim(
-        text="加入预测项后，总分比基线高。", basis="inference", evidence_refs=[ref], qualification="同一批留出对象。"))
-    materials = SimpleNamespace(narrative=draft, evidence=[evidence], analyses=[], code_artifacts=[],
-                                records=[], research=SimpleNamespace(question="预测是否改善？"))
+        text="加入预测项后，总分比基线高。", basis="inference",
+        evidence_refs=[ref], qualification="同一批留出对象。",
+    ))
+    materials = SimpleNamespace(
+        narrative=draft, evidence=[evidence], analyses=[], code_artifacts=[],
+        records=[], research=SimpleNamespace(question="预测是否改善？"),
+    )
     html = render_narrative(materials, {}, "today", "")
     assert 'data-report-target="report-quantity-1"' in html and 'id="report-quantity-1"' in html
     assert "2 种语言" in html and "预测总分差为 3" in html
+    assert "对照方案（世系类型）减原方案（无测量预测项）" in html
+    assert "原方案有 1 种语言的留出预测不够可靠" in html
     assert "配对标准误为" not in html
 
     point = root + "#/data/value/value/pointwise/0/elpd_new_minus_old"
@@ -828,6 +863,14 @@ def test_scientific_quantity_survives_fragment_reread_memory_correction_and_repo
     local = updated["quantity_readings"][0]
     assert local["kind"] == "held_out_score_difference"
     assert local["context"]["object_key"] == "one"
+    assert "unreliable_holdouts" not in local["context"]
+    flagged, = cited_quantities(
+        root, {"tool": "analysis.model_comparison", "data": {"value": owned}},
+        "/data/value/value/pointwise/1/elpd_new_minus_old",
+    )
+    assert flagged.context["unreliable_holdouts"] == {"left": 1}
+    assert "原方案对这门语言的留出预测不够可靠" in quantity_text(flagged)
     assert local["values"] == {"elpd_new_minus_old": 2}
     assert "aggregation" not in local["semantics"]
-    assert call(tools, ctx, "research.record.read", record_id=saved["id"]).data["value"]["quantity_readings"] == expected
+    original = call(tools, ctx, "research.record.read", record_id=saved["id"])
+    assert original.data["value"]["quantity_readings"] == expected

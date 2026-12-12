@@ -692,6 +692,11 @@ export function FrozenRecordMap({
           全球
         </button>
       </div>
+      {areaOverview && hasSelection && (
+        <span className="member-area-key">
+          圈内为选中数 / 本区可定位总数。色环{areaBasis}。
+        </span>
+      )}
       <span className="member-map-credit">
         <a href="/map-source.txt" target="_blank" rel="noreferrer">
           Natural Earth

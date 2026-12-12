@@ -4,11 +4,13 @@
 }
 .saved-sample > header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
 .saved-sample-heading {
   display: grid;
+  flex: 1 1 14rem;
   gap: 2px;
   min-width: 0;
 }

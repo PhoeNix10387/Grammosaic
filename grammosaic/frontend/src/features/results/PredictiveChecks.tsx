@@ -14,6 +14,7 @@ import { ScientificTable, ScientificFields } from "./ScientificTable";
 import { ResearchElement } from "../../shared/ResearchElement";
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   type CSSProperties,
@@ -279,7 +280,8 @@ function SavedReview({
   const activeVariable = variables.includes(selectedVariable ?? "")
     ? selectedVariable
     : variables[0];
-  useEffect(() => {
+  // Synchronize external focus before the user can change the visible selector.
+  useLayoutEffect(() => {
     if (focusedVariable && !initialCheck && !initialGroup)
       setSelectedVariable(focusedVariable);
   }, [focusedVariable]);

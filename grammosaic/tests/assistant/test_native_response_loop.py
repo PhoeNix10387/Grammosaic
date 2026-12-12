@@ -16,6 +16,44 @@ from tests.fixtures.assistant.native import current_frame, tool_receipts, user_t
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
+@pytest.mark.parametrize("allow_evidence", [True, False])
+def test_search_receipt_opens_its_permitted_readers_in_the_next_cli_step(tools, monkeypatch, allow_evidence):
+    from grammosaic.assistant.workflows.hosted_prompt import hosted_conversation
+
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    permitted = ["variables.read"] + (["evidence.result"] if allow_evidence else [])
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]),
+                          TaskRequirements(allowed_tools=[], discoverable_tools=permitted))
+    agent.open_conversation = hosted_conversation(
+        {}, lambda state: None, agent.handles, restart_thread=lambda: False, read_branch=lambda: [],
+    )
+    receipt = {
+        "batch": "discovery-1",
+        "candidates": [{"card": {"read": {"tool": "variables.read", "arguments": {"ids": ["v"]}}}}],
+        "retrieval_paths": [{"evidence_reads": [{"tool": "evidence.result", "arguments": {"result_ref": "E1"}}]}],
+    }
+    monkeypatch.setattr("grammosaic.assistant.variables.batch.recall_candidates", lambda *a, **kw: receipt)
+
+    class Client:
+        calls = 0
+
+        async def respond(self, **request):
+            self.calls += 1
+            names = {tool["name"] for tool in request["tools"]}
+            if self.calls == 1:
+                assert "search_variables" in names and "variables__read" not in names
+                query = {"concept": "tone", "natural_language": "Tone systems", "keywords": "tone"}
+                return {"output": [{"type": "function_call", "name": "search_variables",
+                                    "arguments": json.dumps({"question": "Tone?", "queries": [query]}),
+                                    "call_id": "search"}]}, {}
+            assert self.calls == 2
+            assert "variables__read" in names
+            assert ("evidence__result" in names) is allow_evidence
+            return {"output": [message({"text": "Found candidates."})]}, {}
+
+    asyncio.run(agent.run(Client(), {"current_request": {"text": "Tone?"}}))
+
+
 def test_repeated_malformed_script_repair_keeps_the_failed_run_in_terminal_error(tools):
     from grammosaic.assistant.tools.types import ToolFailure
 

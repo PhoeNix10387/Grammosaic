@@ -7,6 +7,52 @@ import numpy as np
 import pytest
 
 from research_methods.models import bayesian_regression as br
+from research_methods.models.bayesian_regression.frozen_input import freeze_language_outcome
+
+
+def test_outcome_and_source_values_follow_the_same_language_iterator():
+    outcome = br.OrdinalLogit(variable_id="stage", levels=["low", "middle", "high"])
+    frozen = freeze_language_outcome(outcome, {"A": "high", "B": "low"}, iter(["B", "A"]))
+    assert frozen["language_keys"] == ["B", "A"]
+    assert frozen["source_outcomes"] == ["low", "high"]
+    assert frozen["y"] == [1, 3]
+
+
+@pytest.mark.parametrize("reference", [0, 1])
+def test_ordinal_design_accounts_for_threshold_location_after_aggregation(tmp_path, reference):
+    outcomes = dict(A="low", B="middle", C="high")
+    rows = [
+        dict(language_object_key=k, society_object_key=str(x), values={"x": x, "z": i})
+        for i, k in enumerate(outcomes)
+        for x in (0, 2)
+    ]
+    terms = [
+        br.ContinuousTerm(
+            kind="continuous",
+            variable_id=key,
+            unit="u",
+            scale=br.NaturalScale(reference=reference, amount=1, unit="u"),
+            prior=br.GaussianPrior(center=0, sd=1),
+        )
+        for key in ("x", "z")
+    ]
+    path = br.freeze_regression_input(
+        tmp_path / "ordered.json",
+        outcome=br.OrdinalLogit(variable_id="stage", levels=["low", "middle", "high"]),
+        outcomes=outcomes,
+        terms=terms,
+        rows=rows,
+    )
+    data = json.loads(path.read_text())
+    design = data["design"]
+    assert design["language_matrix"] == [[1 - reference, i - reference] for i in range(3)]
+    assert (design["rank"], design["nullity"]) == (1, 1)
+    assert {
+        c["variable_id"]: c["identified_by_fixed_design"] for c in data["planned_contrasts"]
+    } == {"x": False, "z": True}
+    # Ordinary regression through the origin has no free threshold location.
+    through_origin = br.build_predictors(terms, rows, intercept_prior=None, include_intercept=False)
+    assert through_origin["design"]["rank"] == (2 if reference == 0 else 1)
 
 
 @pytest.mark.skipif(not shutil.which("Rscript"), reason="requires R-INLA")

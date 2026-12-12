@@ -166,8 +166,10 @@ def test_task_selection_guidance_and_new_product_preserve_actual_sources(table, 
     assert guidance["origin"]["task_id"] == task["id"]
     assert guidance["origin"]["actor"] == "assistant"
     if from_save:
-        saved_record = saved.data["value"]["requirements"][0]
-        reference = compact(saved.model_dump())["guidance_input_refs"][saved_record["record_id"]]
+        receipt = compact(saved.model_dump())
+        saved_record = receipt["data"]["value"]["requirements"][0]
+        assert saved_record["references"] == [ref]
+        reference = receipt["guidance_input_refs"][saved_record["record_id"]]
     else:
         read = tools.call(ctx, "workspace.requirement.read", dict(requirement_id=guidance["id"]))
         assert read.status == "ok", read

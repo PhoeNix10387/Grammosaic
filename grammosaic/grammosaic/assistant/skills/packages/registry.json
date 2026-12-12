@@ -107,7 +107,7 @@
     },
     {
       "id": "workbench",
-      "version": "1.1.26",
+      "version": "1.1.27",
       "summary": "Make research visible, follow precise user selections and expert corrections, and share judgments and actual connections",
       "files": [
         "SKILL.md",
@@ -129,7 +129,7 @@
         "operations": "Explain current interface entry points and operation effects when directions are needed",
         "history": "Organize nested research questions, supported transitions, expert corrections and synthesis for readable retrospective and ongoing work"
       },
-      "sha256": "12010bd54a63aa05db82e6424761f8bbca7760041a6cc8222f1d2cdc49bc5571"
+      "sha256": "fb866b398173f31c54197e542b6f583588c9b6a1c3d1e5de45a2dbea97c5c253"
     },
     {
       "id": "reporting",

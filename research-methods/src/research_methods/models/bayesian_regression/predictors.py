@@ -21,11 +21,19 @@ from .terms import (
 
 
 def build_predictors(
-    terms, rows, *, intercept_prior, decomposition=None, family_roots=None, include_intercept=True
+    terms,
+    rows,
+    *,
+    intercept_prior,
+    decomposition=None,
+    family_roots=None,
+    include_intercept=True,
+    free_threshold_location=False,
 ):
     """Rows contain language_object_key, optional society_object_key and decoded X values.
     Each distinct language has weight one, shared equally among its contributions.
     Supply the final eligible rows. No outcome values or family/link are required.
+    For ordered outcomes, assess identification relative to the threshold location.
     """
     included = []
     keys = set()
@@ -62,6 +70,7 @@ def build_predictors(
         family_roots,
         [],
         include_intercept=include_intercept,
+        free_threshold_location=free_threshold_location,
     )
 
 
@@ -80,6 +89,7 @@ def _assemble(
     issues,
     *,
     include_intercept=True,
+    free_threshold_location=False,
 ):
     terms = sorted(terms, key=lambda term: term.variable_id)
     if decomposition is not None:
@@ -364,9 +374,11 @@ def _assemble(
             ]
         )
         effective = language_matrix @ coordinate_transform
-        weighted = effective  # One likelihood observation per language, no power weights.
-        null_space = observed_design_null_space(weighted)
-        rank = weighted.shape[1] - len(null_space)
+        # A common shift in eta can be absorbed by all ordered thresholds. Test the
+        # language contrasts on the constrained design, leaving the fitted X intact.
+        observed = effective - effective[:1] if free_threshold_location else effective
+        null_space = observed_design_null_space(observed)
+        rank = effective.shape[1] - len(null_space)
         if decomposition_metadata is not None:
             decomposition_metadata["full_fixed_design_rank"] = rank
             decomposition_metadata["full_fixed_design_parameters"] = effective.shape[1]

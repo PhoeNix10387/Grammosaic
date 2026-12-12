@@ -99,10 +99,10 @@ class AssistantRuntime:
                 return
             self.active[key] = self.pool.submit(self._execute, owner, research_id, task)
 
-    def cancel(self, task_id):
+    def cancel(self, task_id, *, generation=None):
         with self.lock:
-            for (identity, _), ctx in self.contexts.items():
-                if identity == task_id:
+            for (identity, attempt), ctx in self.contexts.items():
+                if identity == task_id and (generation is None or attempt == generation):
                     ctx.cancel()
 
     def close(self):
@@ -348,6 +348,14 @@ class AssistantRuntime:
                 payload = session.get(TaskRow, row["id"]).payload
                 row = {**row, "session_context": payload["session_context"],
                        "screen_focus_at_send": (payload.get("request") or {}).get("viewing")}
+                if link := row.get("interrupted_work"):
+                    from grammosaic.assistant.tasks.interjections import remaining_work
+
+                    original = remaining_work(session, research_id, link)
+                    if original is None:
+                        row["interrupted_work"] = None
+                    else:
+                        row["interrupted_question"] = original.payload["question"]
                 overview_target = payload.get("preparation_overview")
                 overview_group = payload.get("preparation_delivery_group")
                 comparison_group = payload.get("comparison_delivery")
@@ -948,9 +956,8 @@ class AssistantRuntime:
                 frame["report_review_resume"] = report_resume
                 driver.activate("reporting", "entry")
             if link := row.get("interrupted_work"):
-                interrupted = self.store.get(ctx.owner, ctx.research_id, link["task_id"])
                 frame["interrupted_work"] = {
-                    **link, "original_request": interrupted["question"],
+                    **link, "original_request": row["interrupted_question"],
                     "instruction": "Answer this follow-up first. Use "
                     "finish.interrupted_work_disposition when this reply delivers the outstanding "
                     "original request (fulfilled), or the researcher replaces or withdraws it. "

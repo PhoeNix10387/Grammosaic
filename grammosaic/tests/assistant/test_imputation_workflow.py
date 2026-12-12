@@ -108,6 +108,7 @@ def test_imputation_returns_only_supported_estimates_and_traceable_donors(tools)
 def test_native_scalars_keep_numeric_values_and_typed_event(monkeypatch, kind, event, expected):
     from types import SimpleNamespace
 
+    from grammosaic.assistant.workflows.sample_validation_feedback import overview
     from grammosaic.research import imputation as module
 
     # Category 1 and string "1" are distinct recorded values.
@@ -135,6 +136,7 @@ def test_native_scalars_keep_numeric_values_and_typed_event(monkeypatch, kind, e
     )
     assert result["complete_case"]["estimate"] == expected
     assert result["support"]["supported_missing_count"] == 1
+    assert ("target_levels_read" in overview(result, "receipt")) == (kind != "continuous")
     if event is not None:
         assert result["complete_case"]["event_count"] == 1
 

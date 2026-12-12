@@ -392,6 +392,24 @@ it("aborts stale original reads when another original message is selected", asyn
   expect((original.mock.calls[0][3] as AbortSignal).aborted).toBe(true);
 });
 
+it("reads assistant excerpts without markup or nested links and preserves literal user text", async () => {
+  history.mockImplementation(async () => response([
+    source("43", "message", "助手回复", {
+      details: { event_kind: "result" },
+      excerpt: "- **91.7%**（见[原表](table.csv)）",
+    }),
+    source("44", "message", "原问题", { excerpt: "保留 **91.7%**" }),
+  ]));
+  render(<Harness />);
+  fireEvent.click(await screen.findByRole("button", { name: "查找研究原话" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "91.7" } });
+  fireEvent.submit(screen.getByRole("search"));
+  const reply = await screen.findByRole("button", { name: /助手回复.*91\.7%/ });
+  expect(reply.textContent).toContain("91.7%（见原表）");
+  expect(reply.querySelector("a,button")).toBeNull();
+  expect(screen.getByText("保留 **91.7%**")).toBeTruthy();
+});
+
 it("finds and opens a saved activity even when it has no directly associated raw sources", async () => {
   history.mockImplementation(async () => response([]));
   render(<Harness />);

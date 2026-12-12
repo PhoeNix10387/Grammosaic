@@ -184,6 +184,23 @@ def test_logged_transport_routes_tool_result_to_same_session_only_in_continuous_
     assert len(invocations) == 2 and "--ephemeral" in invocations[1] and sent_bytes
 
 
+def test_issued_tool_accepts_its_exact_saved_recipe_spelling_but_not_mixed_or_closed_names():
+    client = ContinuousCodexSol()
+    offered = [{"type": "function", "name": "data__source_schema"}]
+
+    def project(name, menu):
+        call = {"name": name, "arguments": '{"field":"family"}'}
+        return client._project_response({"text": "", "calls": [call]}, True, menu)
+
+    for name in ("data.source_schema", "data__source_schema"):
+        projected, = project(name, offered)
+        assert projected["name"] == name  # retain the original response for the journal
+        with pytest.raises(DeepSeekResponseError, match="unavailable tool"):
+            project(name, [])
+    with pytest.raises(DeepSeekResponseError, match="unavailable tool"):
+        project("research.record__save", [{"type": "function", "name": "research__record__save"}])
+
+
 def test_resumed_tool_catalog_uses_wire_size_but_validates_against_current_tools(tmp_path, monkeypatch):
     thread = str(uuid4())
     read = {"type": "function", "name": "read", "description": "x" * 1000}

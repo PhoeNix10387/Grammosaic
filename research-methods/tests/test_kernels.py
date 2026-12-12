@@ -140,3 +140,41 @@ def test_zero_weights_and_explicit_empty_labels():
     result = weighted_distribution("nominal", [("a", 0)], category_labels={"a": ""})
     assert result["categories"][0]["label"] == ""
     assert result["categories"][0]["proportion"] is None
+
+
+def test_zero_mass_cannot_define_a_numeric_range_or_quantile():
+    values = [(-90, 0), (1, 1), (2, 1), (90, 0)]
+    supported = weighted_distribution("continuous", values[1:3])
+    measured = weighted_distribution("continuous", values)
+    assert measured["valid_units"] == 4
+    assert measured["numeric"] == supported["numeric"]
+    assert measured["histogram"] == supported["histogram"]
+    assert inverse_empirical_quantile(values, 0) == 1
+    assert inverse_empirical_quantile([(1, 1), (2, 1e-18)], 1) == 2
+    assert inverse_empirical_quantile([(99, 0)], 0.5) is None
+    empty = weighted_distribution("continuous", [(99, 0)])
+    assert empty["valid_units"] == 1 and not empty["histogram"]
+    assert all(v is None for v in empty["numeric"].values())
+
+
+def test_partial_or_duplicate_ranks_do_not_define_a_cumulative_distribution():
+    for order in ([], ["low"], ["low", "high", "low"]):
+        result = weighted_distribution("ordinal", [("high", 2), ("low", 1)], category_order=order)
+        assert len(result["categories"]) == 2
+        assert all(c["cumulative_proportion"] is None for c in result["categories"])
+
+
+def test_table_orders_cannot_duplicate_or_silently_hide_observations():
+    from research_methods import weighted_contingency
+
+    result = weighted_contingency([("a", "x", 1), ("b", "y", 2)], ["a", "a"], iter(["x", "x"]))
+    assert [(c["row"], c["column"]) for c in result] == [
+        ("a", "x"),
+        ("a", "y"),
+        ("b", "x"),
+        ("b", "y"),
+    ]
+    assert sum(c["joint_proportion"] for c in result) == pytest.approx(1)
+    for mass in (-0.5, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="weights"):
+            weighted_contingency([("a", "x", mass)], ["a"], ["x"])

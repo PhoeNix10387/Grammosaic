@@ -50,7 +50,7 @@ export function NativeSourceTable({
   }, [open, empty, researchId, runId, name]);
   const reference = { kind: "code", run_id: runId, artifact_name: name, ...(target ? { row_indices: target.rows } : {}) } as const;
   const caption = target?.scopeLabel ? `查看${target.scopeLabel}（${target.rows.length} 条）`
-    : target ? `查看所选成员 · ${target.rows.length} 条` : "查看原始数表";
+    : target ? `查看所选成员（${target.rows.length} 条）` : "查看原始数表";
   return (
     <>
       <div className="native-source-actions">

@@ -184,7 +184,9 @@ def install_routes(app, runtime, user, config):
             raise HTTPException(404)
         value = store.command(current.id, research_id, action, body, task_id)
         if action == "stop":
-            runtime.cancel(task_id)
+            # A stop receipt names the generation *after* retiring the attempt.
+            # Replaying that receipt must never cancel a subsequent retry.
+            runtime.cancel(task_id, generation=value["generation"] - 1)
         else:
             runtime.submit(current.id, research_id, value)
         return value

@@ -3,7 +3,7 @@ import { request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import { AssistantMessageActions } from "./AssistantMessageActions";
-import { labels, type Event, type Task } from "./taskState";
+import { comparisonDeliveryLabel, labels, type Event, type Task } from "./taskState";
 
 const pollingStatuses = new Set<Task["status"]>([
   "queued",
@@ -965,7 +965,9 @@ export function AssistantActivity({
   const terminal = terminalStatuses.has(task.status);
   const transportError = error || !!connectionError;
   const live = phase.active && !transportError;
-  const phaseLabel = task.status === "failed" ? "本轮任务失败" : phase.label;
+  const phaseLabel = task.status === "failed"
+    ? comparisonDeliveryLabel(task) ?? "本轮任务失败"
+    : phase.label;
   const items = operations(currentStageEvents(events), names, phase.active);
   // The audit trail keeps both attempts. Only unresolved questions belong in the status.
   const savedQuestions = new Set<string>();

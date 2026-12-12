@@ -66,6 +66,25 @@ def foreground_target(session, research_id, parent):
     return None
 
 
+def remaining_work(session, research_id, link):
+    """A historical link can outlive the attempt that was interrupted."""
+    original = session.get(TaskRow, link["task_id"])
+    if (
+        not original
+        or original.research_id != research_id
+        or original.generation != link["generation"]
+        or original.payload.get("withdrawn")
+        or work_ended(original)
+    ):
+        return None
+    if original.status in {"queued", "running", "waiting_for_input", "stopping"} or (
+        original.status == "succeeded"
+        and (original.payload.get("result") or {}).get("disposition") == "wait_background"
+    ):
+        return original
+    return None
+
+
 def resolve(store, session, question, disposition):
     """Apply a saved follow-up decision once, under the writer lock."""
     from grammosaic.assistant.tasks.session import preserve_user_request
@@ -76,23 +95,10 @@ def resolve(store, session, question, disposition):
     link = question.payload.get("interrupted_work")
     if not link or disposition not in {"fulfilled", "superseded", "stopped"}:
         return
-    original = session.get(TaskRow, link["task_id"])
-    if (
-        not original
-        or original.research_id != question.research_id
-        or original.generation != link["generation"]
-        or original.payload.get("withdrawn")
-    ):
+    original = remaining_work(session, question.research_id, link)
+    if original is None:
         return
-    waiting_on_background = (
-        original.status == "succeeded"
-        and (original.payload.get("result") or {}).get("disposition") == "wait_background"
-    )
-    if work_ended(original) or (
-        original.status not in {"queued", "running", "waiting_for_input", "stopping"}
-        and not waiting_on_background
-    ):
-        return
+    waiting_on_background = original.status == "succeeded"
     fulfilled = disposition == "fulfilled"
     research = session.get(ResearchRecord, question.research_id)
     message_id = original.payload.get("user_message_event_id")

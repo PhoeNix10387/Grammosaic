@@ -909,6 +909,25 @@ it("resolves the source supporting an individual claim at its original pinned lo
   expect(screen.getByText("未判定当前样本代表性。")).toBeTruthy();
   unmount();
 });
+it("does not apply a stale stop to a later attempt of the same task", async () => {
+  const old = { id: "running", generation: 1, version: 2, status: "running", created_at: "1" } as Task;
+  const resumed = { ...old, generation: 3, version: 7 };
+  const writes: number[] = [];
+  mock.mockImplementation(async (path, options) => {
+    if (!options) return path.endsWith("/tasks?view=workbench") ? [resumed] : resumed;
+    writes.push(JSON.parse(String(options.body)).expected_version);
+    return { ...resumed, status: "stopped", generation: 4 };
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {
+    await expect(result.current.command(old, "stop")).rejects.toThrow("原讨论已变化");
+  });
+  expect(writes).toEqual([]);
+  await act(async () => { await result.current.command(resumed, "stop"); });
+  expect(writes).toEqual([7]);
+  unmount();
+});
+
 it("sends several explicit objects without stopping an existing task", async () => {
   const running = { id: "active", status: "running", created_at: "now" };
   const posts: { path: string; body: Record<string, unknown> }[] = [];

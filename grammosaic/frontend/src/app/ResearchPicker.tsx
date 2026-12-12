@@ -254,7 +254,7 @@ export function ResearchPicker({
                   readOnly={!!pendingQuestion}
                   aria-describedby={id + "-hint"}
                 />
-                <small id={id + "-hint"}>创建后，助手会建议从哪里开始。</small>
+                <small id={id + "-hint"}>创建研究后，这个问题会直接发送给助手。</small>
                 {pendingQuestion && !locked && (
                   <p className="picker-pending-note" role="status">
                     前一次创建结果尚未确认，请用原问题重试后再编辑。

@@ -48,6 +48,48 @@ def test_external_file_fields_keep_original_records_without_domain_identity():
     assert frozen.population.variables[0].measurement.bindings[0].value_path == ["score"]
 
 
+def test_external_categories_use_the_saved_reading_and_keep_original_lexemes():
+    labels = {"0": "Absent", "7": "Unknown", "8": "Not applicable", "9": "Missing data"}
+    binding = source(fields=[dict(
+        field="score",
+        declared_type="nominal",
+        categories=[dict(code=k, label=v) for k, v in labels.items()],
+    )])
+    frozen, _, _ = read(binding, b"id,score\n001,0\n002,7\n003,8\n004,9\n005,\n")
+    variable, = frozen.population.variables
+    rules = {r.code: r.semantic for r in variable.interpretation.category_rules}
+    rows = frozen.population.observations
+    assert [r.object_id for r in rows] == ["001", "002", "003", "004", "005"]
+    assert [r.raw_value for r in rows] == ["0", "7", "8", "9", ""]
+    assert [r.semantic for r in rows[:4]] == [rules[r.raw_code] for r in rows[:4]]
+    assert [r.status for r in rows] == [
+        "usable", "unknown", "not_applicable", "source_missing", "source_missing",
+    ]
+    assert [r.value for r in rows] == ["0", None, None, None, None]
+    assert [r.unit_usable for r in rows] == [True, False, False, False, False]
+    assert variable.coverage.units_with_usable_value == 1
+
+
+def test_json_boolean_is_not_a_declared_numeric_code():
+    binding = source(fields=[dict(
+        field="score", declared_type="nominal", categories=[dict(code=1, label="Present")],
+    )])
+    with pytest.raises(InvalidInputError, match="category codes"):
+        read_format(binding, b'[{"id":"a","score":true}]', "json")
+
+
+@pytest.mark.parametrize("fmt,raw", [
+    ("json", b'[{"id":"a","score":1,"score":2}]'),
+    ("csv", b"id,score\na,1,2\n"),
+    ("csv", b"id,score\na\n"),
+    ("tsv", b'id\tscore\na\t"2\n'),
+    ("csv", b"id,score,note\na,2," + b"a" * 150_000),
+], ids=["duplicate-field", "extra-cell", "absent-cell", "open-quote", "parser-limit"])
+def test_unreadable_or_ambiguous_records_are_not_frozen_as_valid_cells(fmt, raw):
+    with pytest.raises(InvalidInputError, match="external measurement input"):
+        read_format(source(), raw, fmt)
+
+
 def test_explicit_domain_mapping_uses_existing_objects():
     frozen, _, mapping = read(
         source(object_kind="language", object_mapping={"a": "one", "b": "two"}),
@@ -118,8 +160,9 @@ def read_format(binding, raw, fmt):
     )
 
 
-def test_tsv_registration_preserves_original_fields_without_filename_extension():
-    raw = b'id\tscore\tnote\na\t2.50\t"original\tvalue"\n'
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_tsv_registration_preserves_original_fields_without_filename_extension(encoding):
+    raw = 'id\tscore\tnote\na\t2.50\t"original\tvalue"\n'.encode(encoding)
     frozen, _, _ = read_format(source(file="logical_name"), raw, "tsv")
     row = frozen.population.observations[0]
     assert row.value == 2.5 and row.raw_value == "2.50"

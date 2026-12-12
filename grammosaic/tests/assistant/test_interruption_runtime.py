@@ -103,6 +103,56 @@ def test_question_during_final_call_precedes_delivery(action_lab, disposition, h
         assert len(prompts) == 3
 
 
+@pytest.mark.parametrize("retired", ["continued", "fulfilled", "delivered"])
+def test_old_followup_cannot_offer_to_settle_finished_or_restarted_work(action_lab, retired):
+    from grammosaic.assistant.tasks.store import TaskCommand
+    from tests.fixtures.workspace import op
+
+    lab = action_lab
+    store = lab.runtime.store
+    original = start(lab, "Compare these two samples")
+    first = start(lab, "Are the cases attested?")
+    later = start(lab, "Explain the source")
+    if retired == "continued":
+        store.recover()
+        for row in (original, later):
+            resumed = store.command(
+                lab.owner, lab.research["id"], "continue",
+                TaskCommand(**op(expected_version=task(lab, row["id"])["version"])), row["id"],
+            )
+        later = resumed
+    elif retired == "fulfilled":
+        assert store.write(first["id"], 1, "result", {
+            "disposition": "answer", "interrupted_work_disposition": "fulfilled",
+            "text": "The comparison is complete.",
+        }, status="succeeded")
+    else:
+        assert store.write(original["id"], 1, "result", {
+            "disposition": "answer", "text": "The comparison is complete.",
+        }, status="succeeded")
+    prompts = []
+
+    class Client:
+        client = None
+
+        async def respond(self, **kwargs):
+            prompts.append(json.dumps(kwargs["tools"], ensure_ascii=False))
+            return response({"step": {
+                "kind": "finish", "disposition": "answer", "text": "Source explained.",
+            }}), {}
+
+        async def close(self):
+            pass
+
+    lab.runtime.client_factory = Client
+    lab.runtime._execute(lab.owner, lab.research["id"], later)
+    saved = task(lab, later["id"])
+    assert saved["status"] == "succeeded", saved.get("error")
+    assert saved["interrupted_work"] == {"task_id": original["id"], "generation": 1}
+    assert prompts and all("interrupted_work_disposition" not in prompt for prompt in prompts)
+    assert not saved["result"].get("interrupted_work_disposition")
+
+
 @pytest.mark.parametrize("batched", [False, True])
 def test_question_after_saved_tool_runs_before_next_parent_decision(
     action_lab, monkeypatch, batched

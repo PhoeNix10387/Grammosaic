@@ -238,8 +238,7 @@ export function useAssistant(
     viewing?: ResearchObjectReference,
   ) => {
     const key = JSON.stringify([
-      id, task.id, action, reply, references,
-      action === "continue" ? task.generation : undefined,
+      id, task.id, task.generation, action, reply, references,
     ]);
     if (!commands.current.has(key)) {
       if (action === "reply") {
@@ -249,15 +248,11 @@ export function useAssistant(
       const current = await request<Task>(`/researches/${id}/tasks/${task.id}`);
       if (action === "stop" && !activeTask(current)) return current;
       if (
-        action === "continue" &&
-        (current.generation !== task.generation || current.status !== task.status)
+        current.generation !== task.generation ||
+        (action === "continue" && current.status !== task.status)
       )
         throw new Error("原讨论已变化，请核对最新状态后重试。");
-      if (
-        action === "reply" &&
-        (current.generation !== task.generation ||
-          current.status !== "waiting_for_input")
-      )
+      if (action === "reply" && current.status !== "waiting_for_input")
         throw new Error("原讨论已变化，请核对后重新发送。");
       commands.current.set(key, {
         operation_id: operationId(),

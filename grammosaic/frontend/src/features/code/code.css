@@ -220,6 +220,9 @@
   user-select: none;
   touch-action: pan-x;
 }
+.native-code-chart :is(svg, [role="button"]):focus:not(:focus-visible) {
+  outline: none;
+}
 .native-code-chart svg:focus-visible,
 .native-code-chart [role="button"]:focus-visible {
   outline: 2px solid var(--color-emphasis);

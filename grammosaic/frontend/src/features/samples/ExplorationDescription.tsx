@@ -488,18 +488,21 @@ export function ExplorationDescription({
   const hasGroupSample = sampleColumnCount > 1;
   const pair = value.pair;
   const pairColumns = pair?.column_ids ?? pair?.variables ?? [];
-  const originalRows =
-    pair?.kind === "category_category"
-      ? [...new Set((pair.cells ?? []).map((cell) => cell.row))]
-      : [];
-  const originalColumns =
-    pair?.kind === "category_category"
-      ? [...new Set((pair.cells ?? []).map((cell) => cell.column))]
-      : [];
+  // Use all cells, including categories on other pages, for both the matrix and the bars.
+  const rowTotals = new Map<string, number>();
+  const columnTotals = new Map<string, number>();
+  if (pair?.kind === "category_category") {
+    for (const cell of pair.cells ?? []) {
+      rowTotals.set(cell.row, (rowTotals.get(cell.row) ?? 0) + cell.weight);
+      columnTotals.set(cell.column, (columnTotals.get(cell.column) ?? 0) + cell.weight);
+    }
+  }
   const transpose =
-    originalColumns.length > originalRows.length && originalColumns.length > 4;
-  const allMatrixRows = transpose ? originalColumns : originalRows;
-  const allMatrixColumns = transpose ? originalRows : originalColumns;
+    columnTotals.size > rowTotals.size && columnTotals.size > 4;
+  const displayedRows = transpose ? columnTotals : rowTotals;
+  const displayedColumns = transpose ? rowTotals : columnTotals;
+  const allMatrixRows = [...displayedRows.keys()];
+  const allMatrixColumns = [...displayedColumns.keys()];
   const matrixPages = Math.max(1, Math.ceil(allMatrixRows.length / 6));
   const columnPages = Math.max(1, Math.ceil(allMatrixColumns.length / 6));
   const effectiveMatrixPage = Math.min(matrixPage, matrixPages - 1);
@@ -616,7 +619,7 @@ export function ExplorationDescription({
               </>
             ) : onOpenSample && value.sample_ref ? (
               <button className="text-button" onClick={onOpenSample}>
-                查看共同样本 · {value.common_units} {paired ? "对" : value.candidate_unit === "original_language" ? "种语言" : "个社会"} →
+                查看共同样本（{value.common_units} {paired ? "条配对记录" : value.candidate_unit === "original_language" ? "条语言记录" : "条社会记录"}） →
               </button>
             ) : paired ? (
               <>
@@ -732,10 +735,10 @@ export function ExplorationDescription({
                   <h3>联合分布</h3>
                   <div className="description-matrix-axes">
                     <span title={name(rowVariable)}>
-                      行 ↓ · {name(rowVariable)}
+                      行 ↓ {name(rowVariable)}
                     </span>
                     <span title={name(columnVariable)}>
-                      列 → · {name(columnVariable)}
+                      列 → {name(columnVariable)}
                     </span>
                   </div>
                   <label className="description-reading-picker">
@@ -746,6 +749,12 @@ export function ExplorationDescription({
                       <option value="column">每一列内</option>
                     </select>
                   </label>
+                  <p className="description-basis">
+                    {paired
+                      ? "比例下方显示权重之比。每种语言共计 1，均分给它纳入比较的社会。"
+                      : "比例下方显示该格记录数 / " + (denominator === "joint" ? "共同样本总数" : denominator === "row" ? "该行总数" : "该列总数") + "。"}
+                    {(selectedPattern || selectedCoverage || !!selectedObjects?.length) && "当前选区不改变本表的统计范围。"}
+                  </p>
                   <PageControls
                     page={effectiveMatrixPage}
                     pages={matrixPages}
@@ -782,6 +791,8 @@ export function ExplorationDescription({
                               );
                               const fraction = denominator === "joint" ? cell?.joint_proportion
                                 : (denominator === "row") !== transpose ? cell?.row_proportion : cell?.column_proportion;
+                              const base = denominator === "joint" ? value.total_weight
+                                : denominator === "row" ? displayedRows.get(row) : displayedColumns.get(column);
                               return (
                                 <td
                                   key={column}
@@ -798,9 +809,10 @@ export function ExplorationDescription({
                                       : "未返回该组合"
                                   }
                                 >
-                                  {cell
-                                    ? proportion(fraction)
-                                    : "—"}
+                                  {cell ? proportion(fraction) : "—"}
+                                  {cell && fraction != null && base != null && base > 0 && (
+                                    <small>{number(cell.weight)} / {number(base)}</small>
+                                  )}
                                 </td>
                               );
                             })}
@@ -1161,35 +1173,22 @@ export function ExplorationDescription({
                   className="description-joint-marginals"
                   aria-label="共同样本边际分布"
                 >
-                  <h3>共同样本边际分布</h3>
+                  <h3>在同一批样本中分别看两个变量</h3>
                   <p className="description-basis">
-                    联合矩阵各行／列的权重和 · 总有效权重{" "}
-                    {number(value.total_weight)} 为分母
+                    {paired ? "每类的权重之和" : "每类的记录数"}，合计 {number(value.total_weight)}
                   </p>
                   <div className="description-marginal-columns">
                     {pairColumns.map((id, axis) => {
-                      const codes = [
-                        ...new Set(
-                          (pair.cells ?? []).map((cell) =>
-                            axis === 0 ? cell.row : cell.column,
-                          ),
-                        ),
-                      ];
+                      const totals = axis === 0 ? rowTotals : columnTotals;
                       return (
                         <div key={id}>
                           <h4>{name(id)}</h4>
                           <Bars
                             label={`${name(id)}边际权重`}
-                            rows={codes.map((code) => ({
+                            rows={[...totals].map(([code, weight]) => ({
                               id: code,
                               label: label(id, code),
-                              value: (pair.cells ?? [])
-                                .filter(
-                                  (cell) =>
-                                    (axis === 0 ? cell.row : cell.column) ===
-                                    code,
-                                )
-                                .reduce((sum, cell) => sum + cell.weight, 0),
+                              value: weight,
                             }))}
                           />
                         </div>

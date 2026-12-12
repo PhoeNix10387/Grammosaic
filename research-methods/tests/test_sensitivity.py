@@ -153,6 +153,25 @@ def test_rejects_nonunique_units():
         compare_sensitivity([row("a", 1)] * 2, {"alt": []}, target_key="target")
 
 
+def test_other_sample_cannot_supply_missing_language_replication():
+    # Two societies for one language still supply just one resampling unit.
+    small = [row("a1", 1, language="A"), row("a2", 3, language="A")]
+    full = [*small, row("b", 5), row("c", 2)]
+    sparse = small + [row("b", None), row("c", 2, weight=0)]
+    for before, after, side in ((full, sparse, "alternative"), (sparse, full, "baseline")):
+        comparison = compare_sensitivity(
+            before, {"alt": after}, target_key="score", bootstrap_replicates=100, seed=5
+        )["alternatives"]["alt"]
+        result = comparison["bootstrap"]
+        assert comparison["delta"] is not None
+        assert result["endpoint_clusters"][side] == 1
+        assert result["status"] == "insufficient_language_clusters"
+        assert result[side]["interval"] is None
+        assert result["delta"]["interval"] is None
+        other = "baseline" if side == "alternative" else "alternative"
+        assert result[other]["interval"] is not None
+
+
 def test_unit_can_switch_language_in_point_comparison():
     result = compare_sensitivity(
         [row("a", 1)],

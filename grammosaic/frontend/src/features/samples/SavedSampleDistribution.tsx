@@ -63,6 +63,8 @@ export function SavedSampleDistribution({
   const [view, setView] = useState<SpatialLayout>("split");
   const [mode, setMode] = useState<"dim" | "isolate">("dim");
   const sample = read.value;
+  const sharedIdentifiers = Object.values(sample?.source_rows_by_language ?? {})
+    .filter(indices => indices.length > 1);
   const selectedTitle = rows ? scope?.label ?? scopeLabel : undefined;
   const sourceLabel = selectedTitle ? title : rows ? "选中的记录" : {
     结果: "冻结模型输入", 数表: "保存的数表", 图表: "图表原表",
@@ -112,8 +114,8 @@ export function SavedSampleDistribution({
       {groups && <select aria-label="分布范围" value={group} onChange={event => {
         setSelected([]); setMode("dim"); setGroup(event.target.value);
       }}>
-        <option value="">{initialRows ? "全部所选成员" : "全部绘图记录"} · {initialRows?.length ?? groups.reduce((total,g) => total + g.rows.length,0)}</option>
-        {groups.map((g,i) => <option key={i} value={i}>{g.label} · {g.rows.length} 条</option>)}
+        <option value="">{initialRows ? "全部所选成员" : "全部绘图记录"}（{initialRows?.length ?? groups.reduce((total,g) => total + g.rows.length,0)} 条）</option>
+        {groups.map((g,i) => <option key={i} value={i}>{g.label}（{g.rows.length} 条）</option>)}
       </select>}
       </header>
 
@@ -127,11 +129,14 @@ export function SavedSampleDistribution({
         <>
           <div className="saved-sample-count">
             <span>
-              {sample.topology.language_count} 种语言 · {sample.records} 条
-              {rows ? "选中" : origin === "结果" ? "输入" : "原表"}记录
-              {memberUnit && `（记录单位为${memberUnit}）`}
-            {sample.unidentified_records > 0 &&
-                ` · ${sample.unidentified_records} 条无语言标识`}
+              {sample.records} 条{rows ? "选中" : origin === "结果" ? "输入" : "原表"}记录
+              {memberUnit && `（${memberUnit}）`}中，
+              {sample.unidentified_records > 0 && `${sample.unidentified_records} 条缺少语言标识，`}
+              {sample.source_rows_by_language
+                ? `有 ${sample.topology.language_count} 个不同的语言标识`
+                : `涉及 ${sample.topology.language_count} 种语言`}
+              {sharedIdentifiers.length > 0 &&
+                `（${sharedIdentifiers.reduce((n, indices) => n + indices.length, 0)} 条记录共用 ${sharedIdentifiers.length} 个标识）`}
             </span>
             {source && reference && (selected.length > 0 || rows) && <ResearchElement
               researchId={source.researchId} reference={reference} contextReferences={contextReference ? [contextReference] : undefined} label="讨论这组样本"

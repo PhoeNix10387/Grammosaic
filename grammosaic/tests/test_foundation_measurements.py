@@ -58,6 +58,9 @@ def test_real_source_projection(database, variable):
             assert first.conditions["dataset_id"] == "dplace-dataset-jenkins"
             assert first.conditions["society_collection_id"] == "dplace-dataset-ea"
             assert first.value == "205.0519137"
+            blank = next(item for item in observations if item.conditions["raw_value"] == "")
+            assert blank.value is None and blank.code is None
+            assert compile_interpretation(definition)(blank).semantic == "source_missing"
         if database == "grambank":
             unknown = next(item for item in observations if item.conditions["raw_value"] == "?")
             assert unknown.physical_state == "null"

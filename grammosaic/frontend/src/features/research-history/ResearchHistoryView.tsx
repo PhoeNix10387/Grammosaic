@@ -14,6 +14,7 @@ import {
   type ResearchPath,
 } from "../../shared/api/workspace";
 import { MarkdownReading } from "../../shared/MarkdownReading";
+import Markdown from "react-markdown";
 import type { MemoryEntry } from "../../shared/api/memory";
 import { literatureAuthors, webReadingLabel } from "../../shared/literature";
 import { PendingReferenceReading } from "../assistant/ReferenceReading";
@@ -996,7 +997,7 @@ function SourceRow({
       onClick={() => onSelect(source)}
     >
       <span className="history-source-meta">
-        <span>{activity?.title ?? "未归组内容"}</span>
+        <span>{activity?.title ?? (source.ref.kind === "message" ? null : sourceLabels[source.ref.kind])}</span>
         {source.created_at && (
           <time dateTime={source.created_at}>
             {readableDate(source.created_at)}
@@ -1007,7 +1008,18 @@ function SourceRow({
         {sourceTitle(source)}
       </strong>
       {source.excerpt && source.excerpt !== source.title && (
-        <p>{source.excerpt}</p>
+        <p>
+          {source.ref.kind === "message" && source.details?.event_kind !== "message" ? (
+            // The excerpt is already a button. Keep link text without nested actions.
+            <Markdown
+              allowedElements={["strong", "em", "code", "br", "img"]}
+              unwrapDisallowed
+              components={{ img: ({ alt }) => <span>{alt}</span> }}
+            >
+              {source.excerpt}
+            </Markdown>
+          ) : source.excerpt}
+        </p>
       )}
       {attention[source.status ?? ""] && (
         <span className="history-attention">{attention[source.status!]}</span>

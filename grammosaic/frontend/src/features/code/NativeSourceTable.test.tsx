@@ -67,6 +67,8 @@ it("attaches the whole table by click or drag even with selected rows", () => {
 
 
 it("opens the selected members from their source table and preserves their original row numbers", async () => {
+  const scroll = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {configurable: true, value: scroll});
   vi.spyOn(codeApi, "read").mockImplementation(async (_study, id) => ({
     artifacts: [{name: id === "original" ? "languages.csv" : "counts.csv", url: "/api/" + id}],
   }) as Awaited<ReturnType<typeof codeApi.read>>);
@@ -74,8 +76,9 @@ it("opens the selected members from their source table and preserves their origi
     ? "language,code\nFirst,A\nSecond,B\nThird,C" : "category,n\nBoth,2");
   render(<NativeSourceTable researchId="r" runId="plot" name="counts.csv" rowIndices={[0]}
     member={{key:"members",runId:"original", name:"languages.csv", rows:[0, 2]}} />);
-  fireEvent.click(screen.getByRole("button", {name:"查看所选成员 · 2 条"}));
+  fireEvent.click(screen.getByRole("button", {name:"查看所选成员（2 条）"}));
   await screen.findByRole("cell", {name:"Third"});
+  await waitFor(() => expect(scroll.mock.contexts).toContain(screen.getByText("First").closest("tr")));
   expect(screen.queryByText("Second")).toBeNull();
   expect(screen.getAllByRole("row")).toHaveLength(3);
   expect(screen.getByRole("checkbox", {name:"选择第 3 条记录"})).toBeTruthy();

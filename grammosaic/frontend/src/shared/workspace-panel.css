@@ -52,22 +52,20 @@
 .workspace-auxiliary.expanded {
   width: min(720px, calc(100vw - 80px));
 }
-/* Keep the default floating conversation alongside interactive code figures.
+/* Reserve the assistant's edge for the visible work page, regardless of its content.
    Moving the window manually releases the space reserved at its original edge. */
 @media (min-width: 901px) {
-  .workbench:has(> .central-stage .native-code-figure:not([hidden], [hidden] *))
+  .workbench:has(> .central-stage .research-display > .workspace-page:not([hidden]))
     > .workspace-panel-host[data-floating-edge="right"]:has(> #workspace-assistant) {
-    --chart-panel-width: var(--floating-width);
-    --chart-panel-limit: 44vw;
+    --reading-panel-limit: 40vw;
     order: 1;
-    flex-basis: calc(min(var(--chart-panel-width), var(--chart-panel-limit)) + var(--floating-right));
+    flex-basis: calc(min(var(--reading-panel-width, var(--floating-width)), var(--reading-panel-limit)) + var(--floating-right));
   }
-  .workbench:has(> .central-stage .native-code-figure:not([hidden], [hidden] *))
-    > .workspace-panel-host[data-floating-edge="right"]:has(> #workspace-assistant.expanded) {
-    --chart-panel-width: 720px;
+  .workspace-panel-host[data-floating-edge="right"]:has(> #workspace-assistant.expanded) {
+    --reading-panel-width: 720px;
   }
   .workspace-panel-host[data-floating-edge="right"] > #workspace-assistant.floating {
-    max-width: var(--chart-panel-limit, calc(100vw - 80px));
+    max-width: var(--reading-panel-limit, calc(100vw - 80px));
   }
 }
 .workspace-auxiliary.floating[data-dragging-object] {
