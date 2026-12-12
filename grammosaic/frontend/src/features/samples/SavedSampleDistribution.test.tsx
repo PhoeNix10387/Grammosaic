@@ -63,10 +63,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function serve(mapping: Record<string, number[]>, withPoints = true) {
+function serve(mapping: Record<string, number[]>, withPoints = true, unidentified = 0) {
   const distribution = {
-    records: Object.values(mapping).flat().length,
-    unidentified_records: 0,
+    records: Object.values(mapping).flat().length + unidentified,
+    unidentified_records: unidentified,
     topology: classificationFixture(),
     source_rows_by_language: mapping,
     points: withPoints ? [
@@ -81,6 +81,30 @@ function serve(mapping: Record<string, number[]>, withPoints = true) {
     ),
   );
 }
+
+it("distinguishes missing identifiers from shared identifiers without dropping selected records", async () => {
+  serve({ L0: [0, 2] }, true, 2);
+  const onReference = vi.fn();
+  render(
+    <SavedSampleDistribution
+      origin="数表" source={source} path="/distribution" title="Read"
+      tableText={"glottocode,name\nL0,Alpha\n,Beta\nL0,Gamma\n,Delta"}
+      onReference={onReference} back={vi.fn()}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "成员" }));
+  const table = await screen.findByRole("table");
+  const choose = (row: number) =>
+    fireEvent.click(within(table).getByRole("checkbox", { name: `选择第 ${row} 条记录` }));
+  choose(2);
+  choose(4);
+  expect(screen.getByText("已选 2 条，均缺少语言标识")).toBeTruthy();
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [1, 3] }));
+  choose(1);
+  choose(3);
+  expect(screen.getByText("已选 4 条，1 个不同的语言标识，2 条缺少标识")).toBeTruthy();
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [0, 1, 2, 3] }));
+});
 
 it("links a verified pair to original rows, preserves spatial readers and attaches just those rows", async () => {
   serve({ L0: [2], L1: [0] });

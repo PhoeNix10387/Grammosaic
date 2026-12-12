@@ -1,6 +1,5 @@
 """Project members of one saved artifact onto language geography and classification."""
 
-import csv
 import json
 from math import isfinite
 
@@ -70,27 +69,25 @@ def project_members(data_root, members):
 
 
 def table_distribution(service, owner, research_id, run_id, name, row_indices=None, *, glottocode_column="glottocode"):
-    from grammosaic.research.code import read_artifact
+    from grammosaic.research.code import open_table_records, read_artifact
 
     path, _ = read_artifact(service, owner, research_id, run_id, name)
-    if path.suffix.lower() != ".csv":
-        raise InvalidInputError("Choose a saved CSV with a language Glottocode column")
-    with path.open(encoding="utf-8-sig", newline="") as stream:
-        rows = csv.DictReader(stream)
-        if glottocode_column not in (rows.fieldnames or []):
-            raise InvalidInputError(f"Glottocode column {glottocode_column!r} is missing. Available columns: {rows.fieldnames}")
+    with open_table_records(path) as (columns, records):
+        if glottocode_column not in columns:
+            raise InvalidInputError(f"Glottocode column {glottocode_column!r} is missing. Available columns: {columns}")
 
         wanted = None if row_indices is None else set(row_indices)
 
         source_rows = {}
 
         def members():
-            for index, row in enumerate(rows):
+            for index, values in records:
                 if wanted is not None:
                     if index not in wanted:
                         continue
                     wanted.remove(index)
-                code = (row[glottocode_column] or "").strip()
+                row = dict(zip(columns, values, strict=False))
+                code = row.get(glottocode_column, "").strip()
                 if code:
                     source_rows.setdefault(code, []).append(index)
                 # Only a complete, valid pair locates a row at its own coordinates.

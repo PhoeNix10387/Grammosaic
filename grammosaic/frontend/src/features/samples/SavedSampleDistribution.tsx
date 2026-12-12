@@ -48,6 +48,14 @@ type SampleGroup = { label: string; rows: number[]; color?: string };
 const groupColor = (group: SampleGroup, index: number) =>
   group.color ?? groupColors[index % groupColors.length];
 
+function selectionSummary(ids: number, rows: Set<number>, languages: Map<number, string>) {
+  if (!rows.size) return `已选 ${ids} 种语言`;
+  const count = `已选 ${rows.size} 条`;
+  if (!ids) return `${count}，${rows.size > 1 ? "均" : ""}缺少语言标识`;
+  const missing = [...rows].filter((index) => !languages.has(index)).length;
+  return `${count}，${ids} 个不同的语言标识` + (missing ? `，${missing} 条缺少标识` : "");
+}
+
 export function SavedSampleDistribution(props: Parameters<typeof Distribution>[0]) {
   // A different bound population cannot inherit a selection or a camera.
   return (
@@ -389,9 +397,7 @@ function Distribution({
                 {hasSelection && (
                   <span role="status">
                     {selectedPair && <strong>{selectedPair.label} · </strong>}
-                    {selectedRows.size
-                      ? `已选 ${selectedRows.size} 条 · ${selected.size} 种语言`
-                      : `已选 ${selected.size} 种语言`}
+                    {selectionSummary(selected.size, selectedRows, languages)}
                   </span>
                 )}
                 {source && reference && (hasSelection || rows) && (

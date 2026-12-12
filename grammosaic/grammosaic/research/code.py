@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from itertools import islice
 from pathlib import Path
 from typing import Annotated, Literal
@@ -1239,23 +1239,27 @@ def read_bound_assignment(service, run, name, society_id=None):
     return result
 
 
-def read_table_selection(path, row_indices):
-    """Read exact original CSV records, or all records if row_indices is None."""
-    from grammosaic.research.objects import CodeTableSelection
-
+@contextmanager
+def open_table_records(path):
+    """Number CSV records after the header, including blanks and quoted multiline fields."""
     if path.suffix.lower() != ".csv":
         raise InvalidInputError("只能在保存的 CSV 数表中选择记录。")
     try:
         with path.open(encoding="utf-8-sig", newline="") as source:
             reader = csv.reader(source, strict=True)
             columns = next(reader, [])
-            selected = set(row_indices) if row_indices is not None else None
-            rows = {
-                index: row or [""] for index, row in enumerate(reader)
-                if selected is None or index in selected
-            }
+            yield columns, ((index, row or [""]) for index, row in enumerate(reader))
     except (csv.Error, UnicodeError) as error:
         raise InvalidInputError(f"无法读取原 CSV 数表：{error}") from error
+
+
+def read_table_selection(path, row_indices):
+    """Read exact original CSV records, or all records if row_indices is None."""
+    from grammosaic.research.objects import CodeTableSelection
+
+    selected = set(row_indices) if row_indices is not None else None
+    with open_table_records(path) as (columns, records):
+        rows = {index: row for index, row in records if selected is None or index in selected}
     if selected is not None and set(rows) != selected:
         raise ConflictError("所选记录不属于这份原数表，请重新选择。")
     if row_indices is None:

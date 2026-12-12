@@ -4,14 +4,13 @@ from types import SimpleNamespace
 import pytest
 
 from grammosaic.errors import InvalidInputError
+from grammosaic.research.code import read_table_selection
 from grammosaic.research.sample_distribution import table_distribution
 
 
-def test_chart_table_keeps_rows_and_projects_distinct_languages(monkeypatch, tmp_path):
+@pytest.fixture
+def saved_table(monkeypatch, tmp_path):
     table = tmp_path / "sample.csv"
-    table.write_text(
-        "glottocode,latitude,longitude\naaaa1234,12,20\naaaa1234,12,20\nbbbb1234,,\n,5,6\n"
-    )
     monkeypatch.setattr("grammosaic.research.code.read_artifact", lambda *args: (table, "text/csv"))
 
     @contextmanager
@@ -27,7 +26,31 @@ def test_chart_table_keeps_rows_and_projects_distinct_languages(monkeypatch, tmp
         )
 
     monkeypatch.setattr("research_data.access.open_database", open_database)
-    service = SimpleNamespace(config=SimpleNamespace(research_data_root=tmp_path))
+    return SimpleNamespace(config=SimpleNamespace(research_data_root=tmp_path)), table
+
+
+def test_distribution_preserves_record_positions_through_empty_and_multiline_rows(saved_table):
+    service, table = saved_table
+    table.write_bytes(
+        b'\xef\xbb\xbflanguage,glottocode\r\nFirst,aaaa1234\r\n\r\n"Two\r\nlines",bbbb1234\r\nLast,aaaa1234\r\n'
+    )
+    args = (service, "owner", "study", "run", table.name)
+    sample = table_distribution(*args)
+    assert (sample.records, sample.unidentified_records) == (4, 1)
+    assert sample.source_rows_by_language == {"aaaa1234": [0, 3], "bbbb1234": [2]}
+    for language, indices in sample.source_rows_by_language.items():
+        selected = read_table_selection(table, indices)
+        assert all(row[1] == language for row in selected.rows)
+        assert table_distribution(*args, indices).source_rows_by_language == {language: indices}
+    empty = table_distribution(*args, [1])
+    assert (empty.records, empty.unidentified_records, empty.source_rows_by_language) == (1, 1, {})
+
+
+def test_chart_table_keeps_rows_and_projects_distinct_languages(saved_table):
+    service, table = saved_table
+    table.write_text(
+        "glottocode,latitude,longitude\naaaa1234,12,20\naaaa1234,12,20\nbbbb1234,,\n,5,6\n"
+    )
     sample = table_distribution(service, "owner", "study", "run", "sample.csv")
     assert (sample.records, sample.unidentified_records, sample.topology.language_count) == (
         4,
