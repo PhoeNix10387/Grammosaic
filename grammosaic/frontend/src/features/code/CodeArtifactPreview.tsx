@@ -7,36 +7,9 @@ import {
   askAboutSelection,
   requestResearchAttachment,
 } from "../../shared/ResearchElement";
-/** Parse CSV fields without treating quoted delimiters or line breaks as cells. */
-export function csvRows(text: string): string[][] {
-  text = text.replace(/^\uFEFF/, "");
-  const rows: string[][] = [];
-  let row: string[] = [],
-    field = "",
-    quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (char === '"') {
-      if (quoted && text[i + 1] === '"') {
-        field += '"';
-        i++;
-      } else if (quoted || field === "") quoted = !quoted;
-      else field += char;
-    } else if (!quoted && char === ",") {
-      row.push(field);
-      field = "";
-    } else if (!quoted && (char === "\n" || char === "\r")) {
-      if (char === "\r" && text[i + 1] === "\n") i++;
-      rows.push([...row, field]);
-      row = [];
-      field = "";
-    } else field += char;
-  }
-  if (quoted) throw new Error("CSV 引号未闭合，无法显示为数表。");
-  if (field || row.length || (text.length > 0 && !/[\r\n]$/.test(text)))
-    rows.push([...row, field]);
-  return rows;
-}
+import { csvRows } from "./csvRows";
+import type { BoundTable } from "./chartMemberTables";
+export { csvRows } from "./csvRows";
 
 export function CodeArtifactPreview({
   name,
@@ -49,6 +22,8 @@ export function CodeArtifactPreview({
   onReference,
   locateSelection = false,
   visibleRowIndices,
+  companion,
+  groups,
   glottocodeColumn = "glottocode",
   memberUnit,
   pairingCounts,
@@ -63,12 +38,14 @@ export function CodeArtifactPreview({
   rowIndices?: number[] | null;
   locateSelection?: boolean;
   visibleRowIndices?: number[];
+  companion?: BoundTable;
+  groups?: {label: string; rows: number[]}[];
   glottocodeColumn?: string | null;
   memberUnit?: string;
   onReference?: (reference: ResearchObjectReference | null) => void;
 }) {
   const [selected, setSelected] = useState<number[]>(rowIndices ?? []);
-  const [distribution, setDistribution] = useState<{path: string; rows?: number[]}>();
+  const [distribution, setDistribution] = useState<{path: string; rows?: number[]; subset: boolean}>();
   const [filter, setFilter] = useState("");
   const table = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => setFilter(""), [researchId, runId, name, url]);
@@ -114,6 +91,8 @@ export function CodeArtifactPreview({
     const path = researchId && runId && glottocodeColumn && columns.includes(glottocodeColumn)
       ? tableDistributionPath(researchId, runId, name, glottocodeColumn) : null;
     if (path && distribution?.path === path) return <SavedSampleDistribution
+      companion={distribution.subset ? undefined : companion} tableText={text}
+      groups={distribution.subset || !groups?.length ? undefined : groups}
       origin="数表" title={name} path={path} source={{researchId: researchId!, runId: runId!, name}} onReference={onReference} rows={distribution.rows} memberUnit={memberUnit} back={() => setDistribution(undefined)} />;
     const chosen = selected;
     const chosenRows = new Set(chosen);
@@ -132,7 +111,7 @@ export function CodeArtifactPreview({
         {selectable && (
           <div className="code-table-selection" aria-label="数表对象选择">
             {path && !invalidSelection && (!filter || chosen.length > 0) && (
-              <button onClick={() => setDistribution({path, rows: chosen.length ? [...chosen] : visibleRowIndices})}>
+              <button onClick={() => setDistribution({path, rows: chosen.length ? [...chosen] : visibleRowIndices, subset: !!chosen.length})}>
                 {chosen.length ? `探索勾选的 ${chosen.length} 条` : visibleRows ? "探索成员分布" : "探索整表分布"}
               </button>
             )}

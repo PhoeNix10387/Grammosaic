@@ -21,6 +21,7 @@ export function SpatialWorkbench({
   map,
   tree,
   controls,
+  reading,
   selection,
   legend,
 }: {
@@ -29,6 +30,8 @@ export function SpatialWorkbench({
   map?: ReactNode;
   tree?: ReactNode;
   controls?: ReactNode;
+  /** Temporary reading of the same sample. Keep both cameras mounted. */
+  reading?: ReactNode;
   selection?: ReactNode;
   legend?: ReactNode;
 }) {
@@ -56,12 +59,13 @@ export function SpatialWorkbench({
     <section className="spatial-workbench" aria-label="地理与谱系分布">
       {hasTools && (
         <div className="spatial-workbench-tools">
-          {tree && map && (
+          {((tree && map) || (reading && (tree || map))) && (
             <div className="view-segment" role="group" aria-label="空间布局">
-              {(["map", "tree", "split"] as const).map((item, i) => (
+              {(["map", "tree", "split"] as const).map((item, i) =>
+                (item === "map" ? map : item === "tree" ? tree : map && tree) && (
                 <button
                   key={item}
-                  aria-pressed={item === layout}
+                  aria-pressed={!reading && item === layout}
                   disabled={item === "split" && !room}
                   title={item === "split" && !room ? "画布较小，专注画布或扩大窗口可并列查看" : undefined}
                   onClick={() => {
@@ -81,6 +85,7 @@ export function SpatialWorkbench({
       {!hasTools && selected}
       <div
         className="spatial-workbench-canvas"
+        hidden={!!reading}
         ref={canvas}
         onPointerDownCapture={event => {
           const pane = (event.target as Element).closest(".spatial-pane");
@@ -131,7 +136,7 @@ export function SpatialWorkbench({
         )}
         {!map && !tree && <p>这批记录没有可展示的坐标或谱系位置。</p>}
       </div>
-      {legend}
+      {reading || legend}
     </section>
   );
 }

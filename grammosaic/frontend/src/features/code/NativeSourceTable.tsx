@@ -5,6 +5,7 @@ import {
   requestResearchAttachment,
 } from "../../shared/ResearchElement";
 import { CodeArtifactPreview } from "./CodeArtifactPreview";
+import type { BoundTable } from "./chartMemberTables";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 
 export function NativeSourceTable({
@@ -26,7 +27,8 @@ export function NativeSourceTable({
   onExpand?: (open: boolean) => void;
   onReference?: (reference: ResearchObjectReference | null) => void;
   children?: ReactNode;
-  member?: { key: string; runId: string; name: string; rows: number[]; glottocodeColumn?: string | null; label?: string; scopeLabel?: string; memberUnit?: string | null };
+  member?: BoundTable & { key: string; glottocodeColumn?: string | null; label?: string; scopeLabel?: string; memberUnit?: string | null;
+    companion?: BoundTable; groups?: {label: string; rows: number[]}[] };
 }) {
   const id = useId();
   const region = useRef<HTMLDivElement>(null);
@@ -128,6 +130,8 @@ export function NativeSourceTable({
             runId={runId}
             rowIndices={target ? undefined : rowIndices}
             visibleRowIndices={target?.rows}
+            companion={target?.scopeLabel ? undefined : target?.companion}
+            groups={target?.scopeLabel ? undefined : target?.groups}
             onReference={onReference}
             glottocodeColumn={target?.glottocodeColumn}
             memberUnit={target?.memberUnit ?? undefined}

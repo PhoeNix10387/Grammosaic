@@ -11,7 +11,7 @@ import {
 } from "../../shared/api/code";
 import { askAboutSelection, dragSelectedMark, ResearchElement, requestResearchAttachment } from "../../shared/ResearchElement";
 import { NativeChartEditor } from "./NativeChartEditor";
-import { chartMemberTables, memberScopes } from "./chartMemberTables";
+import { chartMemberTables, memberScopes, type BoundTable } from "./chartMemberTables";
 import { NativeSourceTable } from "./NativeSourceTable";
 import { FigureTools } from "./FigureTools";
 import { Icon } from "../../shared/Icon";
@@ -189,6 +189,7 @@ export function NativeCodeView({
   const [distribution, setDistribution] = useState<{
     key: string; runId: string; name: string; glottocodeColumn?: string; rows?: number[]; label?: string;
     memberUnit?: string; groups?: {label: string; rows: number[]}[]; initialGroup?: string;
+    companion?: BoundTable;
   }>();
   const [memberKey, setMemberKey] = useState<string>();
   const [scopeChoice, setScopeChoice] = useState<{table: string; scope: string}>();
@@ -358,6 +359,7 @@ export function NativeCodeView({
     title={value.title} origin="图表"
     path={tableDistributionPath(run.research_id, distribution.runId, distribution.name, distribution.glottocodeColumn)}
     source={{researchId: run.research_id, runId: distribution.runId, name: distribution.name}}
+    companion={distribution.companion}
     rows={distribution.rows} memberUnit={distribution.memberUnit} groups={distribution.groups} initialGroup={distribution.initialGroup} scopeLabel={distribution.label}
     onReference={onReference} back={() => setDistribution(undefined)} /> : null;
   const { chart, columns, rows } = value;
@@ -754,6 +756,7 @@ export function NativeCodeView({
               glottocodeColumn: member.glottocodeColumn ?? undefined, memberUnit: member.memberUnit ?? undefined,
               rows: scope.rows, label: scope.key === "all" ? member.label : `${member.label}（${scope.label}）`,
               groups: scope.key === "all" && member.groups.length ? member.groups : undefined,
+              companion: scope.key === "all" ? member.companion : undefined,
             } : {
               key: artifactKey, runId: sourceRunId, name: chart.source.artifact_name,
               rows: selected.length ? selectedSourceRowIndices : undefined, groups: spatialGroups,

@@ -859,9 +859,9 @@ it("opens an aggregate's saved population and carries only the requested subset 
     render(<NativeCodeView run={run} artifact={artifact} onReference={onReference} />);
     fireEvent.click(await screen.findByRole("button", {name: "A · two: 0.75"}));
     fireEvent.click(screen.getByRole("button", {name: "探索选区分布"}));
-    await screen.findByText("3 种语言 · 3 条选中记录");
+    await screen.findByText("3 种语言 · 范围内 3 条记录");
     fireEvent.change(screen.getByRole("combobox", {name: "分布范围"}), {target: {value: "1"}});
-    await screen.findByText("2 种语言 · 2 条选中记录");
+    await screen.findByText("2 种语言 · 范围内 2 条记录");
     expect(fetch.mock.lastCall?.[0]).toContain("/upstream/distribution/members.csv?glottocode_column=member_code");
     expect(JSON.parse(String(fetch.mock.lastCall?.[1]?.body))).toEqual([1, 5]);
     await waitFor(() => expect(onReference).toHaveBeenLastCalledWith({kind:"code", run_id:"upstream", artifact_name:"members.csv", row_indices:[1,5]}));
@@ -927,7 +927,7 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
       kind: "code", run_id: "recent", artifact_name: "pairs.csv", row_indices: [0, 1],
     }]);
     fireEvent.click(screen.getByRole("button", {name: "探索图中选区 · 2 条"}));
-    expect(await screen.findByText("1 种语言 · 2 条选中记录（记录单位为语言—社会配对）")).toBeTruthy();
+    expect(await screen.findByText("1 种语言 · 范围内 2 条记录（记录单位为语言—社会配对）")).toBeTruthy();
     expect(geography.mock.lastCall?.[0]).toContain("/recent/distribution/pairs.csv");
     expect(JSON.parse(String(geography.mock.lastCall?.[1]?.body))).toEqual([0, 1]);
   } finally {

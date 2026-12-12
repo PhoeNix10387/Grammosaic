@@ -20,10 +20,14 @@ export type ResearchAttachment = {
 };
 export const RESEARCH_ATTACHMENT_EVENT = "grammosaic:attach-research-object";
 
-export function askAboutSelection(researchId: string, reference: ResearchObjectReference) {
+export function askAboutSelection(
+  researchId: string,
+  reference: ResearchObjectReference,
+  ...context: ResearchObjectReference[]
+) {
   window.dispatchEvent(new CustomEvent<ResearchAttachment>(
     RESEARCH_ATTACHMENT_EVENT,
-    { detail: { researchId, references: [structuredClone(reference)], intent: "ask" } },
+    { detail: { researchId, references: structuredClone([reference, ...context]), intent: "ask" } },
   ));
 }
 

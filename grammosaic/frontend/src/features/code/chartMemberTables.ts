@@ -2,9 +2,11 @@ import type { NativeView } from "../../shared/api/code";
 
 type Mark = NonNullable<NativeView["selections"]>[number];
 type Scope = {label: string; rows: number[]};
+export type BoundTable = { runId: string; name: string; rows: number[] };
 type Proportion = {numerator?: number[]; denominator?: number[]};
 type MemberTable = {
   key: string; identity: string; label: string; runId: string; name: string;
+  companion?: BoundTable;
   memberUnit?: string | null; glottocodeColumn: string | null;
   rows: number[]; groups: Scope[]; proportion?: Proportion;
 };
@@ -13,7 +15,14 @@ function originalRows(indices: Iterable<number>) {
   return [...new Set(indices)].sort((a, b) => a - b);
 }
 
-function tablesForMark(mark: Mark, figureRun: string): MemberTable[] {
+function tablesForMark(mark: Mark, figureRun: string, plot?: NativeView["chart"]["source"]): MemberTable[] {
+  // Only a sibling binding on this exact mark can supply a comparison.
+  // The file name or its position in the run's inventory proves nothing.
+  const companions = mark.sources.filter(s =>
+    plot && !s.sample_members && s.artifact_name.toLowerCase().endsWith(".csv") &&
+    (s.artifact_name !== plot.artifact_name || (s.run_id ?? figureRun) !== (plot.run_id ?? figureRun))
+  );
+  const companion = companions.length === 1 ? companions[0] : undefined;
   const tables = new Map<string, typeof mark.sources>();
   for (const source of mark.sources) {
     if (!source.sample_members) continue;
@@ -33,6 +42,9 @@ function tablesForMark(mark: Mark, figureRun: string): MemberTable[] {
     }
     return {
       key: JSON.stringify([mark.id, identity]), identity, label: mark.label,
+      companion: companion && companion.artifact_name !== first.artifact_name ? {
+        runId: companion.run_id ?? figureRun, name: companion.artifact_name, rows: companion.row_indices,
+      } : undefined,
       runId: first.run_id ?? figureRun, name: first.artifact_name,
       memberUnit: first.member_unit, glottocodeColumn: first.glottocode_column ?? null,
       rows: originalRows(sources.flatMap(source => source.row_indices)),
@@ -105,7 +117,7 @@ function groupedProportions(view: NativeView, figureRun: string, marks: Mark[], 
 export function chartMemberTables(marks: Mark[], figureRun: string, view?: NativeView) {
   if (!marks.length) return [];
   const allMarks = view?.selections ?? marks;
-  const tables = new Map(allMarks.map(mark => [mark, tablesForMark(mark, figureRun)]));
+  const tables = new Map(allMarks.map(mark => [mark, tablesForMark(mark, figureRun, view?.chart.source)]));
   const grouped = view && groupedProportions(view, figureRun, allMarks, tables);
   return marks.flatMap(mark => grouped?.get(mark) ?? tables.get(mark) ?? []);
 }

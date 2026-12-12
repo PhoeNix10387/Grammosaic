@@ -2,6 +2,7 @@ import style from "../../../grammosaic/research/visual_style.json";
 
 // Scientific encodings are independent of the workbench UI theme.
 export const plotColors = style.plot;
+export const categoricalColors = style.categorical;
 export const availabilityColors = style.availability;
 export const effectColors = style.effect;
 export const predictiveColors = style.predictive;
