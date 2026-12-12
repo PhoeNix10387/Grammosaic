@@ -323,9 +323,8 @@ it("builds a multi-input arithmetic formula with named tokens and shares the exa
   );
   expect(screen.getByLabelText("加工输入").textContent).toContain("人口");
   expect(screen.getByRole("button", { name: "降维" })).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("加工工具"), {
-    target: { value: "formula" },
-  });
+  fireEvent.click(screen.getByRole("button", { name: /公式.*输入代号/ }));
+  expect(screen.getByLabelText("加工工具")).toHaveProperty("value", "formula");
   expect(screen.queryByRole("img")).toBeNull();
   expect(
     screen

@@ -76,6 +76,32 @@ const unitNames: Record<string, string> = {
 };
 const pageSize = 20;
 
+function FormationSummary({ stages, single }: { stages: FormationStage[]; single: boolean }) {
+  const usable = stages.find((item) => item.stage === "joint_usable");
+  if (!usable) return null;
+  // Linked and unlinked candidates are not pairs. Compare a paired sample
+  // only with its actual correspondences, and never with a source row count.
+  const before = ["candidate_pairs", "actual_correspondence"]
+    .map((stage) => stages.find((item) => item.stage === stage && item.unit === usable.unit))
+    .find((item) => item && item.count >= usable.count && item.count > 0);
+  const ratio = before && usable.count / before.count;
+  return <div className="formation-summary">
+    <div>
+      <strong>{single ? "有效成员" : "联合可用"} <b>{usable.count.toLocaleString()}</b> {unitNames[usable.unit] ?? usable.unit}</strong>
+      {before && ratio != null && <span>
+        {stageNames[before.stage]} {before.count.toLocaleString()} · 未纳入 {(before.count - usable.count).toLocaleString()} · 有效率 {(ratio * 100).toFixed(1)}%
+      </span>}
+    </div>
+    {ratio != null && <div className="formation-track" aria-hidden="true">
+      <span style={{ width: `${ratio * 100}%` }} />
+    </div>}
+    {usable.unit === "language_society_pair" && <span>
+      {usable.language_count} 种语言 · {usable.society_count} 个社会
+      {usable.total_weight != null && <> · 权重合计 {formatNumber(usable.total_weight)}</>}
+    </span>}
+  </div>;
+}
+
 function RecordIdentity({ record }: { record: FormationRecord }) {
   const {
     location,
@@ -249,9 +275,11 @@ export function CommonSampleFormation({
       {!overviewRead.pending && !overviewRead.error && stages.length === 0 && (
         <p>这份样本没有保存形成记录。</p>
       )}
-      {stages.length > 0 && (
+      {stages.length > 0 && <>
+        <FormationSummary stages={stages} single={single} />
+        <div className="sample-scroll formation-stages">
         <table>
-          <caption>形成阶段</caption>
+          <caption>形成阶段 · 选择阶段核对成员和来源行</caption>
           <colgroup>
             <col />
             <col />
@@ -268,7 +296,7 @@ export function CommonSampleFormation({
           </thead>
           <tbody>
             {stages.map((item, index) => (
-              <tr key={JSON.stringify([item.stage, item.column_id])}>
+              <tr key={JSON.stringify([item.stage, item.column_id])} data-current={selection === index || undefined}>
                 <th scope="row">
                   <button
                     className="text-button"
@@ -296,12 +324,22 @@ export function CommonSampleFormation({
             ))}
           </tbody>
         </table>
-      )}
+        </div>
+      </>}
       {stage && (
         <>
+          {stage.exclusion_counts && Object.keys(stage.exclusion_counts).length > 0 && (
+            <div className="formation-reasons">
+              <span>同一成员可能有多种排除原因</span>
+              {Object.entries(stage.exclusion_counts).map(([reason, count]) =>
+                <strong title={reason} key={reason}>{sampleReason(reason)} {count}</strong>
+              )}
+            </div>
+          )}
           <ReadFeedback label="阶段成员" {...rowsRead} />
           {rows &&
             (rows.length > 0 ? (
+              <div className="sample-scroll formation-members" key={`${selection}:${offset}`}>
               <table>
                 <caption>
                   {single && stage.stage === "joint_usable"
@@ -363,6 +401,7 @@ export function CommonSampleFormation({
                   ))}
                 </tbody>
               </table>
+              </div>
             ) : (
               <p>这个阶段没有成员。</p>
             ))}

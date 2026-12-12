@@ -38,9 +38,10 @@ export function explorationIdentity(reference: ExplorationReference) {
 }
 
 export function materialExploration(ids: string[]): ExplorationReference {
+  const variables = [...new Set(ids)];
   return {
     kind: "exploration",
-    query: { variables: [...new Set(ids)], offset: 0, limit: 100 },
-    reading: { view: "map" },
+    query: { variables, offset: 0, limit: 100 },
+    reading: { view: variables.length > 1 ? "distribution" : "map" },
   };
 }

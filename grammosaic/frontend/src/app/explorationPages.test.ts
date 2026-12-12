@@ -25,3 +25,9 @@ it("distinguishes explicit adopted inputs while sharing reading modes on one pag
     }),
   ).not.toBe(explorationIdentity(pinned));
 });
+
+it("opens joint distribution only for distinct materials", () => {
+  expect(materialExploration(["a", "a"]).reading?.view).toBe("map");
+  expect(materialExploration(["b", "a"]).reading?.view).toBe("distribution");
+  expect(materialExploration(["b", "a"]).query.variables).toEqual(["b", "a"]);
+});

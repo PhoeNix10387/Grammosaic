@@ -26,8 +26,13 @@
   color: var(--color-text-secondary);
   font-size: var(--text-small);
 }
+.exploration-origin span { flex: none; }
 .exploration-origin code {
   font-size: inherit;
+  color: var(--color-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .exploration-object-list {
   grid-area: materials;
@@ -153,7 +158,11 @@
   background: var(--color-surface);
 }
 .exploration-material-operations > button {
-  width: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  font-size: var(--text-small);
   height: 28px;
   justify-content: center;
   border: 0;
@@ -163,7 +172,7 @@
   background: var(--color-selected-surface);
 }
 
-@container (max-width: 850px) {
+@container (max-width: 980px) {
   .exploration-object-bar {
     grid-template-areas: "origin actions" "materials materials" "reading reading";
     gap: 3px 10px;

@@ -70,6 +70,8 @@ export async function readExplorationMap(
   return result;
 }
 
+const recordPageSize = 100;
+
 export function SourceExploration({
   study,
   reference,
@@ -132,8 +134,11 @@ export function SourceExploration({
   const materialFor = (id: string) =>
     selectedMaterials.find((item) => item.id === id) ??
     selectedMaterials.find((item) => item.measurement.id === id);
-  const [sampleDialog, setSampleDialog] = useState<{ ref: string; axes?: string[]; paired: boolean; single: boolean }>();
+  const [sampleDialog, setSampleDialog] = useState<{ ref: string; axes?: string[]; paired: boolean; formation: boolean }>();
   const [page, setPage] = useState<{ focus: string; offset: number }>();
+  const [recordSearch, setRecordSearch] = useState("");
+  const [selectedOnly, setSelectedOnly] = useState(false);
+  const recordScroll = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
   const normalDisplay = useRef<HTMLDivElement>(null);
   const expandedDisplay = useRef<HTMLDivElement>(null);
@@ -148,6 +153,8 @@ export function SourceExploration({
   }, [expanded, displayHost, readingActive, focusIdentity]);
   useEffect(() => {
     setExpanded(false);
+    setRecordSearch("");
+    setSelectedOnly(false);
     setSampleDialog(undefined);
     setActive(undefined);
     setInspectedRow(null);
@@ -185,21 +192,7 @@ export function SourceExploration({
   const [spatialView, setSpatialView] = useState<"map" | "tree" | "split">(
     "split",
   );
-  const [tableRows, setTableRows] = useState<number | null>(null);
-  const container = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!container.current || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.height > 0)
-        setTableRows(
-          Math.max(1, Math.floor((entry.contentRect.height - 205) / 40)),
-        );
-    });
-    observer.observe(container.current);
-    return () => observer.disconnect();
-  }, [readingActive]);
-  const limit =
-    mode === "table" && tableRows != null ? tableRows : materialQuery.limit;
+  const limit = mode === "table" ? recordPageSize : materialQuery.limit;
   const offset =
     page?.focus === focusIdentity ? page.offset : materialQuery.offset;
   const query = materialQuery.variables.length
@@ -253,6 +246,7 @@ export function SourceExploration({
       : []
   );
   const rawValueLabel = (row: ExplorationResult["observations"][number]) => {
+    if (row.raw_value == null) return "—";
     if (typeof row.raw_value === "object") return JSON.stringify(row.raw_value);
     if (
       typeof row.raw_value === "number" &&
@@ -280,18 +274,37 @@ export function SourceExploration({
     (collectionMenu?.key === collectionKey
       ? collectionMenu.options
       : undefined);
-  const rows =
-    useWholePopulation && query
-      ? (fullMap.value?.observations.slice(
-          query.offset,
-          query.offset + query.limit,
-        ) ?? [])
-      : (read.value?.observations ?? []);
-  const hasMore =
-    useWholePopulation && query
-      ? query.offset + rows.length < (fullMap.value?.total ?? 0)
-      : read.value?.has_more;
   const allMapRows = fullMap.value?.observations;
+  const selectedKeys = new Set(selectedObjects);
+  const restrictRows = selectedOnly && selectedKeys.size > 0;
+  const search = recordSearch.trim().toLowerCase();
+  const tableRows = mode === "table" ? allMapRows ?? [] : [];
+  const matches = search ? tableRows.filter((row) =>
+    [row.name, row.object_id, row.glottocode, row.family_name, row.family_root,
+      row.observation_id, row.variable_id, name(explorationColumnId(row))]
+      .some((value) => value?.toLowerCase().includes(search))
+  ) : tableRows;
+  // A missing measurement still has a status row. Keep it beside the
+  // object's other measurements, including repeated source observations.
+  let matching = matches;
+  if (mode === "table" && restrictRows) {
+    const grouped = new Map<string, typeof matches>();
+    for (const row of matches) {
+      if (!selectedKeys.has(row.object_key)) continue;
+      const group = grouped.get(row.object_key);
+      if (group) group.push(row);
+      else grouped.set(row.object_key, [row]);
+    }
+    matching = Array.from(grouped.values()).flat();
+  }
+  const firstRow = Math.min(query?.offset ?? 0, Math.max(0, Math.ceil(matching.length / limit) - 1) * limit);
+  const rows = matching.slice(firstRow, firstRow + limit);
+  useEffect(() => {
+    if (!selectedObjects.length) setSelectedOnly(false);
+  }, [selectedObjects.length]);
+  useLayoutEffect(() => {
+    if (recordScroll.current) recordScroll.current.scrollTop = 0;
+  }, [firstRow, search, restrictRows]);
   const mapRows = useMemo(() => [
     ...new Map(
       (allMapRows ?? []).map((row) => [
@@ -356,11 +369,11 @@ export function SourceExploration({
       });
     } else if (next !== reading) setMode(next);
   };
-  const openSample = () => {
+  const openSample = (formation = false) => {
     const d = overview?.descriptive;
     if (!d?.sample_ref) return;
     setSampleDialog({ref: d.sample_ref, axes: d.pair?.kind === "category_category" ? d.pair.column_ids : undefined,
-      paired: d.basis === "language_equal_paired", single: (d.sample_column_ids ?? d.sample_variables).length === 1});
+      paired: d.basis === "language_equal_paired", formation: formation || (d.sample_column_ids ?? d.sample_variables).length === 1});
   };
   const selectedSample = readingReference.common_sample_ref && selectedPattern && Object.keys(selectedPattern).length === 0
     ? {kind: "common_sample" as const, sample_ref: readingReference.common_sample_ref} : undefined;
@@ -404,7 +417,6 @@ export function SourceExploration({
     () => explorationRangeObjects(overview?.observations ?? [], overview?.topology),
     [overview],
   );
-  const selectedKeys = new Set(selectedObjects);
   const chosenObjects = objects.filter(row => selectedKeys.has(row.object_key));
   const chosenLanguages = chosenObjects.filter(
     (row) => row.unit === "original_language_record",
@@ -488,27 +500,34 @@ export function SourceExploration({
     (row) => `${explorationColumnId(row)}:${row.object_key}` === active,
   );
   const detailRow = inspectedRow ?? selectedRow;
-  const records = overview && (
-    <section className="exploration-observations" aria-label="原观察表">
+  const records = mode === "table" && overview && (
+    <section className="exploration-observations" aria-label="原观察表" data-restricted={restrictRows || undefined}>
       <div className="observation-heading">
-        <span>
-          原观察 <strong>{overview.total.toLocaleString()}</strong>
+        <span role="status">
+          <strong>{matching.length.toLocaleString()}</strong>
+          {restrictRows || search ? ` / ${overview.total.toLocaleString()}` : ""} 行
         </span>
-        <button className="text-button" onClick={() => setWindow("records")}>
+        <input type="search" aria-label="查找原观察" placeholder="对象、语系、变量或编号"
+          value={recordSearch} onChange={(event) => { setRecordSearch(event.target.value); turnPage(0); }} />
+        {selectedKeys.size > 0 && <label>
+          <input type="checkbox" checked={restrictRows} onChange={(event) => {
+            setSelectedOnly(event.target.checked);
+            turnPage(0);
+          }} />
+          仅所选对象（{selectedKeys.size}）
+        </label>}
+        {window !== "records" && <button className="text-button" onClick={() => setWindow("records")}>
           放大数据表
-        </button>
+        </button>}
         <span className="muted">
-          {rows.length ? (query?.offset ?? 0) + 1 : 0}–
-          {rows.length ? (query?.offset ?? 0) + rows.length : 0}
+          {rows.length ? firstRow + 1 : 0}–{firstRow + rows.length}
         </span>
         <button
           className="icon-button"
           aria-label="上一页"
           title="上一页"
-          disabled={pageRead.pending || !query || query.offset === 0}
-          onClick={() =>
-            query && turnPage(Math.max(0, query.offset - query.limit))
-          }
+          disabled={pageRead.pending || firstRow === 0}
+          onClick={() => turnPage(Math.max(0, firstRow - limit))}
         >
           <Icon name="chevron-left" size={16} />
         </button>
@@ -516,25 +535,25 @@ export function SourceExploration({
           className="icon-button"
           aria-label="下一页"
           title="下一页"
-          disabled={pageRead.pending || !hasMore}
-          onClick={() => query && turnPage(query.offset + query.limit)}
+          disabled={pageRead.pending || firstRow + limit >= matching.length}
+          onClick={() => turnPage(firstRow + limit)}
         >
           <Icon name="chevron-right" size={16} />
         </button>
       </div>
-      <div className="observation-table-scroll">
+      <div className="observation-table-scroll" ref={recordScroll}>
         <table>
           <thead>
             <tr>
               {[
                 "选择",
-                ...(query && query.variables.length > 1 ? ["变量"] : []),
                 "对象",
+                ...(query && query.variables.length > 1 ? ["变量"] : []),
                 "语言编码",
                 "语系",
                 "原值",
                 "状态",
-                "原观察",
+                "观察编号",
                 "位置",
               ].map((label) => (
                 <th key={label}>{label}</th>
@@ -545,7 +564,8 @@ export function SourceExploration({
             {rows.map((row, index) => (
               <tr
                 key={`${explorationColumnId(row)}:${row.object_key}:${row.observation_id}:${index}`}
-                aria-selected={selectedObjects.includes(row.object_key)}
+                aria-selected={selectedKeys.has(row.object_key)}
+                data-group-end={restrictRows && rows[index + 1]?.object_key !== row.object_key || undefined}
                 onClick={(event) =>
                   selectObjects(
                     [row.object_key],
@@ -559,14 +579,11 @@ export function SourceExploration({
                   <input
                     type="checkbox"
                     aria-label={`选择对象 ${row.name ?? row.object_id}`}
-                    checked={selectedObjects.includes(row.object_key)}
+                    checked={selectedKeys.has(row.object_key)}
                     onClick={(event) => event.stopPropagation()}
                     onChange={() => selectObjects([row.object_key], "toggle")}
                   />
                 </td>
-                {query && query.variables.length > 1 && (
-                  <td>{name(explorationColumnId(row))}</td>
-                )}
                 <td>
                   <button
                     className="record-select"
@@ -582,11 +599,14 @@ export function SourceExploration({
                     {row.name ?? row.object_id}
                   </button>
                 </td>
-                <td>{row.glottocode ?? "—"}</td>
+                {query && query.variables.length > 1 && (
+                  <td>{name(explorationColumnId(row))}</td>
+                )}
+                <td className="observation-code">{row.glottocode ?? "—"}</td>
                 <td>{row.family_name ?? row.family_root ?? "—"}</td>
-                <td>{rawValueLabel(row)}</td>
-                <td>{availabilityLabel[row.status] ?? row.status}</td>
-                <td>{row.observation_id ?? "无观察"}</td>
+                <td title={JSON.stringify(row.raw_value)}>{rawValueLabel(row)}</td>
+                <td data-gap={row.status === "no_observation" || undefined}>{availabilityLabel[row.status] ?? row.status}</td>
+                <td>{row.observation_id ?? "—"}</td>
                 <td>
                   {row.latitude == null || row.longitude == null
                     ? "位置未知"
@@ -596,6 +616,9 @@ export function SourceExploration({
             ))}
           </tbody>
         </table>
+        {!rows.length && <p role="status">{search || restrictRows
+          ? "没有匹配的记录，请调整筛选条件。"
+          : "当前范围没有观察记录。"}</p>}
       </div>
     </section>
   );
@@ -633,6 +656,14 @@ export function SourceExploration({
           <Icon name="close" size={15} />
         </button>
         <div className="exploration-spatial-links">
+          {mode === "missing" && selectedKeys.size > 0 && (
+            <button className="text-button" onClick={() => {
+              setRecordSearch("");
+              setSelectedOnly(true);
+              turnPage(0);
+              setMode("table");
+            }}>核对所选原行</button>
+          )}
           {mode === "missing" && (usableOnly || points.length > 0 || overview.topology.languages.length > 0) && (
             <button className="text-button" onClick={() => showSpatial("split")}>查看空间分布</button>
           )}
@@ -687,7 +718,7 @@ export function SourceExploration({
             selectObjects(keys, "replace", undefined, selection);
           }}
           onCommonSelection={selectCommonSample}
-          onOpenSample={openSample}
+          onOpenSample={() => openSample()}
           onPatternSelection={(reasons) => {
             selectObjects(
               explorationPatternObjects(
@@ -942,7 +973,14 @@ export function SourceExploration({
             <Icon name="map" size={16} />
             地图与谱系
           </button>
+          <button aria-pressed={mode === "table"} onClick={() => setMode("table")}>
+            <Icon name="table" size={16} />
+            原观察表
+          </button>
         </div>
+      )}
+      {mode === "missing" && overview?.descriptive?.sample_ref && (
+        <button className="text-button" onClick={() => openSample(true)}>查看样本形成</button>
       )}
       {showEncoding && (
         <button type="button" className="icon-button" title="编码解释" aria-label="编码解释"
@@ -1008,7 +1046,6 @@ export function SourceExploration({
   if (!readingActive) return null;
   return (
     <section
-      ref={container}
       onMouseDownCapture={(e) =>
         dragSelectedMark(
           e,
@@ -1223,7 +1260,7 @@ export function SourceExploration({
         </Modal>
       )}
       {sampleDialog && <CommonSampleDialog research={study.server.id} sampleRef={sampleDialog.ref}
-        paired={sampleDialog.paired} axes={sampleDialog.axes ?? undefined} startWithFormation={sampleDialog.single}
+        paired={sampleDialog.paired} axes={sampleDialog.axes ?? undefined} startWithFormation={sampleDialog.formation}
         close={() => setSampleDialog(undefined)} />}
       {window === "selected" && (
         <Modal
@@ -1316,14 +1353,17 @@ export function SourceExploration({
             onClick={() => {
               if (!query || !fullMap.value) return;
               setWindow(null);
+              setRecordSearch("");
+              setSelectedOnly(false);
               setMode("table");
-              const index = fullMap.value.observations.findIndex(
+              const index = fullMap.value.observations.indexOf(detailRow);
+              const target = index >= 0 ? index : fullMap.value.observations.findIndex(
                 (row) =>
                   explorationColumnId(row) === explorationColumnId(detailRow) &&
                   row.object_key === detailRow.object_key,
               );
-              if (index >= 0)
-                turnPage(Math.floor(index / query.limit) * query.limit);
+              turnPage(Math.max(0, target));
+              requestAnimationFrame(() => recordScroll.current?.querySelectorAll("tbody tr")[target % recordPageSize]?.scrollIntoView({ block: "center" }));
             }}
           >
             在原观察表中查看

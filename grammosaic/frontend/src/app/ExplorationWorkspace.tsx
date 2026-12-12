@@ -49,10 +49,13 @@ export function ExplorationWorkspace({
     sampleSources.has("grambank") &&
     sampleSources.has("wals") &&
     sampleSources.has("dplace");
-  const measurement = ids.length === 1 ? materialFor(ids[0])?.measurement : undefined;
-  const source = measurement && cards.find((item) =>
-    item.id === measurement.id && item.sha256 === measurement.sha256,
-  );
+  const sources = ids.flatMap((id) => {
+    const measurement = materialFor(id)?.measurement;
+    const card = measurement && cards.find((item) =>
+      item.id === measurement.id && item.sha256 === measurement.sha256,
+    );
+    return card ? [card.database + " " + card.id.split(":").pop()] : [];
+  });
   const name = (id: string) => materialFor(id)?.name ?? id;
   const changeMaterials = (next: string[]) => {
     if (!next.length) {
@@ -121,8 +124,8 @@ export function ExplorationWorkspace({
       <header className="exploration-object-bar" aria-label="当前观察材料">
         <div className="exploration-origin">
           <span>{pinned ? "固定材料版本" : "研究材料"}</span>
-          {ids.length > 1 ? <span>{ids.length} 项</span> :
-            source && <span>{source.database} · <code>{source.id.split(":").pop()}</code></span>}
+          {ids.length > 1 && <span>{ids.length} 项</span>}
+          {sources.length === ids.length && <code title={sources.join(" × ")}>{sources.join(" × ")}</code>}
         </div>
         <h1 className="exploration-object-list" data-count={ids.length}>
           {ids.map((id) => (
@@ -171,21 +174,21 @@ export function ExplorationWorkspace({
             aria-label="材料操作"
           >
             <button
-              className="icon-button"
+              className="text-button"
               onClick={onProcessing}
               aria-label="加工"
               title="加工"
             >
-              <Icon name="settings" size={15} />
+              <Icon name="settings" size={15} />加工
             </button>
             {onScope && (
               <button
-                className="icon-button"
+                className="text-button"
                 onClick={onScope}
                 aria-label="设置范围"
                 title="设置范围"
               >
-                <Icon name="filter" size={15} />
+                <Icon name="filter" size={15} />范围
               </button>
             )}
           </div>

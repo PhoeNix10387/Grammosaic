@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { useState, type ComponentProps } from "react";
@@ -928,4 +929,35 @@ it("discusses a selected missing pattern with its exact material and keeps joint
       object_keys: ["language:one"],
     }),
   ]);
+});
+
+it("compares the selected object's rows across variables without changing the sample or dropping zeros", () => {
+  const row = { variable_id: "grambank:Y", object_key: "language:one", object_id: "one",
+    name: "First", glottocode: "firs1000", raw_value: 0, observation_id: "r1", status: "usable" };
+  const observations = [
+    row,
+    ...Array.from({length: 100}, (_, i) => ({
+      ...row, object_key: "other" + i, name: "Other", glottocode: "othe1000",
+    })),
+    { ...row, variable_id: "dplace:X", observation_id: null, raw_value: null, status: "no_observation" },
+  ];
+  reader.mockReturnValue({ value: { ...result, observations, total: observations.length }, pending: false });
+  const changed = vi.fn();
+  render(<Reader study={study()} cards={[]} openMaterials={vi.fn()} onReferenceChange={changed}
+    initialReference={{ ...materialReference, object_keys: ["language:one"], reading: {view: "missing"} }} />);
+  fireEvent.click(screen.getByRole("button", { name: "核对所选原行" }));
+  expect(changed.mock.lastCall?.[0]).toMatchObject({
+    query: materialReference.query, object_keys: ["language:one"], reading: { view: "table" },
+  });
+  const table = within(screen.getByRole("region", { name: "原观察表" }));
+  expect(table.getAllByRole("row")).toHaveLength(3);
+  expect(table.getByText("0")).toBeTruthy();
+  expect(table.getByText("无原观察")).toBeTruthy();
+  fireEvent.click(table.getByRole("checkbox", { name: /仅所选对象/ }));
+  fireEvent.click(table.getByRole("button", { name: "下一页" }));
+  expect(table.getByText("101–102")).toBeTruthy();
+  fireEvent.change(table.getByRole("searchbox"), {target: {value: "FIRS1000"}});
+  expect(table.getByText("1–2")).toBeTruthy();
+  expect(table.getAllByText("First")).toHaveLength(2);
+  expect(changed).toHaveBeenCalledTimes(1);
 });

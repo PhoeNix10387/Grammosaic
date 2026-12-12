@@ -51,7 +51,7 @@
 }
 .exploration-toolbar {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -159,6 +159,7 @@
 }
 .observation-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   font-size: 13px;
@@ -170,14 +171,25 @@
 .observation-heading > button:not(.icon-button) {
   padding: 4px;
 }
+.observation-heading input[type="search"] {
+  flex: 1 1 170px;
+  min-width: 0;
+  max-width: 340px;
+  font-size: inherit;
+}
+.observation-heading label { display: flex; align-items: center; gap: 5px; }
+.observation-heading strong, .observation-heading .muted { font-variant-numeric: tabular-nums; }
 .observation-table-scroll {
-  overflow-x: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
   flex: 1;
   min-height: 0;
 }
 .exploration-observations table {
   width: 100%;
-  border-collapse: collapse;
+  min-width: 790px;
+  border-spacing: 0;
+  border-collapse: separate;
   font-size: 13px;
 }
 .exploration-observations th,
@@ -201,6 +213,18 @@
 .exploration-observations tr[aria-selected="true"] {
   background: var(--color-selected-surface);
 }
+.exploration-observations th { background: var(--color-surface-soft); z-index: 2; white-space: nowrap; }
+.exploration-observations :is(th, td):first-child { width: 48px; text-align: center; }
+.exploration-observations :is(th, td):nth-child(2) {
+  position: sticky;
+  left: 0;
+  min-width: 115px;
+  box-shadow: 1px 0 var(--color-border);
+}
+.exploration-observations th:nth-child(2) { z-index: 3; }
+.exploration-observations td:nth-child(2) { background: var(--color-surface); }
+.exploration-observations tr:hover { background: var(--color-surface-soft); }
+.exploration-observations tr:is([aria-selected="true"], :hover) td:nth-child(2) { background: inherit; }
 .exploration-observations .record-select {
   border: 0;
   background: transparent;
@@ -286,3 +310,9 @@
   border-bottom: 1px solid var(--color-border);
   text-align: left;
 }
+
+.exploration-observations[data-restricted] tr[aria-selected="true"]:not(:hover) { background: var(--color-surface); }
+.exploration-observations[data-restricted] tbody tr:not([data-group-end]) td { border-color: transparent; }
+.exploration-observations td[data-gap] { color: var(--color-primary); white-space: nowrap; }
+.exploration-observations input[type="checkbox"] { accent-color: var(--color-primary); }
+.exploration-observations .observation-code { white-space: nowrap; font-variant-numeric: tabular-nums; }

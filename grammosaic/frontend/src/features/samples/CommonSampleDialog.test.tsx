@@ -165,6 +165,7 @@ it("reads frozen details by stage and material, with original records and pagina
     name: "来源记录 · 材料甲",
   });
   expect(screen.getByText("语言等权合计 1")).toBeTruthy();
+  expect(screen.queryByText(/有效率/)).toBeNull();
   expect(
     JSON.parse(String(vi.mocked(request).mock.lastCall?.[1]?.body)),
   ).toEqual({
@@ -238,4 +239,25 @@ it("leaves a preexisting sample readable when it has no formation history", asyn
   expect(screen.getByText("这份样本没有保存形成记录。")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "返回成员" }));
   expect(screen.getByText("wals:eng")).toBeTruthy();
+});
+
+it("opens multi-column formation directly and distinguishes zero from absent cross-tab cells", async () => {
+  vi.mocked(request).mockResolvedValue({
+    sample_ref: "sample:shared", unit: "original_language", count: 2,
+    columns: { a: { name: "甲" }, b: { name: "乙" } },
+    table: {
+      axes: ["a", "b"], row_labels: { x: "X" }, column_labels: { y: "Y", z: "Z", t: "T" },
+      cells: [{ row: "x", column: "y", members: 2 }, { row: "x", column: "z", members: 0 }],
+    },
+    formation: { stages: [
+      { stage: "candidate_pairs", unit: "original_language", count: 8 },
+      { stage: "joint_usable", unit: "original_language", count: 2 },
+    ] },
+  });
+  render(<CommonSampleDialog research="r" sampleRef="sample:shared" axes={["a","b"]} startWithFormation close={vi.fn()} />);
+  expect(await screen.findByText(/未纳入 6 · 有效率 25.0%/)).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "共同样本" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "返回交叉分布" }));
+  const table = within(screen.getByRole("table", { name: "甲 × 乙" }));
+  expect(table.getAllByRole("cell").map(cell => cell.textContent)).toEqual(["2", "0", "—"]);
 });

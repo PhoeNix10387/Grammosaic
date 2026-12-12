@@ -58,6 +58,19 @@ export const operationLabel: Record<string, string> = {
   reduction: "降维",
   code: "代码生成测量",
 };
+const operationHints: Record<string, string> = {
+  category_merge: "把多个原类别合为一组，逐项核对归属。",
+  binary: "选择一个或多个事件类别，其余有效类别记为非事件。",
+  category_order: "按研究需要调整类别的先后顺序。",
+  category_score: "给每个类别指定一个数值，再进行数值计算。",
+  affine: "设置倍数和偏移量，例如将米换算成千米。",
+  numeric: "对正值取自然对数，检查非正值的处理。",
+  bin: "指定分界点，例如按人口规模分组。",
+  formula: "用输入代号写算式，例如用人口除以面积得到密度。",
+  composite: "把多项数值测量合为一个指标，先检查计量单位与方向。",
+  reduction: "在共同有效样本上计算，查看各成分后再选择要保存的结果。",
+};
+
 /** Draw only domain-supplied bins/categories; threshold positions never estimate quantiles. */
 export function TransformDistribution({
   value,
@@ -337,6 +350,12 @@ export function TransformEditor({
   const activeFamily =
     (reductionOnly ? "reduction" : family) ||
     (inputs.length > 1 ? "combine" : numeric ? "numeric" : "category");
+  const operations = {
+    category: ["category_merge", "binary", "category_order", "category_score"],
+    numeric: ["affine", "numeric", "bin"],
+    combine: ["formula", "composite"],
+    reduction: ["reduction"],
+  }[activeFamily];
   const reductionAlgorithm = inputs.every((input) => input.numeric)
     ? "pca"
     : inputs.every((input) => !input.numeric)
@@ -534,14 +553,7 @@ export function TransformEditor({
             onChange={(e) => chooseOperation(e.target.value)}
           >
             <option value="">加工…</option>
-            {(activeFamily === "category"
-              ? ["category_merge", "binary", "category_order", "category_score"]
-              : activeFamily === "numeric"
-                ? ["affine", "numeric", "bin"]
-                : activeFamily === "reduction"
-                  ? ["reduction"]
-                  : ["formula", "composite"]
-            ).map((kind) => (
+            {operations.map((kind) => (
               <option key={kind} value={kind}>
                 {operationLabel[kind]}
               </option>
@@ -584,6 +596,21 @@ export function TransformEditor({
           </button>
         )}
       </div>
+      {!operation && !!inputs.length && (
+        <section className="transform-start" aria-label="选择加工工具">
+          <p>想怎样处理这{inputs.length}项输入？</p>
+          {operations.map((kind) => (
+            <button key={kind} type="button" onClick={() => chooseOperation(kind)}>
+              <strong>{operationLabel[kind]}</strong>
+              <span>{kind === "formula" && inputs.length === 1
+                ? "用 x1 表示输入，例如用 x1 * 100 换算比例。"
+                : operationHints[kind]}</span>
+              <Icon name="chevron-right" size={16} />
+            </button>
+          ))}
+          <small>选择工具后可先编辑参数。生成的变量单独存入材料架，保留原始输入。</small>
+        </section>
+      )}
       {operation && (
         <>
           <div className="transform-estimation-context">

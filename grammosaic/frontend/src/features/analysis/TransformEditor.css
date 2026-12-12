@@ -564,3 +564,28 @@
   gap: 8px;
   padding: 4px 0;
 }
+
+.transform-start {
+  max-width: 46rem;
+  margin-block: 20px;
+}
+.transform-start p { font-weight: 600; margin: 0 0 12px; }
+.transform-start button {
+  display: grid;
+  grid-template-columns: minmax(6em, 23%) 1fr auto;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  padding: 16px 8px;
+  text-align: start;
+  white-space: normal;
+  color: var(--color-text-secondary);
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0;
+  background: transparent;
+  line-height: 1.6;
+}
+.transform-start button:is(:hover, :focus-visible) { background: var(--color-surface-soft); }
+.transform-start strong, .transform-start svg { color: var(--color-primary); }
+.transform-start small { display: block; margin-top: 16px; color: var(--color-text-secondary); }
