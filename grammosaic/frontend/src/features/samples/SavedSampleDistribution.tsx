@@ -262,7 +262,7 @@ function Distribution({
   return (
     <section ref={preview.section} className="saved-sample" aria-label="样本分布">
       <header>
-        <button onClick={back}>← 返回{origin}</button>
+        <button autoFocus={origin === "数表"} onClick={back}>← 返回{origin}</button>
         <div className="saved-sample-heading">
           <h3>{selectedTitle || title}</h3>
           {sourceLabel !== (selectedTitle || title) && <span>{sourceLabel}</span>}

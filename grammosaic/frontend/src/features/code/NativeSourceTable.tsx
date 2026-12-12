@@ -5,7 +5,7 @@ import {
   requestResearchAttachment,
 } from "../../shared/ResearchElement";
 import { CodeArtifactPreview } from "./CodeArtifactPreview";
-import type { BoundTable } from "./chartMemberTables";
+import type { BoundTable, TableExploration } from "./chartMemberTables";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 
 export function NativeSourceTable({
@@ -17,6 +17,7 @@ export function NativeSourceTable({
   expanded,
   onExpand,
   onReference,
+  onExplore,
   children,
 }: {
   researchId: string;
@@ -26,6 +27,7 @@ export function NativeSourceTable({
   expanded?: boolean;
   onExpand?: (open: boolean) => void;
   onReference?: (reference: ResearchObjectReference | null) => void;
+  onExplore?: (sample: TableExploration, trigger: HTMLButtonElement) => void;
   children?: ReactNode;
   member?: BoundTable & { key: string; glottocodeColumn?: string | null; label?: string; scopeLabel?: string; memberUnit?: string | null;
     companion?: BoundTable; groups?: {label: string; rows: number[]}[] };
@@ -132,6 +134,10 @@ export function NativeSourceTable({
             visibleRowIndices={target?.rows}
             companion={target?.scopeLabel ? undefined : target?.companion}
             groups={target?.scopeLabel ? undefined : target?.groups}
+            onExplore={onExplore && ((sample, trigger) => {
+              const label = [target?.label, target?.scopeLabel, sample.label].filter(Boolean).join(" · ");
+              onExplore({ ...sample, label }, trigger);
+            })}
             onReference={onReference}
             glottocodeColumn={target?.glottocodeColumn}
             memberUnit={target?.memberUnit ?? undefined}

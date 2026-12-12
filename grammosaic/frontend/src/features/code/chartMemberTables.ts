@@ -3,6 +3,17 @@ import type { NativeView } from "../../shared/api/code";
 type Mark = NonNullable<NativeView["selections"]>[number];
 type Scope = {label: string; rows: number[]};
 export type BoundTable = { runId: string; name: string; rows: number[] };
+export type TableExploration = {
+  runId: string;
+  name: string;
+  rows?: number[];
+  glottocodeColumn?: string;
+  memberUnit?: string;
+  groups?: Scope[];
+  companion?: BoundTable;
+  tableText?: string;
+  label?: string;
+};
 type Proportion = {numerator?: number[]; denominator?: number[]};
 type MemberTable = {
   key: string; identity: string; label: string; runId: string; name: string;

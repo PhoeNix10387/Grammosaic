@@ -912,7 +912,18 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
     expect(await screen.findByRole("cell", {name: "third"})).toBeTruthy();
     expect(screen.queryByRole("cell", {name: "omitted"})).toBeNull();
     fireEvent.click(screen.getByRole("checkbox", {name: "选择第 3 条记录"}));
-    expect(screen.getByRole("button", {name: "探索勾选的 1 条"})).toBeTruthy();
+    const explore = screen.getByRole("button", {name: "探索勾选的 1 条"});
+    geography.mockResolvedValueOnce(new Response(JSON.stringify({
+      records: 1, unidentified_records: 0, points: [], topology: {languages: [], language_count: 1},
+    })));
+    fireEvent.click(explore);
+    await screen.findByText("1 种语言 · 范围内 1 条记录（记录单位为语言）");
+    expect(screen.getByRole("region", { name: "样本分布" }).closest(".native-code-view")).toBeNull();
+    expect(screen.queryByRole("region", { name: "原始数表" })).toBeNull();
+    expect(JSON.parse(String(geography.mock.lastCall?.[1]?.body))).toEqual([2]);
+    fireEvent.click(screen.getByRole("button", { name: "← 返回数表" }));
+    await waitFor(() => expect(document.activeElement).toBe(explore));
+    expect((screen.getByRole("checkbox", {name: "选择第 3 条记录"}) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole("button", {name: "询问助手"}));
     fireEvent.click(screen.getByRole("checkbox", {name: "选择第 1 条记录"}));
     expect(attach.mock.lastCall?.[0].detail).toEqual({

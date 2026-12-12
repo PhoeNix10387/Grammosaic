@@ -8,7 +8,7 @@ import {
   requestResearchAttachment,
 } from "../../shared/ResearchElement";
 import { csvRows } from "./csvRows";
-import type { BoundTable } from "./chartMemberTables";
+import type { BoundTable, TableExploration } from "./chartMemberTables";
 export { csvRows } from "./csvRows";
 
 export function CodeArtifactPreview({
@@ -20,6 +20,7 @@ export function CodeArtifactPreview({
   runId,
   rowIndices,
   onReference,
+  onExplore,
   locateSelection = false,
   visibleRowIndices,
   companion,
@@ -43,6 +44,7 @@ export function CodeArtifactPreview({
   glottocodeColumn?: string | null;
   memberUnit?: string;
   onReference?: (reference: ResearchObjectReference | null) => void;
+  onExplore?: (sample: TableExploration, trigger: HTMLButtonElement) => void;
 }) {
   const [selected, setSelected] = useState<number[]>(rowIndices ?? []);
   const [distribution, setDistribution] = useState<{path: string; rows?: number[]; subset: boolean}>();
@@ -111,7 +113,18 @@ export function CodeArtifactPreview({
         {selectable && (
           <div className="code-table-selection" aria-label="数表对象选择">
             {path && !invalidSelection && (!filter || chosen.length > 0) && (
-              <button onClick={() => setDistribution({path, rows: chosen.length ? [...chosen] : visibleRowIndices, subset: !!chosen.length})}>
+              <button onClick={(event) => {
+                const rows = chosen.length ? [...chosen] : visibleRowIndices;
+                if (onExplore) {
+                  onExplore({
+                    runId: runId!, name, rows, glottocodeColumn: glottocodeColumn!, memberUnit,
+                    tableText: text,
+                    groups: chosen.length || !groups?.length ? undefined : groups,
+                    companion: chosen.length ? undefined : companion,
+                    label: chosen.length ? `已勾选 ${chosen.length} 条记录` : undefined,
+                  }, event.currentTarget);
+                } else setDistribution({path, rows, subset: !!chosen.length});
+              }}>
                 {chosen.length ? `探索勾选的 ${chosen.length} 条` : visibleRows ? "探索成员分布" : "探索整表分布"}
               </button>
             )}

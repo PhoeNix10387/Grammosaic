@@ -11,7 +11,7 @@ import {
 } from "../../shared/api/code";
 import { askAboutSelection, dragSelectedMark, ResearchElement, requestResearchAttachment } from "../../shared/ResearchElement";
 import { NativeChartEditor } from "./NativeChartEditor";
-import { chartMemberTables, memberScopes, type BoundTable } from "./chartMemberTables";
+import { chartMemberTables, memberScopes, type TableExploration } from "./chartMemberTables";
 import { NativeSourceTable } from "./NativeSourceTable";
 import { FigureTools } from "./FigureTools";
 import { Icon } from "../../shared/Icon";
@@ -186,11 +186,9 @@ export function NativeCodeView({
   onObjects?: (members: ObjectSelection[]) => void;
   onReference?: (reference: ResearchObjectReference | null) => void;
 }) {
-  const [distribution, setDistribution] = useState<{
-    key: string; runId: string; name: string; glottocodeColumn?: string; rows?: number[]; label?: string;
-    memberUnit?: string; groups?: {label: string; rows: number[]}[]; initialGroup?: string;
-    companion?: BoundTable;
-  }>();
+  const [distribution, setDistribution] = useState<TableExploration & { key: string; initialGroup?: string }>();
+  const distributionTrigger = useRef<HTMLButtonElement>(null);
+  const chartExploreButton = useRef<HTMLButtonElement>(null);
   const [memberKey, setMemberKey] = useState<string>();
   const [scopeChoice, setScopeChoice] = useState<{table: string; scope: string}>();
   const [editing, setEditing] = useState(false);
@@ -356,12 +354,19 @@ export function NativeCodeView({
   if (error) return <p role="alert">图形读取失败：{error}</p>;
   if (!value) return <p role="status">正在读取原生图形…</p>;
   const spatial = !draft && distribution?.key === artifactKey ? <SavedSampleDistribution
-    title={value.title} origin="图表"
+    title={value.title} origin={tableOpen ? "数表" : "图表"}
     path={tableDistributionPath(run.research_id, distribution.runId, distribution.name, distribution.glottocodeColumn)}
     source={{researchId: run.research_id, runId: distribution.runId, name: distribution.name}}
     companion={distribution.companion}
+    tableText={distribution.tableText}
     rows={distribution.rows} memberUnit={distribution.memberUnit} groups={distribution.groups} initialGroup={distribution.initialGroup} scopeLabel={distribution.label}
-    onReference={onReference} back={() => setDistribution(undefined)} /> : null;
+    onReference={onReference} back={() => {
+      setDistribution(undefined);
+      requestAnimationFrame(() => {
+        (distributionTrigger.current ?? chartExploreButton.current ?? svg.current)?.focus({ preventScroll: true });
+        distributionTrigger.current = null;
+      });
+    }} /> : null;
   const { chart, columns, rows } = value;
   const column = (name?: string | null) => (name ? columns.indexOf(name) : -1);
   const xi = column(chart.x),
@@ -751,7 +756,7 @@ export function NativeCodeView({
         </div>
         {!draft && !spatial && <FigureTools slot={figureToolbar}>
           {!editing && ((member?.glottocodeColumn && scope?.rows.length > 0) || canExplorePlot) && (
-            <button onClick={() => setDistribution(member ? {
+            <button ref={chartExploreButton} onClick={() => setDistribution(member ? {
               key: artifactKey, runId: member.runId, name: member.name,
               glottocodeColumn: member.glottocodeColumn ?? undefined, memberUnit: member.memberUnit ?? undefined,
               rows: scope.rows, label: scope.key === "all" ? member.label : `${member.label}（${scope.label}）`,
@@ -812,6 +817,10 @@ export function NativeCodeView({
           rowIndices={selectedSourceRowIndices}
           expanded={tableOpen}
           onExpand={setTableOpen}
+          onExplore={(sample, trigger) => {
+            distributionTrigger.current = trigger;
+            setDistribution({ ...sample, key: artifactKey });
+          }}
           onReference={spatial ? undefined : onReference}
           member={member && {...member, key: JSON.stringify([member.key, scope.key]),
             rows: scope.rows, scopeLabel: scope.key === "all" ? undefined : scope.label}}
