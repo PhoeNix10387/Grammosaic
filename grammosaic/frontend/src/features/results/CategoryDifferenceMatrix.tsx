@@ -163,6 +163,8 @@ export function CategoryDifferenceMatrix({
     select(cells, mode);
   };
   const [keyboardCell, setKeyboardCell] = useState<string>();
+  const preview = keyboardCell && lookup.get(keyboardCell);
+  const axisLabel = (code: string) => levels.find((level) => level.code_id === code)?.label ?? code;
   const tabTarget = [keyboardCell, current && cellKey(current)].find(key => key && lookup.has(key))
     ?? lookup.keys().next().value;
   const selectionKeys = selectedCells && new Set(selectedCells.map(cellKey));
@@ -206,6 +208,13 @@ export function CategoryDifferenceMatrix({
               : `已估计的 ${pairs.length} 对类别差异，其逐项 95% 后验区间均包含零，方向仍不确定。`}
           </p>
         )}
+        <div className="matrix-keyboard-hint">
+          {preview && <span aria-hidden="true" className="matrix-preview">
+            {axisLabel(preview.to_code_id)} − {axisLabel(preview.from_code_id)} · {points(preview.posterior.median)} 个百分点
+            {" "}· 95% 区间 [{points(preview.posterior.q025)}, {points(preview.posterior.q975)}] 个百分点
+          </span>}
+          <span className="matrix-shortcuts">方向键逐格预览 · Enter 选定 · Shift + Enter 加选</span>
+        </div>
         <div
           className="category-matrix-scroll"
           aria-label="浏览完整概率差矩阵"
@@ -406,7 +415,7 @@ export function CategoryDifferenceMatrix({
         </div>
         {missing && (
           <p className="category-matrix-note">
-            部分方向未保存；空缺不由类别概率相减补算。
+            部分方向未保存。空缺不由类别概率相减补算。
           </p>
         )}
       </div>

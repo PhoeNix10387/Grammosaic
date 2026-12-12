@@ -655,10 +655,11 @@ it("handles empty runs and absent figures without selecting an unrelated result"
     refresh: vi.fn(),
     onOpen,
   };
-  const view = render(<CodeRunsPanel {...props} runs={[]} />);
-  expect(
-    screen.getByText("尚无研究产物。已有结果图形与数表会在这里呈现。"),
-  ).toBeTruthy();
+  const view = render(<CodeRunsPanel {...props} runs={[]} emptyAction={<button>核对分析方案</button>} />);
+  expect(screen.getByRole("heading", {name: "尚无图表与数表"})).toBeTruthy();
+  expect(screen.getByRole("button", {name: "核对分析方案"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: "刷新产物"}));
+  expect(props.refresh).toHaveBeenCalledTimes(1);
   expect(onOpen).not.toHaveBeenCalled();
   view.rerender(
     <CodeRunsPanel {...props} runs={[{ ...run, artifacts: [] }]} />,

@@ -312,3 +312,14 @@ it("publishes a model reference only for the exact original plan, input and resu
     expect(screen.getByLabelText("当前模型引用").textContent).toBe("null");
   }
 });
+
+it("returns to the saved plan from an empty execution list without starting work", () => {
+  const props = fixtures({ ...analysis, relationship_plan_ids: [], code_run_ids: [] });
+  render(<Harness props={props} />);
+  fireEvent.click(screen.getByRole("button", { name: "运行记录" }));
+  expect(screen.getByRole("heading", { name: "还没有计算记录" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "核对方案" }));
+  expect(screen.getByRole("article", { name: "助手保存的方案" })).toBeTruthy();
+  expect(props.onOpenCode).not.toHaveBeenCalled();
+  expect(props.onOpenJob).not.toHaveBeenCalled();
+});

@@ -156,12 +156,13 @@ it("shows the frozen groups where a selected endpoint extrapolates", () => {
   render(<ContinuousProbabilityExplorer value={value} variable="x" />);
   const difference = screen.getByRole("status", { name: "Q25 至 Q75 概率差" });
   const card = difference.closest(".continuous-difference-card") as HTMLElement;
+  expect(within(card).getByText(/5 种语言 · 6 条社会贡献 · 权重和 5/)).toBeTruthy();
   expect(within(card).getByText(/1 个分组至少一端在组内范围外/)).toBeTruthy();
   const summary = within(card).getByText("Q25 与 Q75 的观察支持");
   summary.closest("details")!.open = true;
   expect(screen.getByText("组内观察范围不能保证联合支持。")).toBeTruthy();
   expect(
-    screen.getByRole("row", { name: /语系 · f 5 10 至 40 范围内 范围外/ }),
+    screen.getByRole("row", { name: /语系 · f 5 6 5 10 至 40 范围内 范围外/ }),
   ).toBeTruthy();
 });
 

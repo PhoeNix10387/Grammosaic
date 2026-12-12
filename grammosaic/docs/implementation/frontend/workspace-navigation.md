@@ -14,6 +14,8 @@
 
 [地理与谱系](../../../frontend/src/features/samples/SpatialWorkbench.tsx)观察两个图形共用的真实容器。每幅图至少有 384 × 320 CSS 像素且能容纳分隔线时允许并列。放不下时保留最近操作的一侧。若用户没有另选单图，空间恢复后重新并列。调整容器大小时地图按投影比例换算中心，谱系保持已操作过的缩放倍率。连续坐标图根据容器调整绘图区，类别图按行数增长，过窄时可在图内滚动。
 
+[类别概率矩阵](../../../frontend/src/features/results/CategoryDifferenceMatrix.tsx)以列为目标、行为参照。方向键只移到同一行或列的下一个已保存方向，Enter 选定，Shift + Enter 加选。选区上方的[当前比较](../../../frontend/src/features/results/CategoryProbabilityExplorer.tsx)固定使用已保存的差值和分位数。区间图在同一解释变量内共用以零为中心的刻度，区间位置用转换和显示舍入前的端点判断。两端的观察量、贡献数和权重和按保存的观察支持分别读取，缺少的端点标为未保存。[连续测量](../../../frontend/src/features/results/ContinuousProbabilityExplorer.tsx)保留 Q25、Q75 和观察范围的原单位。
+
 [原生图](../../../frontend/src/features/code/NativeCodeView.tsx)以运行、产物和选区标识定位图上读数。连续坐标图可给单一选中项、原文强调项或唯一有成员绑定的对象加引线，要求只能解析到一个点，且标注有空间避开其他点。数值和单位来自绘图数据与轴定义。缺少可信分母时不从百分比倒推次数。打开[成员表](../../../frontend/src/features/code/NativeSourceTable.tsx)后原图保持挂载，表与图分开记录选择。由原图或成员表进入分布时都使用整块工作区，入口决定返回目标。从表格进入时沿用已读取的原表和源文件行号，返回时保留勾选、滚动位置和入口焦点。
 
 [样本分布](../../../frontend/src/features/samples/SavedSampleDistribution.tsx)的地图、分类、配对和成员视图共用选择。空间视图以语言为单位，表格与配对保留零基原行号。若一种语言对应多条原行，勾选单行只引用该行。切换视图保留地图和分类的阅读位置，切换来源范围清空临时选择。未定位记录仍可在成员表核查。

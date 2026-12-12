@@ -280,7 +280,7 @@ export function ContinuousProbabilityExplorer({
             <p>
               整体观察范围 {formatNumber(support.total.observed_min)} 至{" "}
               {formatNumber(support.total.observed_max)} {curve.unit} ·{" "}
-              {support.total.languages} 种语言。
+              {support.total.languages} 种语言 · {support.total.observations} {support.observation_unit === "language" ? "条语言观察" : "条社会贡献"} · 权重和 {formatNumber(support.total.weight_sum)}。
               {
                 supportGroups.filter(
                   (item) => !item.q25_in_range || !item.q75_in_range,
@@ -300,8 +300,10 @@ export function ContinuousProbabilityExplorer({
                     value: (item) => `${item.scope} · ${item.name}`,
                   },
                   { label: "语言数", value: (item) => item.languages },
+                  { label: support.observation_unit === "language" ? "语言观察数" : "社会贡献数", value: (item) => item.observations },
+                  { label: "权重和", value: (item) => item.weight_sum },
                   {
-                    label: "观察范围",
+                    label: `观察范围（${curve.unit}）`,
                     value: (item) =>
                       `${formatNumber(item.observed_min)} 至 ${formatNumber(item.observed_max)}`,
                   },

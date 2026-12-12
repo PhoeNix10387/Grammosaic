@@ -775,3 +775,12 @@ button.result-reading-action:hover {
   outline: 2px solid var(--color-emphasis);
   outline-offset: 2px;
 }
+
+.probability-zero-reading {
+  display: inline-block;
+  margin-inline-start: 8px;
+  color: var(--color-plot-ink);
+  font-size: var(--text-small);
+  font-weight: 600;
+  white-space: nowrap;
+}

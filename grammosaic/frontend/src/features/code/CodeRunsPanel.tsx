@@ -728,6 +728,7 @@ export function CodeRunsPanel({
   busy,
   error,
   refresh,
+  emptyAction,
   reading,
   runOverview = false,
   onOpen,
@@ -751,6 +752,7 @@ export function CodeRunsPanel({
   busy: boolean;
   error: string;
   refresh: () => void;
+  emptyAction?: ReactNode;
   runOverview?: boolean;
   reading?: {
     run_id: string;
@@ -985,11 +987,18 @@ export function CodeRunsPanel({
         active &&
         !busy &&
         !error && (
-          <p>
-            {reading
-              ? "这份研究产物尚未载入，请刷新。"
-              : "尚无研究产物。已有结果图形与数表会在这里呈现。"}
-          </p>
+          <div className="analysis-start">
+            {reading ? (
+              <p>这份研究产物尚未载入，请刷新。</p>
+            ) : (
+              <>
+                <h3>尚无图表与数表</h3>
+                <p>可在研究助手中说明想核对的分组和读数，例如「按语系列出各组有效语言数，并保留原始记录」。</p>
+                {emptyAction}
+              </>
+            )}
+            <button className="text-button" onClick={refresh}>刷新产物</button>
+          </div>
         )
       )}
     </section>
