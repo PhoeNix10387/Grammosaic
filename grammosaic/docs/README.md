@@ -14,6 +14,7 @@
 
 各计划记录开发范围和验收条件。
 
+- [前端重设计方案与实施计划](plans/frontend-redesign.md)
 - [样本分析与缺失研究](plans/sample-analysis.md)
 - [研究级代码工作区](plans/code-workspace.md)
 - [托管会话与研究工作区重构](plans/hosted-conversations.md)
