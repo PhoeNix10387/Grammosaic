@@ -61,7 +61,10 @@ function readLayout(id: string, width: number): Layout {
   } catch {
     /* Browser storage may be unavailable; the panel remains usable. */
   }
-  return { placement: "floating", width };
+  return {
+    placement: id === "workspace-assistant" ? "right" : id === "workspace-materials" ? "left" : "floating",
+    width,
+  };
 }
 
 /** Auxiliary windows retain their children while the app sidebar controls visibility. */
@@ -91,7 +94,7 @@ export function WorkspacePanel({
   floatingHeaderActions?: ReactNode;
 }) {
   const [layout, setLayout] = useState<Layout>(() =>
-    readLayout(id, side === "left" ? 300 : 380),
+    readLayout(id, side === "left" ? 300 : id === "workspace-assistant" ? 344 : 380),
   );
   const [position, setPosition] = useState<{ x: number; y: number }>();
   const [zIndex, setZIndex] = useState(22);

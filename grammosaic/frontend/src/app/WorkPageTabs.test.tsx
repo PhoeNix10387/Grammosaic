@@ -72,3 +72,17 @@ it("switches groups with arrow keys and labels all mounted readers", () => {
       document.getElementById(`workspace-tab-${page.id}`)?.textContent,
     ).toContain(page.title);
 });
+it("returns across groups and skips pages that were closed in the meantime", () => {
+  const close = vi.fn();
+  const page = (active: string, open = pages) => (
+    <WorkPageTabs pages={open} active={active} onSelect={vi.fn()} onClose={close} />
+  );
+  const view = render(page("analysis"));
+  view.rerender(page("first"));
+  view.rerender(page("second", pages.slice(1)));
+  fireEvent.click(screen.getByRole("button", {name:"收起变量探索 2"}));
+  expect(close).toHaveBeenCalledWith("second", "analysis");
+  view.rerender(page("analysis", pages.slice(2)));
+  fireEvent.click(screen.getByRole("button", {name:"收起分析甲"}));
+  expect(close).toHaveBeenCalledWith("analysis", "overview");
+});

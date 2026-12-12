@@ -2,6 +2,8 @@ import { groupProgress, GroupProgressContext } from "../features/analysis/groupP
 import { useAssistantExpansion } from "../features/assistant/useAssistantExpansion";
 import fieldNotes from "../assets/field-notes.webp";
 import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
+import { WorkspaceNavigation } from "./WorkspaceNavigation";
+import { analysisPageTitles } from "./workPageTitles";
 import { useHistoryCatalog, useResearchPath } from "../features/research-history/useResearchPath";
 import { bagMaterials, measurementExcluded } from "../shared/materials";
 import { Icon } from "../shared/Icon";
@@ -62,7 +64,6 @@ import {
   requestResearchAttachment,
   allowResearchAttachmentDrop,
   dropResearchAttachment,
-  hasResearchElementDrag,
   type ResearchAttachment,
 } from "../shared/ResearchElement";
 import {
@@ -188,6 +189,13 @@ export function Workspace({
   const [visualizationError, setVisualizationError] = useState("");
   const [choicesOpen, setChoicesOpen] = useState(false);
   const [assistantExpanded, setAssistantExpanded] = useAssistantExpansion();
+  const [focused, setFocused] = useState(false);
+  const workStatusHome = useRef<HTMLDivElement>(null);
+  const setAssistantOpen = (open: boolean) => {
+    if (open) setFocused(false);
+    study.updateContext({ inspector_collapsed: !open });
+  };
+  const assistantOpen = !focused && !study.context.inspector_collapsed;
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [commonSample, setCommonSample] = useState<string>();
   const [reportOpen, setReportOpen] = useState(false);
@@ -349,8 +357,7 @@ export function Workspace({
         ? { active_exploration_id: null }
         : {}),
     };
-    if (activeTab === id) navigateDisplay({ ...patch, center: "overview" });
-    else study.updateContext(patch);
+    study.updateContext(patch);
   };
   const returnFromProcessing = (source?: string | null) =>
     navigateDisplay(
@@ -1060,7 +1067,7 @@ export function Workspace({
     const attach = (event: Event) => {
       const request = (event as CustomEvent<ResearchAttachment>).detail;
       setAttachmentRequest(request);
-      study.updateContext({ inspector_collapsed: false });
+      setAssistantOpen(true);
     };
     window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
     return () => window.removeEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
@@ -1071,7 +1078,7 @@ export function Workspace({
         ? old
         : [...old, structuredClone(value)],
     );
-    study.updateContext({ inspector_collapsed: false });
+    setAssistantOpen(true);
   };
   const [visibleReferences, setVisibleReferences] = useState<
     Record<string, ResearchObjectReference | null>
@@ -1082,7 +1089,7 @@ export function Workspace({
   const openDiscussion = (id: string, questionId?: string) => {
     setNewDiscussion(false);
     setRequestedTask({ id, questionId });
-    study.updateContext({ inspector_collapsed: false });
+    setAssistantOpen(true);
   };
   const [requestedJob, setRequestedJob] = useState<RelationshipJob>();
   useEffect(() => {
@@ -1267,6 +1274,7 @@ export function Workspace({
     const run = codeRuns.runs.find((item) => item.id === chart.run_id);
     return run?.artifacts?.find((item) => item.name === chart.artifact_name)?.view?.title || analysis.title;
   }
+  const titles = analysisPageTitles(study.server, codeRuns.runs, readingTitle);
   const navigationItems: WorkPage[] = [
     ...comparisonPages.map(id => ({ id: "comparison:" + id, title: "共同样本模型比较", tooltip: study.server.delegations?.find(d => d.preparation_job_id === id)?.comparison_plan?.title, group: "analyses" as const })),
     ...openCoverageIds.map(id => ({ id: "coverage:" + id, title: "共同样本", tooltip: assistance.tasks.find(t => t.id === id)?.question, group: "materials" as const })),
@@ -1299,11 +1307,11 @@ export function Workspace({
         ]
       : []),
     ...openAnalyses.map((page) => {
-      const title = readingTitle(page);
+      const title = titles.get(page.id) ?? page.title;
       return {
         ...page,
         title,
-        tooltip: title !== page.title && readingForOpen(page).results_view === "code" ? page.title : undefined,
+        tooltip: title !== page.title ? page.title : page.question || undefined,
         group: "analyses" as const,
         type: "分析",
       };
@@ -1335,7 +1343,7 @@ export function Workspace({
     } else openAnalysis(openAnalyses.find((page) => page.id === id)!);
   };
   const tabNavigation = (
-    <div className="research-page-navigation">
+    <div className="research-page-navigation" hidden={focused || (!navigationItems.length && !history.canReturn)}>
       {[
         ...processingPages,
         ...visibleAnalyses,
@@ -1366,7 +1374,7 @@ export function Workspace({
           }
           else if (explorationPages.some((page) => page.id === id))
             closeExploration(id);
-          else if (id === "candidates") closeCandidates();
+          else if (id === "candidates") setCandidatePageOpen(false);
           else if (id === "reading") {
             setSavedStandalone(undefined);
             setStandalone(undefined);
@@ -1386,26 +1394,8 @@ export function Workspace({
           if (activeTab === id) selectWorkPage(fallback);
         }}
       />
-      <button
-        className={`workspace-follow ${following ? "is-following" : ""}`}
-        aria-pressed={following}
-        title={
-          following
-            ? "正在跟随已保存的研究成果；点击暂停"
-            : "返回最新成果并继续跟随"
-        }
-        onClick={() => (following ? pauseFollowing() : resumeFollowing())}
-      >
-        <Icon name={following ? "pause" : "play"} size={14} />
-        跟随助手
-      </button>
     </div>
   );
-  const closeCandidates = () => {
-    setCandidatePageOpen(false);
-    if (activeTab === "candidates")
-      navigateDisplay({ center: "overview", reader: null });
-  };
   const candidateTask =
     assistance.tasks.find((task) => task.id === context.candidates?.task_id) ??
     latestCandidates;
@@ -1415,7 +1405,8 @@ export function Workspace({
   return (
     <GroupProgressContext.Provider value={analysisGroups}>
     <ModalAssistantProvider
-      homeCollapsed={!!context.inspector_collapsed}
+      homeCollapsed={!assistantOpen}
+      workStatusHome={workStatusHome}
       assistant={assistant}
       discussionRequest={requestedTask}
       attachmentRequest={attachmentRequest}
@@ -1457,7 +1448,15 @@ export function Workspace({
       }
     >
       <div
-        className="app-shell"
+        className="app-shell research-shell"
+        data-focused={focused || undefined}
+        onKeyDown={(event) => {
+          if (!focused || event.key !== "Escape" || event.defaultPrevented ||
+              event.nativeEvent.isComposing || (event.target as Element).closest("dialog, [role=menu]")) return;
+          event.preventDefault();
+          setFocused(false);
+          document.getElementById("workspace-focus")?.focus();
+        }}
         data-view-saving={study.viewPending || undefined}
         onPointerDownCapture={(event) => {
           if (
@@ -1493,7 +1492,7 @@ export function Workspace({
                 >
                   <Icon name="chart" />
                   <span>
-                    <strong>{analysis.title}</strong>
+                    <strong>{titles.get(analysis.id) ?? analysis.title}</strong>
                     {analysis.question && <small>{analysis.question}</small>}
                   </span>
                   <Icon name="arrow-right" />
@@ -1610,122 +1609,37 @@ export function Workspace({
             }}
           />
         )}
-        <aside className="workspace-sidebar" aria-label="工作台导航">
-          <button
-            className="sidebar-button"
-            aria-label="我的研究／新研究"
-            title="我的研究／新研究"
-            aria-haspopup="dialog"
-            onClick={() =>
-              run(async () => {
-                await study.flush();
-                choose();
-              })
-            }
-          >
-            <Icon name="folder" size={18} />
-            <span aria-hidden="true">研究</span>
-          </button>
-          <span className="sidebar-divider" />
-          <button
-            id="workspace-history-toggle"
-            className="sidebar-button"
-            aria-label="研究历程"
-            title="研究历程"
-            aria-controls="workspace-panel-overview"
-            aria-haspopup="dialog"
-            aria-expanded={history.isOpen}
-            onClick={history.open}
-          >
-            <Icon name="tree" size={18} />
-            <span aria-hidden="true">历程</span>
-          </button>
-          <button
-            id="workspace-materials-toggle"
-            className="sidebar-button"
-            aria-label={materialsOpen ? "收起材料架" : "打开材料架"}
-            title="材料架"
-            aria-expanded={materialsOpen}
-            aria-controls="workspace-materials"
-            onDragEnter={(event) => {
-              if (hasResearchElementDrag(event.dataTransfer))
-                setMaterialsOpen(true);
-            }}
-            onClick={() => setMaterialsOpen(!materialsOpen)}
-          >
-            <Icon name="library" size={18} />
-            <span aria-hidden="true">材料</span>
-          </button>
-          <button
-            id="workspace-assistant-toggle"
-            className="sidebar-button"
-            aria-label={context.inspector_collapsed ? "打开助手" : "收起助手"}
-            title="研究助手"
-            aria-expanded={!context.inspector_collapsed}
-            aria-controls="workspace-assistant"
-            onDragEnter={(event) => {
-              if (hasResearchElementDrag(event.dataTransfer))
-                study.updateContext({ inspector_collapsed: false });
-            }}
-            onDragOver={allowResearchAttachmentDrop}
-            onDrop={dropResearchAttachment}
-            onClick={() =>
-              study.updateContext({
-                inspector_collapsed: !context.inspector_collapsed,
-              })
-            }
-          >
-            <Icon name="chat" size={18} />
-            <span aria-hidden="true">助手</span>
-          </button>
-          <button
-            className="sidebar-button"
-            aria-label="打开研究报告"
-            title="研究报告"
-            aria-haspopup="dialog"
-            aria-expanded={reportOpen}
-            onClick={() => {
-              pauseFollowing();
-              setRequestedReportId(undefined);
-              setReportOpen(true);
-            }}
-          >
-            <Icon name="book" size={18} />
-            <span aria-hidden="true">报告</span>
-          </button>
-          <div className="sidebar-bottom">
-            <details
-              className="account-menu"
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.currentTarget.open = false;
-                  event.currentTarget.querySelector("summary")?.focus();
-                  event.stopPropagation();
-                }
-              }}
-            >
-              <summary
-                className="sidebar-button"
-                aria-label={"账户 " + username}
-                title={"账户 " + username}
-              >
-                <Icon name="user" size={22} />
-              </summary>
-              <div>
-                <button
-                  onClick={() =>
-                    run(async () => {
-                            await study.flush();
-                      logout();
-                    })
-                  }
-                >
-                  退出账户
-                </button>
-              </div>
-            </details>
-          </div>
-        </aside>
+        <WorkspaceNavigation
+          title={study.server.title || study.server.question || "新研究"}
+          active={activeTab}
+          pages={navigationItems}
+          username={username}
+          statusRef={workStatusHome}
+          focused={focused}
+          onFocus={() => {
+            if (!focused) pauseFollowing();
+            setFocused(!focused);
+          }}
+          following={following}
+          onFollow={() => (following ? pauseFollowing() : resumeFollowing())}
+          onChoose={() => run(async () => { await study.flush(); choose(); })}
+          onLogout={() => run(async () => { await study.flush(); logout(); })}
+          onSelect={selectWorkPage}
+          historyOpen={history.isOpen}
+          onHistory={history.open}
+          reportOpen={reportOpen}
+          onReport={() => {
+            pauseFollowing();
+            setRequestedReportId(undefined);
+            setReportOpen(true);
+          }}
+          materialsOpen={materialsOpen}
+          onMaterials={setMaterialsOpen}
+          assistantOpen={assistantOpen}
+          onAssistant={setAssistantOpen}
+          onDragOver={allowResearchAttachmentDrop}
+          onDrop={dropResearchAttachment}
+        />
         <div
           className={`workbench${context.inspector_collapsed ? " inspector-hidden" : ""}${assistantExpanded ? " assistant-expanded" : ""}`}
         >
@@ -1734,7 +1648,7 @@ export function Workspace({
             title="材料架"
             icon="panel-left"
             side="left"
-            open={materialsOpen}
+            open={materialsOpen && !focused}
             launcherId="workspace-materials-toggle"
             onOpenChange={setMaterialsOpen}
           >
@@ -1809,7 +1723,7 @@ export function Workspace({
                       {study.server.question?.trim() ? <h1>{study.server.question}</h1> :
                         <button className="frontispiece-prompt" onClick={() => {
                           setNewDiscussion(false);
-                          study.updateContext({ inspector_collapsed: false });
+                          setAssistantOpen(true);
                           requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#workspace-assistant textarea")?.focus());
                         }}>你想研究什么语言现象？</button>}
                       {context.inspector_collapsed && latestTurn?.status === "succeeded" &&
@@ -2083,7 +1997,7 @@ export function Workspace({
                   <AnalysisWorkspace
                     key={analysis.id}
                     analysis={analysis}
-                    readingTitle={readingTitle(analysis)}
+                    readingTitle={titles.get(analysis.id)}
                     study={scopedStudy}
                     active={active}
                     onReference={(reference) =>
@@ -2140,7 +2054,7 @@ export function Workspace({
             title="研究助手"
             icon="chat"
             side="right"
-            open={!context.inspector_collapsed}
+            open={assistantOpen}
             launcherId="workspace-assistant-toggle"
             expanded={assistantExpanded}
             floatingHeaderActions={
@@ -2154,9 +2068,7 @@ export function Workspace({
               </button>
             }
             onDock={() => setAssistantExpanded(false)}
-            onOpenChange={(open) => {
-              study.updateContext({ inspector_collapsed: !open });
-            }}
+            onOpenChange={setAssistantOpen}
           >
             <AssistantHome
               reference={

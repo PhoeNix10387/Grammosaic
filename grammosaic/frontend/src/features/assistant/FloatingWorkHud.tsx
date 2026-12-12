@@ -196,7 +196,10 @@ export function FloatingWorkHud({
     drag.current = {
       id: event.pointerId,
       pointer: { x: event.clientX, y: event.clientY },
-      anchor: position,
+      anchor: event.currentTarget.closest(".study-work-status") ? {
+        x: event.currentTarget.getBoundingClientRect().left + frame.barWidth / 2,
+        y: event.currentTarget.getBoundingClientRect().top + frame.barHeight / 2,
+      } : position,
       moved: false,
     };
     // Capture on the button itself so a short gesture still activates it.
@@ -264,6 +267,7 @@ export function FloatingWorkHud({
       data-state={state}
       data-needs-answer={needsAnswer || undefined}
       data-collapsed={collapsed}
+      data-moved={!!(anchor || preview) || undefined}
       data-dragging={preview !== undefined}
       style={style}
       onKeyDown={(event) => {

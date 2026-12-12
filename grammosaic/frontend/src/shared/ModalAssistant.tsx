@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import type { ResearchObjectReference } from "./api/workspace";
@@ -76,6 +77,7 @@ export const ModalDiscussionContext =
 export function ModalAssistantProvider({
   assistant,
   workStatus,
+  workStatusHome,
   homeCollapsed = false,
   discussionRequest,
   attachmentRequest,
@@ -83,6 +85,7 @@ export function ModalAssistantProvider({
 }: {
   assistant: ReactNode;
   workStatus?: ReactNode;
+  workStatusHome?: RefObject<HTMLElement | null>;
   homeCollapsed?: boolean;
   discussionRequest?: { id: string; questionId?: string };
   attachmentRequest?: object;
@@ -114,7 +117,7 @@ export function ModalAssistantProvider({
     const placeWork = () => {
       if (!mounted) return;
       const dialog = slots.at(-1)?.element.closest("dialog");
-      const destination = dialog ?? document.body;
+      const destination = dialog ?? workStatusHome?.current ?? document.body;
       if (workHost.parentElement === destination) return;
       const focused = document.activeElement;
       destination.appendChild(workHost);
@@ -194,7 +197,7 @@ export function ModalAssistantProvider({
         };
       },
     };
-  }, [host, workHost]);
+  }, [host, workHost, workStatusHome]);
   useLayoutEffect(() => dock.watch(), [dock]);
   useLayoutEffect(() => {
     if (discussionRequest || attachmentRequest) dock.reveal();

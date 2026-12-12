@@ -1541,17 +1541,17 @@ it("reopens a bound sample position at the saved plan without a preparation form
   expect(await screen.findByRole("article", { name: "助手保存的方案" })).toBeTruthy();
   expect(screen.queryByRole("dialog", { name: "已准备的资料" })).toBeNull();
 });
-it("uses one icon sidebar without the persistent question or notes editor", () => {
+it("keeps the study controls above the work pages and docks the assistant by default", () => {
   render(<View />);
   const sidebar = screen.getByRole("complementary", { name: "工作台导航" });
   expect(
-    within(sidebar).getByRole("button", { name: "我的研究／新研究" }),
+    within(screen.getByRole("banner", { name: "当前研究" })).getByRole("button", { name: "我的研究／新研究" }),
   ).toBeTruthy();
   expect(
     within(sidebar).getByRole("button", { name: "打开材料架" }),
   ).toBeTruthy();
   expect(screen.getByRole("tablist", { name: "研究工作区" })).toBeTruthy();
-  expect(screen.queryByText("Grammosaic")).toBeNull();
+  expect(screen.getByText("Grammosaic")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "问题与笔记" })).toBeNull();
   expect(screen.queryByLabelText("研究笔记")).toBeNull();
   expect(document.querySelector(".app-header")).toBeNull();
@@ -1561,11 +1561,11 @@ it("uses one icon sidebar without the persistent question or notes editor", () =
   expect(
     screen
       .getByRole("complementary", { name: "研究助手" })
-      .classList.contains("floating"),
+      .classList.contains("docked"),
   ).toBe(true);
   expect(
     document.querySelector("#workspace-assistant.expanded"),
-  ).not.toBeNull();
+  ).toBeNull();
   selectWorkPage("保存分析");
   expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
 });
@@ -1606,6 +1606,7 @@ it("closes the last active analysis and reopens it through existing work", () =>
 
 it("only offers expansion on the floating assistant", () => {
   render(<View />);
+  fireEvent.click(screen.getByRole("button", { name: "悬浮研究助手" }));
   expect(
     screen.getByRole("button", { name: /^(缩小|放大)阅读$/ }),
   ).toBeTruthy();
@@ -1616,6 +1617,25 @@ it("only offers expansion on the floating assistant", () => {
   ).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "悬浮研究助手" }));
   expect(screen.getByRole("button", { name: "放大阅读" })).toBeTruthy();
+});
+it("preserves both panels, the active reader and the draft across focus mode", () => {
+  render(<View />);
+  selectWorkPage("保存分析");
+  const original = screen.getByRole("tabpanel", {name: "保存分析"});
+  const draft = screen.getByLabelText("助手草稿") as HTMLTextAreaElement;
+  fireEvent.change(draft, {target: {value: "对照原始语言记录"}});
+  fireEvent.click(screen.getByRole("button", {name:"打开材料架"}));
+  fireEvent.click(screen.getByRole("button", {name:"专注画布"}));
+  expect(screen.queryByRole("complementary")).toBeNull();
+  const exit = screen.getByRole("button", {name:"退出沉浸"});
+  fireEvent.keyDown(exit, {key:"Escape", isComposing:true});
+  expect(exit.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(exit, {key:"Escape"});
+  expect(screen.getByRole("button", {name:"专注画布"})).toBe(document.activeElement);
+  expect(screen.getByRole("complementary", {name:"材料架"})).toBeTruthy();
+  expect(screen.getByRole("tabpanel", {name:"保存分析"})).toBe(original);
+  expect(screen.getByLabelText("助手草稿")).toBe(draft);
+  expect(draft.value).toBe("对照原始语言记录");
 });
 const codeAnalysis: ResearchAnalysis = {
   id: "b",

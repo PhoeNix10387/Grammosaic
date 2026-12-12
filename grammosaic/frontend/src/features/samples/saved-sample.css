@@ -32,6 +32,22 @@
 .saved-sample .spatial-workbench {
   height: clamp(22rem, 60vh, 46rem);
 }
+.code-runs-panel > section:has(> .code-artifact-viewport > .saved-sample),
+.code-artifact-viewport:has(> .saved-sample) {
+  height: 100%;
+}
+.code-artifact-viewport > .saved-sample {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.code-artifact-viewport > .saved-sample .spatial-workbench {
+  min-height: 300px;
+  height: auto;
+}
+.saved-sample > header { flex-wrap: wrap; }
+.saved-sample-heading { flex: 1 1 14rem; }
+.saved-sample > header select { min-width: 0; width: auto; }
 .saved-sample-count {
   display: flex;
   align-items: center;

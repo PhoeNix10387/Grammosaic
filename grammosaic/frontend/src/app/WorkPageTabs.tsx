@@ -29,11 +29,19 @@ export function WorkPageTabs({
   const history = useRef<string[]>([]);
   const root = useRef<HTMLElement>(null);
   useEffect(() => {
+    const open = new Set(pages.map(page => page.id));
     history.current = [
       active,
-      ...history.current.filter((id) => id !== active),
+      ...history.current.filter((id) => id !== active && open.has(id)),
     ];
-  }, [active]);
+  }, [active, pages]);
+  const closePage = (id: string) => {
+    const fallback = history.current.find(other =>
+      other !== id && pages.some(page => page.id === other));
+    const group = pages.find(page => page.id === id)?.group;
+    const neighbour = pages.find(page => page.group === group && page.id !== id);
+    onClose(id, fallback ?? neighbour?.id ?? "overview");
+  };
   const recent = (items: WorkPage[]) =>
     items.find((page) => page.id === active) ??
     history.current
@@ -167,15 +175,12 @@ export function WorkPageTabs({
                 className="icon-button close-analysis"
                 aria-label={`收起${page.title}`}
                 onClick={() => {
-                  const fallback =
-                    recent(items.filter((item) => item.id !== page.id))?.id ??
-                    "overview";
-                  onClose(page.id, fallback);
+                  closePage(page.id);
                   requestAnimationFrame(() =>
                     (root.current
                       ?.querySelector<HTMLButtonElement>(
                         '[aria-selected="true"]',
-                      ) ?? document.getElementById("workspace-history-toggle"))?.focus(),
+                      ) ?? document.getElementById("workspace-overview"))?.focus(),
                   );
                 }}
               >
@@ -236,11 +241,7 @@ export function WorkPageTabs({
                       role="menuitem"
                       aria-label={`收起${item.title}`}
                       onClick={() => {
-                        onClose(
-                          item.id,
-                          recent(items.filter((other) => other.id !== item.id))
-                            ?.id ?? "overview",
-                        );
+                        closePage(item.id);
                         dismiss(group.id);
                       }}
                     >
