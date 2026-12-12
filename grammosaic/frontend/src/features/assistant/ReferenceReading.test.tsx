@@ -310,6 +310,7 @@ it("keeps source observations readable without dumping technical member envelope
   fireEvent.click(screen.getByText("原语言甲"));
   expect(screen.getByText("原码甲")).toBeTruthy();
   expect(screen.getByText("原码乙")).toBeTruthy();
+  expect(container.querySelector("p ul, p dl")).toBeNull();
   expect(screen.getByText("原来源说明")).toBeTruthy();
   expect(screen.getByText("scientific-release")).toBeTruthy();
   expect(screen.queryByText("technical-object-key")).toBeNull();

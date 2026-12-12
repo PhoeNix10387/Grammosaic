@@ -512,7 +512,7 @@ it("carries the plotted series color and row IDs to geography and returns to the
     expect(option.querySelector("i")!.style.background).toBe(style.background);
     expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual([7]);
     fireEvent.click(screen.getByRole("button", {name: "← 返回图表"}));
-    await waitFor(() => expect(document.activeElement).toBe(group));
+    await waitFor(() => expect(document.activeElement === group).toBe(true));
   } finally {
     fetch.mockRestore();
   }

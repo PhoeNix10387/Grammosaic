@@ -344,20 +344,20 @@ function Members({
               </p>
             )}
             {("value" in row || "raw_value" in row) && (
-              <p>
+              <div className="reference-value">
                 原取值：
                 <ScientificValue
                   value={"raw_value" in row ? row.raw_value : row.value}
                 />
-              </p>
+              </div>
             )}
             {"raw_value" in row &&
               row.value != null &&
               row.value !== row.raw_value && (
-                <p>
+                <div className="reference-value">
                   测量取值：
                   <ScientificValue value={row.value} />
-                </p>
+                </div>
               )}
             <dl>
               {Object.entries(row)

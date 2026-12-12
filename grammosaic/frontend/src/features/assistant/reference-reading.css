@@ -5,7 +5,8 @@
   align-content: start;
   padding: 20px;
 }
-.reference-reading p {
+.reference-reading p,
+.reference-reading .reference-value {
   line-height: 1.65;
   margin: 0;
 }

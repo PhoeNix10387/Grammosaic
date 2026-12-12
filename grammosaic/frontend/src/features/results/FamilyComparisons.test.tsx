@@ -134,7 +134,7 @@ it("hides stale responses when selections change", async () => {
   let resolveOld!: (value: never) => void;
   comparisonMock.mockImplementation((_r, _h, _i, _v, request) => {
     if (!request.comparison_family_root)
-      return Promise.resolve(response() as never);
+      return Promise.resolve(response(request.family_root, null) as never);
     if (request.comparison_family_root === "f2")
       return new Promise((resolve) => {
         resolveOld = resolve;
