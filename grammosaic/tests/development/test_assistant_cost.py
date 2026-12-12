@@ -61,6 +61,49 @@ def request_archive():
     return db
 
 
+def test_codex_steps_attribute_input_deltas_and_keep_journal_spans_separate():
+    db = request_archive()
+
+    def receipt(call, total, resumed=True):
+        return {"call_id": call, "metrics": {
+            "codex_thread_id": "thread",
+            "codex_resumed": resumed,
+            "codex_thread_usage": {
+                "input_tokens": total, "cached_input_tokens": 10, "output_tokens": 5,
+            },
+        }}
+
+    rows = [
+        (1, "model_started", {"call_id": "a"}),
+        (1, "model_completed", receipt("a", 100, resumed=False)),
+        (1, "decision", {"model_call_id": "a", "decision": {"step": {"kind": "tools"}}}),
+        (1, "decision", {"model_call_id": "a", "decision": {"step": {"kind": "skill"}}}),
+        (1, "model_started", {"call_id": "b"}),
+        (1, "model_completed", receipt("b", 180)),
+        (1, "decision", {"model_call_id": "b", "feedback": {"status": "error"}}),
+        (1, "model_started", {"call_id": "c"}),
+        (2, "model_completed", receipt("c", 230)),
+        (2, "decision", {"model_call_id": "c", "decision": {"step": {"kind": "skill"}}}),
+    ]
+    for i, (generation, kind, data) in enumerate(rows):
+        recorded = dict(kind=kind, data=data, at=f"2026-01-01T00:00:{i:02d}+00:00")
+        db.execute(
+            "INSERT INTO workspace_task_events VALUES ('t',?,?,?)",
+            (generation, i, json.dumps(recorded)),
+        )
+    tasks = read_tasks(db, [])
+    db.close()
+    first = tasks["t/1"]
+    assert first["only_contract_or_skill_inputs"] == 100
+    assert first["inputs_on_steps_with_tool_feedback_error"] == 80
+    assert first["codex_input_tokens"] == 180
+    assert first["model_event_span_observations"] == 2
+    assert first["model_event_span_ms"] == 2000
+    assert "latency_ms" not in first
+    assert tasks["t/2"]["only_contract_or_skill_inputs"] == 50
+    assert "model_event_span_ms" not in tasks["t/2"]
+
+
 def test_wire_carryover_counts_exact_items_with_multiplicity_and_resets_at_gaps():
     db = request_archive()
     receipt = {"type": "function_call_output", "call_id": "1", "output": "原值"}

@@ -129,20 +129,42 @@ class _FrozenReads:
                 self.results[identity] = run_id
         return self.results.get(identity)
 
+    def preload_completed_code(self, entries):
+        """Look up only the finished runs cited by findings in this projection."""
+        identities = set()
+        for entry in entries:
+            kind = entry.get("record_type") if isinstance(entry, dict) else entry.record_type
+            if kind != "finding":
+                continue
+            targets = entry.get("targets", []) if isinstance(entry, dict) else entry.targets
+            for target in targets:
+                target = _dict(target)
+                if target.get("kind") == "code" and target.get("id"):
+                    identities.add(target["id"])
+        if len(identities) < 2:
+            return
+        for identity, files in self.session.execute(
+            select(CodeRunRow.id, CodeRunRow.payload["resolved_files"]).where(
+                CodeRunRow.research_id == self.research_id,
+                CodeRunRow.id.in_(identities),
+                CodeRunRow.payload["status"].as_string() == "succeeded",
+            )
+        ):
+            self.code_files[identity] = files or ()
+
     def code(self, identity):
         if identity in self.code_files:
             return self.code_files[identity]
         row = self.session.execute(
             select(
-                CodeRunRow.research_id,
                 CodeRunRow.payload["resolved_files"],
                 CodeRunRow.payload["status"].as_string(),
-            ).where(CodeRunRow.id == identity)
+            ).where(CodeRunRow.id == identity, CodeRunRow.research_id == self.research_id)
         ).first()
-        if row is None or row[0] != self.research_id:
+        if row is None:
             return ()
-        files = row[1] or ()
-        if row[2] == "succeeded":
+        files = row[0] or ()
+        if row[1] == "succeeded":
             self.code_files[identity] = files
         return files
 
@@ -247,6 +269,7 @@ def enrich_dependencies(session, research, entries):
     from grammosaic.research.memory_contracts import MaterialDependency
 
     reads = _FrozenReads(session, research)
+    reads.preload_completed_code(entries)
     for entry in entries:
         value = _dict(entry)
         if value.get("record_type") == "finding":

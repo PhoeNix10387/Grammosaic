@@ -255,3 +255,52 @@ def test_shared_code_reads_only_reuse_finished_successes(saved, status, expected
     assert len(code_queries) == expected_reads
     assert entries[0]["material_dependencies"] == entries[1]["material_dependencies"]
     assert entries[0]["material_dependencies"][0]["aspects"] == ["measurement", "interpretations"]
+
+
+def test_finding_projection_batches_only_cited_successful_runs_in_this_research(saved):
+    session, research, ref = saved
+    for identity in ("a", "b", "foreign", "uncited", "pending"):
+        session.add(CodeRunRow(
+            id=identity,
+            research_id="another" if identity == "foreign" else research.id,
+            operation_id=f"create-{identity}",
+            payload={
+                "status": "running" if identity == "pending" else "succeeded",
+                "resolved_files": [{
+                    "kind": "observations" if identity == "a" else "materials",
+                    "provenance": {"materials": [{"adoption": ref.model_dump()}]},
+                }],
+            },
+        ))
+    session.flush()
+
+    def finding(identity):
+        return {"record_type": "finding", "targets": [{"kind": "code", "id": identity}]}
+
+    queries = []
+
+    def count(_conn, _cursor, statement, params, _context, _many):
+        if "FROM workspace_code_runs" in statement:
+            queries.append(params)
+
+    entries = [
+        finding("b"), finding("a"), finding("b"), {**finding("uncited"), "record_type": "note"},
+    ]
+    engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        dependencies.enrich_dependencies(session, research, entries)
+        assert len(queries) == 1
+        assert "uncited" not in queries[0]
+        assert entries[0]["material_dependencies"] == entries[2]["material_dependencies"]
+        assert entries[0]["material_dependencies"][0]["aspects"] == list(dependencies.ASPECTS)
+        assert entries[1]["material_dependencies"][0]["aspects"] == [
+            "measurement", "interpretations",
+        ]
+        queries.clear()
+        mixed = [finding("a"), finding("foreign"), finding("pending"), finding("pending")]
+        dependencies.enrich_dependencies(session, research, mixed)
+        assert mixed[1]["material_dependencies"] == []
+        assert len([args for args in queries if "pending" in args and "a" not in args]) == 2
+    finally:
+        event.remove(engine, "before_cursor_execute", count)

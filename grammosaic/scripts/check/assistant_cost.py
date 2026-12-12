@@ -50,6 +50,7 @@ def read_tasks(database, users, *, codex_steps=None):
     tasks = defaultdict(lambda: (Counter(), defaultdict(set), {}))
     threads = defaultdict(dict)
     first_message = {}
+    model_starts = {}
     for (
         research,
         task,
@@ -72,6 +73,8 @@ def read_tasks(database, users, *, codex_steps=None):
                 first_message.setdefault((task, generation), at)
         elif kind == "model_started":
             stats["model_started"] += 1
+            if call and at:
+                model_starts[task, generation, call] = at
         elif kind == "tool_completed":
             stats["tool_completed"] += 1
             stats["tool_errors"] += status == "error"
@@ -99,6 +102,15 @@ def read_tasks(database, users, *, codex_steps=None):
             stats["model_terminal_events"] += 1
             if kind.endswith("failed"):
                 stats["model_failed"] += 1
+            # The journal includes dispatch and persistence around the client. Keep
+            # this interval separate from any latency reported by the transport.
+            start = model_starts.pop((task, generation, call), None)
+            terminal = kind != "external_call_unknown" and not metrics.get("codex_not_sent")
+            if start and at and terminal:
+                elapsed = datetime.fromisoformat(at) - datetime.fromisoformat(start)
+                if elapsed.total_seconds() >= 0:
+                    stats["model_event_span_ms"] += round(elapsed.total_seconds() * 1000)
+                    stats["model_event_span_observations"] += 1
             for key in ("latency_ms", "queue_ms"):
                 value = metrics.get(key)
                 if value is None:
@@ -115,6 +127,8 @@ def read_tasks(database, users, *, codex_steps=None):
                     stats["codex_usage_unavailable"] += 1
                 else:
                     stats["codex_usage_observations"] += 1
+                    if call:
+                        inputs[call] = receipt["input_tokens"]
                     for key, value in receipt.items():
                         stats["codex_" + key] += value
                     stats["codex_weighted_tokens"] += weighted_receipt(receipt, None)

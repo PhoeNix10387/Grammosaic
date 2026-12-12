@@ -246,6 +246,7 @@ class AssistantRuntime:
                 name for name in possible if name.startswith(("variables.", "literature."))
             }
             artifacts = self.store.artifacts(owner, research_id, identity, reusable_tools=allowed)
+            inherited = []
             for ref, value in artifacts.items():
                 # A continued task already owns these artifacts. Repeated historical copies
                 # carry no new evidence and must not rewrite its partial progress.
@@ -292,12 +293,12 @@ class AssistantRuntime:
                     ctx.results[ref] = value
                     ctx.trace.append({"arguments": value.get("input", {}), "result": value})
                     if identity != row["id"]:
-                        self.store.write(
-                            row["id"],
-                            generation,
-                            "evidence_reused",
-                            {"from_task": identity, "result_ref": ref},
-                        )
+                        inherited.append(ref)
+            if not self.store.record_inherited_reads(
+                row["id"], generation, identity, inherited
+            ):
+                tools.close()
+                return
         from sqlalchemy import select, text
 
         from grammosaic.app.storage import EventRow, ReceiptRecord, PROPOSAL_START_FILTER

@@ -14,6 +14,43 @@ from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
+def test_inherited_reads_keep_order_in_one_commit_and_reject_late_attempts(tools):
+    ctx = begin(tools)
+    store = TaskStore(tools.service, tools.config)
+    task_id, parent = str(uuid4()), str(uuid4())
+    with store.database.session() as session:
+        session.add(TaskRow(
+            id=task_id, research_id=ctx.research_id, kind="assistant",
+            status="running", version=3, generation=3, payload={},
+        ))
+        session.commit()
+
+    commits = []
+    refs = ["result:z", "result:a", "result:f"]
+    record_commit = commits.append
+    event.listen(store.database.engine, "commit", record_commit)
+    try:
+        assert not store.record_inherited_reads(task_id, 1, parent, refs)
+        assert store.record_inherited_reads(task_id, 3, parent, [])
+        assert not commits
+        assert store.record_inherited_reads(task_id, 3, parent, refs)
+        assert len(commits) == 1
+    finally:
+        event.remove(store.database.engine, "commit", record_commit)
+
+    with store.database.session() as session:
+        row = session.get(TaskRow, task_id)
+        assert row.version == 3 and row.payload == {}
+        row.status = "stopped"
+        session.commit()
+    assert not store.record_inherited_reads(task_id, 3, parent, refs)
+    events = store.events(ctx.owner, ctx.research_id, task_id)
+    assert [(e["generation"], e["kind"], e["data"]) for e in events] == [
+        (3, "evidence_reused", {"from_task": parent, "result_ref": ref}) for ref in refs
+    ]
+    assert store.artifacts(ctx.owner, ctx.research_id, task_id) == {}
+
+
 def test_artifact_only_updates_task_when_literature_source_changes(tools):
     ctx = begin(tools)
     store = TaskStore(tools.service, tools.config)

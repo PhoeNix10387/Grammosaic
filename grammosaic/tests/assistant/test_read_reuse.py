@@ -127,13 +127,15 @@ def test_worker_imports_parent_read_once_and_keeps_it_on_continue(tools, monkeyp
                 prior["id"], prior["generation"], "result", {"text": "Read"}, status="succeeded"
             )
         current = start(parent_id=prior["id"])
-        writes, gets = [], []
-        original_write, original_get = runtime.store.write, runtime.store.get
+        gets = []
+        original_get = runtime.store.get
 
-        def write(*args, **kwargs):
-            if args[2] == "evidence_reused":
-                writes.append(args[3]["result_ref"])
-            return original_write(*args, **kwargs)
+        def inherited(attempt):
+            return [
+                item["data"]
+                for item in runtime.store.events(ctx.owner, ctx.research_id, attempt["id"])
+                if item["kind"] == "evidence_reused" and item["generation"] == attempt["generation"]
+            ]
 
         def get(*args):
             gets.append(args)
@@ -143,11 +145,11 @@ def test_worker_imports_parent_read_once_and_keeps_it_on_continue(tools, monkeyp
             assert invocation.results[evidence["result_ref"]] == evidence
             raise RuntimeError("Stop after inspecting restored evidence; no model dispatch")
 
-        monkeypatch.setattr(runtime.store, "write", write)
         monkeypatch.setattr(runtime.store, "get", get)
         monkeypatch.setattr(runtime, "_assist", assist)
         runtime._execute(ctx.owner, ctx.research_id, current)
-        assert writes == [evidence["result_ref"]]
+        expected = [{"from_task": prior["id"], "result_ref": evidence["result_ref"]}]
+        assert inherited(current) == expected
         assert gets == [(ctx.owner, ctx.research_id, prior["id"])]
         failed = original_get(ctx.owner, ctx.research_id, current["id"])
         assert failed["status"] == "failed"
@@ -158,9 +160,8 @@ def test_worker_imports_parent_read_once_and_keeps_it_on_continue(tools, monkeyp
             TaskCommand(operation_id=str(uuid4()), expected_version=failed["version"]),
             current["id"],
         )
-        writes.clear()
         runtime._execute(ctx.owner, ctx.research_id, continued)
-        assert writes == [evidence["result_ref"]]  # Reuse event, not a copied full artifact.
+        assert inherited(continued) == expected
         assert evidence["result_ref"] not in runtime.store.artifacts(
             ctx.owner, ctx.research_id, current["id"]
         )

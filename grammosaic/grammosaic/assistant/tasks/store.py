@@ -1070,15 +1070,35 @@ class TaskStore:
                 resolve(self, session, question, disposition)
                 session.commit()
 
+    @staticmethod
+    def _live_attempt(session, task_id, generation):
+        return session.execute(
+            select(TaskRow.id, TaskRow.generation).where(
+                TaskRow.id == task_id,
+                TaskRow.generation == generation,
+                TaskRow.status.in_(("queued", "running")),
+            )
+        ).first()
+
     def live(self, task_id, generation):
-        with self.database.session() as s:
-            return s.scalar(
-                select(TaskRow.id).where(
-                    TaskRow.id == task_id,
-                    TaskRow.generation == generation,
-                    TaskRow.status.in_(("queued", "running")),
+        with self.database.session() as session:
+            return self._live_attempt(session, task_id, generation) is not None
+
+    def record_inherited_reads(self, task_id, generation, parent_id, references):
+        """Record one restoration in order, without copying the parent's artifacts."""
+        if not references:
+            return True
+        with self.database.session() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            row = self._live_attempt(session, task_id, generation)
+            if row is None:
+                return False
+            for ref in references:
+                self.event(
+                    session, row, "evidence_reused", {"from_task": parent_id, "result_ref": ref}
                 )
-            ) is not None
+            session.commit()
+        return True
 
     def write(
         self, task_id, generation, kind, data, *, status=None, artifact=None, explained_fit=None, issued=None
