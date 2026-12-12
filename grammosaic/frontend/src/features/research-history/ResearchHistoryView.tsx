@@ -20,6 +20,7 @@ import { literatureAuthors, webReadingLabel } from "../../shared/literature";
 import { PendingReferenceReading } from "../assistant/ReferenceReading";
 import { ActivityCanvas, type HistoryGraphPlace } from "./ActivityCanvas";
 import { Icon } from "../../shared/Icon";
+import type { HistoryReader } from "./useHistoryWindow";
 import { ResearchQuestionPath } from "./ResearchQuestionPath";
 import { ResearchRecordDetail } from "./ResearchRecordDetail";
 import {
@@ -50,6 +51,7 @@ export type FindingOriginal =
   | { kind: "visualization"; id: string; reading?: Extract<ResearchObjectReference, { kind: "visualization" }> }
   | { kind: "result"; id: string; input_id?: string; content_result_id?: string };
 type Props = {
+  reader?: HistoryReader;
   bookmark?: React.RefObject<HistoryGraphPlace | undefined>;
   question?: string;
   directory?: React.ReactNode;
@@ -121,6 +123,7 @@ export function ResearchHistoryView(props: Props) {
 }
 
 function HistoryView({
+  reader,
   bookmark,
   research,
   version,
@@ -140,20 +143,24 @@ function HistoryView({
   onDiscuss,
 }: Props) {
   const [reading, setReading] = useState<HistoryReading>();
-  const [searchOpen, setSearchOpen] = useState(false);
+  const resume = useRef(reader?.place);
+  const savedFilter = selection?.chronological ? resume.current?.filter : undefined;
+  const [searchOpen, setSearchOpen] = useState(
+    Boolean(savedFilter?.query || savedFilter?.after || savedFilter?.before),
+  );
   const searchInput = useRef<HTMLInputElement>(null);
   const historyPane = useRef<HTMLElement>(null);
-  const [query, setQuery] = useState("");
-  const [after, setAfter] = useState("");
-  const [before, setBefore] = useState("");
-  const [mode, setMode] = useState<"overview" | "chronological">("overview");
-  const [submitted, setSubmitted] = useState({
+  const [query, setQuery] = useState(savedFilter?.query ?? "");
+  const [after, setAfter] = useState(savedFilter?.after ?? "");
+  const [before, setBefore] = useState(savedFilter?.before ?? "");
+  const [mode, setMode] = useState<"overview" | "chronological">(selection?.chronological ? "chronological" : "overview");
+  const [submitted, setSubmitted] = useState(savedFilter ?? {
     query: "",
     after: "",
     before: "",
   });
   useEffect(() => {
-    if (!arrival) return;
+    if (!arrival || selection) return;
     setMode("overview");
     setSearchOpen(false);
     setQuery("");
@@ -218,7 +225,7 @@ function HistoryView({
     const limit =
       loadedScope === readingScope
         ? Math.max(50, reading?.sources.length ?? 50)
-        : 50;
+        : Math.max(50, resume.current?.count ?? 0);
     workspaceApi
       .history(
         research,
@@ -246,11 +253,11 @@ function HistoryView({
   useEffect(() => {
     if (!focusOriginal.current || !selectedSource) return;
     focusOriginal.current = false;
-    sourceHeading.current?.focus({ preventScroll: true });
-    sourceHeading.current?.scrollIntoView?.({
-      block: "nearest",
-      behavior: "smooth",
-    });
+    const heading = directRecord ? localHeading.current : sourceHeading.current;
+    const original = heading?.closest(directRecord ? ".history-local" : ".history-original");
+    if (original) original.scrollTop = 0;
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView?.({ block: "nearest" });
   }, [selectedSource?.kind, selectedSource?.id]);
   useEffect(() => {
     if (
@@ -386,6 +393,7 @@ function HistoryView({
     onSelect({
       activity_id: selection?.activity_id ?? null,
       source: { kind: "record", id },
+      ...(mode === "chronological" && { chronological: true }),
     });
   }
 
@@ -412,6 +420,7 @@ function HistoryView({
           ? chosenActivity.id
           : (source.primary_activity_id ?? source.activity_ids?.[0] ?? null),
       source: source.ref,
+      ...(mode === "chronological" && { chronological: true }),
     });
   }
   function readRelation(activityId: string | null, recordId: string) {
@@ -484,15 +493,89 @@ function HistoryView({
       source: selectedSource ?? null,
     });
 
-  const progressAction = onOpenLatest && (
-    <div className="history-progress-bar">
-      <button type="button" className="history-progress-action" onClick={onOpenLatest}>
-        前往最新进展页面 <Icon name="arrow-right" size={16} />
-      </button>
-    </div>
-  );
   const showGraph = mode === "overview" && !searching;
+  const sourceList = useRef<HTMLDivElement>(null);
+  const previousRow = useRef<HTMLButtonElement | null>(null);
+  const returnToList = useRef(false);
+  useLayoutEffect(() => {
+    if (showGraph) return;
+    if (selectedSource) {
+      const row = sourceList.current?.querySelector<HTMLButtonElement>(".history-source.is-selected");
+      if (!row) return;
+      previousRow.current = row;
+      row.scrollIntoView?.({ block: "nearest" });
+    } else if (returnToList.current) {
+      returnToList.current = false;
+      const row = previousRow.current;
+      if (row?.isConnected) {
+        row.focus({ preventScroll: true });
+        row.scrollIntoView?.({ block: "nearest" });
+      } else {
+        sourceList.current?.focus();
+      }
+    }
+  }, [showGraph, selectedSource?.kind, selectedSource?.id, loadedScope]);
+  function closeOriginal() {
+    returnToList.current = true;
+    onSelect({ chronological: true, activity_id: null, source: null });
+  }
+  useLayoutEffect(() => {
+    const pane = historyPane.current;
+    if (!pane || !reader) return;
+    reader.capture = () => {
+      const link = pane.querySelector<HTMLElement>("[data-evidence]:focus");
+      const top = (selector: string) => pane.querySelector(selector)?.scrollTop ?? 0;
+      return {
+        filter: submitted,
+        count: sources.length,
+        list: top(".history-source-list"),
+        original: top(showGraph ? ".history-local" : ".history-original"),
+        path: top(".history-path-scroll"),
+        expanded: Array.from(pane.querySelectorAll(".history-path-scroll details[open]"), disclosureKey),
+        link: link ? evidenceKey(link) : undefined,
+      };
+    };
+    return () => { reader.capture = undefined; };
+  }, [reader, submitted, sources.length, showGraph]);
+
+  useEffect(() => {
+    const place = resume.current;
+    const pane = historyPane.current;
+    if (!place || !pane || (showGraph ? !catalog && !path : !currentReading)) return;
+    resume.current = undefined;
+    const pathScroll = pane.querySelector(".history-path-scroll");
+    if (pathScroll) {
+      pathScroll.querySelectorAll("details").forEach(details => {
+        details.open = place.expanded.includes(disclosureKey(details));
+      });
+      pathScroll.scrollTop = place.path;
+      if (place.link) {
+        const link = Array.from(pathScroll.querySelectorAll<HTMLElement>("[data-evidence]"))
+          .find(item => evidenceKey(item) === place.link);
+        link?.focus({ preventScroll: true });
+        link?.scrollIntoView({ block: "nearest" });
+      }
+    }
+    if (sourceList.current) sourceList.current.scrollTop = place.list;
+    const reader = pane.querySelector(showGraph ? ".history-local" : ".history-original");
+    if (!reader || !place.original) return;
+    // The original is loaded separately from the index. Wait for the saved
+    // text before restoring its scroll offset, and stop on a new selection.
+    const restore = () => {
+      reader.scrollTop = place.original;
+      if (reader.scrollTop >= place.original - 1) observer.disconnect();
+    };
+    const observer = new MutationObserver(restore);
+    observer.observe(reader, { childList: true, subtree: true });
+    restore();
+    return () => observer.disconnect();
+  }, [!!catalog, !!path, !!currentReading, showGraph, selectedSource?.kind, selectedSource?.id]);
+
   const showReader = sourceListVisible || directRecord || !!fallbackNode;
+  const readingJudgment = directRecord && showQuestionPath && !displayActivities.length;
+  const selectedFinding = readingJudgment && recordBase
+    ? researchPath?.findings.find(item => item.id === recordBase)?.title ?? researchPath?.pending_judgments?.[recordBase]
+    : undefined;
   const [readerLeft, setReaderLeft] = useState(false);
   useLayoutEffect(() => {
     if (!active || !showGraph || !showReader) return;
@@ -518,7 +601,15 @@ function HistoryView({
     );
     overview();
     trigger?.focus({ preventScroll: true });
+    if (trigger?.closest(".history-question-path"))
+      requestAnimationFrame(() => trigger.scrollIntoView?.({ block: "nearest" }));
   }
+
+  const questionPath = showQuestionPath && researchPath && (
+    <ResearchQuestionPath path={researchPath} onOpen={onOpen}
+      selected={directRecord ? recordBase : undefined}
+      onRead={id => readRelation(null, id)} additional={additionalWork} />
+  );
 
   return (
     <section
@@ -532,12 +623,13 @@ function HistoryView({
               aria-pressed={mode === "overview" && !searching}
               onClick={overview}
             >
-              研究总览
+              研究脉络
             </button>
             <button
               aria-pressed={mode === "chronological" && !searching}
               onClick={() => {
                 setMode("chronological");
+                onSelect({ ...selection, chronological: true });
                 setSearchOpen(false);
                 setQuery("");
                 setAfter("");
@@ -565,7 +657,13 @@ function HistoryView({
           <Icon name="search" size={16} />
         </button>
         {directory}
-        </div>
+        {onOpenLatest && (
+          <button type="button" className="history-progress-action" onClick={onOpenLatest}
+            aria-label="前往最新进展页面" title="前往最新进展页面">
+            最新进展 <Icon name="arrow-right" size={15} />
+          </button>
+        )}
+      </div>
       {searchOpen && (
           <form
             className="history-find"
@@ -573,6 +671,7 @@ function HistoryView({
             aria-label="查找研究原话"
             onSubmit={(event) => {
               event.preventDefault();
+              onSelect({ chronological: true, activity_id: null, source: null });
               setSubmitted({ query: query.trim(), after, before });
               setMode("chronological");
             }}
@@ -619,13 +718,22 @@ function HistoryView({
         </p>
       )}
       <div
-        className={`history-scroll${showGraph ? (showReader ? (readerLeft ? " with-local-reader reader-left" : " with-local-reader") : " is-overview-only") : ""}`}
+        className={[
+          "history-scroll",
+          !showGraph ? "is-timeline" : showReader ? "with-local-reader" : "is-overview-only",
+          showGraph && showReader && readerLeft && "reader-left",
+          readingJudgment && "is-judgment-reader",
+        ].filter(Boolean).join(" ")}
       >
         {showGraph && (
-          <div className="history-overview" aria-label="研究总览画布">
+          <div className="history-overview" aria-label="研究脉络画布">
             <div className={showQuestionPath ? "history-path-scroll" : "history-canvas-container"}>
-            {showQuestionPath && researchPath && <ResearchQuestionPath path={researchPath} onOpen={onOpen}
-              onRead={id => readRelation(null, id)} additional={additionalWork} />}
+            {questionPath && displayActivities.length > 0 ? (
+              <details className="history-path-index">
+                <summary>研究问题与判断{additionalWork.length ? "、其他成果" : ""}</summary>
+                {questionPath}
+              </details>
+            ) : questionPath}
             {!catalog && !path && !error ? <div aria-busy="true" /> : displayActivities.length > 0 ? (
               <ActivityCanvas
                 research={research}
@@ -655,7 +763,6 @@ function HistoryView({
               </div>
             )}
             </div>
-            {progressAction}
           </div>
         )}
         {sourceListVisible && (
@@ -667,25 +774,21 @@ function HistoryView({
                 : "查找与时间阅读"
             }
           >
-            <header className="history-local-heading">
+            {showGraph && (
+              <header className="history-local-heading">
                 <h3 ref={localHeading} tabIndex={-1}>
-                  {mode === "overview" && chosenActivity && !searching
-                    ? chosenActivity.title
-                    : searching
-                      ? "查找结果"
-                      : "按时间阅读"}
+                  {chosenActivity?.title ?? "有关讨论"}
                 </h3>
-              {chosenActivity && !selectedSource && onDiscuss && (
-                <button
-                  className="history-discuss-activity"
-                  onClick={discussActivity}
-                  aria-label="围绕这项活动讨论"
-                  title="围绕这项活动讨论"
-                >
-                  <Icon name="chat" size={16} />
-                </button>
-              )}
-              {showGraph && (
+                {chosenActivity && !selectedSource && onDiscuss && (
+                  <button
+                    className="history-discuss-activity"
+                    onClick={discussActivity}
+                    aria-label="围绕这项活动讨论"
+                    title="围绕这项活动讨论"
+                  >
+                    <Icon name="chat" size={16} />
+                  </button>
+                )}
                 <button
                   className="history-close-reader"
                   onClick={closeReading}
@@ -694,21 +797,21 @@ function HistoryView({
                 >
                   <Icon name="close" size={16} />
                 </button>
-              )}
-            </header>
+              </header>
+            )}
             <div className="history-local-context">
               {currentProgress && (selectedSource || chosenActivity) && <small>当前进展 · {currentProgress.label}</small>}
-                {mode === "overview" && !chosenActivity?.reviewed_change && chosenActivity?.question && chosenActivity.question.trim() !== chosenActivity.title.trim() && (
-                  <MarkdownReading text={chosenActivity.question} />
-                )}
-                {searching && currentReading && (
-                  <p>
-                    找到 {currentReading.total} 项原内容
-                    {matchingActivities.length > 0
-                      ? ` · ${matchingActivities.length} 项活动`
-                      : ""}
-                  </p>
-                )}
+              {showGraph && !chosenActivity?.reviewed_change && chosenActivity?.question && chosenActivity.question.trim() !== chosenActivity.title.trim() && (
+                <MarkdownReading text={chosenActivity.question} />
+              )}
+              {searching && currentReading && (
+                <p>
+                  找到 {currentReading.total} 项原内容
+                  {matchingActivities.length > 0
+                    ? ` · ${matchingActivities.length} 项活动`
+                    : ""}
+                </p>
+              )}
             </div>
             {searching && matchingActivities.length > 0 && (
               <section
@@ -815,6 +918,8 @@ function HistoryView({
             <div className="history-reading-columns">
               <div
                 className="history-source-list"
+                ref={sourceList}
+                tabIndex={-1}
                 aria-label={
                   chosenActivity && mode === "overview"
                     ? "有关讨论"
@@ -857,17 +962,23 @@ function HistoryView({
               </div>
               {selectedSource && (
                 <section className="history-original" aria-label="原内容阅读">
-                  <h4 tabIndex={-1} ref={sourceHeading}>
-                    {selectedSummary ? sourceTitle(selectedSummary) : sourceLabels[selectedSource.kind] ?? "原内容"}
-                  </h4>
-                  {onDiscuss && (
-                    <button
-                      className="history-discuss-source"
-                      onClick={discussActivity}
-                    >
-                      从这条原内容继续讨论
-                    </button>
-                  )}
+                  <header className="history-original-heading">
+                    <h4 tabIndex={-1} ref={sourceHeading}>
+                      {selectedSummary ? sourceTitle(selectedSummary) : sourceLabels[selectedSource.kind] ?? "原内容"}
+                    </h4>
+                    {onDiscuss && (
+                      <button
+                        className="history-discuss-source"
+                        onClick={discussActivity}
+                        title="从这条原内容继续讨论"
+                        aria-label="从这条原内容继续讨论"
+                      >
+                        <Icon name="chat" size={16} />
+                      </button>
+                    )}
+                    {!showGraph && <button type="button" aria-label="返回原内容列表" title="返回原内容列表"
+                      onClick={closeOriginal}><Icon name="close" size={16} /></button>}
+                  </header>
                   {selectedSource.kind === "record" ? (
                     <ResearchRecordDetail
                       research={research}
@@ -957,7 +1068,7 @@ function HistoryView({
         {directRecord && (
           <section className="history-local" aria-label="研究判断">
             {!fallbackNode && <header className="history-local-heading">
-              <h3 ref={localHeading}>研究判断</h3>
+              <h3 ref={localHeading} tabIndex={-1}>{selectedFinding || "研究判断"}</h3>
               <button className="history-close-reader" onClick={closeReading} aria-label="关闭判断阅读" title="关闭判断阅读"><Icon name="close" size={16} /></button>
             </header>}
             <ResearchRecordDetail
@@ -970,9 +1081,17 @@ function HistoryView({
           </section>
         )}
       </div>
-      {!showGraph && progressAction}
     </section>
   );
+}
+
+// Two findings may cite the very same table or drawing.
+function evidenceKey(link: HTMLElement) {
+  return JSON.stringify([link.closest<HTMLElement>("[data-finding]")?.dataset.finding, link.dataset.evidence]);
+}
+
+function disclosureKey(element: Element) {
+  return element.closest<HTMLElement>("[data-finding]")?.dataset.finding ?? element.className;
 }
 
 function SourceRow({
@@ -990,37 +1109,38 @@ function SourceRow({
     (item) =>
       item.id === (source.primary_activity_id ?? source.activity_ids?.[0]),
   );
+  const title = sourceTitle(source);
+  const type = sourceLabels[source.ref.kind] ?? "研究内容";
+  const excerpt = source.excerpt?.trim();
+  const generic = title === type ||
+    (source.ref.kind === "message" && ["用户消息", "助手交付", "助手回复"].includes(title));
+  // Keep literal user text. Assistant excerpts are inside a button, so flatten links and images.
+  const summary = excerpt && source.ref.kind === "message" && source.details?.event_kind !== "message" ? (
+    <Markdown
+      allowedElements={["strong", "em", "code", "br", "img"]}
+      unwrapDisallowed
+      components={{ img: ({ alt }) => <span>{alt}</span> }}
+    >
+      {/* A sentence excerpt can end before the closing emphasis marker. */}
+      {excerpt.replace(/^\*\*(?=[^*]+$)/, "")}
+    </Markdown>
+  ) : excerpt;
   return (
     <button
       className={`history-source${selected && sourceKey(selected) === sourceKey(source.ref) ? " is-selected" : ""}`}
+      aria-current={selected && sourceKey(selected) === sourceKey(source.ref) ? "true" : undefined}
       data-source={sourceKey(source.ref)}
       onClick={() => onSelect(source)}
     >
       <span className="history-source-meta">
-        <span>{activity?.title ?? (source.ref.kind === "message" ? null : sourceLabels[source.ref.kind])}</span>
-        {source.created_at && (
-          <time dateTime={source.created_at}>
-            {readableDate(source.created_at)}
-          </time>
-        )}
+        <time dateTime={source.created_at ?? undefined}>{readableDate(source.created_at)}</time>
+        <span>{generic && excerpt ? title : type}</span>
       </span>
-      <strong>
-        {sourceTitle(source)}
-      </strong>
-      {source.excerpt && source.excerpt !== source.title && (
-        <p>
-          {source.ref.kind === "message" && source.details?.event_kind !== "message" ? (
-            // The excerpt is already a button. Keep link text without nested actions.
-            <Markdown
-              allowedElements={["strong", "em", "code", "br", "img"]}
-              unwrapDisallowed
-              components={{ img: ({ alt }) => <span>{alt}</span> }}
-            >
-              {source.excerpt}
-            </Markdown>
-          ) : source.excerpt}
-        </p>
-      )}
+      <span className="history-source-content">
+        <strong>{generic && excerpt ? summary : title}</strong>
+        {!generic && excerpt && excerpt !== title && <span>{summary}</span>}
+        {activity && <small>{activity.title}</small>}
+      </span>
       {attention[source.status ?? ""] && (
         <span className="history-attention">{attention[source.status!]}</span>
       )}

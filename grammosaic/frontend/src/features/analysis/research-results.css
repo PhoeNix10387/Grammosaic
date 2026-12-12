@@ -74,6 +74,9 @@
   padding: var(--workbench-gutter);
   background: color-mix(in srgb, var(--color-page) 32%, var(--color-surface));
 }
+@media (max-height: 850px) {
+  .research-results-figures > .code-runs-panel { padding-block: var(--space-related); }
+}
 .research-results-model > .relationship-panel {
   flex: 1;
   min-height: 0;
@@ -105,12 +108,36 @@
   margin-top: 22px;
 }
 .research-finding {
-  border-top: 1px solid var(--color-border);
-  padding: 16px 0;
+  padding: var(--space-inline) 0;
+  overflow-wrap: anywhere;
 }
-.research-results-notes section > .research-finding:first-of-type {
-  padding-top: 9px;
+.research-finding + .research-finding { margin-block-start: var(--space); }
+.research-finding .markdown-reading > :last-child { margin-bottom: 0; }
+.research-finding > :is(.finding-comparison, .research-finding-limit, .research-finding-meta) {
+  margin-block: var(--space-inline) 0;
 }
+.finding-comparisons {
+  margin-top: var(--space-inline);
+}
+.finding-comparisons summary {
+  cursor: pointer;
+  width: fit-content;
+  font-size: var(--text-control);
+  color: var(--color-primary);
+}
+.finding-comparisons[open] {
+  padding: var(--space-inline) var(--space-related);
+  background: var(--color-surface);
+  border-radius: var(--radius-control);
+}
+.finding-comparisons .finding-comparison { margin: var(--space-inline) 0 0; }
+.research-finding .finding-comparison {
+  font-size: var(--text-control);
+  line-height: 1.7;
+  font-variant-numeric: tabular-nums;
+}
+ul.research-finding-limit { padding-inline-start: 1.35em; }
+.research-finding-limit li + li { margin-top: 4px; }
 .research-finding .markdown-reading {
   font-size: var(--text-reading);
   line-height: 1.7;
@@ -134,9 +161,8 @@
 }
 .research-finding-limit {
   color: var(--color-text-secondary);
-  font-size: 12px;
-  border-left: 2px solid var(--color-decoration-line);
-  padding-left: 10px;
+  font-size: var(--text-control);
+  line-height: 1.65;
 }
 .research-results-domain {
   overflow: auto;
@@ -198,12 +224,97 @@
   min-height: 0;
   overflow: auto;
 }
-.research-figure-findings {
+.code-reading-with-findings > .code-artifact-viewport {
+  /* Determine remaining space independently of the measured chart height. */
+  flex-basis: 0;
+}
+/* Keep the chart's notes mounted for the return trip. The member table
+   and the sample explorer each manage their own scrolling. */
+.code-artifact-viewport:has(.native-code-view .source-table-region:not([hidden]), > .saved-sample) + .figure-notes {
+  display: none;
+}
+.research-results-domain > .research-figure-findings, .figure-notes {
   flex: 0 1 auto;
-  max-height: 32%;
+  max-height: 36%;
+  min-height: 0;
+}
+.research-figure-findings {
   overflow: auto;
   overscroll-behavior: contain;
-  border-top: 1px solid var(--color-border);
+}
+.figure-notes {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 80rem);
+  margin-inline: auto;
+  padding-block-start: var(--space-related);
+}
+.figure-notes-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-inline);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.figure-notes-heading h3 { font: inherit; margin: 0; }
+.figure-notes-heading h3 button {
+  min-height: 32px;
+  padding: 4px var(--space-inline);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.figure-notes-heading h3 button:hover { background: var(--color-surface-soft); }
+.figure-notes-heading h3 button[aria-pressed="true"] {
+  color: var(--color-primary);
+  background: var(--color-selected-surface);
+  font-weight: 600;
+}
+.figure-notes-heading .icon-button { margin-left: auto; }
+.figure-notes > .research-figure-findings { padding-block: 0; }
+.figure-notes .research-finding { max-inline-size: 64rem; }
+.figure-location-reset {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-control);
+  color: var(--color-primary);
+}
+.figure-location-reset + .icon-button { margin-left: 0; }
+.figure-notes > .research-figure-findings[hidden] { display: none; }
+
+/* A short reader needs room for the cited marks before the member controls.
+   Keep the chart, its caption and the notes on one scrolling surface. */
+.code-reading-with-findings:has(.native-code-view:not([hidden]) .native-code-figure:not([hidden])) {
+  container: figure-reader / size;
+  overflow: auto;
+}
+/* Short categorical plots use their intrinsic height. A long plot keeps
+   its own scroll area, with room for the interpretation below. */
+@container figure-reader (min-height: 361px) and (min-width: 421px) {
+  .code-artifact-viewport:has(.native-code-figure:not([hidden]) svg[data-categorical]) {
+    flex: 0 1 auto;
+  }
+  .code-artifact-viewport:has(.native-code-figure:not([hidden]) svg[data-categorical]):has(+ .figure-notes [aria-expanded="true"]) {
+    max-height: 64%;
+  }
+  .code-artifact-viewport:has(.native-code-figure:not([hidden]) svg[data-categorical]) + .figure-notes {
+    flex: 1 0 44px;
+    min-height: 44px;
+    max-height: none;
+  }
+}
+@container figure-reader (max-height: 360px) or (max-width: 420px) {
+  .code-reading-with-findings > .code-artifact-viewport,
+  .code-reading-with-findings > .figure-notes {
+    flex: none;
+    max-height: none;
+    overflow: visible;
+  }
+  .native-code-view > .native-code-source { order: 1; }
 }
 
 @container (max-width: 850px) {
@@ -265,5 +376,6 @@
 
 .research-finding .finding-question .markdown-reading {
   color: var(--color-text-secondary);
-  font-size: 0.875em;
+  font-size: var(--text-control);
+  margin-block-end: 4px;
 }

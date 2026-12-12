@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import type { TransformRequest } from "../../shared/api/workspace";
 function ProcessingField({
   label,
+  caption = label,
   value,
   change,
   type,
 }: {
   label: string;
+  caption?: string;
   value: string | number | undefined;
   change: (value: string) => void;
   type: string;
@@ -19,7 +21,7 @@ function ProcessingField({
   useEffect(() => setText(display), [display]);
   return (
     <label>
-      {label}
+      {caption}
       <input
         aria-label={label}
         type={type}
@@ -176,27 +178,28 @@ export function ProcessingControls({
         </div>
       )}
       {method.kind === "category_score" && (
-        <div className="processing-category-rows">
-          <p>赋分会定义类别间的数值距离。若只需表达顺序，请用类别重排。</p>
+        <div className="processing-category-rows processing-scores">
+          <p>分数决定类别间的数值距离。只需表达先后顺序时，请用类别重排。</p>
           {codes.map((code) => (
-            <div key={code.ID}>
-              {field(
-                `赋分 ${code.Name ?? code.ID}`,
-                method.scores.find((item) => item.code === code.ID)?.score,
-                (v) =>
-                  patch({
-                    scores: codes.map((c) => ({
-                      code: c.ID,
-                      score:
-                        c.ID === code.ID
-                          ? Number(v)
-                          : (method.scores.find((item) => item.code === c.ID)
-                              ?.score ?? Number.NaN),
-                    })),
-                  }),
-                "number",
-              )}
-            </div>
+            <ProcessingField
+              key={code.ID}
+              label={`赋分 ${code.Name ?? code.ID}`}
+              caption={code.Name ?? code.ID}
+              value={method.scores.find((item) => item.code === code.ID)?.score}
+              type="number"
+              change={(v) =>
+                patch({
+                  scores: codes.map((c) => ({
+                    code: c.ID,
+                    score:
+                      c.ID === code.ID
+                        ? Number(v)
+                        : (method.scores.find((item) => item.code === c.ID)
+                            ?.score ?? Number.NaN),
+                  })),
+                })
+              }
+            />
           ))}
         </div>
       )}
@@ -204,7 +207,8 @@ export function ProcessingControls({
         <ol className="processing-category-rows">
           {method.ordered_codes.map((id, i) => (
             <li key={id}>
-              {codes.find((c) => c.ID === id)?.Name ?? id}
+              <span aria-hidden="true">{i + 1}</span>
+              <span>{codes.find((c) => c.ID === id)?.Name ?? id}</span>
               <button
                 type="button"
                 aria-label={`上移 ${id}`}
@@ -314,35 +318,35 @@ export function ProcessingControls({
                   : { weights: null }),
               }),
           )}
-          <div
-            className="processing-composite-inputs"
-            title="总分、均分和加权分需有共同指标定义及权重依据；不会自动发现潜在构念。"
-          >
-            {inputs.map((input, i) => (
-              <div key={input.id}>
-                <span>
-                  {input.name}
-                  <small>x{i + 1}</small>
-                </span>
-                {method.mode === "weighted_mean" &&
-                  field(
-                    `权重 ${input.name}`,
-                    method.weights?.[i] ?? 1,
-                    (v) =>
+          {method.mode === "weighted_mean" && (
+            <div className="processing-composite-inputs">
+              {inputs.map((input, i) => (
+                <div key={input.id}>
+                  <span className="transform-input-key">x{i + 1}</span>
+                  <span>{input.name}</span>
+                  <ProcessingField
+                    label={`权重 ${input.name}`}
+                    caption="权重"
+                    type="number"
+                    value={method.weights?.[i] ?? 1}
+                    change={(v) =>
                       patch({
                         weights: inputs.map((_, j) =>
                           j === i ? Number(v) : (method.weights?.[j] ?? 1),
                         ),
-                      }),
-                    "number",
-                  )}
-              </div>
-            ))}
-          </div>
+                      })
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          )}
           {method.mode !== "any" &&
             method.mode !== "all" &&
             field("产物单位", method.unit ?? "", (v) => patch({ unit: v }))}
-          <small>完整输入共同有效；计数／任一／全部要求输入值为 0 或 1。</small>
+          <small title="总分、均分和加权分需有共同指标定义及权重依据；不会自动发现潜在构念。">
+            完整输入共同有效。计数、任一和全部要求输入值为 0 或 1。
+          </small>
         </>
       )}
     </div>

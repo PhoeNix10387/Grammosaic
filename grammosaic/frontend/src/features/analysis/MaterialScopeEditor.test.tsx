@@ -99,7 +99,7 @@ it("keeps branch selection discoverable without inventing branch counts", () => 
     />,
   );
   expect(screen.queryByRole("checkbox", { name: "排除 Branch" })).toBeNull();
-  fireEvent.change(screen.getByRole("textbox", { name: "查找谱系范围" }), {
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找谱系范围" }), {
     target: { value: "Branch" },
   });
   expect(screen.getByRole("checkbox", { name: "排除 Branch" })).toBeTruthy();

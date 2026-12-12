@@ -596,7 +596,10 @@ export function ActivityCanvas({
                     >
                       <strong>{activity.title}</strong>
                       {reading && reading !== activity.title.trim() && (
-                        <p className={change ? "history-node-revision" : judgment ? "history-node-finding" : undefined}>{reading}</p>
+                        <p className={change ? "history-node-revision" : judgment ? "history-node-finding" : undefined}>
+                          {judgment && <span className="history-node-kind">{change?.needs_review ? "待核实" : "判断"}</span>}
+                          {reading}
+                        </p>
                       )}
                     </button>}
                     {commonPrefix && <small className="history-track-outcome">{commonPrefix.replace(/\s+~\s+$/u, "")}</small>}

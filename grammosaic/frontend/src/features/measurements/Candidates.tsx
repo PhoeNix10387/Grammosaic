@@ -18,6 +18,7 @@ import type { Study } from "../../shared/study";
 import { Card, type DefinitionSource } from "./VariableDefinition";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import { Icon } from "../../shared/Icon";
+import { VariableLookup } from "./VariableLookup";
 
 type Measurement = { id: string; sha256: string };
 const measurementKey = (value: Measurement) =>
@@ -92,6 +93,7 @@ export function Candidates({
   requestedGroup,
   tasks = [],
   cards = [],
+  openCard,
   openSource,
   sourcePreview,
   closeSource,
@@ -107,6 +109,7 @@ export function Candidates({
   requestedGroup?: { id: string };
   tasks?: Task[];
   cards?: CardRef[];
+  openCard?: (card: CardRef) => void;
   openSource?: (source: DefinitionSource) => void;
   sourcePreview?: ReactNode;
   closeSource?: () => void;
@@ -156,6 +159,10 @@ export function Candidates({
   const supplementButton = useRef<HTMLButtonElement>(null);
   const wasSupplementOpen = useRef(false);
   const [description, setDescription] = useState("");
+  const descriptionField = useRef<HTMLTextAreaElement>(null);
+  const [lookup, setLookup] = useState(false);
+  const canLookUp = !!(cards.length && openCard && save);
+  const browsing = canLookUp && lookup;
   const [listWidth, setListWidth] = useState(270);
   const browser = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; width: number } | null>(null);
@@ -202,6 +209,7 @@ export function Candidates({
   }, [draft?.task_id]);
   useLayoutEffect(() => {
     if (!requestedGroup || appliedGroup.current === requestedGroup) return;
+    setLookup(false);
     const source = candidateGroupsForTask(task).find(
       (value) => value.branch.id === requestedGroup.id,
     );
@@ -405,7 +413,7 @@ export function Candidates({
       : group?.branch.concept;
   useLayoutEffect(() => {
     onDiscussionReference?.(
-      current && !sourcePreview
+      current && !sourcePreview && !browsing
         ? {
             kind: "variable",
             measurement: current.measurement,
@@ -417,6 +425,7 @@ export function Candidates({
     currentIdentity,
     assessmentConcept,
     !!sourcePreview,
+    browsing,
     onDiscussionReference,
   ]);
   const assessment =
@@ -439,6 +448,7 @@ export function Candidates({
       study.draft.question;
   const finding = task?.status === "queued" || task?.status === "running";
   const firstSearch = groups.length === 0 && !finding;
+  const starting = firstSearch && !!retry;
   const status =
     group?.status === "available"
       ? "直接候选已核查"
@@ -455,6 +465,14 @@ export function Candidates({
               : outdated
                 ? "较早的候选"
                 : "";
+  const feedback = (status || error) && (
+    <span
+      className="candidate-status"
+      role={error || status === "查找未完成" ? "alert" : "status"}
+    >
+      {error || status}
+    </span>
+  );
   const reference: CardRef | undefined =
     current &&
     (cards.find(
@@ -486,6 +504,21 @@ export function Candidates({
 
   return (
     <section className="candidate-workspace">
+      {canLookUp && (
+        <nav className="lookup-navigation" aria-label="查找方式">
+          <button type="button" aria-pressed={!browsing} onClick={() => setLookup(false)}>
+            <Icon name="chat" size={15} />按研究问题
+          </button>
+          <button type="button" aria-pressed={browsing} onClick={() => setLookup(true)}>
+            <Icon name="search" size={15} />按名称或编号
+          </button>
+        </nav>
+      )}
+      {canLookUp && <VariableLookup
+        key={study.server.id}
+        active={browsing} cards={cards} bag={bag} excluded={excluded} save={save} openCard={openCard}
+      />}
+      <div className="candidate-discovery" hidden={browsing} data-starting={starting || undefined}>
       <header className="candidate-toolbar">
         {groups.length > 3 ? (
           <label className="candidate-concept-picker">
@@ -515,14 +548,7 @@ export function Candidates({
             ))}
           </nav>
         ) : null}
-        {(status || error) && (
-          <span
-            className="candidate-status"
-            role={error || status === "查找未完成" ? "alert" : "status"}
-          >
-            {error || status}
-          </span>
-        )}
+        {!starting && feedback}
         {retry && !firstSearch && (
           <button
             type="button"
@@ -561,11 +587,28 @@ export function Candidates({
             {firstSearch ? "想查找什么变量？" : "描述希望补充寻找的变量或研究概念"}
           </label>
           <textarea
+            ref={descriptionField}
             id={`${supplementId}-description`}
             value={description}
+            placeholder="描述想比较的现象，以及希望观察哪些语言或社会。"
             onChange={(event) => setDescription(event.target.value)}
             autoFocus={supplement}
           />
+          {firstSearch && (
+            <div className="lookup-prompts" role="group" aria-label="填入查找示例">
+              <span>填入示例</span>
+              {[
+                ["语序与介词", "查找描述主语、宾语和动词顺序，以及介词在名词短语前后位置的变量。"],
+                ["亲属称谓", "哪些变量能区分父系和母系的亲属称谓？我想比较不同语言中的称谓系统。"],
+                ["生计方式", "查找记录社会对采集、捕鱼或农业依赖程度的变量，保留原始计量单位。"],
+              ].map(([name, text]) => (
+                <button key={name} type="button" onClick={() => {
+                  setDescription(text);
+                  descriptionField.current?.focus();
+                }}>{name}</button>
+              ))}
+            </div>
+          )}
           <button
             className="primary"
             disabled={!description.trim() || !!busy}
@@ -573,6 +616,8 @@ export function Candidates({
           >
             {busy === "search" ? "正在提交…" : "请助手寻找"}
           </button>
+          {starting && feedback}
+          {firstSearch && !feedback && <p className="lookup-next">找到候选后，可核对原定义与编码，再勾选要加入材料架的变量。</p>}
           {!firstSearch && (
             <button
               type="button"
@@ -587,6 +632,7 @@ export function Candidates({
       )}
       <div
         ref={browser}
+        hidden={starting}
         style={{ "--candidate-list-width": `${listWidth}px` } as CSSProperties}
         className={`candidate-browser${current ? " candidate-show-detail" : ""}`}
       >
@@ -912,15 +958,6 @@ export function Candidates({
         </section>
       </div>
       <footer className="candidate-decision" hidden={!pending.length}>
-        <div className="candidate-submit">
-          <button
-            className="primary"
-            disabled={!save || !pending.length || !!busy}
-            onClick={() => void submit()}
-          >
-            {busy === "save" ? "正在加入…" : `加入材料架（${pending.length}）`}
-          </button>
-        </div>
         <ul className="candidate-selection-tags" aria-label="待加入变量">
           {pending.map((measurement) => {
             const name = candidates.get(measurement.id)?.name ?? measurement.id;
@@ -939,7 +976,15 @@ export function Candidates({
             );
           })}
         </ul>
+        <button
+          className="primary"
+          disabled={!save || !pending.length || !!busy}
+          onClick={() => void submit()}
+        >
+          {busy === "save" ? "正在加入…" : `加入材料架（${pending.length}）`}
+        </button>
       </footer>
+      </div>
     </section>
   );
 }

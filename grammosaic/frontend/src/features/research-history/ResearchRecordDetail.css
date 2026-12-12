@@ -1,6 +1,4 @@
 .research-record-detail {
-  --record-annotation-margin: var(--color-decoration-line);
-  --record-annotation-paper: var(--color-surface-soft);
   container-type: inline-size;
   color: var(--color-text);
   font-size: var(--text-reading);
@@ -15,8 +13,6 @@
   justify-content: space-between;
   gap: 8px 16px;
   margin-bottom: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--color-border);
 }
 
 .research-record-detail-status {
@@ -86,12 +82,7 @@
 }
 
 .research-record-detail section[data-record-actor="user"] {
-  border-inline-start: 3px solid var(--record-annotation-margin);
-  background-image: linear-gradient(
-    to right,
-    var(--record-annotation-paper),
-    transparent 72px
-  );
+  background: var(--color-surface-soft);
 }
 
 .research-record-single > section[data-record-actor="user"] {
@@ -104,13 +95,11 @@
   z-index: 1;
   margin: 0 -16px 16px;
   padding: 8px 16px;
-  border-bottom: 1px solid var(--color-border);
   background: var(--color-surface-soft);
   color: var(--color-text-secondary);
 }
 
 .research-record-version-current {
-  border-bottom-color: var(--color-primary);
   background: var(--color-selected-surface);
   color: var(--color-primary);
 }

@@ -159,6 +159,37 @@ it("opens a reading with the home preference and keeps the draft when the reader
   }
 });
 
+it("gives a short reading window to one pane at a time and restores the wide dock without remounting", () => {
+  const width = window.innerWidth, height = window.innerHeight;
+  const resize = (innerWidth: number, innerHeight: number) => {
+    Object.assign(window, { innerWidth, innerHeight });
+    fireEvent.resize(window);
+  };
+  try {
+    render(<ModalAssistantProvider assistant={<textarea aria-label="Draft" />}>
+      <AssistantHome />
+      <Modal title="研究报告" layout="reading"><iframe title="Report" /></Modal>
+    </ModalAssistantProvider>);
+    const frame = screen.getByTitle("Report");
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "保留草稿" } });
+    resize(640, 400);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "展开助手" }));
+    expect(screen.getByRole("dialog").classList.contains("modal-compact-assistant")).toBe(true);
+    expect(screen.getByRole("textbox")).toBe(input);
+    fireEvent.click(screen.getByRole("button", { name: "收起助手" }));
+    resize(1280, 800);
+    expect(screen.getByDisplayValue("保留草稿")).toBe(input);
+    expect(screen.getByTitle("Report")).toBe(frame);
+    input.focus();
+    resize(640, 400);
+    expect(screen.getByRole("textbox")).toBe(input);
+  } finally {
+    resize(width, height);
+  }
+});
+
 it("retains a closed window while returning the same assistant and its original discussion target", () => {
   function Assistant() {
     const target = useContext(ModalDiscussionContext);

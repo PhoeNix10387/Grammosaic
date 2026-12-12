@@ -171,7 +171,7 @@ function View({
         references={discussion ? [discussion, ...addedReferences] : addedReferences}
         attachmentRequest={attachmentRequest}
         addReference={(reference) =>
-          setAddedReferences((current) => [...current, reference])
+          setAddedReferences((current) => [...current, structuredClone(reference)])
         }
         clearReferences={clearReferences}
       />
@@ -341,6 +341,33 @@ it("opens the selected checklist reply and keeps the resolved question visible o
     expect(within(checklist).queryByText(other.question)).toBeNull(),
   );
   expect(screen.getAllByText(other.question)).toHaveLength(1);
+});
+
+it("keeps the verified pair name in the draft when a different code selection is in view", async () => {
+  const pair: DiscussionRequest = { kind: "code", run_id: "r1", artifact_name: "members.csv", row_indices: [2, 5] };
+  const attachment: ResearchAttachment = {
+    researchId: "r", intent: "ask", selectionLabel: "Family", references: [pair],
+  };
+  const { rerender } = render(<View attachmentRequest={attachment} />);
+  await screen.findByRole("button", { name: "Family · 2 条记录" });
+  rerender(<View attachmentRequest={attachment} implicit={{ ...pair, row_indices: [2] }} />);
+  expect(screen.getByRole("button", { name: "Family · 2 条记录" })).toBeTruthy();
+  expect(screen.getByText(/members.csv（第 3 条记录）/)).toBeTruthy();
+  expect(attachment.references).toEqual([pair]);
+});
+
+it("keeps an explicit selection question in the ordinary draft while a formal reply is in progress", async () => {
+  const { rerender } = render(<View />);
+  await screen.findByRole("button", { name: "填写回答" });
+  fillAnswer();
+  fireEvent.change(message(), { target: { value: "先核对资料" } });
+  rerender(<View attachmentRequest={{ researchId: "r", intent: "ask", references: [variable("所选资料")] }} />);
+  expect(message().value).toBe("未发送的普通消息");
+  expect(screen.getByRole("button", { name: "所选资料" })).toBeTruthy();
+  fillAnswer();
+  expect(message().value).toBe("先核对资料");
+  expect(screen.queryByRole("button", { name: "所选资料" })).toBeNull();
+  expect(writes).toHaveLength(0);
 });
 
 it("preserves the ordinary draft and each formal draft when switching questions or exiting", async () => {

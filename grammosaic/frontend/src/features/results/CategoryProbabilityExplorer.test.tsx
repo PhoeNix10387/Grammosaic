@@ -244,6 +244,7 @@ it("keeps nominal source order instead of sorting by probability", () => {
       onSelect={vi.fn()}
     />,
   );
+  expect(screen.getByText("此次结果没有保存两端的实际观察量。")).toBeTruthy();
   expect(screen.queryByText("分组观察明细")).toBeNull();
   expect(screen.queryByText("端点概率与观察明细")).toBeNull();
   expect(
@@ -271,6 +272,7 @@ it("navigates saved matrix cells in two dimensions without changing the selected
   ab.focus();
   fireEvent.keyDown(ab, { key: "ArrowRight" });
   expect(document.activeElement).toBe(ad);
+  expect(screen.getByText(/d − a · 12 个百分点/)).toBeTruthy();
   fireEvent.keyDown(ad, { key: "Home" });
   fireEvent.keyDown(ab, { key: "ArrowDown" });
   expect(document.activeElement).toBe(db);
@@ -347,7 +349,9 @@ it("maps matrix column-minus-row to the original saved directed contrast without
   ).toBe(categoryColor("b", "x"));
   expect(forward.getAttribute("aria-pressed")).toBe("true");
   const reading = screen.getByRole("region", { name: "所选概率差" });
-  expect(reading.previousElementSibling?.querySelector("table")).toBeTruthy();
+  expect(reading.nextElementSibling).toBe(
+    screen.getByRole("region", { name: "类别概率差比较" }),
+  );
   expect(
     within(reading).getByRole("heading", { name: "乙 比 甲 高" }),
   ).toBeTruthy();
@@ -401,6 +405,8 @@ it("maps matrix column-minus-row to the original saved directed contrast without
   expect(
     within(supportTable).getByRole("row", { name: "贡献数 未保存 5" }),
   ).toBeTruthy();
+  expect(within(supportTable).getByRole("row", { name: "权重和 未保存 3" })).toBeTruthy();
+  expect(within(supportTable).getByRole("columnheader", { name: "参照 · 乙" })).toBeTruthy();
   const endpointDetails = within(comparison)
     .getByText("分组观察明细")
     .closest("details")!;
@@ -542,7 +548,9 @@ it("box-selects saved directed cells, toggles and adds cells, and attaches the e
   fireEvent.click(forward, { detail: 1 });
   expect(forward.getAttribute("aria-pressed")).toBe("true");
   const reading = screen.getByRole("region", { name: "所选概率差" });
-  expect(reading.previousElementSibling?.querySelector("table")).toBeTruthy();
+  expect(reading.nextElementSibling).toBe(
+    screen.getByRole("region", { name: "类别概率差比较" }),
+  );
   expect(
     within(reading).getByRole("heading", { name: "乙 比 甲 高" }),
   ).toBeTruthy();
@@ -664,7 +672,10 @@ it.each([0, 0.02, -0.02])(
       />,
     );
     const cell = screen.getByRole("button", { name: /乙 − 甲：.*区间包含0/ });
-    expect(screen.getByText(/95% 等尾后验区间.*包含零/)).toBeTruthy();
+    expect(screen.getByText(/95% 等尾后验区间 \[/)).toBeTruthy();
+    const summary = document.querySelector(".category-contrast-summary")!;
+    expect(summary.textContent).toContain(median === 0 ? "区间跨零" : "区间端点为零");
+    expect(summary.textContent?.match(/方向仍不确定/g)).toHaveLength(1);
     if (median === 0) {
       openDifferenceChart();
       expect(

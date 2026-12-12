@@ -58,7 +58,9 @@
   font-weight: 650;
 }
 .sampling-scheme-title > button[aria-pressed="true"] {
-  box-shadow: inset 0 -2px var(--color-emphasis);
+  color: var(--color-primary);
+  background: var(--color-selected-surface);
+  font-weight: 600;
 }
 .sampling-bins {
   height: 4.5rem;

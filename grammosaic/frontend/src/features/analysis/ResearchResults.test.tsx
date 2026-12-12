@@ -376,6 +376,13 @@ it("keeps synthesis across original runs separate from the exact figure finding"
   const locate = screen.getByRole("button", { name: "在图中定位：当前图的观察" });
   fireEvent.click(locate);
   expect(locate.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "收起图下解读" }));
+  fireEvent.click(screen.getByRole("button", { name: "结束定位" }));
+  expect(locate.getAttribute("aria-pressed")).toBe("false");
+  const expand = screen.getByRole("button", { name: "展开图下解读" });
+  expect(document.activeElement).toBe(expand);
+  fireEvent.click(expand);
+  fireEvent.click(locate);
   fireEvent.keyDown(window, { key: "Escape" });
   expect(locate.getAttribute("aria-pressed")).toBe("false");
   expect(current.textContent).toContain("当前图的观察");
@@ -384,6 +391,27 @@ it("keeps synthesis across original runs separate from the exact figure finding"
   expect(screen.queryByRole("region", { name: "跨图综合" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "解读与讨论" }));
   expect(screen.getByRole("region", { name: "跨图综合" }).textContent).toContain("两份图的科学综合");
+});
+
+it("keeps a chart summary and its qualification in view while checking the saved comparison", async () => {
+  const target = { kind: "code" as const, id: "current", artifact_name: "contrast.view.json" };
+  vi.mocked(codeApi.findings).mockResolvedValue([{
+    ...claim, code_targets: [target], summary: "语系内差异较小",
+    key_comparisons: [{
+      kind: "proportion", scope: "共同样本", outcome: "后置",
+      focal: { label: "语序组", numerator: [], denominator: [], numerator_count: 1, denominator_count: 2, rate: 0.5 },
+      caption: "语序组 1/2 (50%)",
+    }],
+  }]);
+  render(<ResearchResults {...props} reading={{ run_id: "current", artifact_name: target.artifact_name }} />);
+  const toggle = await screen.findByText("比较明细");
+  const details = toggle.closest("details")!;
+  expect(details.open).toBe(false);
+  expect(details.contains(screen.getByText("语系内差异较小"))).toBe(false);
+  expect(details.contains(screen.getByText("不能推断因果"))).toBe(false);
+  fireEvent.click(toggle);
+  expect(details.open).toBe(true);
+  expect(details.textContent).toContain("语序组 1/2 (50%)");
 });
 
 it("does not create a duplicate question disclosure for a short analysis title", async () => {
@@ -948,4 +976,26 @@ it("passes an explicit opening request only to the figure it addresses", () => {
   expect(screen.getByTestId("code-reader").dataset.request).toBe("first.view.json");
   rerender(<ResearchResults {...props} requestedReading={position} reading={{...position, artifact_name: "second.view.json"}}/>);
   expect(screen.getByTestId("code-reader").dataset.request).toBeUndefined();
+});
+
+it("shares one collapsible reading area between direct findings and other judgments about the file", async () => {
+  const target = { kind: "code" as const, id: "current", artifact_name: "contrast.view.json" };
+  vi.mocked(codeApi.findings).mockResolvedValue([
+    { ...claim, id: "chart", code_targets: [{ ...target, selection_ids: ["row:3"] }] },
+    { ...claim, id: "cited", code_targets: [], cited_code_targets: [target], summary: "跨图结论" },
+  ]);
+  render(<ResearchResults {...props} reading={{ run_id: "current", artifact_name: target.artifact_name }} />);
+  expect(await screen.findByRole("region", { name: "对应解读" })).toBeTruthy();
+  const cited = () => screen.queryByRole("region", { name: "引用此文件的判断" });
+  expect(cited()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^在图中定位/ }));
+  expect(screen.getByRole("button", { name: "结束定位" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "引用此文件的判断 1" }));
+  expect(screen.queryByRole("button", { name: "结束定位" })).toBeNull();
+  expect(cited()?.textContent).toContain("跨图结论");
+  expect(screen.queryByRole("region", { name: "对应解读" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "收起图下解读" }));
+  expect(cited()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "展开图下解读" }));
+  expect(cited()?.textContent).toContain("跨图结论");
 });

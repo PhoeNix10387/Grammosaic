@@ -87,6 +87,12 @@
   display: flex;
   flex: 0 0 auto;
 }
+.classification-toolbar button,
+.classification-more > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 .classification-toolbar button {
   padding: 3px;
   height: 32px;
@@ -417,4 +423,164 @@
   margin: 10px;
   color: var(--color-plot-muted);
   font-size: var(--text-small);
+}
+
+.classification-forest[data-sample] {
+  container: forest / size;
+}
+.classification-forest[data-sample] .classification-toolbar {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.classification-forest[data-sample] .classification-toolbar > button:not([aria-label]) {
+  padding-inline: 7px;
+}
+.classification-toolbar .sample-branch-trigger {
+  color: var(--color-primary);
+  background: var(--color-selected-surface);
+}
+.sample-forest-count {
+  position: absolute;
+  right: 10px;
+  bottom: 4px;
+  color: var(--color-plot-muted);
+  background: var(--color-plot-surface);
+  font-size: 11px;
+  max-width: calc(100% - 20px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sample-forest-count button {
+  min-height: 20px;
+  font-size: inherit;
+  margin-left: 8px;
+  padding: 1px 4px;
+}
+.classification-crowns[data-indexed] .classification-crown-label {
+  font-weight: 500;
+  stroke: none;
+}
+.classification-crowns[data-indexed] .classification-crown-label[data-muted="true"] {
+  opacity: .74;
+}
+.classification-crowns[data-indexed] .classification-crown-label[data-highlighted="true"] {
+  fill: var(--color-primary);
+  font-weight: 700;
+}
+.classification-forest[data-sample] .classification-crown-record-label { font-size: 12px; }
+.classification-forest[data-paths] > :is(.classification-overlay,.classification-canvas) {
+  display: none;
+}
+.sample-lineage {
+  --branch-gap: 15px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  font-size: 13px;
+  background: var(--color-plot-surface);
+  color: var(--color-plot-ink);
+}
+.sample-lineage > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 8px 12px;
+  color: var(--color-plot-muted);
+  font-size: 12px;
+}
+.sample-lineage > header button {
+  font-size: 12px;
+  min-height: 27px;
+  padding: 3px 8px;
+}
+.sample-lineage > div {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 14px;
+  overscroll-behavior: contain;
+}
+.sample-lineage p { margin: 8px 14px; }
+.sample-lineage ul {
+  list-style: none;
+  display: flex;
+  align-items: start;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  width: max-content;
+  min-width: 100%;
+}
+.sample-lineage li {
+  display: flex;
+  position: relative;
+  flex-direction: column;
+  align-items: center;
+}
+.sample-lineage li > ul { position: relative; padding-top: var(--branch-gap); }
+.sample-lineage li > ul::before,
+.sample-lineage li > ul > li::before {
+  content: "";
+  position: absolute;
+  height: var(--branch-gap);
+  left: 50%;
+  top: 0;
+  border-left: 1px solid var(--color-plot-reference);
+}
+.sample-lineage li > ul > li:not(:only-child) { padding-top: var(--branch-gap); }
+.sample-lineage li > ul > li:only-child::before { display: none; }
+.sample-lineage li > ul > li:not(:only-child)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--color-plot-reference);
+}
+.sample-lineage li > ul > li:first-child::after { left: 50%; }
+.sample-lineage li > ul > li:last-child::after { right: 50%; }
+.sample-lineage small {
+  color: var(--color-plot-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.sample-lineage-node, .sample-lineage-language {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-inline: 10px;
+  padding: 2px 4px;
+  line-height: 18px;
+}
+.sample-lineage > div > ul > li > .sample-lineage-node { font-weight: 650; }
+.sample-lineage-language {
+  margin-top: 4px;
+  font-weight: 600;
+  background: var(--color-plot-subtle);
+  border-radius: 5px;
+  padding: 5px 9px;
+}
+.sample-lineage-language i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+@container forest (max-width: 505px) {
+  .sample-lineage { --branch-gap: 12px; }
+  .sample-lineage-node {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 1px 6px;
+    max-width: 156px;
+    text-align: center;
+    font-size: 12px;
+    margin-inline: 4px;
+  }
+}
+
+@container forest (max-height: 485px) {
+  .sample-lineage { --branch-gap: 8px; }
+  .sample-lineage-node { padding-block: 1px; }
 }

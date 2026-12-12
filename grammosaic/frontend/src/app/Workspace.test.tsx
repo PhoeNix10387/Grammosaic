@@ -16,6 +16,7 @@ import type { Research, ViewState } from "../shared/api/client";
 import { ApiError } from "../shared/api/client";
 import type { Proposal } from "../shared/api/client";
 import {
+  askAboutSelection,
   readResearchElementsDrop,
   requestResearchAttachment,
   writeResearchElementDrag,
@@ -560,6 +561,7 @@ beforeAll(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.mocked(researchActionsApi.questions).mockReset().mockResolvedValue([]);
   localStorage.clear();
   state.delivery.mockReset().mockResolvedValue(null);
   state.tasks = [];
@@ -761,6 +763,63 @@ it.each(["原方法", "原运行", "原代码图", "原报告"])(
   },
 );
 
+it("reads a judgment, a linked activity and original messages from the overview without losing the place on delivery", async () => {
+  state.catalog.mockResolvedValue({
+    activities: [{ id: "act", title: "核对抽样" } as Awaited<ReturnType<typeof workspaceApi.activityWork>>["activities"][number]],
+    analyses: [], items: [],
+    research_path: {
+      research_id: "r", question: "语序与介词",
+      findings: [{ id: "judgment", title: "分组差异", summary: "观察值", question: "语序与介词",
+        qualification: "只限该样本", activity_ids: ["act"], limitations: [], evidence: [] }],
+      pending_judgments: { saved: "仍需确认" },
+    },
+  });
+  const working = { id: "late", research_id: "r", generation: 1, status: "running", references: [],
+    products: [], created_at: "2026-10-24T06:00:00Z", updated_at: "2026-10-24T06:00:00Z" } as unknown as Task;
+  state.tasks = [working];
+  state.navigationFixture = pathFixture();
+  const view = render(<View initialContext={{ center: "overview" }} />);
+  const findings = within(await screen.findByRole("region", { name: "当前判断" }));
+  expect(findings.getByText("只限该样本")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "待复核判断" })).getByText("仍需确认")).toBeTruthy();
+  const selection = () => JSON.parse(screen.getByLabelText("历程当前选择").textContent!);
+  fireEvent.click(findings.getByText("分组差异"));
+  expect(selection()).toEqual({ source: { kind: "record", id: "judgment" } });
+  closeHistory();
+  fireEvent.click(findings.getByText("核对抽样"));
+  expect(selection()).toEqual({ activity_id: "act" });
+  closeHistory();
+  fireEvent.click(screen.getByText("按时间查原话"));
+  expect(selection()).toEqual({ chronological: true });
+  fireEvent.click(await screen.findByRole("button", { name: "选择采用原方法" }));
+  state.tasks = [{ ...working, status: "succeeded", primary_activity_id: "later" }];
+  view.rerender(<View />);
+  expect(selection().source).toEqual({ kind: "message", id: "12" });
+  closeHistory();
+  expect(screen.getByRole("button", { name: "查看新回复" })).toBeTruthy();
+  openHistory();
+  expect(selection().source).toEqual({ kind: "message", id: "12" });
+});
+
+it("lets someone read an existing analysis list before any judgment, even as the next turn finishes", async () => {
+  state.catalog.mockResolvedValue({
+    activities: [], analyses: [],
+    items: [{ title: "语序分组检查", activity_ids: [], target: { kind: "analysis", id: "a" } }],
+  });
+  const task = { id: "ongoing", research_id: "r", generation: 1, status: "running", references: [],
+    products: [], created_at: "2026-10-24T06:00:00Z", updated_at: "2026-10-24T06:00:00Z" } as unknown as Task;
+  state.tasks = [task];
+  const view = render(<View initialContext={{ center: "overview" }} />);
+  const entry = await screen.findByRole("button", { name: "语序分组检查" });
+  fireEvent.wheel(entry);
+  state.tasks = [{ ...task, status: "succeeded" }];
+  view.rerender(<View />);
+  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  expect(screen.getByRole("button", { name: "查看新回复" })).toBeTruthy();
+  fireEvent.click(entry);
+  expect(await screen.findByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
+});
+
 it("opens and reopens the history overview from one catalog read", async () => {
   const fullPath = vi.spyOn(workspaceApi, "path");
   try {
@@ -946,7 +1005,7 @@ function View({
 }
 function openShelfExploration() {
   fireEvent.click(screen.getByRole("button", { name: "打开材料架" }));
-  const clear = screen.queryByRole("button", { name: "清除" });
+  const clear = screen.queryByRole("button", { name: "清除选择" });
   if (clear) fireEvent.click(clear);
   const checkbox = screen.getByRole<HTMLInputElement>("checkbox", {
     name: "选择 变量一",
@@ -1541,17 +1600,17 @@ it("reopens a bound sample position at the saved plan without a preparation form
   expect(await screen.findByRole("article", { name: "助手保存的方案" })).toBeTruthy();
   expect(screen.queryByRole("dialog", { name: "已准备的资料" })).toBeNull();
 });
-it("uses one icon sidebar without the persistent question or notes editor", () => {
+it("keeps the study controls above the work pages and docks the assistant by default", () => {
   render(<View />);
   const sidebar = screen.getByRole("complementary", { name: "工作台导航" });
   expect(
-    within(sidebar).getByRole("button", { name: "我的研究／新研究" }),
+    within(screen.getByRole("banner", { name: "当前研究" })).getByRole("button", { name: "我的研究／新研究" }),
   ).toBeTruthy();
   expect(
     within(sidebar).getByRole("button", { name: "打开材料架" }),
   ).toBeTruthy();
   expect(screen.getByRole("tablist", { name: "研究工作区" })).toBeTruthy();
-  expect(screen.queryByText("Grammosaic")).toBeNull();
+  expect(screen.getByText("Grammosaic")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "问题与笔记" })).toBeNull();
   expect(screen.queryByLabelText("研究笔记")).toBeNull();
   expect(document.querySelector(".app-header")).toBeNull();
@@ -1561,11 +1620,11 @@ it("uses one icon sidebar without the persistent question or notes editor", () =
   expect(
     screen
       .getByRole("complementary", { name: "研究助手" })
-      .classList.contains("floating"),
+      .classList.contains("docked"),
   ).toBe(true);
   expect(
     document.querySelector("#workspace-assistant.expanded"),
-  ).not.toBeNull();
+  ).toBeNull();
   selectWorkPage("保存分析");
   expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
 });
@@ -1606,6 +1665,7 @@ it("closes the last active analysis and reopens it through existing work", () =>
 
 it("only offers expansion on the floating assistant", () => {
   render(<View />);
+  fireEvent.click(screen.getByRole("button", { name: "悬浮研究助手" }));
   expect(
     screen.getByRole("button", { name: /^(缩小|放大)阅读$/ }),
   ).toBeTruthy();
@@ -1616,6 +1676,46 @@ it("only offers expansion on the floating assistant", () => {
   ).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "悬浮研究助手" }));
   expect(screen.getByRole("button", { name: "放大阅读" })).toBeTruthy();
+});
+it("preserves both panels, the active reader and the draft across focus mode", () => {
+  render(<View />);
+  selectWorkPage("保存分析");
+  const original = screen.getByRole("tabpanel", {name: "保存分析"});
+  const draft = screen.getByLabelText("助手草稿") as HTMLTextAreaElement;
+  fireEvent.change(draft, {target: {value: "对照原始语言记录"}});
+  fireEvent.click(screen.getByRole("button", {name:"打开材料架"}));
+  fireEvent.click(screen.getByRole("button", {name:"专注画布"}));
+  expect(screen.queryByRole("complementary")).toBeNull();
+  const exit = screen.getByRole("button", {name:"退出沉浸"});
+  fireEvent.keyDown(exit, {key:"Escape", isComposing:true});
+  expect(exit.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(exit, {key:"Escape"});
+  expect(screen.getByRole("button", {name:"专注画布"})).toBe(document.activeElement);
+  expect(screen.getByRole("complementary", {name:"材料架"})).toBeTruthy();
+  expect(screen.getByRole("tabpanel", {name:"保存分析"})).toBe(original);
+  expect(screen.getByLabelText("助手草稿")).toBe(draft);
+  expect(draft.value).toBe("对照原始语言记录");
+});
+it("keeps the same draft when expanding a selection question, and dismisses it before focus mode", () => {
+  render(<View />);
+  selectWorkPage("保存分析");
+  const draft = screen.getByLabelText("助手草稿") as HTMLTextAreaElement;
+  fireEvent.change(draft, {target: {value: "只比较两条原行"}});
+  fireEvent.click(screen.getByRole("button", {name: "专注画布"}));
+  act(() => askAboutSelection("r", {
+    kind: "code", run_id: "code-b", artifact_name: "pairs.csv", row_indices: [0, 2],
+  }));
+  fireEvent.click(screen.getByRole("button", {name: "展开讨论"}));
+  expect(screen.getByLabelText("助手草稿")).toBe(draft);
+  fireEvent.click(screen.getByRole("button", {name: "返回提问"}));
+  expect(draft.value).toBe("只比较两条原行");
+  fireEvent.keyDown(draft, {key: "Escape", isComposing: true});
+  expect(screen.getByRole("button", {name: "展开讨论"})).toBeTruthy();
+  fireEvent.keyDown(draft, {key: "Escape"});
+  expect(screen.queryByRole("button", {name: "展开讨论"})).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "退出沉浸"}));
+  expect(screen.getByLabelText("助手草稿")).toBe(draft);
+  expect(draft.value).toBe("只比较两条原行");
 });
 const codeAnalysis: ResearchAnalysis = {
   id: "b",
@@ -2272,8 +2372,8 @@ it("keeps following through work details, its assistant resize and the original 
   );
 });
 
-it("routes an expert question to its original discussion without losing the current figure or draft", async () => {
-  vi.mocked(researchActionsApi.questions).mockResolvedValueOnce([
+it("keeps a pending question, its original discussion, draft and figure when a new report arrives", async () => {
+  vi.mocked(researchActionsApi.questions).mockResolvedValue([
     {
       id: "original-question",
       research_id: "r",
@@ -2293,7 +2393,7 @@ it("routes an expert question to its original discussion without losing the curr
       created_at: "2026-10-24T07:00:00Z",
     } as unknown as Task,
   ];
-  render(
+  const view = render(
     <View
       analyses={[codeAnalysis]}
       initialContext={{ inspector_collapsed: false }}
@@ -2317,6 +2417,22 @@ it("routes an expert question to its original discussion without losing the curr
       .getAttribute("aria-pressed"),
   ).toBe("false");
   expect(state.resultRequests.get(codeAnalysis.id)).toEqual(before);
+  state.tasks = [{
+    ...state.tasks[0], status: "succeeded", updated_at: "2026-10-24T07:02:00Z",
+    products: [{ label: "报告", target: { kind: "report", id: "second-version" } }],
+  }];
+  view.rerender(<View analyses={[codeAnalysis]} />);
+  expect(await screen.findByRole("button", { name: "有 1 项待回答" })).toBeTruthy();
+  expect(screen.getByRole("tabpanel", { name: "开放代码分析" })).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({
+    id: "original-discussion", questionId: "original-question",
+  });
+  expect(composer.value).toBe("保留这段尚未发送的专业意见");
+  fireEvent.click(screen.getByRole("button", { name: "查看新结果" }));
+  const report = within(await screen.findByRole("dialog", { name: "研究报告" }));
+  expect((await report.findByLabelText("原报告引用")).textContent).toBe("second-version");
+  expect(composer.value).toBe("保留这段尚未发送的专业意见");
 });
 
 const deliveredMandate = {
@@ -2535,8 +2651,11 @@ it("announces a newly completed discussion on its own activity once and respects
   state.tasks = [{...state.tasks[0], status: "succeeded", primary_activity_id: "follow-up-activity"}, state.tasks[1]];
   view.rerender(<View />);
   expect(screen.getByRole("tabpanel", {name: "保存分析"})).toBeTruthy();
-  expect(await screen.findByRole("dialog", {name: "研究历程"})).toBeTruthy();
-  expect(screen.getByLabelText("本轮推进").textContent).toBe("follow-up-activity");
+  expect(screen.queryByRole("dialog", {name: "研究历程"})).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "查看新回复"}));
+  expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({id: "follow-up"});
+  expect(screen.queryByRole("button", {name: "查看新回复"})).toBeNull();
+  expect(openHistory().getByLabelText("本轮推进").textContent).toBe("follow-up-activity");
 });
 
 it("keeps a read-only explanation beside its original figure and announces a subsequent correction", async () => {
@@ -2667,4 +2786,151 @@ it("takes an explanation-only arrival to its discussion without reopening the ea
   });
   expect(screen.getByRole("tabpanel", { name: "开放代码分析" })).toBeTruthy();
   expect(state.resultRequests.get(codeAnalysis.id)).toEqual(earlierReading);
+});
+
+function separateAssistant() {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const child = frame.contentWindow!;
+  const close = vi.spyOn(child, "close").mockImplementation(() => {});
+  const focus = vi.spyOn(child, "focus").mockImplementation(() => {});
+  const open = vi.spyOn(window, "open").mockReturnValue(child);
+  return {
+    child, close, focus, open,
+    dismiss() {
+      cleanup();
+      open.mockRestore();
+      frame.remove();
+    },
+  };
+}
+
+it("keeps one assistant in the other window as the main window switches readings and only accepts this study's selections", () => {
+  const popup = separateAssistant();
+  try {
+    render(<View initialContext={{ inspector_collapsed: false }} />);
+    const input = screen.getByLabelText("助手草稿") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "先核对缺失的两行" } });
+    const button = (name: string) => screen.getByRole("button", { name });
+    fireEvent.click(button("工作台布局"));
+    fireEvent.click(button("助手独立窗口"));
+    expect(screen.queryByLabelText("助手草稿")).toBeNull();
+    expect(screen.queryByRole("separator", { name: "调整研究助手宽度" })).toBeNull();
+    const other = within(popup.child.document.body);
+    expect(other.getByLabelText("助手草稿")).toBe(input);
+    expect(input.value).toBe("先核对缺失的两行");
+    fireEvent.click(button("前往独立助手"));
+    expect(popup.focus).toHaveBeenCalledOnce();
+    expect(popup.open).toHaveBeenCalledOnce();
+    const selection = { kind: "code" as const, run_id: "old", artifact_name: "rows.csv", row_indices: [0, 5] };
+    act(() => askAboutSelection("other", selection));
+    expect(other.getByLabelText("待加入的引用").textContent).toBe("");
+    act(() => askAboutSelection("r", selection));
+    expect(JSON.parse(other.getByLabelText("待加入的引用").textContent!)).toMatchObject({ researchId: "r", references: [selection] });
+    const history = openHistory();
+    expect(history.queryByLabelText("助手草稿")).toBeNull();
+    expect(JSON.parse(other.getByLabelText("窗口讨论对象").textContent!)).toEqual({ kind: "research_path" });
+    fireEvent.change(input, { target: { value: "副屏上的续写" } });
+    fireEvent.click(history.getByRole("button", { name: "收回独立助手" }));
+    expect(history.getByLabelText("助手草稿")).toBe(input);
+    expect(popup.close).toHaveBeenCalledOnce();
+    closeHistory();
+    expect(screen.getByLabelText("助手草稿")).toBe(input);
+    expect(input.value).toBe("副屏上的续写");
+  } finally { popup.dismiss(); }
+});
+
+it("keeps the draft available when the browser blocks the requested window", () => {
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  try {
+    render(<View initialContext={{ inspector_collapsed: true }} />);
+    const draft = screen.getByLabelText("助手草稿");
+    fireEvent.click(screen.getByRole("button", { name: "工作台布局" }));
+    fireEvent.click(screen.getByRole("button", { name: "助手独立窗口" }));
+    expect(screen.getByRole("alert").textContent).toContain("浏览器未能打开独立窗口");
+    expect(screen.getByRole("textbox", { name: "助手草稿" })).toBe(draft);
+    expect(screen.queryByRole("button", { name: "收回助手" })).toBeNull();
+  } finally { open.mockRestore(); }
+});
+
+it.each(["load", "error"])("keeps the form in the main document until the separate stylesheet reports %s", event => {
+  const popup = separateAssistant();
+  const sheet = document.createElement("link");
+  sheet.rel = "stylesheet";
+  sheet.href = "/test-workspace.css";
+  document.head.append(sheet);
+  try {
+    render(<View initialContext={{ inspector_collapsed: false }} />);
+    const input = screen.getByLabelText("助手草稿");
+    fireEvent.click(screen.getByRole("button", { name: "在独立窗口打开助手" }));
+    expect(input.ownerDocument).toBe(document);
+    expect(popup.close).not.toHaveBeenCalled();
+    const link = popup.child.document.querySelector('link[rel="stylesheet"]')!;
+    fireEvent(link, new Event(event));
+    if (event === "load") {
+      expect(input.ownerDocument).toBe(popup.child.document);
+      expect(screen.queryByLabelText("助手草稿")).toBeNull();
+    } else {
+      expect(popup.close).toHaveBeenCalledOnce();
+      expect(screen.getByLabelText("助手草稿")).toBe(input);
+    }
+  } finally {
+    sheet.remove();
+    popup.dismiss();
+  }
+});
+
+it.each(["pagehide", "disconnected", "session-expired", "switch", "unmount"])("reclaims the composer on %s", async reason => {
+  const popup = separateAssistant();
+  try {
+    const view = render(<View initialContext={{ inspector_collapsed: false }} />);
+    const input = screen.getByLabelText("助手草稿");
+    fireEvent.click(screen.getByRole("button", { name: "在独立窗口打开助手" }));
+    expect(input.ownerDocument).toBe(popup.child.document);
+    if (reason === "disconnected") popup.child.document.querySelector("main")!.remove();
+    else if (reason === "switch") fireEvent.click(screen.getByRole("button", { name: "我的研究／新研究" }));
+    else if (reason === "unmount") view.unmount();
+    else if (reason === "session-expired") fireEvent(window, new Event(reason));
+    else fireEvent(popup.child, new Event(reason));
+    await waitFor(() => expect(popup.close).toHaveBeenCalledOnce(), { timeout: 2000 });
+    expect(popup.child.document.querySelector("textarea")).toBeNull();
+    if (reason !== "unmount") expect(screen.getByLabelText("助手草稿")).toBe(input);
+  } finally { popup.dismiss(); }
+});
+
+it("remembers the assistant dock by page kind and briefly hides floating windows", () => {
+  render(<View/>);
+  selectWorkPage("保存分析");
+  const button = (name: string) => screen.getByRole("button", {name});
+  fireEvent.click(button("工作台布局"));
+  fireEvent.click(button("助手在底部"));
+  expect(screen.getByRole("separator", {name: "调整研究助手高度"})).toBeTruthy();
+  fireEvent.click(button("研究总览"));
+  expect(screen.getByRole("separator", {name: "调整研究助手宽度"})).toBeTruthy();
+  selectWorkPage("保存分析");
+  expect(screen.getByRole("separator", {name: "调整研究助手高度"})).toBeTruthy();
+  fireEvent.click(button("悬浮研究助手"));
+  fireEvent.click(button("暂隐浮窗"));
+  expect(screen.queryByRole("complementary", {name:"研究助手"})).toBeNull();
+  fireEvent.click(button("恢复浮窗"));
+  expect(screen.getByRole("complementary", {name:"研究助手"}).classList.contains("floating")).toBe(true);
+});
+
+it("switches to a single panel on narrow screens without changing the wide dock", () => {
+  const width = window.innerWidth;
+  render(<View/>);
+  const draft = screen.getByLabelText("助手草稿");
+  fireEvent.click(screen.getByRole("button", {name:"底部固定研究助手"}));
+  try {
+    window.innerWidth = 390;
+    fireEvent(window, new Event("resize"));
+    fireEvent.click(screen.getByRole("button", {name:"打开助手"}));
+    expect(screen.getByLabelText("助手草稿")).toBe(draft);
+    expect(screen.getByRole("complementary", {name:"研究助手"}).parentElement?.dataset.placement).toBe("page");
+    fireEvent.click(screen.getByRole("button", {name:"收起助手"}));
+  } finally {
+    window.innerWidth = width;
+    fireEvent(window, new Event("resize"));
+  }
+  expect(screen.getByRole("separator", {name:"调整研究助手高度"})).toBeTruthy();
 });

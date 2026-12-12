@@ -1,0 +1,231 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { CardRef } from "../../shared/contracts";
+import { Icon } from "../../shared/Icon";
+import { databaseName } from "../../shared/materials";
+import "./variable-lookup.css";
+
+type Measurement = Pick<CardRef, "id" | "sha256">;
+const key = (item: Measurement) => JSON.stringify([item.id, item.sha256]);
+const code = (item: CardRef) => item.id.split(":").at(-1)!;
+const normalize = (value: string) => value.normalize("NFKC").toLowerCase().trim();
+const pageSize = 30;
+
+// Direct lookup searches the loaded manifest. It is independent of assistant
+// recommendations and cannot add a catalogue hit to a saved candidate group.
+export function VariableLookup({
+  cards, bag, excluded, save, openCard, active,
+}: {
+  cards: CardRef[];
+  bag: Measurement[];
+  excluded: string[];
+  save: (measurements: Measurement[]) => Promise<void>;
+  openCard: (card: CardRef) => void;
+  active: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const [source, setSource] = useState("");
+  const [page, setPage] = useState(0);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const index = useMemo(
+    () =>
+      cards.map((card) => ({
+        card,
+        key: key(card),
+        code: normalize(code(card)),
+        full: normalize(
+          [card.id, card.name, databaseName(card.database)].join(" "),
+        ),
+      })),
+    [cards],
+  );
+  const [sources, matches] = useMemo(() => {
+    const counts = new Map<string, number>();
+    const terms = normalize(query).split(/\s+/);
+    const exact: typeof index = [];
+    const other: typeof index = [];
+    for (const item of index) {
+      const db = item.card.database;
+      if (!counts.has(db)) counts.set(db, 0);
+      if (!terms.every((term) => item.full.includes(term))) continue;
+      counts.set(db, counts.get(db)! + 1);
+      if (!source || source === db) (terms.includes(item.code) ? exact : other).push(item);
+    }
+    return [counts, exact.concat(other)] as const;
+  }, [index, query, source]);
+  const pages = Math.max(1, Math.ceil(matches.length / pageSize));
+  const current = Math.min(page, pages - 1);
+  const start = current * pageSize;
+  const visible = matches.slice(start, start + pageSize);
+  const saved = new Set(bag.map(key));
+  const blocked = new Set(excluded);
+  const pending = new Set(chosen);
+  const selected = pending.size ? index.filter((item) =>
+    pending.has(item.key) && !saved.has(item.key) && !blocked.has(item.card.id)
+  ) : [];
+  useEffect(() => {
+    if (selected.length !== chosen.length) setChosen(selected.map((item) => item.key));
+  }, [selected, chosen.length]);
+  useEffect(() => {
+    if (active) field.current?.focus({ preventScroll: true });
+  }, [active]);
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [current, source, query]);
+  const toggle = (id: string) =>
+    setChosen((before) => before.includes(id) ? before.filter((v) => v !== id) : [...before, id]);
+  const submit = async () => {
+    if (!selected.length || saving) return;
+    setError("");
+    setSaving(true);
+    try {
+      await save(selected.map(({ card: { id, sha256 } }) => ({ id, sha256 })));
+      setChosen([]);
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <section className="variable-lookup" aria-label="按名称或编号查找" hidden={!active}>
+      <label className="lookup-field">
+        <Icon name="search" size={18} />
+        <input
+          ref={field}
+          type="search"
+          aria-label="变量名或编号"
+          placeholder="输入原名或编号，例如 word order、WALS 81A"
+          value={query}
+          onChange={(event) => { setQuery(event.target.value); setPage(0); }}
+        />
+      </label>
+      <div className="lookup-filters">
+        <div className="lookup-sources" role="group" aria-label="按数据库筛选">
+          {[
+            ["", [...sources.values()].reduce((a, b) => a + b, 0)] as const,
+            ...sources,
+          ].map(([db, count]) => (
+            <button
+              key={db}
+              type="button"
+              aria-pressed={db === source}
+              onClick={() => {
+                setSource(db);
+                setPage(0);
+              }}
+            >
+              {db ? databaseName(db) : "全部"} <span>{count}</span>
+            </button>
+          ))}
+        </div>
+        <div className="lookup-summary">
+          <span role="status">
+            {matches.length
+              ? `${start + 1}–${start + visible.length} / ${matches.length}`
+              : "0 项"}
+          </span>
+          {pages > 1 && (
+            <nav aria-label="变量检索翻页">
+              <button
+                aria-label="上一页变量"
+                disabled={!current}
+                onClick={() => setPage(current - 1)}
+              >
+                <Icon name="chevron-left" />
+              </button>
+              <button
+                aria-label="下一页变量"
+                disabled={current + 1 >= pages}
+                onClick={() => setPage(current + 1)}
+              >
+                <Icon name="chevron-right" />
+              </button>
+            </nav>
+          )}
+        </div>
+      </div>
+      <ul className="lookup-list" ref={list}>
+        {!visible.length && <li className="lookup-none">
+          没有匹配的变量。可试试来源编号、英文名称，或切到「按研究问题」描述概念。
+        </li>}
+        {visible.map(({ card, key: id }) => {
+          const state = saved.has(id) ? "已在架上" : blocked.has(card.id) ? "已排除" : "";
+          const checked = !state && pending.has(id);
+          return (
+            <li key={id} data-selected={checked || undefined}>
+              <input
+                type="checkbox"
+                aria-label={`选择 ${card.name}（${card.id}）`}
+                checked={checked}
+                disabled={saving || !!state}
+                onChange={() => toggle(id)}
+              />
+              <button
+                type="button"
+                onClick={() => openCard(card)}
+                aria-label={`查看原定义 ${card.name}（${card.id}）`}
+              >
+                <span className="lookup-origin">
+                  <span>{databaseName(card.database)}</span>{" "}
+                  <code>{code(card)}</code>
+                </span>
+                <strong>{card.name}</strong>
+                {state ? (
+                  <small>{state}</small>
+                ) : (
+                  <Icon name="book" size={15} />
+                )}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {error && (
+        <p role="alert" className="candidate-error">
+          {error}
+        </p>
+      )}
+      {selected.length === 0 && visible.length > 0 && (
+        <p className="lookup-instructions">
+          点变量名读原定义，勾选后可一起加入材料架。
+        </p>
+      )}
+      {selected.length > 0 && (
+        <footer className="candidate-decision">
+          <ul
+            className="candidate-selection-tags"
+            aria-label="待加入的目录变量"
+          >
+            {selected.map(({ key: id, card }) => (
+              <li key={id}>
+                <button
+                  className="candidate-selection-tag"
+                  disabled={saving}
+                  title={card.name}
+                  aria-label={`取消选择 ${card.id}`}
+                  onClick={() => toggle(id)}
+                >
+                  <span>
+                    {databaseName(card.database)} {code(card)}
+                  </span>
+                  <Icon name="close" size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button
+            className="primary"
+            disabled={saving}
+            onClick={() => void submit()}
+          >
+            {saving ? "正在加入…" : `加入材料架（${selected.length}）`}
+          </button>
+        </footer>
+      )}
+    </section>
+  );
+}

@@ -194,8 +194,6 @@ h2 > span {
 .basis {
   color: var(--color-text-secondary);
   font-size: var(--text-small);
-  border-left: 2px solid var(--color-border);
-  padding-left: 6px;
 }
 .prepared-note {
   margin: 14px 0;

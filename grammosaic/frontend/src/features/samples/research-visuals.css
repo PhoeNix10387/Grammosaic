@@ -44,7 +44,6 @@
 }
 .model-preview {
   margin: 16px 0;
-  border-left: 4px solid var(--color-primary);
   background: var(--color-page);
   padding: 16px 20px;
 }
@@ -70,7 +69,6 @@
 }
 .variable-role-cards[aria-label="变量角色"] .research-visual-card {
   border: 0;
-  border-left: 2px solid var(--color-border);
   border-radius: 0;
   padding: 4px 16px;
 }

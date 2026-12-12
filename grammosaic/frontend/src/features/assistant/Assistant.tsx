@@ -83,6 +83,8 @@ export function Assistant({
   setPrompt,
   onComposeEdit,
   onMessageAccepted,
+  quick,
+  onRequireDiscussion,
   onOpenCoverage,
   openCandidates,
   onNavigate,
@@ -146,6 +148,8 @@ export function Assistant({
   setPrompt: (v: string) => void;
   onComposeEdit?: () => void;
   onMessageAccepted?: () => void;
+  quick?: boolean;
+  onRequireDiscussion?: () => void;
   onOpenCoverage?: (taskId: string) => void;
 }) {
   const inModal = useContext(AssistantInModalContext);
@@ -177,6 +181,7 @@ export function Assistant({
   const dragOrigin = useRef<{ y: number; height: number } | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const handledAttachment = useRef<ResearchAttachment>(undefined);
+  const [draftLabels, setDraftLabels] = useState(new Map<string, string>());
   useEffect(() => {
     if (requestedTask) {
       setFocused(requestedTask.id);
@@ -293,6 +298,12 @@ export function Assistant({
   // A filled recommendation can explicitly have no references.
   const ordinaryReferences =
     recommendationDraft?.references.filter(hasDiscussionReference) ?? attachedReferences;
+  useEffect(() => {
+    if (!draftLabels.size) return;
+    const active = new Set(ordinaryReferences.map(researchReferenceKey));
+    const retained = [...draftLabels].filter(([key]) => active.has(key));
+    if (retained.length !== draftLabels.size) setDraftLabels(new Map(retained));
+  }, [ordinaryReferences, draftLabels]);
   const editingRecommendation = !replyQuestion && recommendationDraft;
   const discussionReferences = quotation
     ? appendReferences(ordinaryReferences, quotation.references)
@@ -412,6 +423,11 @@ export function Assistant({
     references: ResearchObjectReference[];
   }>();
   const editingMessage = messageEdit && editableMessage?.event_id === messageEdit.event_id;
+  const [questionWhileEditing, setQuestionWhileEditing] = useState(false);
+  useLayoutEffect(() => {
+    if (!editingMessage) setQuestionWhileEditing(false);
+    if (quick && (editingMessage || replyQuestion)) onRequireDiscussion?.();
+  }, [quick, editingMessage, replyQuestion, onRequireDiscussion]);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const restoreEditFocus = useRef(false);
   useLayoutEffect(() => {
@@ -579,6 +595,23 @@ export function Assistant({
       return;
     }
     setDropError("");
+    // An explicit new question belongs to the discussion draft. An ordinary
+    // attachment still targets whichever editor the researcher is using.
+    if (attachment.intent === "ask") {
+      setReplyQuestionId(undefined);
+      const [first] = attachment.references;
+      if (first?.kind === "code" && first.row_indices?.length && attachment.selectionLabel) {
+        // The workspace clones and deduplicates attachments. Key the display
+        // label by its saved source and rows, outside the submission payload.
+        const key = researchReferenceKey(first);
+        const label = `${attachment.selectionLabel} · ${first.row_indices.length} 条记录`;
+        setDraftLabels((prev) => new Map(prev).set(key, label));
+      }
+      addOrdinaryReferences(attachment.references.filter(hasDiscussionReference));
+      if (editingMessage) setQuestionWhileEditing(true);
+      else requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+      return;
+    }
     if (messageEdit && messageEdit.event_id === editableMessage?.event_id) {
       setMessageEdit((draft) => {
         if (!draft) return draft;
@@ -756,6 +789,9 @@ export function Assistant({
         {task && userMessage && originalQuestion ? (
           <>
             <div className="assistant-message assistant-current-message">
+              {editingMessage && questionWhileEditing && (
+                <p role="status">选区已加入提问草稿。完成或取消本次编辑后可继续提问。</p>
+              )}
               {editingMessage ? (
                 <AssistantMessageEditor key={messageEdit.event_id}
                   original={editableMessage} draft={messageEdit} busy={busy}
@@ -1041,6 +1077,7 @@ export function Assistant({
           </div>
         )}
         <div className="workspace-reference-list" aria-label="消息引用">
+          {quick && submittedReferences.length > 0 && <strong>随消息发送</strong>}
           {submittedReferences.slice(0, 2).map((value, index) => (
             <span
               key={JSON.stringify(value)}
@@ -1050,7 +1087,7 @@ export function Assistant({
               }
             >
               {hasObjectDetail(value) ? <AssistantDetail
-                title={referenceLabel(value)}
+                title={draftLabels.get(researchReferenceKey(value)) ?? referenceLabel(value)}
                 discussionReference={value}
               >
                 {(close) => (
@@ -1087,7 +1124,7 @@ export function Assistant({
                 <div className="assistant-attachment-window">
                   {submittedReferences.slice(2).map((value, extraIndex) => (
                     <div key={JSON.stringify(value)}>
-                      <strong>{referenceLabel(value)}</strong>
+                      <strong>{draftLabels.get(researchReferenceKey(value)) ?? referenceLabel(value)}</strong>
                       {hasObjectDetail(value) && <AssistantDetail
                         title="查看原对象"
                         discussionReference={value}

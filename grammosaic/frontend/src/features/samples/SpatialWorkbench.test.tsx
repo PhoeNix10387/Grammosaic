@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { SpatialWorkbench } from "./SpatialWorkbench";
 
 it("opens each view on demand and preserves visited views across single and split layouts", () => {
@@ -20,4 +20,34 @@ it("opens each view on demand and preserves visited views across single and spli
   expect(screen.getByRole("button", { name: "Discuss these languages" }).closest(".spatial-workbench-tools")).toBeTruthy();
   expect(screen.getByDisplayValue("A location")).toBe(location);
   expect(screen.getByDisplayValue("A branch")).toBe(branch);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it("uses both dimensions and the last pane, restoring split and the two readers when space returns", () => {
+  let resize: (width: number, height: number) => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: ResizeObserverCallback) {
+      resize = (width, height) => act(() => callback([{ contentRect: { width, height } } as ResizeObserverEntry], this as unknown as ResizeObserver));
+    }
+    observe() {}
+    disconnect() {}
+  });
+  render(<SpatialWorkbench view="split" onView={vi.fn()}
+    map={<input aria-label="map"/>} tree={<input aria-label="tree"/>}/>);
+  const map = screen.getByRole("textbox", {name:"map"});
+  const tree = screen.getByRole("textbox", {name:"tree"});
+  fireEvent.pointerDown(tree);
+  resize!(750, 460);
+  expect(screen.queryByRole("textbox", {name:"map"})).toBeNull();
+  expect(screen.getByRole("textbox", {name:"tree"})).toBe(tree);
+  resize!(1200, 250);
+  expect(screen.queryByRole("separator")).toBeNull();
+  resize!(1200, 420);
+  expect(screen.getByRole("separator")).toBeTruthy();
+  expect(screen.getByRole("textbox", {name:"map"})).toBe(map);
+  expect(screen.getByRole("textbox", {name:"tree"})).toBe(tree);
 });

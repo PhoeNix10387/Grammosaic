@@ -149,6 +149,7 @@ export function MaterialScopeEditor({
           {mode !== "mixed" && (
             <>
               <input
+                type="search"
                 aria-label={language ? "查找谱系范围" : "查找 Area 范围"}
                 placeholder={language ? "查找谱系" : "查找 Area"}
                 value={search[kind]}

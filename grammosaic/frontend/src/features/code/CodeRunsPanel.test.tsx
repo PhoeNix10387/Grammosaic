@@ -545,13 +545,14 @@ it("navigates successful figures by title while keeping failed attempts and file
     />,
   );
   expect(screen.queryByRole("combobox", { name: "已保存代码执行" })).toBeNull();
-  expect(
-    screen.getByRole("navigation", { name: "研究图形" }).textContent,
-  ).toContain("main comparison");
+  const figures = screen.getByRole("navigation", { name: "研究图形" });
+  expect(figures.closest("header")?.querySelector("h3")?.textContent).toContain("main comparison");
+  const current = screen.getByRole("button", { name: /^图 2 .*main comparison/ });
+  expect(current.title).toContain("main comparison");
   expect(screen.queryByRole("combobox", {name: "代码执行记录", hidden: true})).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /^图 1/ }));
   expect(onOpen).toHaveBeenLastCalledWith("new", "overlap.svg");
-  expect(screen.getByRole("button", { name: /^图 2/ }).getAttribute("aria-current")).toBe("page");
+  expect(current.getAttribute("aria-current")).toBe("page");
   fireEvent.click(screen.getByRole("button", { name: "停止代码执行" }));
   expect(codeApi.stop).toHaveBeenCalledWith("study-1", "running");
 });
@@ -655,10 +656,11 @@ it("handles empty runs and absent figures without selecting an unrelated result"
     refresh: vi.fn(),
     onOpen,
   };
-  const view = render(<CodeRunsPanel {...props} runs={[]} />);
-  expect(
-    screen.getByText("尚无研究产物。已有结果图形与数表会在这里呈现。"),
-  ).toBeTruthy();
+  const view = render(<CodeRunsPanel {...props} runs={[]} emptyAction={<button>核对分析方案</button>} />);
+  expect(screen.getByRole("heading", {name: "尚无图表与数表"})).toBeTruthy();
+  expect(screen.getByRole("button", {name: "核对分析方案"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: "刷新产物"}));
+  expect(props.refresh).toHaveBeenCalledTimes(1);
   expect(onOpen).not.toHaveBeenCalled();
   view.rerender(
     <CodeRunsPanel {...props} runs={[{ ...run, artifacts: [] }]} />,
@@ -728,5 +730,5 @@ it("selects the original row when viewing only unresolved pairings", async () =>
   fireEvent.click(await screen.findByRole("button",{name:"待判对应 1"}));
   expect(screen.queryByText("a")).toBeNull();
   fireEvent.click(screen.getByRole("checkbox",{name:"选择第 2 条记录"}));
-  expect(screen.getByText("所选数表对象 · 1 条")).toBeTruthy();
+  expect(screen.getByText("已勾选 1 条")).toBeTruthy();
 });

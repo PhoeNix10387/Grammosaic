@@ -217,6 +217,15 @@ export function AnalysisWorkspace({
     interrupted: "已中断",
     timed_out: "超时",
   };
+  const noRuns = (
+    <div className="analysis-start">
+      <h3>还没有计算记录</h3>
+      <p>{activePlan
+        ? "打开已保存的方案，先核对观察单位、样本范围和比较方向。"
+        : "可在研究助手中描述想比较的变量和范围，例如「比较两组语言中后置介词的比例，并列出各组有效语言数」。"}</p>
+      {activePlan && <button onClick={() => study.updateContext({ analysis_section: "method" })}>核对方案</button>}
+    </div>
+  );
   const execution: ReactNode = (
     <div className="analysis-executions">
       {related.jobs.map((job) => (
@@ -244,7 +253,7 @@ export function AnalysisWorkspace({
           <Icon name="arrow-right" />
         </button>
       ))}
-      {!related.jobs.length && !runs.length && <p className="empty-state">还没有计算记录</p>}
+      {!related.jobs.length && !runs.length && noRuns}
     </div>
   );
   const detailActions = (
@@ -271,7 +280,7 @@ export function AnalysisWorkspace({
       ).map(([id, label, icon]) => (
         <button
           key={id}
-          className="icon-button"
+          className="analysis-detail-link"
           aria-label={label}
           title={label}
           aria-pressed={section === id}
@@ -282,7 +291,7 @@ export function AnalysisWorkspace({
             })
           }
         >
-          <Icon name={icon} />
+          <Icon name={icon} /><span>{label}</span>
         </button>
       ))}
     </nav>
@@ -332,6 +341,7 @@ export function AnalysisWorkspace({
         {!plans.length && (
           <div className="analysis-code-method">
             {analysis.question && analysis.question !== analysis.title && <p>{analysis.question}</p>}
+            {!runs.length && <p>这里还没有保存的方法说明。可在研究助手中明确样本范围、分组方式和预期读数。</p>}
             {runs.map((run) => (
               <CodeMethod key={run.id} run={run} />
             ))}
@@ -345,6 +355,9 @@ export function AnalysisWorkspace({
         {progress && <small>{progress.label}</small>}
         <ResearchResults
           {...results}
+          emptyAction={activePlan && (
+            <button onClick={() => study.updateContext({ analysis_section: "method" })}>核对分析方案</button>
+          )}
           actions={section === "results" ? detailActions : undefined}
           onReference={onReference}
           modelReference={modelReference}

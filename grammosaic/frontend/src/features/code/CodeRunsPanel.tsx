@@ -21,7 +21,7 @@ import { Modal } from "../../shared/Modal";
 import { NativeChartEditor } from "./NativeChartEditor";
 import { CodeArtifactPreview, csvRows } from "./CodeArtifactPreview";
 import "./code.css";
-import { FigureTools } from "./FigureTools";
+import { FigureTitle, FigureTools } from "./FigureTools";
 import { NativeChartPreview, NativeCodeView } from "./NativeCodeView";
 import { Icon } from "../../shared/Icon";
 import { CommonSampleDialog } from "../samples/CommonSampleDialog";
@@ -177,12 +177,8 @@ export function SavedCodeArtifact({
   return (
     <>
       {artifact.media_type.startsWith("image/") ? (
-        <>
-        {figureNavigation}
         <header className="native-code-heading">
-          <h3 className="scientific-reading-title">
-            {figureTitle(artifact)}
-          </h3>
+          <FigureTitle title={figureTitle(artifact)} navigation={figureNavigation} />
           <FigureTools slot={figureToolbar}>
             <a className="icon-button" href={artifact.url} download={artifact.name}
               title="下载图形" aria-label={`下载 ${artifact.name}`}>
@@ -190,7 +186,6 @@ export function SavedCodeArtifact({
             </a>
           </FigureTools>
         </header>
-        </>
       ) : (
         <a href={artifact.url} download={artifact.name}>下载 {artifact.name}</a>
       )}
@@ -728,6 +723,7 @@ export function CodeRunsPanel({
   busy,
   error,
   refresh,
+  emptyAction,
   reading,
   runOverview = false,
   onOpen,
@@ -751,6 +747,7 @@ export function CodeRunsPanel({
   busy: boolean;
   error: string;
   refresh: () => void;
+  emptyAction?: ReactNode;
   runOverview?: boolean;
   reading?: {
     run_id: string;
@@ -874,6 +871,7 @@ export function CodeRunsPanel({
         {figures.map(({ run: owner, artifact }, index) => (
           <button key={owner.id + ":" + artifact.name} type="button"
             aria-current={index === figureIndex ? "page" : undefined}
+            aria-label={`图 ${index + 1} ${figureTitle(artifact)}`}
             title={figureTitle(artifact)} onClick={() => openFigure(index)}>
             <strong>图 {index + 1}</strong><span>{figureTitle(artifact)}</span>
           </button>
@@ -985,11 +983,18 @@ export function CodeRunsPanel({
         active &&
         !busy &&
         !error && (
-          <p>
-            {reading
-              ? "这份研究产物尚未载入，请刷新。"
-              : "尚无研究产物。已有结果图形与数表会在这里呈现。"}
-          </p>
+          <div className="analysis-start">
+            {reading ? (
+              <p>这份研究产物尚未载入，请刷新。</p>
+            ) : (
+              <>
+                <h3>尚无图表与数表</h3>
+                <p>可在研究助手中说明想核对的分组和读数，例如「按语系列出各组有效语言数，并保留原始记录」。</p>
+                {emptyAction}
+              </>
+            )}
+            <button className="text-button" onClick={refresh}>刷新产物</button>
+          </div>
         )
       )}
     </section>

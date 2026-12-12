@@ -1,28 +1,55 @@
+.research-shell > .workbench {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.workbench > .central-stage { grid-area: 1 / 3; }
 .workspace-panel-host {
-  --floating-right: 24px;
-  flex: 0 0 0;
   width: 0;
-  min-width: 0;
   min-height: 0;
+  min-width: 0;
   position: relative;
+  grid-row: 1;
 }
+.workspace-panel-host.left { grid-column: 1; }
+.workspace-panel-host.left[data-panel="workspace-assistant"] { grid-column: 2; }
+.workspace-panel-host.right { grid-column: 4; }
+.workspace-panel-host.right[data-panel="workspace-assistant"] { grid-column: 5; }
 .workspace-panel-host.is-docked {
-  flex: 0 0 var(--aux-width);
   width: var(--aux-width);
+  container-type: inline-size;
 }
-.workspace-panel-host.left {
-  order: -1;
+.workspace-panel-host.is-docked.left { border-right: 1px solid var(--color-border); }
+.workspace-panel-host.is-docked.right { border-left: 1px solid var(--color-border); }
+.workspace-panel-host.bottom { grid-area: 2 / 1 / auto / -1; }
+.workspace-panel-host.bottom.is-docked {
+  width: 100%;
+  height: var(--aux-height);
+  border-top: 1px solid var(--color-border);
 }
-.workspace-panel-host.right {
-  order: 1;
+.workspace-panel-host.bottom[data-folded].is-docked { height: calc(var(--workbench-toolbar-height) + 1px); }
+.workspace-panel-host.bottom .workspace-panel-divider {
+  top: -4px;
+  left: 0;
+  width: 100%;
+  height: 8px;
+  cursor: row-resize;
 }
-.workspace-panel-host.is-docked.left {
-  border-right: 1px solid var(--color-border);
-  box-shadow: 2px 0 10px rgba(var(--color-shadow-rgb), .03);
+.workspace-panel-host.bottom .workspace-panel-handle { cursor: default; }
+.workspace-panel-host.bottom .workspace-panel-handle strong { flex: none; }
+.workspace-panel-host.bottom .workspace-panel-placement { margin-left: auto; }
+.workspace-panel-host .folded-draft {
+  flex: 1;
+  overflow: hidden;
+  font-size: var(--text-small);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.workspace-panel-host.is-docked.right {
-  border-left: 1px solid var(--color-border);
-  box-shadow: -2px 0 10px rgba(var(--color-shadow-rgb), .03);
+.workbench[data-front] > .central-stage { display: none; }
+.workbench[data-front] > .workspace-panel-host:has(> aside:not([hidden])) {
+  grid-area: 1 / 1 / -1 / -1;
+  width: 100%;
 }
 .workspace-auxiliary {
   display: flex;
@@ -31,42 +58,36 @@
   min-width: 0;
   background: var(--color-surface);
 }
-.workspace-auxiliary.docked {
-  height: 100%;
-  width: 100%;
-}
+.workspace-auxiliary.docked { height: 100%; width: 100%; }
 .workspace-auxiliary.floating {
+  --window-width: clamp(280px, var(--floating-width), 100vw - 80px);
+  --window-height: clamp(min(300px, 100dvh - 74px), var(--floating-height), 100dvh - 74px);
   position: fixed;
-  width: var(--aux-width);
-  height: min(640px, calc(100dvh - 124px));
+  width: var(--window-width);
+  height: var(--window-height);
   min-width: 280px;
-  min-height: 300px;
+  min-height: min(300px, 100dvh - 74px);
   max-width: calc(100vw - 80px);
-  max-height: calc(100dvh - 80px);
+  max-height: calc(100dvh - 74px);
   resize: both;
   overflow: hidden;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-panel);
   box-shadow: var(--shadow-panel);
 }
-.workspace-auxiliary.expanded {
-  width: min(720px, calc(100vw - 80px));
+.workspace-panel-host[data-folded] .workspace-auxiliary.floating {
+  --window-height: calc(var(--workbench-toolbar-height) + 2px);
+  min-height: 0;
+  height: var(--window-height);
+  resize: none;
 }
-/* Reserve the assistant's edge for the visible work page, regardless of its content.
-   Moving the window manually releases the space reserved at its original edge. */
-@media (min-width: 901px) {
-  .workbench:has(> .central-stage .research-display > .workspace-page:not([hidden]))
-    > .workspace-panel-host[data-floating-edge="right"]:has(> #workspace-assistant) {
-    --reading-panel-limit: 40vw;
-    order: 1;
-    flex-basis: calc(min(var(--reading-panel-width, var(--floating-width)), var(--reading-panel-limit)) + var(--floating-right));
-  }
-  .workspace-panel-host[data-floating-edge="right"]:has(> #workspace-assistant.expanded) {
-    --reading-panel-width: 720px;
-  }
-  .workspace-panel-host[data-floating-edge="right"] > #workspace-assistant.floating {
-    max-width: var(--reading-panel-limit, calc(100vw - 80px));
-  }
+.workspace-panel-host[data-folded] .workspace-auxiliary.floating strong { flex: none; }
+.workspace-panel-host[data-folded] .workspace-auxiliary.floating .workspace-panel-actions { margin-left: auto; }
+.workspace-auxiliary.floating .workspace-panel-handle { padding-inline: 8px; }
+@container (max-width: 310px) {
+  .workspace-auxiliary.docked .workspace-panel-handle { padding-inline: 7px; }
+  .workspace-auxiliary.docked .workspace-panel-handle > svg { display: none; }
+  .workspace-auxiliary.docked .workspace-panel-handle > .workspace-detach { display: none; }
 }
 .workspace-auxiliary.floating[data-dragging-object] {
   opacity: 0.12;
@@ -139,6 +160,15 @@
   min-height: 24px;
   border-radius: 6px;
 }
+/* These shortcuts duplicate the study bar's layout picker. Reserve their space
+   so the close and detach buttons stay put when the header receives focus. */
+@media (hover: hover) and (pointer: fine) {
+  #workspace-assistant.docked .workspace-panel-handle:not(:hover, :focus-within)
+    > :is(.workspace-panel-placement, .workspace-undock) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
 .workspace-panel-handle button:hover,
 .workspace-panel-handle button[aria-pressed="true"] {
   background: var(--color-selected-surface);
@@ -179,7 +209,4 @@
 .workspace-panel-divider:focus-visible {
   background: var(--color-selected-surface);
   outline: 1px solid var(--color-primary);
-}
-.panel-dock-right-icon {
-  transform: scaleX(-1);
 }

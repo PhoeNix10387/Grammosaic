@@ -9,11 +9,11 @@ import {
   type NativeView,
   type ObjectSelection,
 } from "../../shared/api/code";
-import { dragSelectedMark, ResearchElement, requestResearchAttachment } from "../../shared/ResearchElement";
+import { askAboutSelection, dragSelectedMark, ResearchElement, requestResearchAttachment } from "../../shared/ResearchElement";
 import { NativeChartEditor } from "./NativeChartEditor";
-import { chartMemberTables, memberScopes } from "./chartMemberTables";
+import { chartMemberTables, memberScopes, type TableExploration } from "./chartMemberTables";
 import { NativeSourceTable } from "./NativeSourceTable";
-import { FigureTools } from "./FigureTools";
+import { FigureTitle, FigureTools } from "./FigureTools";
 import { Icon } from "../../shared/Icon";
 import { categoryColor, plotColors } from "../../shared/scientificVisuals";
 
@@ -46,16 +46,21 @@ const labelWidth = (text: string) =>
       0,
     );
 
-// Keep complete labels, wrapping words where possible and long words/CJK by character.
-function labelLines(text: string, width: number): string[] {
+// The two bold, 14px categorical headings share a row above 12px tick labels.
+const headingWidth = (text: string) => [...text].reduce(
+  (sum, c) => sum + (/\s/u.test(c) ? 5 : c.charCodeAt(0) > 255 ? 14 : 11), 0,
+);
+
+// Keep short units and words together, wrapping long words/CJK by character.
+function labelLines(text: string, width: number, measure = labelWidth): string[] {
   const lines: string[] = [];
   let line = "",
     used = 0;
   for (const token of text.match(
-    /[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*|\s+|./gu,
+    /[（(][^（）()\n]{1,10}[）)]|[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*|\s+|./gu,
   ) ?? []) {
-    for (const part of labelWidth(token) > width ? [...token] : [token]) {
-      const length = labelWidth(part);
+    for (const part of measure(token) > width ? [...token] : [token]) {
+      const length = measure(part);
       if (line && used + length > width) {
         lines.push(line.trimEnd());
         line = "";
@@ -186,13 +191,13 @@ export function NativeCodeView({
   onObjects?: (members: ObjectSelection[]) => void;
   onReference?: (reference: ResearchObjectReference | null) => void;
 }) {
-  const [distribution, setDistribution] = useState<{
-    key: string; runId: string; name: string; glottocodeColumn?: string; rows?: number[]; label?: string;
-    memberUnit?: string; groups?: {label: string; rows: number[]}[]; initialGroup?: string;
-  }>();
+  const [distribution, setDistribution] = useState<TableExploration & { key: string; initialGroup?: string }>();
+  const distributionTrigger = useRef<HTMLButtonElement | SVGGElement>(null);
+  const chartExploreButton = useRef<HTMLButtonElement>(null);
   const [memberKey, setMemberKey] = useState<string>();
   const [scopeChoice, setScopeChoice] = useState<{table: string; scope: string}>();
   const [editing, setEditing] = useState(false);
+  const [tableOpen, setTableOpen] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
   const restoreEditFocus = useRef(false);
   const [storedValue, setValue] = useState<NativeView>();
@@ -211,6 +216,40 @@ export function NativeCodeView({
     ? chartMemberTables((value.selections ?? []).filter(mark => selected.includes(mark.id)), run.id, value)
     : [], [selected, value, run.id]);
   const svg = useRef<SVGSVGElement>(null);
+  const [legendPreview, setLegendPreview] = useState<string>();
+  useEffect(() => setLegendPreview(undefined), [value, distribution, editing, tableOpen]);
+  const [plotSize, setPlotSize] = useState<{width: number; available?: number}>({width: 800});
+  useEffect(() => {
+    const element = svg.current;
+    const view = element?.closest(".native-code-view");
+    const reader = element?.closest(".code-runs-panel");
+    const viewport = element?.closest(".code-artifact-viewport");
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const width = Math.floor(element.clientWidth);
+      if (!width) return;
+      // Notes can take part of the reader. Only measure the inner viewport
+      // when it scrolls independently, otherwise its height follows the SVG.
+      const frame = viewport && getComputedStyle(viewport).overflowY === "auto" ? viewport : reader;
+      // Subtract only what surrounds the SVG. Wrapped captions, tools and
+      // titles change independently of the height of the plotting area.
+      let available: number | undefined;
+      if (frame && view) {
+        const style = getComputedStyle(frame);
+        const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+        const surrounding = view.getBoundingClientRect().height - element.getBoundingClientRect().height;
+        available = Math.floor(frame.clientHeight - padding - surrounding);
+      }
+      setPlotSize(old => old.width === width && old.available === available ? old : {width, available});
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    if (view) observer.observe(view);
+    if (reader) observer.observe(reader);
+    if (viewport) observer.observe(viewport);
+    measure();
+    return () => observer.disconnect();
+  }, [value, distribution, editing, error]);
   const gesture = useRef<BrushGesture | null>(null);
   const ignoreClick = useRef(false);
   const [brush, setBrush] = useState<(PlotBox & { extend: boolean }) | null>(null);
@@ -222,6 +261,7 @@ export function NativeCodeView({
     gesture.current = null;
     ignoreClick.current = false;
     setBrush(null);
+    setTableOpen(false);
     setValue(undefined);
     setError("");
     setSelection({ ids: selectionIds ?? [], origin: "original" });
@@ -315,7 +355,7 @@ export function NativeCodeView({
       loadedArtifact.current === artifactKey &&
       value &&
       selected.every((id) => value.selections?.some((item) => item.id === id));
-    if (distribution?.key === artifactKey) return;
+    if (distribution?.key === artifactKey || tableOpen) return;
     onReference?.(
       valid
         ? {
@@ -326,19 +366,27 @@ export function NativeCodeView({
           }
         : null,
     );
-  }, [referenceKey, value, distribution]);
+  }, [referenceKey, value, distribution, tableOpen]);
   const choose = (ids: string[]) => {
     setHint(false);
     setSelection({ ids, origin: "local" });
   };
   if (error) return <p role="alert">图形读取失败：{error}</p>;
   if (!value) return <p role="status">正在读取原生图形…</p>;
-  if (!draft && distribution?.key === artifactKey) return <SavedSampleDistribution
-    title={value.title} origin="图表"
+  const spatial = !draft && distribution?.key === artifactKey ? <SavedSampleDistribution
+    title={value.title} origin={tableOpen ? "数表" : "图表"}
     path={tableDistributionPath(run.research_id, distribution.runId, distribution.name, distribution.glottocodeColumn)}
     source={{researchId: run.research_id, runId: distribution.runId, name: distribution.name}}
+    companion={distribution.companion}
+    tableText={distribution.tableText}
     rows={distribution.rows} memberUnit={distribution.memberUnit} groups={distribution.groups} initialGroup={distribution.initialGroup} scopeLabel={distribution.label}
-    onReference={onReference} back={() => setDistribution(undefined)} />;
+    onReference={onReference} back={() => {
+      setDistribution(undefined);
+      requestAnimationFrame(() => {
+        (distributionTrigger.current ?? chartExploreButton.current ?? svg.current)?.focus({ preventScroll: true });
+        distributionTrigger.current = null;
+      });
+    }} /> : null;
   const { chart, columns, rows } = value;
   const column = (name?: string | null) => (name ? columns.indexOf(name) : -1);
   const xi = column(chart.x),
@@ -387,6 +435,7 @@ export function NativeCodeView({
   );
   for (const point of points) byCategory.get(point.row[xi])?.push(point);
   const groupOrder = new Map(groups.map((group, i) => [group, i]));
+  const plottedGroups = new Set(points.map(point => point.group));
   const yDomain = axisDomain(
     points.flatMap((p) =>
       bar || p.lower === null || p.upper === null
@@ -413,14 +462,26 @@ export function NativeCodeView({
   const longestXTick = categoryScatter
     ? 0
     : 7 * Math.max(...xTicks.map((tick) => tick.label.length));
+  // Category names wrap into taller rows. Reserve space for the values even
+  // when the original is read beside a dock or on a narrow screen.
+  const categoryWidth = categorical
+    ? categories.reduce((width, key) => Math.max(width, labelWidth(categoryLabel(key)) * 1.12),
+        headingWidth(chart.x_label ?? chart.x))
+    : 0;
   const left = categorical
-    ? 252
+    ? Math.max(112, Math.min(252, Math.round(plotSize.width * 0.41), Math.ceil(categoryWidth) + 36))
     : Math.max(
         80,
         8 + longestXTick / 2,
         16 + 7 * Math.max(...yTicks.map((tick) => tick.label.length)),
       );
-  const right = Math.min(728, 792 - longestXTick / 2);
+  const rightMargin = categorical ? Math.min(52, Math.round(plotSize.width * 0.08)) : 52;
+  // Leave long or unusually precise values in the tooltip if a readout
+  // column would consume too much of the quantitative axis.
+  const readoutWidth = bar ? points.reduce((width, p) =>
+    Math.max(width, 36 + 8 * formatNumber(p.y).length), 0) : 0;
+  const showReadouts = readoutWidth > 0 && readoutWidth <= (plotSize.width - left) / 4;
+  const right = plotSize.width - Math.max(rightMargin, 8 + longestXTick / 2, showReadouts ? readoutWidth : 0);
   const x = axisScale(xDomain, left, right);
   if (longestXTick > (right - left) / 4) xTicks = axisTicks(xDomain, 2).ticks;
   if (bar && !xTicks.some((tick) => tick.value === 0)) {
@@ -439,11 +500,13 @@ export function NativeCodeView({
   const headingLines = labelLines(
     categorical ? (chart.x_label ?? chart.x) : (chart.y_label ?? chart.y),
     categorical ? left - 32 : right - left,
+    categorical ? headingWidth : labelWidth,
   );
   if (verticalAxis?.span) headingLines.push(verticalAxis.span);
   const xLabelLines = labelLines(
     categorical ? (chart.y_label ?? chart.y) : (chart.x_label ?? chart.x),
     right - left,
+    categorical ? headingWidth : labelWidth,
   );
   if (horizontalAxis.span) xLabelLines.push(horizontalAxis.span);
   const showLegend = gi >= 0 && (chart.show_legend ?? true);
@@ -451,9 +514,9 @@ export function NativeCodeView({
   let legendHeight = 0;
   let legendRowHeight = 0;
   const legendItems = (showLegend ? groups : []).map((group) => {
-    const lines = labelLines(chart.group_labels?.[group] ?? group, 640);
+    const lines = labelLines(chart.group_labels?.[group] ?? group, plotSize.width - 160);
     const width = 44 + Math.max(...lines.map(labelWidth));
-    if (legendX > 24 && legendX + width > 740) {
+    if (legendX > 24 && legendX + width > plotSize.width - 60) {
       legendHeight += legendRowHeight;
       legendRowHeight = 0;
       legendX = 24;
@@ -470,7 +533,12 @@ export function NativeCodeView({
     (categorical
       ? Math.max(headingLines.length, xLabelLines.length) * 18 + 14
       : headingLines.length * 18 + 8);
-  let bottom = categorical ? top : top + 290;
+  const tickDepth = (Math.max(1, ...tickLines.map(lines => lines.length)) - 1) * 16;
+  const belowPlot = 46 + tickDepth + xLabelLines.length * 18 + 12 + (showLegend ? 22 + legendHeight : 0);
+  const continuousHeight = plotSize.available === undefined ? 290 : Math.max(
+    128, Math.min(560, Math.round(plotSize.width * 0.58), plotSize.available - top - belowPlot),
+  );
+  let bottom = categorical ? top : top + continuousHeight;
   const categoryBlocks = categorical
     ? categories.map((category) => {
         const members = byCategory.get(category)!;
@@ -508,7 +576,7 @@ export function NativeCodeView({
     categorical && (bar || (xDomain[0] <= 0 && xDomain[1] >= 0));
   const xLabelY = categorical
     ? headingY
-    : bottom + 46 + (Math.max(1, ...tickLines.map((lines) => lines.length)) - 1) * 16;
+    : bottom + 46 + tickDepth;
   const plotHeight = categorical
     ? bottom + 16
     : xLabelY + xLabelLines.length * 18 + 12;
@@ -567,12 +635,17 @@ export function NativeCodeView({
   }
   const namedPlotGroups = groups.filter(group => plotGroupRows.has(group));
   const spatialGroups = namedPlotGroups.length > 1 ? namedPlotGroups.map(group => ({
-    label: chart.group_labels?.[group] ?? group, rows: plotGroupRows.get(group)!
+    label: chart.group_labels?.[group] ?? group, rows: plotGroupRows.get(group)!, color: color(group),
   })) : undefined;
-  const openLegendGroup = (group: string) => setDistribution({
-    key: artifactKey, runId: sourceRunId, name: chart.source.artifact_name,
-    groups: spatialGroups, initialGroup: String(namedPlotGroups.indexOf(group)),
-  });
+  const openLegendGroup = (group: string, trigger: SVGGElement) => {
+    distributionTrigger.current = trigger;
+    setDistribution({
+      key: artifactKey, runId: sourceRunId, name: chart.source.artifact_name,
+      groups: spatialGroups, initialGroup: String(namedPlotGroups.indexOf(group)),
+    });
+  };
+  const dimGroup = (group: string) =>
+    legendPreview !== undefined && legendPreview !== group ? true : undefined;
   const generatedSelectionIds = new Set(value.generated_selection_ids);
   const locate = (event: PointerEvent<SVGSVGElement>) => {
     const matrix = event.currentTarget.getScreenCTM?.();
@@ -582,7 +655,7 @@ export function NativeCodeView({
     }
     const rect = event.currentTarget.getBoundingClientRect();
     return {
-      x: (event.clientX - rect.left) * 800 / (rect.width || 800),
+      x: (event.clientX - rect.left) * plotSize.width / (rect.width || plotSize.width),
       y: (event.clientY - rect.top) * chartHeight / (rect.height || chartHeight),
     };
   };
@@ -633,6 +706,36 @@ export function NativeCodeView({
     return ids;
   };
   const visibleSelection = brush ? brushSelection(brush, brush.extend) : new Set(selected);
+  // Only annotate a point if a single binding resolves to a single plotted
+  // row. Never infer a sample size or an observation from the prose.
+  const bound = value.selections?.filter(s => s.sources.some(source => source.sample_members));
+  const annotated = selected.length ? selectedItems : emphasis.size
+    ? value.selections?.filter(s => emphasis.has(s.id)) : bound;
+  const named = !categorical && !categoryScatter && annotated?.length === 1 ? annotated[0] : undefined;
+  const targets = named ? marks.filter(({point}) =>
+    selectionByRow.get(value.row_indices[point.index])?.has(named.id)) : [];
+  const target = targets.length === 1 ? targets[0] : undefined;
+  const note = target && named && !brush ? (() => {
+    const { cx, cy, point } = target;
+    const subject = generatedSelectionIds.has(named.id) ? formatNumericText(named.label) : named.label;
+    const text = `${subject} · ${formatNumber(point.y)}${/[（(]%[）)]$/.test(chart.y_label ?? "") ? "%" : ""}`;
+    const width = Math.ceil(labelWidth(text) * 1.12) + 22;
+    if (width > right - left) return null;
+    const positions = [width / 2, 22, width - 22].map(offset =>
+      Math.max(left, Math.min(cx - offset, right - width)));
+    const placement = [-53, 53, -86, 86].flatMap(offset =>
+      positions.map(start => ({ start, center: cy + offset }))
+    ).find(({ start, center }) => center - 16 > top && center + 16 < bottom &&
+      !marks.some(p => Math.abs(p.cy - center) < 20 && p.cx >= start - 8 && p.cx <= start + width + 8));
+    if (!placement) return null;
+    const { start, center } = placement;
+    return <g data-annotation="point" pointerEvents="none" aria-hidden="true">
+      <line x1={cx} y1={cy} x2={cx} y2={center} stroke={plotColors.selection} strokeDasharray="3 3"/>
+      <circle cx={cx} cy={cy} r="8" stroke={plotColors.selection} fill="none" strokeWidth="1.5"/>
+      <rect x={start} y={center - 15} width={width} height="30" rx="5" fill={plotColors.surface} stroke={plotColors.selection}/>
+      <text x={start + width / 2} y={center + 4} textAnchor="middle" fontSize="12" fontWeight="600">{text}</text>
+    </g>;
+  })() : null;
   const finishBrush = (event: PointerEvent<SVGSVGElement>) => {
     const current = gesture.current;
     if (!current || current.pointer !== event.pointerId) return;
@@ -651,10 +754,11 @@ export function NativeCodeView({
     if (!svg.current) return;
     const drawing = svg.current.cloneNode(true) as SVGSVGElement;
     drawing.querySelector(".native-code-brush")?.remove();
+    drawing.querySelectorAll("[data-legend-muted]").forEach(node => node.removeAttribute("data-legend-muted"));
     // XMLSerializer writes the SVG namespace from the element itself.
     drawing.removeAttribute("xmlns");
     drawing.setAttribute("width", "800");
-    drawing.setAttribute("height", String(chartHeight));
+    drawing.setAttribute("height", String(Math.round(chartHeight * 800 / plotSize.width)));
     drawing.style.width = "800px";
     const url = URL.createObjectURL(
       new Blob([new XMLSerializer().serializeToString(drawing)], {
@@ -668,11 +772,21 @@ export function NativeCodeView({
     URL.revokeObjectURL(url);
   };
   return (
-    <section
+    <>
+    {spatial}
+    <section hidden={!!spatial}
       className="native-code-view"
       aria-label="原生研究图形"
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || editing || (!selected.length && !gesture.current)) return;
+        if (event.key !== "Escape" || editing || event.nativeEvent.isComposing || event.defaultPrevented) return;
+        if (tableOpen) {
+          event.preventDefault();
+          event.stopPropagation();
+          setTableOpen(false);
+          requestAnimationFrame(() => svg.current?.focus({ preventScroll: true }));
+          return;
+        }
+        if (!selected.length && !gesture.current) return;
         // Dismiss the finding first, even when keyboard focus is on a selected mark.
         if (emphasis.size && !gesture.current) return;
         event.preventDefault();
@@ -681,18 +795,16 @@ export function NativeCodeView({
         choose([]);
       }}
     >
-      {navigation}
       <header className="native-code-heading">
-        <div className="native-code-intro">
-          <h3 className="scientific-reading-title">{value.title}</h3>
-        </div>
-        {!draft && <FigureTools slot={figureToolbar}>
-          {!editing && ((member?.glottocodeColumn && scope?.rows.length > 0) || canExplorePlot) && (
-            <button onClick={() => setDistribution(member ? {
+        <FigureTitle title={value.title} navigation={navigation} />
+        {!draft && !spatial && <FigureTools slot={figureToolbar}>
+          {!editing && !tableOpen && ((member?.glottocodeColumn && scope?.rows.length > 0) || canExplorePlot) && (
+            <button ref={chartExploreButton} onClick={() => setDistribution(member ? {
               key: artifactKey, runId: member.runId, name: member.name,
               glottocodeColumn: member.glottocodeColumn ?? undefined, memberUnit: member.memberUnit ?? undefined,
               rows: scope.rows, label: scope.key === "all" ? member.label : `${member.label}（${scope.label}）`,
               groups: scope.key === "all" && member.groups.length ? member.groups : undefined,
+              companion: scope.key === "all" ? member.companion : undefined,
             } : {
               key: artifactKey, runId: sourceRunId, name: chart.source.artifact_name,
               rows: selected.length ? selectedSourceRowIndices : undefined, groups: spatialGroups,
@@ -700,7 +812,7 @@ export function NativeCodeView({
               {member ? "探索选区分布" : selected.length ? "探索绘图记录分布" : "探索分布"}
             </button>
           )}
-          {onSaved && !editing && (
+          {onSaved && !editing && !tableOpen && (
             <button ref={editButton} type="button" className="native-code-edit" onClick={() => {
               restoreEditFocus.current = true;
               setEditing(true);
@@ -709,9 +821,9 @@ export function NativeCodeView({
               编辑图表
             </button>
           )}
-          <button type="button" className="icon-button" onClick={download}
+          <button type="button" className={tableOpen ? "native-code-download" : "icon-button"} onClick={download}
             title="下载静态 SVG" aria-label="下载静态 SVG">
-            <Icon name="download" size={16}/>
+            <Icon name="download" size={16}/>{tableOpen && "下载图表"}
           </button>
         </FigureTools>}
       </header>
@@ -738,63 +850,93 @@ export function NativeCodeView({
           renderPreview={(next) => <NativeChartPreview draft={next} />}
         />
       )}
-      {!editing && (invalid || selected.length > 0) && (
-        <div className="code-table-selection">
-          {invalid ? (
-            <p role="alert">原选择包含未知对象，请清除后重新选择。</p>
-          ) : selectedReference ? (
-            <ResearchElement
-              researchId={run.research_id}
-              reference={selectedReference}
-              label={`所选对象 · ${selectedItems.length} 个${selectedItems.length === 1 ? ` · ${selectedItems[0].label}（${selectedItems[0].unit}）` : ""}`}
-              detail="点击或拖入助手讨论"
-              onOpen={() => requestResearchAttachment(run.research_id, selectedReference)}
-            />
-          ) : null}
-          {member && (memberTables.length > 1 ? (
-            <label className="native-member-choice">查看成员
-              <select value={member.key} onChange={event => setMemberKey(event.target.value)}>
-                {memberTables.map(table => (
-                  <option key={table.key} value={table.key}>
-                    {table.label}（{table.name}{table.glottocodeColumn && table.glottocodeColumn !== "glottocode" ? "，语言列：" + table.glottocodeColumn : ""}，{table.rows.length} 条记录{table.memberUnit ? "，单位：" + table.memberUnit : ""}）
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : selectedItems.length > 1 ? <span>可查成员来自{member.label}</span> : null)}
-          {member && scopes.length > 1 && <label className="native-member-choice">成员范围
-            <select value={scope.key} onChange={event => setScopeChoice({table: member.key, scope: event.target.value})}>
-              {scopes.map(s => <option key={s.key} value={s.key}>{s.label}（{s.rows.length} 条）</option>)}
-            </select>
-          </label>}
-          {selected.length > 0 && (
-            <button
-              className="icon-button"
-              title="清除选择"
-              aria-label="清除选择"
-              onClick={() => choose([])}
-            >
-              <Icon name="close" />
-            </button>
+      {!draft && !editing && <div className="native-code-source">
+        <NativeSourceTable
+          researchId={run.research_id}
+          runId={sourceRunId}
+          name={chart.source.artifact_name}
+          rowIndices={selectedSourceRowIndices}
+          plotGroups={spatialGroups}
+          expanded={tableOpen}
+          onExpand={setTableOpen}
+          onExplore={(sample, trigger) => {
+            distributionTrigger.current = trigger;
+            setDistribution({ ...sample, key: artifactKey });
+          }}
+          onReference={spatial ? undefined : onReference}
+          member={member && {...member, key: JSON.stringify([member.key, scope.key]),
+            rows: scope.rows, scopeLabel: scope.key === "all" ? undefined : scope.label}}
+        >
+          {(invalid || selected.length > 0) && (
+            <div className="code-table-selection chart-object-tools">
+              {invalid ? (
+                <p role="alert">原选择包含未知对象，请清除后重新选择。</p>
+              ) : selectedReference ? (
+                <ResearchElement
+                  researchId={run.research_id}
+                  reference={selectedReference}
+                  label={selectedItems.length === 1
+                    ? `${selectedItems[0].label} · ${selectedItems[0].unit}`
+                    : `所选对象 · ${selectedItems.length} 个`}
+                  detail="引用图上读数"
+                  onOpen={() => requestResearchAttachment(run.research_id, selectedReference)}
+                />
+              ) : null}
+              {selectedReference && !tableOpen && (
+                <button type="button" className="ask-selection"
+                  onClick={() => askAboutSelection(run.research_id, selectedReference)}>
+                  <Icon name="chat" size={14}/> 询问助手
+                </button>
+              )}
+              {member && (memberTables.length > 1 ? (
+                <label className="native-member-choice">查看成员
+                  <select value={member.key} onChange={event => setMemberKey(event.target.value)}>
+                    {memberTables.map(table => (
+                      <option key={table.key} value={table.key}>
+                        {table.label}（{table.name}{table.glottocodeColumn && table.glottocodeColumn !== "glottocode" ? "，语言列：" + table.glottocodeColumn : ""}，{table.rows.length} 条记录{table.memberUnit ? "，单位：" + table.memberUnit : ""}）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : selectedItems.length > 1 ? <span>可查成员来自{member.label}</span> : null)}
+              {member && scopes.length > 1 && <label className="native-member-choice">成员范围
+                <select value={scope.key} onChange={event => setScopeChoice({table: member.key, scope: event.target.value})}>
+                  {scopes.map(s => <option key={s.key} value={s.key}>
+                    {s.key === "all" ? "全部成员" : s.label}（{s.rows.length} 条）
+                  </option>)}
+                </select>
+              </label>}
+              {selected.length > 0 && (
+                <button
+                  className="icon-button"
+                  title={tableOpen ? "清除图上选择并返回图表" : "清除选择"}
+                  aria-label={tableOpen ? "清除图上选择并返回图表" : "清除选择"}
+                  onClick={() => { setTableOpen(false); choose([]); }}
+                >
+                  <Icon name="close" />
+                </button>
+              )}
+            </div>
           )}
-        </div>
-      )}
-      {hint && showSelectionHint && !editing && (
-        <div className="native-code-hint">
-          <p>点选或框选图中对象，可以带入讨论。</p>
-          <button type="button" className="icon-button" aria-label="关闭图形操作提示"
-            onClick={() => setHint(false)}><Icon name="close" size={14} /></button>
-        </div>
-      )}
-      <figure className="native-code-figure" hidden={editing}>
+          {hint && showSelectionHint && !tableOpen && (
+            <div className="native-code-hint">
+              <p>点选或框选图中对象，可以带入讨论。</p>
+              <button type="button" className="icon-button" aria-label="关闭图形操作提示"
+                onClick={() => setHint(false)}><Icon name="close" size={14} /></button>
+            </div>
+          )}
+        </NativeSourceTable>
+      </div>}
+      <figure className="native-code-figure" hidden={editing || tableOpen}>
       <div className="native-code-chart" onMouseDownCapture={(event) => {
         if (!event.shiftKey && !event.ctrlKey && !event.metaKey)
           dragSelectedMark(event, run.research_id, selectedReference);
       }}>
         <svg
+          data-categorical={categorical || undefined}
           ref={svg}
           xmlns="http://www.w3.org/2000/svg"
-          viewBox={`0 0 800 ${chartHeight}`}
+          viewBox={`0 0 ${plotSize.width} ${chartHeight}`}
           role={draft ? "img" : "group"}
           tabIndex={draft ? undefined : 0}
           aria-label={value.title}
@@ -810,7 +952,7 @@ export function NativeCodeView({
             event.stopPropagation();
           }}
           onClick={draft ? undefined : (event) => {
-            if (!event.shiftKey && !(event.target as Element).closest("[data-source-row]")) choose([]);
+            if (!event.shiftKey && !(event.target as Element).closest("[data-source-row], .native-code-legend")) choose([]);
           }}
           fill={plotColors.text}
           fontFamily="system-ui, sans-serif"
@@ -824,7 +966,7 @@ export function NativeCodeView({
                 <g key={category}>
                   {index % 2 === 0 && (
                     <path
-                      d={`M14 ${start}H786V${start + height}H14Z`}
+                      d={`M14 ${start}H${plotSize.width - 14}V${start + height}H14Z`}
                       fill={plotColors.grid}
                       fillOpacity="0.45"
                     />
@@ -916,7 +1058,7 @@ export function NativeCodeView({
             )}
             {chart.kind === "line" &&
               groups.map((group) => (
-                <g key={group}>
+                <g key={group} data-legend-muted={dimGroup(group)}>
                   {lineSegments(records.filter((p) => p.group === group)).map(
                     (segment, index) => (
                       <polyline
@@ -941,7 +1083,7 @@ export function NativeCodeView({
               const group = gi < 0 ? "" : chart.group_labels?.[p.group] ?? p.group;
               const subjects = [...new Set(ids.filter(id => !generatedSelectionIds.has(id)).map(id => selectionLabels.get(id)).filter(Boolean))];
               if (pointKey >= 0 && !subjects.length) subjects.push(p.row[pointKey]);
-              const markName = `${category}${gi >= 0 ? ` · ${group}` : ""}: ${formatNumber(p.y)}`;
+              const markName = `${categorical || categoryScatter ? category : formatNumericText(category)}${gi >= 0 ? ` · ${group}` : ""}: ${formatNumber(p.y)}`;
               const tooltip = [
                 ...subjects,
                 `${chart.x_label || chart.x}：${categorical || categoryScatter ? category : formatNumericText(category)}`,
@@ -962,6 +1104,7 @@ export function NativeCodeView({
                 <g
                   key={p.index}
                   data-finding-emphasis={emphasized || undefined}
+                  data-legend-muted={!active && !emphasized ? dimGroup(p.group) : undefined}
                   data-source-row={value.row_indices[p.index]}
                   data-object-key={pointKey < 0 ? undefined : p.row[pointKey]}
                   role={ids.length ? "button" : undefined}
@@ -1050,6 +1193,17 @@ export function NativeCodeView({
                       />
                     </>
                   )}
+                  {showReadouts && (
+                    <text
+                      data-role="bar-value"
+                      x={plotSize.width - 22}
+                      y={cy + 4.5}
+                      textAnchor="end"
+                      fontSize="13"
+                      fontVariant="tabular-nums"
+                      aria-hidden="true"
+                    >{formatNumber(p.y)}</text>
+                  )}
                 </g>
               );
             })}
@@ -1089,17 +1243,28 @@ export function NativeCodeView({
             <g className="native-code-legend" role="group" aria-label="图例">
               {legendItems.map(({ group, lines, x: lx, y: ly }) => (
                 <g key={group} transform={`translate(${lx},${legendY + ly})`}
+                  {...(!draft && groups.length > 1 && plottedGroups.has(group) ? {
+                    role: "group", tabIndex: 0, "aria-label": lines.join(""),
+                    onPointerEnter: () => setLegendPreview(group),
+                    onPointerLeave: () => setLegendPreview(undefined),
+                    onFocus: () => setLegendPreview(group),
+                    onBlur: () => setLegendPreview(undefined),
+                  } : {})}
                   {...(!draft && spatialGroups && plotGroupRows.has(group) ? {
                     role: "button", tabIndex: 0, style: {cursor: "pointer"},
                     "aria-label": `查看${lines.join("")}的地理与谱系分布`,
-                    onClick: (event: React.MouseEvent) => { event.stopPropagation(); openLegendGroup(group); },
-                    onKeyDown: (event: React.KeyboardEvent) => {
+                    onClick: (event: React.MouseEvent<SVGGElement>) => {
+                      event.stopPropagation();
+                      openLegendGroup(group, event.currentTarget);
+                    },
+                    onKeyDown: (event: React.KeyboardEvent<SVGGElement>) => {
                       if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault(); openLegendGroup(group);
+                        event.preventDefault();
+                        openLegendGroup(group, event.currentTarget);
                       }
                     },
                   } : {})}>
-                  {!draft && spatialGroups && <title>查看这组的地理与谱系分布</title>}
+                  {!draft && spatialGroups && plotGroupRows.has(group) && <title>查看这组的地理与谱系分布</title>}
                   {chart.kind === "bar" ? (
                     <rect
                       x="4"
@@ -1137,6 +1302,7 @@ export function NativeCodeView({
               ))}
             </g>
           )}
+          {note}
           {brush && (
             <rect
               className="native-code-brush"
@@ -1162,17 +1328,8 @@ export function NativeCodeView({
         </figcaption>
       )}
       </figure>
-      {!draft && !editing && <footer className="native-code-source">
-        <NativeSourceTable
-          researchId={run.research_id}
-          runId={sourceRunId}
-          name={chart.source.artifact_name}
-          rowIndices={selectedSourceRowIndices}
-          member={member && {...member, key: JSON.stringify([member.key, scope.key]),
-            rows: scope.rows, scopeLabel: scope.key === "all" ? undefined : scope.label}}
-        />
-      </footer>}
     </section>
+    </>
   );
 }
 

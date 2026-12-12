@@ -128,3 +128,59 @@
   padding-block: 5px;
   color: var(--color-text-secondary);
 }
+
+.member-map[data-group-nearby] .basemap-land {
+  fill: #e4ebe9;
+  stroke: #bccac6;
+}
+.member-map[data-group-nearby] .member-graticule { opacity: .45; }
+.member-map[data-group-nearby]:not([data-detail]) :is(.basemap-rivers,.basemap-label) { visibility: hidden; }
+.member-map[data-group-nearby] .basemap-boundaries { opacity: .27; }
+.member-map[data-group-nearby] .basemap-label { opacity: .76; }
+.member-map[data-group-nearby] .member-map-navigation { box-shadow: none; max-width: calc(100% - 16px); flex-wrap: wrap; }
+.member-map[data-group-nearby] .member-map-navigation button { padding-inline: 8px; }
+.member-map[data-group-nearby] .member-map-object .member-point { stroke-width: 1.25; }
+.member-map[data-group-nearby] .member-map-object:hover .member-point,
+.member-map[data-group-nearby] .member-map-object:focus-visible .member-point,
+.member-map[data-group-nearby] .member-map-object[data-linked] .member-point {
+  stroke: var(--color-plot-ink);
+  stroke-width: 1.7;
+}
+.member-map[data-group-nearby] .member-map-object .member-point.muted { opacity: 1; }
+.member-map[data-group-nearby] .member-map-overlap {
+  left: 10px;
+  bottom: 26px;
+  width: min(322px, calc(100% - 20px));
+  font-size: 13px;
+}
+.member-map[data-group-nearby] .member-map-overlap button { min-height: 26px; font-size: 12px; }
+.member-map[data-group-nearby] .member-map-overlap input[type="checkbox"] {
+  min-height: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--color-primary);
+}
+.sample-map-cluster { cursor: pointer; outline: none; fill: var(--color-plot-ink); }
+.sample-map-cluster:is(:hover,:focus-visible,[data-linked]) .sample-cluster-base {
+  stroke: var(--color-plot-ink);
+  stroke-width: 1.5;
+}
+.sample-map-label rect {
+  fill: var(--color-surface);
+  stroke: var(--color-emphasis);
+}
+.sample-map-label text {
+  font-size: 12px;
+  font-weight: 550;
+  fill: var(--color-plot-ink);
+}
+.map-inventory {
+  position: absolute;
+  bottom: 4px;
+  right: 10px;
+  font-size: 11px;
+  padding-inline: 4px;
+  background: var(--color-plot-surface);
+  color: var(--color-plot-muted);
+  pointer-events: none;
+}

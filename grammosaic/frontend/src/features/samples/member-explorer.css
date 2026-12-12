@@ -111,6 +111,9 @@
   overflow: hidden;
 }
 .member-map-navigation button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 0;
   background: var(--color-surface);
   min-height: 27px;

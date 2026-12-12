@@ -108,8 +108,9 @@
   color: var(--color-text);
 }
 .source-passage.focused {
-  border-left: 3px solid #94b494;
-  padding-left: 18px;
+  background: color-mix(in srgb, #94b494 15%, var(--color-surface));
+  border-radius: var(--radius-control);
+  padding-inline: var(--space-related);
 }
 .pdf-toolbar {
   display: flex;

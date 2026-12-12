@@ -18,8 +18,8 @@
   flex-shrink: 0;
   min-height: var(--workbench-toolbar-height);
   padding: 4px var(--workbench-gutter);
-  background: var(--color-surface-soft);
-  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  font-size: var(--text-control);
 }
 
 .report-download {
@@ -28,33 +28,27 @@
   gap: 6px;
   padding: 4px 8px;
 }
-.report-generate {
+.report-generate.primary {
   margin-inline-start: auto;
 }
 
 .report-current {
   display: flex;
   align-items: center;
-  gap: 4px 8px;
-  flex: 1 1 12rem;
-  flex-wrap: wrap;
-  min-width: 0;
-  font-size: var(--text-reading);
-  font-weight: 600;
+  margin-inline-start: auto;
 }
-
 .report-saved-time {
-  font-size: 12px;
-  font-weight: 400;
   color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
-
 .report-picker {
-  flex: 1 1 18rem;
-  min-width: min(100%, 12rem);
+  flex: 0 1 36rem;
   width: 0;
-  max-width: 36rem;
+  min-width: 17rem;
+  max-width: min(36rem, 48%);
   text-overflow: ellipsis;
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
 }
 
 .report-progress {
@@ -100,11 +94,4 @@
 
 .report-reading > .modal-main {
   flex: 1;
-}
-.report-toolbar:has(.report-current) {
-  column-gap: 12px;
-  background: var(--color-surface);
-}
-.report-current ~ .report-generate {
-  margin-inline-start: 0;
 }

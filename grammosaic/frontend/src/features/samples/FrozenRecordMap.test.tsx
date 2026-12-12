@@ -676,3 +676,39 @@ it("shows a selected point outside its Area without removing the rest of the ove
   rerender(<FrozenRecordMap {...props} points={[...pairedPoints, point]} />);
   expect(container.querySelector("[data-area-overview]")).toBeTruthy();
 });
+
+it("keeps coincident sample points separately selectable and opens a cluster without picking a winner", () => {
+  const onSelection = vi.fn();
+  const props = {
+    label: "分布", groupNearby: true, viewport: worldViewport(), onChoose: vi.fn(),
+    onViewport: vi.fn(), onSelection,
+  };
+  const nearby = {...point, key: "near", name: "邻近语言", longitude: point.longitude + 2};
+  const {rerender} = render(<FrozenRecordMap {...props} points={[point, nearby]} />);
+  const cluster = screen.getByRole("button", {name:"展开附近 2 个地图点"});
+  fireEvent.keyDown(cluster, {key:"Enter"});
+  expect(onSelection).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("checkbox", {name:"选择 邻近语言"}));
+  expect(onSelection).toHaveBeenCalledExactlyOnceWith(["near"], "toggle");
+  fireEvent.keyDown(screen.getByRole("button", {name:"关闭重合对象"}), {key:"Escape"});
+  expect(document.activeElement).toBe(cluster);
+  rerender(<FrozenRecordMap {...props} viewport={{x:0,y:0,k:10}} points={[point, nearby]} />);
+  expect(screen.queryByRole("button", {name:"展开附近 2 个地图点"})).toBeNull();
+  expect(screen.getByRole("button", {name:/语言 · 邻近语言/})).toBeTruthy();
+  rerender(<FrozenRecordMap {...props} viewport={{x:0,y:0,k:16}}
+    points={[point, {...nearby, longitude:point.longitude, selected:true}]} />);
+  expect(screen.getByRole("button", {name:"展开附近 2 个地图点"}).getAttribute("aria-pressed")).toBe("mixed");
+  expect(onSelection).toHaveBeenCalledTimes(1);
+});
+
+it("fits selected points only on explicit request and leaves geographic coordinates intact", () => {
+  const onViewport = vi.fn();
+  const points = [{...point, selected:true}, {...point, key:"second", selected:true, longitude:26}];
+  const original = structuredClone(points);
+  render(<FrozenRecordMap label="分布" groupNearby viewport={worldViewport()} onChoose={vi.fn()}
+    onSelection={vi.fn()} onViewport={onViewport} points={points} />);
+  expect(onViewport).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name:"定位选区"}));
+  expect(onViewport.mock.calls[0][0].k).toBeGreaterThan(1);
+  expect(points).toEqual(original);
+});

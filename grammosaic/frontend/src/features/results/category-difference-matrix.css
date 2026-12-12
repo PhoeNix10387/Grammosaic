@@ -35,8 +35,7 @@
 }
 .category-contrast-reading {
   justify-content: space-between;
-  padding: 15px 0;
-  border-block: 1px solid var(--category-rule);
+  padding: 4px 0;
 }
 .category-contrast-estimate {
   display: flex;
@@ -97,9 +96,7 @@
   margin: 0 0 4px;
 }
 .category-observation-support details {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--color-plot-grid);
+  margin-top: 4px;
 }
 .category-observation-support .result-diagnostic-table {
   max-height: 15rem;
@@ -148,7 +145,8 @@
   gap: 2px;
 }
 .category-matrix-scroll {
-  max-height: clamp(26rem, 60vh, 42rem);
+  max-height: clamp(18rem, 48vh, 36rem);
+  scroll-padding: 62px 6px 6px 130px;
   overflow: auto;
   background: var(--color-plot-surface);
 }
@@ -164,7 +162,7 @@
 }
 .category-difference-matrix .category-matrix-scroll table {
   --matrix-label-width: clamp(92px, 13cqi, 125px);
-  --matrix-cell-width: 49px;
+  --matrix-cell-width: 66px;
   --matrix-gap: 3px;
   width: 100%;
   min-width: calc(
@@ -238,7 +236,7 @@
   position: absolute;
   inset-inline-end: 3px;
   top: 2px;
-  font: 8px/1 sans-serif;
+  font: 7px/1 sans-serif;
 }
 .category-difference-matrix td button[aria-pressed="true"] {
   outline: 2px solid var(--category-accent);
@@ -330,3 +328,63 @@
   margin: 0 0 10px;
   font-size: var(--text-small);
 }
+
+.has-category-matrix > .category-current-comparison {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px 22px;
+  padding: 14px 0;
+  border-block: 1px solid var(--category-rule);
+}
+.has-category-matrix .category-contrast-summary {
+  flex: 1 1 auto;
+  gap: 10px 22px;
+}
+.category-contrast-endpoints { min-width: 0; overflow-wrap: anywhere; }
+.category-contrast-endpoints h3 { margin: 4px 0; }
+.category-contrast-endpoints .probability-zero-reading { margin: 3px 0 0; }
+.category-support-absent { margin: 0; font-size: var(--text-small); color: var(--color-plot-muted); }
+.category-contrast-details summary, .category-observation-support summary {
+  color: var(--color-primary);
+  cursor: pointer;
+  padding-block: 4px;
+}
+.category-observation-support .probability-support-table { margin-block: 0; }
+.category-observation-support .probability-support-table :is(th, td) {
+  padding: 5px 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.category-observation-support .probability-support-table caption { padding-bottom: 4px; }
+.category-observation-support details > section { overflow-x: auto; }
+.matrix-keyboard-hint {
+  font-size: var(--text-small);
+  color: var(--color-plot-muted);
+  margin: 0 0 8px;
+  min-height: 1.6em;
+}
+.matrix-preview { display: none; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.category-matrix-reading:has([data-matrix-cell]:focus-visible) .matrix-preview {
+  display: inline;
+  color: var(--color-plot-ink);
+}
+.category-matrix-reading:has([data-matrix-cell]:focus-visible) .matrix-shortcuts { display: none; }
+@container category-probabilities (min-width: 740px) {
+  .has-category-matrix > .category-current-comparison[data-supported] {
+    grid-template-columns: minmax(0, 1.46fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    align-items: start;
+  }
+  .has-category-matrix .category-observation-support {
+    grid-area: 1 / 2 / 3 / 3;
+    padding-inline-start: 20px;
+    border-inline-start: 1px solid var(--category-rule);
+  }
+}
+
+.category-contrast-scale > .probability-difference-chart { padding: 0 0 4px; }
+.category-contrast-scale:has(details[open]) > .probability-difference-chart { display: none; }
+.category-contrast-scale { min-width: 0; }
+.category-contrast-scale .probability-difference-ticks { font-size: 12px; }
+.category-contrast-scale .probability-difference-ticks span:first-child::before { content: "低 "; }
+.category-contrast-scale .probability-difference-ticks span:last-child::after { content: " 高"; }

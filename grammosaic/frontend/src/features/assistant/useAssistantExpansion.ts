@@ -6,13 +6,9 @@ export function useAssistantExpansion() {
     try {
       const saved = localStorage.getItem(assistantExpansionKey);
       if (saved === "true" || saved === "false") return saved === "true";
-      const layout = JSON.parse(
-        localStorage.getItem("grammosaic.panel-layout.workspace-assistant") ??
-          "null",
-      );
-      return layout?.placement !== "left" && layout?.placement !== "right";
+      return false;
     } catch {
-      return true;
+      return false;
     }
   });
   useEffect(() => {

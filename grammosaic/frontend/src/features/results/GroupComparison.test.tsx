@@ -224,7 +224,8 @@ test("restores the source row on return and leaves subsequent focus alone", asyn
   const row = await screen.findByRole("button", {
     name: "打开原结果：加入接触变量",
   });
-  expect(document.activeElement).toBe(row);
+  // The row is rendered before the effect that restores keyboard focus.
+  await vi.waitFor(() => expect(document.activeElement).toBe(row));
 
   const discussion = screen.getByRole("button", { name: "打开对应讨论" });
   discussion.focus();

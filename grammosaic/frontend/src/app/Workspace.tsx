@@ -2,12 +2,17 @@ import { groupProgress, GroupProgressContext } from "../features/analysis/groupP
 import { useAssistantExpansion } from "../features/assistant/useAssistantExpansion";
 import fieldNotes from "../assets/field-notes.webp";
 import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
+import { WorkspaceNavigation } from "./WorkspaceNavigation";
+import { LayoutMenu } from "./LayoutMenu";
+import { AssistantWindowBar, useAssistantWindow } from "./AssistantWindow";
+import { useWorkbenchLayout } from "./useWorkbenchLayout";
+import { analysisPageTitles } from "./workPageTitles";
 import { useHistoryCatalog, useResearchPath } from "../features/research-history/useResearchPath";
 import { bagMaterials, measurementExcluded } from "../shared/materials";
 import { Icon } from "../shared/Icon";
 import { useAnalysisSessions } from "./useAnalysisSessions";
 import { AnalysisWorkspace } from "./AnalysisWorkspace";
-import { ResearchDelivery } from "../features/report/ResearchDelivery";
+import { ResearchOverview } from "./ResearchOverview";
 import { ResearchHistoryWindow } from "../features/research-history/ResearchHistoryWindow";
 import { useHistoryWindow } from "../features/research-history/useHistoryWindow";
 import {
@@ -62,7 +67,6 @@ import {
   requestResearchAttachment,
   allowResearchAttachmentDrop,
   dropResearchAttachment,
-  hasResearchElementDrag,
   type ResearchAttachment,
 } from "../shared/ResearchElement";
 import {
@@ -157,6 +161,7 @@ export function Workspace({
     id: string;
   }>();
   const followPreference = `grammosaic:following:${study.server.id}`;
+  const [reviewingOverview, setReviewingOverview] = useState(false);
   const [following, setFollowing] = useState(
     () => localStorage.getItem(followPreference) !== "paused",
   );
@@ -180,6 +185,8 @@ export function Workspace({
       )
     )
       return;
+    if (event.target instanceof Element && event.target.closest(".research-overview"))
+      setReviewingOverview(true);
     pauseFollowing();
   };
   const [visualizations, setVisualizations] = useState<VisualizationSummary[]>(
@@ -188,7 +195,7 @@ export function Workspace({
   const [visualizationError, setVisualizationError] = useState("");
   const [choicesOpen, setChoicesOpen] = useState(false);
   const [assistantExpanded, setAssistantExpanded] = useAssistantExpansion();
-  const [materialsOpen, setMaterialsOpen] = useState(false);
+  const workStatusHome = useRef<HTMLDivElement>(null);
   const [commonSample, setCommonSample] = useState<string>();
   const [reportOpen, setReportOpen] = useState(false);
   const [reportVisited, setReportVisited] = useState(false);
@@ -196,6 +203,12 @@ export function Workspace({
     if (reportOpen) setReportVisited(true);
   }, [reportOpen]);
   const [requestedReportId, setRequestedReportId] = useState<string>();
+  const [reportReturn, setReportReturn] = useState<{ id: string; title: string }>();
+  const openReport = (id?: string) => {
+    setReportReturn(undefined);
+    setRequestedReportId(id);
+    setReportOpen(true);
+  };
   const [displayedReport, setDisplayedReport] = useState<ProgressReport | null>(
     null,
   );
@@ -211,17 +224,6 @@ export function Workspace({
     components["schemas"]["PreparationOut"][]
   >([]);
   const [shelfFocus, setShelfFocus] = useState<string[]>();
-  const priorShelf = useRef({ research: study.server.id, ids: study.server.bag });
-  useEffect(() => {
-    const prior = priorShelf.current;
-    priorShelf.current = { research: study.server.id, ids: study.server.bag };
-    if (prior.research !== study.server.id) { setShelfFocus(undefined); return; }
-    const added = study.server.bag.filter(id => !prior.ids.includes(id));
-    if (following && added.length) {
-      setShelfFocus(added);
-      setMaterialsOpen(true);
-    }
-  }, [study.server.id, study.server.bag, following]);
   const [remote, setRemote] = useState<Research>();
   const [commandError, setCommandError] = useState("");
   const context = study.context;
@@ -261,6 +263,84 @@ export function Workspace({
               : viewedCenter === "exploration" && activeExploration
                 ? activeExploration.id
                 : "overview";
+  const blockedWindowMessage = "浏览器未能打开独立窗口。助手已留在工作台，可以继续讨论。";
+  const assistantWindow = useAssistantWindow(study.server.id, (blocked) => {
+    showLocalAssistant(true);
+    if (blocked) setCommandError(blockedWindowMessage);
+  });
+  const detached = !!assistantWindow.view;
+  const layout = useWorkbenchLayout(
+    activeTab === "overview" ? "overview" :
+      activeTab === "candidates" || activeTab.startsWith("coverage:") || viewedCenter === "exploration"
+        ? "materials" : viewedCenter === "processing" ? "processing" : "analyses",
+    !!context.inspector_collapsed,
+    detached,
+  );
+  const { focused, setFocused, materialsOpen, setMaterialsOpen, assistantOpen } = layout;
+  const [asking, setAsking] = useState<"short" | "full">();
+  const questionTrigger = useRef<HTMLElement | null>(null);
+  const closeQuestion = () => {
+    setAsking(undefined);
+    const trigger = questionTrigger.current;
+    if (trigger?.isConnected && document.getElementById("workspace-assistant")?.contains(document.activeElement)) {
+      trigger.focus({ preventScroll: true });
+    }
+  };
+  // The assistant form is a portal. Listen after local menus, selections and
+  // IME composition have had a chance to consume Escape.
+  useEffect(() => {
+    if (!asking && !focused) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing ||
+          document.querySelector("dialog[open]") ||
+          (event.target instanceof Element && event.target.closest("[role=menu]"))) return;
+      event.preventDefault();
+      if (asking) closeQuestion();
+      else {
+        setFocused(false);
+        document.getElementById("workspace-focus")?.focus();
+      }
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [asking, focused]);
+  const quick = asking === "short";
+  const showLocalAssistant = (open: boolean) => {
+    if (!open && asking) {
+      closeQuestion();
+      return;
+    }
+    setAsking(undefined);
+    layout.show("assistant", open);
+    if (!layout.narrow) study.updateContext({ inspector_collapsed: !open });
+  };
+  const setAssistantOpen = (open: boolean) => {
+    if (detached && open) assistantWindow.focus();
+    else showLocalAssistant(open);
+  };
+  const recallAssistant = () => assistantWindow.release();
+  const detachAssistant = () => {
+    if (commandError === blockedWindowMessage) setCommandError("");
+    setAsking(undefined);
+    assistantWindow.open();
+  };
+  const placeAssistant = (position: typeof layout.assistant) => {
+    assistantWindow.release(false);
+    layout.place("assistant", position);
+    if (position !== "floating") setAssistantExpanded(false);
+    showLocalAssistant(true);
+  };
+  const priorShelf = useRef({ research: study.server.id, ids: study.server.bag });
+  useEffect(() => {
+    const prior = priorShelf.current;
+    priorShelf.current = { research: study.server.id, ids: study.server.bag };
+    if (prior.research !== study.server.id) { setShelfFocus(undefined); return; }
+    const added = study.server.bag.filter(id => !prior.ids.includes(id));
+    if (following && added.length) {
+      setShelfFocus(added);
+      setMaterialsOpen(true);
+    }
+  }, [study.server.id, study.server.bag, following]);
   const { openAnalyses, visibleAnalyses, readingForOpen, studyForAnalysis } =
     useAnalysisSessions(study, currentAnalysis, activeTab);
   // Keep visited readers mounted so opening another page preserves its reading position.
@@ -269,6 +349,10 @@ export function Workspace({
     void fn().catch((e) => setCommandError(e.message));
   };
   const navigateDisplay = (patch: Partial<ViewState>) => {
+    if (layout.narrow) {
+      layout.show("assistant", false);
+      setAsking(undefined);
+    }
     setComparisonId(undefined);
     setCoverageId(undefined);
     setStandalone(undefined);
@@ -349,8 +433,7 @@ export function Workspace({
         ? { active_exploration_id: null }
         : {}),
     };
-    if (activeTab === id) navigateDisplay({ ...patch, center: "overview" });
-    else study.updateContext(patch);
+    study.updateContext(patch);
   };
   const returnFromProcessing = (source?: string | null) =>
     navigateDisplay(
@@ -565,10 +648,19 @@ export function Workspace({
     });
   };
   const assistance = useAssistant(study);
-  const { arrival, latestTurn } = useTurnDelivery(
+  const { arrival, latestTurn, replyKey } = useTurnDelivery(
     study.server.id, assistance.tasks,
   );
-  const history = useHistoryWindow(study.server.id, arrival, reportOpen);
+  const [readReply, setReadReply] = useState<string>();
+  const manualReading = reportOpen || (!following && (activeTab !== "overview" || focused ||
+    reviewingOverview || draftPausedFollow.current || !!requestedTask));
+  const history = useHistoryWindow(study.server.id, arrival, manualReading);
+  useEffect(() => {
+    if (replyKey && !manualReading && !history.isOpen && !history.canReturn) setReadReply(replyKey);
+  }, [replyKey]);
+  const newProduct = arrival && !latestTurn?.result?.discussion_only
+    ? latestTurn?.products?.find(item => item.target.kind === "report") ?? latestTurn?.products?.[0]
+    : undefined;
 
   const discussionTask = currentConversationTask(
     assistance.tasks,
@@ -658,7 +750,9 @@ export function Workspace({
     preparations.map((prep) => [prep.id, prep.status]),
     codeRuns.runs.map((run) => [run.id, run.status, run.finished_at]),
   ]);
-  const catalog = useHistoryCatalog(study.server.id, pathVersion, history.isOpen);
+  const catalog = useHistoryCatalog(study.server.id, pathVersion, history.isOpen || activeTab === "overview");
+  const overviewContent = catalog.value?.activities.length || catalog.value?.items.length ||
+    catalog.value?.research_path?.findings.length || Object.keys(catalog.value?.research_path?.pending_judgments ?? {}).length;
   const [fullPathFor, setFullPathFor] = useState<string>();
   useEffect(() => {
     if (!history.isOpen) setFullPathFor(undefined);
@@ -748,8 +842,7 @@ export function Workspace({
         setCommonSample(id);
         break;
       case "report":
-        setRequestedReportId(id);
-        setReportOpen(true);
+        openReport(id);
         break;
       case "task":
         openDiscussion(id, destination.questionId);
@@ -1040,12 +1133,14 @@ export function Workspace({
     showTarget(latestTarget);
   }, [following, targetSignature, deliverySignature, arrivalKey]);
   const resumeFollowing = () => {
+    setReviewingOverview(false);
+    setReadReply(replyKey);
     followed.current = "";
     localStorage.removeItem(followPreference);
     setFollowing(true);
     if (followDelivery) {
       followed.current = deliverySignature;
-      if (delivery) { setRequestedReportId(delivery.report_id); setReportOpen(true); }
+      if (delivery) openReport(delivery.report_id);
     } else if (latestTarget) {
       followed.current = targetSignature;
       showTarget(latestTarget);
@@ -1059,19 +1154,26 @@ export function Workspace({
   useEffect(() => {
     const attach = (event: Event) => {
       const request = (event as CustomEvent<ResearchAttachment>).detail;
+      if (request.researchId !== study.server.id) return;
       setAttachmentRequest(request);
-      study.updateContext({ inspector_collapsed: false });
+      if (detached) {
+        if (request.intent === "ask") pauseFollowing();
+        assistantWindow.focus();
+      } else if (request.intent === "ask" && !assistantOpen && !document.querySelector("dialog[open]")) {
+        if (document.activeElement instanceof HTMLElement) questionTrigger.current = document.activeElement;
+        setAsking(current => current ?? "short");
+        pauseFollowing();
+      } else setAssistantOpen(true);
     };
     window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
     return () => window.removeEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
-  }, [study.updateContext]);
+  }, [study.updateContext, layout.narrow, assistantOpen, study.server.id, detached]);
   const addReference = (value: ResearchObjectReference) => {
     setReferences((old) =>
       old.some((item) => researchReferenceKey(item) === researchReferenceKey(value))
         ? old
         : [...old, structuredClone(value)],
     );
-    study.updateContext({ inspector_collapsed: false });
   };
   const [visibleReferences, setVisibleReferences] = useState<
     Record<string, ResearchObjectReference | null>
@@ -1081,13 +1183,18 @@ export function Workspace({
   const [newDiscussion, setNewDiscussion] = useState(false);
   const openDiscussion = (id: string, questionId?: string) => {
     setNewDiscussion(false);
+    setAttachmentRequest(undefined);
     setRequestedTask({ id, questionId });
-    study.updateContext({ inspector_collapsed: false });
+    setAssistantOpen(true);
   };
   const [requestedJob, setRequestedJob] = useState<RelationshipJob>();
   useEffect(() => {
     comparisonOrigins.current.clear();
     setReferences([]);
+    setAsking(undefined);
+    setReadReply(undefined);
+    setReportReturn(undefined);
+    setReviewingOverview(false);
     setAttachmentRequest(undefined);
     setPrompt("");
     setRecommendationDraft(null);
@@ -1132,8 +1239,10 @@ export function Workspace({
     <Assistant
       study={study}
       onExplore={openExploration}
-      expanded={assistantExpanded}
+      expanded={!detached && layout.assistant === "floating" && !layout.narrow && assistantExpanded}
       embeddedHeader
+      quick={quick}
+      onRequireDiscussion={() => detached ? assistantWindow.focus() : setAsking("full")}
       activityNames={Object.fromEntries((catalog.value?.activities ?? []).map(item => [item.id, item.title]))}
       variableNames={variableNames}
       requestedTask={requestedTask}
@@ -1171,6 +1280,7 @@ export function Workspace({
         if (following) { setFollowing(false); draftPausedFollow.current = true; }
       }}
       onMessageAccepted={() => {
+        if (quick) closeQuestion();
         if (!draftPausedFollow.current) return;
         draftPausedFollow.current = false;
         localStorage.removeItem(followPreference);
@@ -1267,6 +1377,7 @@ export function Workspace({
     const run = codeRuns.runs.find((item) => item.id === chart.run_id);
     return run?.artifacts?.find((item) => item.name === chart.artifact_name)?.view?.title || analysis.title;
   }
+  const titles = analysisPageTitles(study.server, codeRuns.runs, readingTitle);
   const navigationItems: WorkPage[] = [
     ...comparisonPages.map(id => ({ id: "comparison:" + id, title: "共同样本模型比较", tooltip: study.server.delegations?.find(d => d.preparation_job_id === id)?.comparison_plan?.title, group: "analyses" as const })),
     ...openCoverageIds.map(id => ({ id: "coverage:" + id, title: "共同样本", tooltip: assistance.tasks.find(t => t.id === id)?.question, group: "materials" as const })),
@@ -1299,11 +1410,11 @@ export function Workspace({
         ]
       : []),
     ...openAnalyses.map((page) => {
-      const title = readingTitle(page);
+      const title = titles.get(page.id) ?? page.title;
       return {
         ...page,
         title,
-        tooltip: title !== page.title && readingForOpen(page).results_view === "code" ? page.title : undefined,
+        tooltip: title !== page.title ? page.title : page.question || undefined,
         group: "analyses" as const,
         type: "分析",
       };
@@ -1321,7 +1432,10 @@ export function Workspace({
   ];
   const selectWorkPage = (id: string) => {
     pauseFollowing();
-    if (id === "overview") navigateDisplay({ center: "overview" });
+    if (id === "overview") {
+      setReviewingOverview(true);
+      navigateDisplay({ center: "overview" });
+    }
     else if (id.startsWith("comparison:")) openGroupComparison(id.slice(11));
     else if (id.startsWith("coverage:")) openCoverage(id.slice(9));
     else if (processingPages.some((page) => page.id === id))
@@ -1335,7 +1449,7 @@ export function Workspace({
     } else openAnalysis(openAnalyses.find((page) => page.id === id)!);
   };
   const tabNavigation = (
-    <div className="research-page-navigation">
+    <div className="research-page-navigation" hidden={focused || (!navigationItems.length && !history.canReturn)}>
       {[
         ...processingPages,
         ...visibleAnalyses,
@@ -1366,7 +1480,7 @@ export function Workspace({
           }
           else if (explorationPages.some((page) => page.id === id))
             closeExploration(id);
-          else if (id === "candidates") closeCandidates();
+          else if (id === "candidates") setCandidatePageOpen(false);
           else if (id === "reading") {
             setSavedStandalone(undefined);
             setStandalone(undefined);
@@ -1386,26 +1500,8 @@ export function Workspace({
           if (activeTab === id) selectWorkPage(fallback);
         }}
       />
-      <button
-        className={`workspace-follow ${following ? "is-following" : ""}`}
-        aria-pressed={following}
-        title={
-          following
-            ? "正在跟随已保存的研究成果；点击暂停"
-            : "返回最新成果并继续跟随"
-        }
-        onClick={() => (following ? pauseFollowing() : resumeFollowing())}
-      >
-        <Icon name={following ? "pause" : "play"} size={14} />
-        跟随助手
-      </button>
     </div>
   );
-  const closeCandidates = () => {
-    setCandidatePageOpen(false);
-    if (activeTab === "candidates")
-      navigateDisplay({ center: "overview", reader: null });
-  };
   const candidateTask =
     assistance.tasks.find((task) => task.id === context.candidates?.task_id) ??
     latestCandidates;
@@ -1415,7 +1511,10 @@ export function Workspace({
   return (
     <GroupProgressContext.Provider value={analysisGroups}>
     <ModalAssistantProvider
-      homeCollapsed={!!context.inspector_collapsed}
+      windowSlot={assistantWindow.view?.slot}
+      onRecall={recallAssistant}
+      homeCollapsed={!assistantOpen && !asking}
+      workStatusHome={workStatusHome}
       assistant={assistant}
       discussionRequest={requestedTask}
       attachmentRequest={attachmentRequest}
@@ -1456,8 +1555,11 @@ export function Workspace({
         />
       }
     >
+      {assistantWindow.view && <AssistantWindowBar view={assistantWindow.view}
+        title={study.server.title || study.server.question || "新研究"} onReturn={recallAssistant} />}
       <div
-        className="app-shell"
+        className="app-shell research-shell"
+        data-focused={focused || undefined}
         data-view-saving={study.viewPending || undefined}
         onPointerDownCapture={(event) => {
           if (
@@ -1493,7 +1595,7 @@ export function Workspace({
                 >
                   <Icon name="chart" />
                   <span>
-                    <strong>{analysis.title}</strong>
+                    <strong>{titles.get(analysis.id) ?? analysis.title}</strong>
                     {analysis.question && <small>{analysis.question}</small>}
                   </span>
                   <Icon name="arrow-right" />
@@ -1581,6 +1683,7 @@ export function Workspace({
             busy={catalog.busy || pathBusy}
             pathError={catalog.error || pathError}
             bookmark={history.bookmark}
+            reader={history.reader}
             retryPath={catalog.error ? catalog.retry : retryPath}
             deliveryError={deliveryError}
             retryDelivery={() => setDeliveryRetry(value => value + 1)}
@@ -1602,7 +1705,7 @@ export function Workspace({
             onOpenFinding={openFindingOriginal}
             onOpenSource={(source) => {
               setSourceFromShelf(false);
-              openWorkspaceDestination({ kind: "source", source });
+              openWorkspaceDestination({ kind: "source", source }, "returnable");
             }}
             onDiscuss={(reference) => {
               setNewDiscussion(false);
@@ -1610,124 +1713,74 @@ export function Workspace({
             }}
           />
         )}
-        <aside className="workspace-sidebar" aria-label="工作台导航">
-          <button
-            className="sidebar-button"
-            aria-label="我的研究／新研究"
-            title="我的研究／新研究"
-            aria-haspopup="dialog"
-            onClick={() =>
-              run(async () => {
-                await study.flush();
-                choose();
-              })
-            }
-          >
-            <Icon name="folder" size={18} />
-            <span aria-hidden="true">研究</span>
-          </button>
-          <span className="sidebar-divider" />
-          <button
-            id="workspace-history-toggle"
-            className="sidebar-button"
-            aria-label="研究历程"
-            title="研究历程"
-            aria-controls="workspace-panel-overview"
-            aria-haspopup="dialog"
-            aria-expanded={history.isOpen}
-            onClick={history.open}
-          >
-            <Icon name="tree" size={18} />
-            <span aria-hidden="true">历程</span>
-          </button>
-          <button
-            id="workspace-materials-toggle"
-            className="sidebar-button"
-            aria-label={materialsOpen ? "收起材料架" : "打开材料架"}
-            title="材料架"
-            aria-expanded={materialsOpen}
-            aria-controls="workspace-materials"
-            onDragEnter={(event) => {
-              if (hasResearchElementDrag(event.dataTransfer))
-                setMaterialsOpen(true);
+        <WorkspaceNavigation
+          title={study.server.title || study.server.question || "新研究"}
+          active={activeTab}
+          pages={navigationItems}
+          username={username}
+          statusRef={workStatusHome}
+          focused={focused}
+          onFocus={() => {
+            if (!focused) pauseFollowing();
+            setFocused(!focused);
+          }}
+          following={following}
+          onFollow={() => (following ? pauseFollowing() : resumeFollowing())}
+          onChoose={() => run(async () => { assistantWindow.release(false); await study.flush(); choose(); })}
+          onLogout={() => run(async () => { assistantWindow.release(false); await study.flush(); logout(); })}
+          onSelect={id => {
+            layout.show("materials", false);
+            selectWorkPage(id);
+          }}
+          historyOpen={history.isOpen}
+          onHistory={history.open}
+          reportOpen={reportOpen}
+          returnReport={reportReturn && {
+            title: reportReturn.title,
+            open: () => { pauseFollowing(); openReport(reportReturn.id); },
+          }}
+          onReport={() => {
+            pauseFollowing();
+            openReport();
+          }}
+          materialsOpen={materialsOpen}
+          onMaterials={setMaterialsOpen}
+          assistantOpen={assistantOpen || !!asking}
+          onResult={newProduct && replyKey && readReply !== replyKey ? () => {
+            setReadReply(replyKey);
+            openPathTarget(newProduct.target);
+          } : undefined}
+          onReply={!newProduct && latestTurn && replyKey && readReply !== replyKey ? () => {
+            setReadReply(replyKey);
+            setAttachmentRequest(undefined);
+            setRequestedTask({ id: latestTurn.id });
+            if (detached) assistantWindow.focus();
+            else if (focused || asking) setAsking("full");
+            else setAssistantOpen(true);
+          } : undefined}
+          onAssistant={setAssistantOpen}
+          onRecall={detached ? recallAssistant : undefined}
+          layout={!layout.narrow && !focused && <LayoutMenu
+            placement={layout.assistant}
+            detached={detached}
+            onDetach={detachAssistant}
+            onPlace={placeAssistant}
+            onReset={() => {
+              if (detached) { assistantWindow.release(false); showLocalAssistant(true); }
+              layout.reset();
+              setAssistantExpanded(false);
             }}
-            onClick={() => setMaterialsOpen(!materialsOpen)}
-          >
-            <Icon name="library" size={18} />
-            <span aria-hidden="true">材料</span>
-          </button>
-          <button
-            id="workspace-assistant-toggle"
-            className="sidebar-button"
-            aria-label={context.inspector_collapsed ? "打开助手" : "收起助手"}
-            title="研究助手"
-            aria-expanded={!context.inspector_collapsed}
-            aria-controls="workspace-assistant"
-            onDragEnter={(event) => {
-              if (hasResearchElementDrag(event.dataTransfer))
-                study.updateContext({ inspector_collapsed: false });
-            }}
-            onDragOver={allowResearchAttachmentDrop}
-            onDrop={dropResearchAttachment}
-            onClick={() =>
-              study.updateContext({
-                inspector_collapsed: !context.inspector_collapsed,
-              })
-            }
-          >
-            <Icon name="chat" size={18} />
-            <span aria-hidden="true">助手</span>
-          </button>
-          <button
-            className="sidebar-button"
-            aria-label="打开研究报告"
-            title="研究报告"
-            aria-haspopup="dialog"
-            aria-expanded={reportOpen}
-            onClick={() => {
-              pauseFollowing();
-              setRequestedReportId(undefined);
-              setReportOpen(true);
-            }}
-          >
-            <Icon name="book" size={18} />
-            <span aria-hidden="true">报告</span>
-          </button>
-          <div className="sidebar-bottom">
-            <details
-              className="account-menu"
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.currentTarget.open = false;
-                  event.currentTarget.querySelector("summary")?.focus();
-                  event.stopPropagation();
-                }
-              }}
-            >
-              <summary
-                className="sidebar-button"
-                aria-label={"账户 " + username}
-                title={"账户 " + username}
-              >
-                <Icon name="user" size={22} />
-              </summary>
-              <div>
-                <button
-                  onClick={() =>
-                    run(async () => {
-                            await study.flush();
-                      logout();
-                    })
-                  }
-                >
-                  退出账户
-                </button>
-              </div>
-            </details>
-          </div>
-        </aside>
+            hasWindows={layout.hasWindows}
+            hidden={layout.hiddenWindows}
+            onHide={() => layout.setHiddenWindows(!layout.hiddenWindows)}
+          />}
+          onDragOver={allowResearchAttachmentDrop}
+          onDrop={dropResearchAttachment}
+        />
         <div
-          className={`workbench${context.inspector_collapsed ? " inspector-hidden" : ""}${assistantExpanded ? " assistant-expanded" : ""}`}
+          className="workbench"
+          data-front={layout.narrow && asking === "full" ? "assistant" :
+            layout.narrow && !focused && !quick && !(detached && layout.front === "assistant") ? layout.front : undefined}
         >
           <WorkspacePanel
             id="workspace-materials"
@@ -1735,11 +1788,18 @@ export function Workspace({
             icon="panel-left"
             side="left"
             open={materialsOpen}
+            placement={layout.shelf}
+            onPlacementChange={position => layout.place("materials", position)}
+            fullPage={layout.narrow}
             launcherId="workspace-materials-toggle"
             onOpenChange={setMaterialsOpen}
           >
             <VariableBag
               onExplore={openMaterialsExploration}
+              onProcess={(ids) => {
+                setMaterialsOpen(false);
+                openProcessing(ids);
+              }}
               embedded
               study={study}
               focusMaterials={shelfFocus}
@@ -1800,8 +1860,19 @@ export function Workspace({
               aria-label="研究工作页"
             >
               {activeTab === "overview" && (
-                delivery ? <ResearchDelivery value={delivery} onOpen={openPathTarget} /> :
-                latestTarget ? <div className="workspace-resume"><button className="text-button" onClick={() => showTarget(latestTarget)}>打开最近成果 <Icon name="arrow-right" /></button></div> :
+                delivery || latestTarget || overviewContent || (catalog.error && !history.isOpen) ?
+                <ResearchOverview
+                  question={study.server.question?.trim() || study.server.title}
+                  catalog={catalog.value}
+                  delivery={delivery}
+                  error={history.isOpen ? "" : catalog.error}
+                  retry={catalog.retry}
+                  onHistory={place => { pauseFollowing(); setReviewingOverview(true); history.openAt(place); }}
+                  onEvidence={openPathNode}
+                  onOpen={openPathTarget}
+                  onResume={latestTarget ? () => { pauseFollowing(); showTarget(latestTarget); } : undefined}
+                  onDiscussion={latestTurn ? () => openPathTarget({ kind: "task", id: latestTurn.id }) : undefined}
+                /> :
                 <section className="workspace-start" data-preserve-following>
                   <div className="workbench-frontispiece">
                     <div className="frontispiece-copy">
@@ -1809,7 +1880,7 @@ export function Workspace({
                       {study.server.question?.trim() ? <h1>{study.server.question}</h1> :
                         <button className="frontispiece-prompt" onClick={() => {
                           setNewDiscussion(false);
-                          study.updateContext({ inspector_collapsed: false });
+                          setAssistantOpen(true);
                           requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#workspace-assistant textarea")?.focus());
                         }}>你想研究什么语言现象？</button>}
                       {context.inspector_collapsed && latestTurn?.status === "succeeded" &&
@@ -1979,6 +2050,7 @@ export function Workspace({
                   hidden={activeTab !== "candidates"}
                 >
                   <Candidates
+                    openCard={setCard}
                     requestedGroup={requestedCandidateGroup}
                     onDiscussionReference={setCandidateReference}
                     study={study}
@@ -2010,7 +2082,7 @@ export function Workspace({
                         await study.flush();
                         const saved = await workspaceApi.add(study.server.id, added);
                         await study.refresh();
-                        setShelfFocus(bagMaterials(saved).filter(m => measurements.some(ref =>
+                        setShelfFocus(bagMaterials(saved).filter(m => added.some(ref =>
                           ref.id === m.measurement.id && ref.sha256 === m.measurement.sha256
                         )).map(m => m.id));
                         setMaterialsOpen(true);
@@ -2083,7 +2155,7 @@ export function Workspace({
                   <AnalysisWorkspace
                     key={analysis.id}
                     analysis={analysis}
-                    readingTitle={readingTitle(analysis)}
+                    readingTitle={titles.get(analysis.id)}
                     study={scopedStudy}
                     active={active}
                     onReference={(reference) =>
@@ -2140,9 +2212,21 @@ export function Workspace({
             title="研究助手"
             icon="chat"
             side="right"
-            open={!context.inspector_collapsed}
+            open={assistantOpen || !!asking}
+            questionMode={asking}
+            onToggleQuestion={() => {
+              setAsking(quick ? "full" : "short");
+              requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#workspace-assistant textarea")?.focus());
+            }}
             launcherId="workspace-assistant-toggle"
-            expanded={assistantExpanded}
+            onDetach={detachAssistant}
+            bottom
+            draft={prompt}
+            reveal={attachmentRequest ?? requestedTask}
+            placement={quick ? "bottom" : layout.assistant}
+            onPlacementChange={placeAssistant}
+            fullPage={layout.narrow && !quick}
+            expanded={layout.assistant === "floating" && assistantExpanded}
             floatingHeaderActions={
               <button
                 type="button"
@@ -2154,9 +2238,7 @@ export function Workspace({
               </button>
             }
             onDock={() => setAssistantExpanded(false)}
-            onOpenChange={(open) => {
-              study.updateContext({ inspector_collapsed: !open });
-            }}
+            onOpenChange={setAssistantOpen}
           >
             <AssistantHome
               reference={
@@ -2199,6 +2281,13 @@ export function Workspace({
                 active={reportOpen}
                 savedEvent={JSON.stringify([workVersion, currentTask?.id, reportSaved?.id])}
                 reportId={requestedReportId}
+                keepReading={!following}
+                onOriginal={(target, report) => {
+                  pauseFollowing();
+                  setReportReturn({ id: report.id, title: report.title });
+                  setReportOpen(false);
+                  openWorkspaceDestination(originalDestination(target), "keep");
+                }}
                 planId={context.active_plan_id ?? undefined}
                 work={currentReportWork(study.server.id, assistance.tasks, reportTaskId)}
                 onGenerate={(planId) => assistance.send(

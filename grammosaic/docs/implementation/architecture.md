@@ -15,6 +15,7 @@ Grammosaic 保存一次研究的对象、采用与成果。资料、文献与统
 | 估计量、后验与预测检查 | [research-methods](../../../research-methods/README.md)负责计算，[应用方法适配](../../grammosaic/modeling/methods/)绑定研究身份及结果读者。专项接口见[预测检查与局部 ESS](data-modeling/research-review-methods.md)、[纳入模型](data-modeling/inclusion-model.md)与[空间先验](data-modeling/spatial-range-prior.md)。 |
 | 助手循环、上下文、工具与用量 | [执行与读取接口](assistant-runtime.md)及[助手实现](../../grammosaic/assistant/) |
 | 上传文件、文献解析与研究内引用 | [文件接口](app/research-files.md)、[准备上传文本](../../grammosaic/research/upload_text.py) |
+| 桌面工作台、页签与阅读排版 | [布局与排版](frontend/desktop-layout.md)、[设计变量](../../frontend/src/styles/tokens.css)、[研究栏与目录](../../frontend/src/app/WorkspaceNavigation.tsx)、[总览](../../frontend/src/app/ResearchOverview.tsx)、[面板](../../frontend/src/shared/WorkspacePanel.tsx) |
 | 研究历程、图表与讨论接续 | [跨区域导航](frontend/workspace-navigation.md)、[工作台装配](../../frontend/src/app/Workspace.tsx)、[研究历程](../../frontend/src/features/research-history/)、[研究活动](../../grammosaic/research/activities.py)、[来源导航](../../grammosaic/app/evidence/navigation.py) |
 | 报告、保存与发布 | [共同研究契约](research-contracts.md#报告证据和发布)、[版本保存与交付](../../grammosaic/app/reports.py)、[图文生成](../../grammosaic/app/report_rendering.py)、[正文核读](../../grammosaic/app/report_publication.py)、[HTTP 入口](../../grammosaic/app/report_routes.py)、[报告阅读窗口](../../frontend/src/features/report/ReportPanel.tsx) |
 | 账户、接口类型与应用存储 | [应用装配](../../grammosaic/app/http.py)、[数据表](../../grammosaic/app/storage.py)、[OpenAPI](../../frontend/openapi.json)及[前端接口](../../frontend/src/shared/api/) |

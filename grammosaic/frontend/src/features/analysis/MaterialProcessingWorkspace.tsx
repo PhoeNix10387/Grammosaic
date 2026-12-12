@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Study } from "../../shared/study";
 import type { components } from "../../shared/api/generated";
 import { operationId } from "../../shared/api/client";
@@ -170,6 +170,11 @@ export function MaterialProcessingWorkspace({
   const [pending, setPending] = useState<keyof typeof pendingLabel>();
   const busy = pending !== undefined;
   const [error, setError] = useState("");
+  const errorNotice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (visible && error)
+      errorNotice.current?.scrollIntoView?.({ block: "nearest" });
+  }, [visible, error]);
   const [refreshError, setRefreshError] = useState("");
   const active = useRef(false);
   const previousOperation = useRef<{ key: string; id: string } | undefined>(
@@ -552,6 +557,19 @@ export function MaterialProcessingWorkspace({
               />
               {!scopeRetryIsOnlyAction && (
                 <div className="material-processing-scope-save">
+                  {!!pendingScopeMaterials.length && (
+                    <p>
+                      待按草稿范围保存 ·{" "}
+                      {pendingScopeMaterials.map(scopeMaterialLabel).join("、")}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy || !scopeCommands.length}
+                    onClick={() => saveScopes(undefined, true)}
+                  >
+                    另存范围材料
+                  </button>
                   <button
                     className="primary"
                     type="button"
@@ -562,19 +580,6 @@ export function MaterialProcessingWorkspace({
                     {!!pendingScopeMaterials.length &&
                       ` · ${pendingScopeMaterials.length} 项`}
                   </button>
-                  <button
-                    type="button"
-                    disabled={busy || !scopeCommands.length}
-                    onClick={() => saveScopes(undefined, true)}
-                  >
-                    另存范围材料
-                  </button>
-                  {!!pendingScopeMaterials.length && (
-                    <p>
-                      待按草稿范围保存 ·{" "}
-                      {pendingScopeMaterials.map(scopeMaterialLabel).join("、")}
-                    </p>
-                  )}
                 </div>
               )}
             </>
@@ -670,7 +675,11 @@ export function MaterialProcessingWorkspace({
         </>
       )}
       {pending && <p role="status">{pendingLabel[pending]}</p>}
-      {error && <p role="alert">加工未完成，草稿已保留。{error}</p>}
+      {error && (
+        <p ref={errorNotice} role="alert">
+          加工未完成，草稿已保留。{error}
+        </p>
+      )}
       {refreshError && (
         <p role="alert">
           材料架刷新失败：{refreshError}{" "}

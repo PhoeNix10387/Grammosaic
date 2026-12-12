@@ -282,6 +282,43 @@ it("opens attachment reading beside the same assistant without remounting its dr
   expect((composer as HTMLTextAreaElement).value).toBe("同一份草稿");
 });
 
+it("moves the live composer between documents and submits the original draft and references only once", async () => {
+  send.mockReset();
+  add.mockClear();
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const slot = frame.contentDocument!.body;
+  const renderAt = (windowSlot?: HTMLElement) => (
+    <ModalAssistantProvider windowSlot={windowSlot} assistant={<View />}>
+      <AssistantHome />
+    </ModalAssistantProvider>
+  );
+  const view = render(renderAt());
+  try {
+    const field = screen.getByLabelText("助手消息") as HTMLTextAreaElement;
+    view.rerender(renderAt(slot));
+    expect(screen.queryByLabelText("助手消息")).toBeNull();
+    expect(within(slot).getByLabelText("助手消息")).toBe(field);
+    fireEvent.change(field, { target: { value: "对照选中的原行" } });
+    fireEvent.drop(field, { dataTransfer: transfer("other") });
+    expect(add).not.toHaveBeenCalled();
+    fireEvent.drop(field, { dataTransfer: transfer() });
+    fireEvent.keyDown(field, { key: "Enter", ctrlKey: true, isComposing: true });
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+    expect(send).toHaveBeenCalledExactlyOnceWith("对照选中的原行",
+      expect.objectContaining({ references: [original, dropped] }));
+    view.rerender(renderAt());
+    expect(screen.getByLabelText("助手消息")).toBe(field);
+    expect(slot.querySelector("form")).toBeNull();
+    await waitFor(() => expect(field.value).toBe(""));
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    frame.remove();
+  }
+});
+
 it("sends current screen separately from explicit attachments", () => {
   const focus: ResearchObjectReference = {
     kind: "exploration",

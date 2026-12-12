@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { CodeArtifactPreview, csvRows } from "./CodeArtifactPreview";
 afterEach(cleanup);
 it("keeps intermediate HTML available as a file without embedding a page", () => {
@@ -94,7 +94,7 @@ it("selects original CSV records, drags exact indices and clears on file changes
   expect(screen.getByRole("columnheader", { name: "name" })).toBeTruthy();
   fireEvent.click(screen.getByRole("checkbox", { name: "选择第 2 条记录" }));
   const element = screen
-    .getByText("所选数表对象 · 1 条")
+    .getByText("已勾选 1 条")
     .closest("[draggable]")!;
   const saved: Record<string, string> = {};
   fireEvent.dragStart(element, {
@@ -117,7 +117,7 @@ it("selects original CSV records, drags exact indices and clears on file changes
       ?.getAttribute("aria-selected"),
   ).toBe("true");
   view.rerender(<CodeArtifactPreview {...props} runId="other" />);
-  expect(screen.queryByText("所选数表对象 · 1 条")).toBeNull();
+  expect(screen.queryByText("已勾选 1 条")).toBeNull();
 });
 it("reopens the selected records from a discussion without selecting the header", () => {
   render(
@@ -150,6 +150,7 @@ it("matches original CSV record indices through a BOM, empty and quoted empty re
   ]);
 });
 it("reports unavailable original selections without silently dragging a reduced subset", () => {
+  const onReference = vi.fn();
   render(
     <CodeArtifactPreview
       name="values.csv"
@@ -159,13 +160,19 @@ it("reports unavailable original selections without silently dragging a reduced 
       researchId="study"
       runId="run"
       rowIndices={[0, 4]}
+      onReference={onReference}
     />,
   );
   expect(screen.getByRole("alert").textContent).toContain(
     "原选择中的记录不在这份数表中",
   );
-  expect(screen.queryByText(/所选数表对象/)).toBeNull();
+  expect(screen.queryByText(/已勾选/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "询问助手" })).toBeNull();
+  expect(onReference).toHaveBeenLastCalledWith(null);
   fireEvent.click(screen.getByRole("button", { name: "清除选择" }));
+  expect(onReference).toHaveBeenLastCalledWith({
+    kind: "code", run_id: "run", artifact_name: "values.csv", row_indices: null,
+  });
   expect(screen.queryByRole("alert")).toBeNull();
 });
 

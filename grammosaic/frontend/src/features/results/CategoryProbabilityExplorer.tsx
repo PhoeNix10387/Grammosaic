@@ -14,6 +14,8 @@ import {
 import type { RelationshipResult } from "../../shared/api/relationships";
 import { CategoryDifferenceMatrix } from "./CategoryDifferenceMatrix";
 import {
+  DifferencePlot,
+  intervalPosition,
   ProbabilityDifference,
   probabilityDifferenceExtent,
 } from "./ProbabilityDifference";
@@ -213,14 +215,13 @@ export function CategoryProbabilityExplorer({
           category_difference_selection: quoteSelection,
         }
       : undefined);
+  const extent = probabilityDifferenceExtent(differences.map((item) => item.posterior));
   const interval = current && (
     <ProbabilityDifference
       posterior={current.posterior}
       target={{ label: label(current.to_code_id) }}
       reference={{ label: label(current.from_code_id) }}
-      extent={probabilityDifferenceExtent(
-        differences.map((item) => item.posterior),
-      )}
+      extent={extent}
       statusLabel="当前概率差"
       chartLabel="概率差"
       endpointAction={directionAction}
@@ -233,7 +234,7 @@ export function CategoryProbabilityExplorer({
     />
   );
   const comparison = levels.length > 1 && (
-    <section className="category-current-comparison" aria-label="所选概率差">
+    <section className="category-current-comparison" aria-label="所选概率差" data-supported={endpointSupport.length > 0 || undefined}>
       {!hasMatrix && <h3>所选概率差</h3>}
       {current ? (
         hasMatrix ? (
@@ -259,11 +260,11 @@ export function CategoryProbabilityExplorer({
                 <p>
                   95% 等尾后验区间 [{formatNumber(100 * current.posterior.q025)}
                   , {formatNumber(100 * current.posterior.q975)}] 个百分点
-                  {current.posterior.q025 <= 0 && current.posterior.q975 >= 0 && "，方向仍不确定"}
-                  {current.posterior.q025 <= 0 &&
-                    current.posterior.q975 >= 0 &&
-                    " · 包含零，方向仍不确定"}
                 </p>
+                <span className="probability-zero-reading">
+                  {intervalPosition(current.posterior)}
+                  {current.posterior.q025 <= 0 && current.posterior.q975 >= 0 && "，方向仍不确定"}
+                </span>
               </div>
             </div>
             {research && quoteReference && (
@@ -293,10 +294,13 @@ export function CategoryProbabilityExplorer({
         </p>
       )}
       {hasMatrix && interval && (
-        <details className="category-contrast-details">
-          <summary>概率差区间图</summary>
-          {interval}
-        </details>
+        <div className="category-contrast-scale">
+          <DifferencePlot posterior={current.posterior} extent={extent} />
+          <details className="category-contrast-details">
+            <summary>概率差区间图</summary>
+            {interval}
+          </details>
+        </div>
       )}
       {!current && directionAction}
       {!isBinary && !hasMatrix && (
@@ -339,49 +343,46 @@ export function CategoryProbabilityExplorer({
           ))}
         </div>
       )}
-      {endpointSupport.length > 0 && (
+      {current && !endpointSupport.length && (
+        <p className="category-support-absent">此次结果没有保存两端的实际观察量。</p>
+      )}
+      {current && endpointSupport.length > 0 && (
         <div className="category-observation-support">
-          {endpointSupport.length > 0 && (
-            <table className="probability-support-table">
-              <caption>端点观察支持</caption>
-              <thead>
-                <tr>
-                  <td></td>
-                  <th scope="col">目标</th>
-                  <th scope="col">参照</th>
+          <table className="probability-support-table">
+            <caption>端点观察支持</caption>
+            <thead>
+              <tr>
+                <td></td>
+                <th scope="col">目标 · {label(current.to_code_id)}</th>
+                <th scope="col">参照 · {label(current.from_code_id)}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(
+                [
+                  ["语言数", "languages"],
+                  ["贡献数", "observations"],
+                  ["权重和", "weight_sum"],
+                ] as const
+              ).map(([name, field]) => (
+                <tr key={field}>
+                  <th scope="row">{name}</th>
+                  {[target, reference].map((item, index) => (
+                    <td key={index}>
+                      {item?.observation_support
+                        ? formatNumber(item.observation_support.total[field])
+                        : "未保存"}
+                    </td>
+                  ))}
                 </tr>
-              </thead>
-              <tbody>
-                {(
-                  [
-                    ["语言数", "languages"],
-                    ["贡献数", "observations"],
-                    ...(!hasMatrix ? [["权重和", "weight_sum"] as const] : []),
-                  ] as const
-                ).map(([name, field]) => (
-                  <tr key={field}>
-                    <th scope="row">{name}</th>
-                    {[target, reference].map((item, index) => (
-                      <td key={index}>
-                        {item?.observation_support
-                          ? formatNumber(item.observation_support.total[field])
-                          : "未保存"}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+              ))}
+            </tbody>
+          </table>
           <details>
             <summary>分组观察明细</summary>
             {endpointSupport.map(({ code_id, label, support }) => (
               <section key={code_id}>
-                {hasMatrix && (
-                  <p>
-                    {label} · 权重和 {formatNumber(support.total.weight_sum)}
-                  </p>
-                )}
+                <h4>{label}</h4>
                 <p>{support.note}</p>
                 <ScientificTable
                   caption={label}
@@ -434,6 +435,7 @@ export function CategoryProbabilityExplorer({
       <div
         className={`category-probability-reading${hasMatrix ? " has-category-matrix" : ""}`}
       >
+        {hasMatrix && comparison}
         {hasMatrix && (
           <CategoryDifferenceMatrix
             levels={levels.map((level) => ({
@@ -614,7 +616,7 @@ export function CategoryProbabilityExplorer({
             </tbody>
           </table>
         </div>
-        {comparison}
+        {!hasMatrix && comparison}
       </div>
       {details && (
         <Modal

@@ -109,7 +109,7 @@ export function useTurnDelivery(
     key: turnKey(turn), activity: turn.primary_activity_id ?? undefined,
     related: turn.activity_ids ?? [], taskId: turn.id, generation: turn.generation,
   } : undefined;
-  return { arrival, latestTurn: finished[0] };
+  return { arrival, latestTurn: finished[0], replyKey: current ? turnKey(turn) : undefined };
 }
 
 type SavedTarget = {

@@ -153,6 +153,12 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
+.modal.modal-with-assistant.modal-compact-assistant[open] {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.modal-compact-assistant > .modal-main > :is(.modal-body, .modal-footer) {
+  display: none;
+}
 
 /* Size the source reader to its text measure and the assistant actually in view. */
 .modal.measurement-definition-window { --definition-reader-width: 62rem; }

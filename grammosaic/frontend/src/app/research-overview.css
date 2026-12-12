@@ -1,0 +1,160 @@
+.research-overview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  container-type: inline-size;
+  background: var(--color-surface);
+}
+.overview-sheet {
+  --sheet-edge: clamp(18px, 3.1cqi, 40px);
+  --number-width: 34px;
+  width: min(calc(100% - var(--sheet-edge) * 2), 1080px);
+  margin: clamp(22px, 3.2cqi, 42px) auto 56px;
+  overflow-wrap: anywhere;
+  line-break: strict;
+}
+.overview-sheet > header {
+  padding-bottom: clamp(18px, 2.35cqi, 30px);
+  border-bottom: 1px solid #d9cfbe;
+}
+.overview-sheet h1 {
+  margin: 10px 0 0;
+  font: 500 clamp(17px, 1.95cqi, 22px)/1.65 var(--research-reading-title-font);
+  color: #352e26;
+  white-space: pre-line;
+  text-wrap: balance;
+}
+.overview-sheet .research-delivery { padding-inline: 0; background: none; }
+.overview-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(215px, 21cqi, 260px);
+  gap: clamp(22px, 2.8cqi, 40px);
+  padding-top: clamp(20px, 2.4cqi, 32px);
+}
+.overview-columns aside {
+  padding-inline-start: clamp(20px, 2.15cqi, 30px);
+}
+.overview-columns section + section { margin-top: var(--space-section); }
+.overview-columns aside section + section { margin-top: 14px; }
+.overview-sheet h2 {
+  margin: 0 0 var(--space-related);
+  font-size: var(--text-body);
+  letter-spacing: .07em;
+  color: var(--color-text-secondary);
+}
+.overview-columns aside h2 { margin-bottom: 6px; }
+
+/* Hang the number in its own gutter. The remaining lines share the title's start. */
+.overview-sheet article {
+  padding-inline-start: var(--number-width);
+}
+.overview-sheet article + article {
+  margin-top: 22px;
+  padding-top: 22px;
+  border-top: 1px solid var(--color-decoration-line);
+}
+.overview-sheet h3 {
+  margin: 0;
+  margin-inline-start: calc(0px - var(--number-width));
+  font-size: clamp(var(--text-section), 1.72cqi, 19px);
+  font-weight: 550;
+  line-height: 1.52;
+  color: var(--color-text);
+}
+.overview-sheet h3 button, .overview-link {
+  align-items: baseline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  font: inherit;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  border-radius: 0;
+}
+.overview-sheet h3 button {
+  display: grid;
+  grid-template-columns: var(--number-width) minmax(0, 1fr);
+  text-wrap: balance;
+}
+.overview-number {
+  color: #a26342;
+  white-space: nowrap;
+  font: 500 1em/1.2 var(--research-reading-title-font);
+  font-variant-numeric: tabular-nums;
+}
+.overview-sheet article p {
+  margin: var(--space-inline) 0 0;
+  font-size: var(--text-prose);
+  line-height: var(--leading-prose);
+  text-wrap: pretty;
+}
+.overview-sheet article .overview-qualification {
+  margin-top: 10px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-body);
+  line-height: 1.7;
+}
+.overview-sheet small {
+  display: block;
+  color: #89573f;
+  font-size: var(--text-control);
+  font-weight: 500;
+}
+
+/* Let citations and actions wrap as one row. Expanded references take a full row. */
+.overview-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-inline) var(--space-related);
+  margin-top: var(--space-related);
+  font-size: var(--text-control);
+}
+.overview-foot .history-finding-evidence { display: contents; }
+.overview-foot details { min-width: 0; max-width: 100%; }
+.overview-foot summary { padding-block: 5px; font-size: inherit; }
+.overview-foot .history-evidence-link span { min-width: 0; text-wrap: pretty; }
+.overview-foot .text-button {
+  max-width: 100%;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: inherit;
+  padding: 5px 0;
+}
+.overview-link {
+  display: flex;
+  gap: 9px;
+  width: 100%;
+  padding: 10px 0;
+  color: var(--color-primary);
+  font-size: var(--text-body);
+  line-height: 1.65;
+}
+.overview-link + .overview-link { border-top: 1px solid var(--color-decoration-line); }
+.overview-link span { min-width: 0; flex: 1; text-wrap: pretty; }
+.overview-link small { margin-bottom: 4px; }
+.overview-link svg { align-self: flex-start; margin-top: 4px; flex-shrink: 0; }
+.overview-sheet h3 button:hover, .overview-link:hover { text-decoration: underline; text-underline-offset: .2em; }
+
+/* Side panels can reduce the reading area even on a desktop monitor. */
+@container (max-width: 930px) {
+  .overview-columns { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+  .overview-columns aside { padding: 0; }
+  .overview-columns aside:has(section + section) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    gap: 20px;
+  }
+  .overview-columns aside section + section { margin-top: 27px; }
+}
+@container (max-width: 680px) {
+  .overview-columns aside:has(section + section) { display: block; }
+  .overview-columns aside section { display: flex; gap: 4px 16px; flex-wrap: wrap; }
+  .overview-columns aside h2 { flex-basis: 100%; margin-bottom: 2px; }
+  .overview-columns aside section + section { margin-top: 12px; }
+  .overview-columns aside .overview-link { width: auto; padding-block: 5px; border: 0; }
+}

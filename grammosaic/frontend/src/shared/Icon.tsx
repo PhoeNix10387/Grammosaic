@@ -1,6 +1,13 @@
 import type { CSSProperties } from "react";
 
 const paths = {
+  window: <><path d="M10 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-5" /><rect x="12" y="3" width="10" height="8" rx="1.4"/><path d="m7 16 5-5" /></>,
+  "panel-right": <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></>,
+  "panel-bottom": <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18"/></>,
+  layout: <><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M14 9v12"/></>,
+  show: <><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3" /></>,
+  hide: <path d="M3 3l18 18M9 5q8-2 13 7l-3 4M6 6l-4 6q5 9 14 6M10 10q-2 4 4 4"/>,
+  overview: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
   copy: <><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1" /></>,
   reply: <path d="m10 5-7 6 7 6v-4c5 0 8 1 11 5-1-7-4-9-11-9Z" />,
   locate: <><circle cx="12" cy="12" r="6" /><path d="M12 2v4m0 12v4M2 12h4m12 0h4" /></>,
@@ -20,6 +27,8 @@ const paths = {
       <path d="m16 16 4.5 4.5" />
     </>
   ),
+  minus: <path d="M5 12h14" />,
+  home: <path d="M3 11 12 3l9 8M5 9v11h5v-6h4v6h5V9" />,
   plus: <path d="M12 5v14M5 12h14" />,
   close: <path d="m6 6 12 12M18 6 6 18" />,
   "chevron-left": <path d="m14 5-7 7 7 7" />,
@@ -97,6 +106,7 @@ const paths = {
     </>
   ),
   filter: <path d="M3 5h18l-7 8v6l-4 2v-8Z" />,
+  sort: <path d="M7 4v16m-4-4 4 4 4-4M17 20V4m-4 4 4-4 4 4" />,
   edit: (
     <>
       <path d="m4 15-1 6 6-1L21 8l-5-5ZM13 6l5 5" />

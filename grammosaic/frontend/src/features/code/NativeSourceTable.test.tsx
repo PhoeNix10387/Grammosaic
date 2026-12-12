@@ -45,7 +45,7 @@ it("opens the complete saved table at the selected original records", async () =
 
 it("attaches the whole table by click or drag even with selected rows", () => {
   render(<NativeSourceTable researchId="study" runId="origin" name="source.csv" rowIndices={[1]} />);
-  const button = screen.getByRole("button", { name: "引用到对话" });
+  const button = screen.getByRole("button", { name: "引用整表" });
   const source = screen.getByRole("button", { name: "查看原始数表" });
   const clickAttachment = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, clickAttachment, { once: true });
@@ -81,10 +81,12 @@ it("opens the selected members from their source table and preserves their origi
   await waitFor(() => expect(scroll.mock.contexts).toContain(screen.getByText("First").closest("tr")));
   expect(screen.queryByText("Second")).toBeNull();
   expect(screen.getAllByRole("row")).toHaveLength(3);
-  expect(screen.getByRole("checkbox", {name:"选择第 3 条记录"})).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: "原行" })).toBeTruthy();
+  expect(screen.getByRole("checkbox", {name:"选择第 3 条记录"}).closest("label")?.textContent).toBe("3");
+  expect(screen.queryByRole("checkbox", {name:"选择第 2 条记录"})).toBeNull();
   const attach = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach, {once:true});
-  fireEvent.click(screen.getByRole("button",{name:"引用到对话"}));
+  fireEvent.click(screen.getByRole("button",{name:"引用全部 2 条"}));
   expect(attach.mock.calls[0][0].detail.references[0]).toEqual({
     kind:"code", run_id:"original", artifact_name:"languages.csv", row_indices:[0,2],
   });
@@ -95,14 +97,17 @@ it("opens the selected members from their source table and preserves their origi
 
 it("shows a verified zero numerator without fetching, attaching or dragging any table records", () => {
   const read = vi.spyOn(codeApi, "read");
+  const onReference = vi.fn();
   render(<NativeSourceTable researchId="study" runId="figure" name="rates.csv" rowIndices={[4]}
+    onReference={onReference}
     member={{key:"empty",runId:"original",name:"people.csv",rows:[],scopeLabel:"分子"}} />);
   const button = screen.getByRole("button", {name:"查看分子（0 条）"});
   expect(button.draggable).toBe(false);
   fireEvent.click(button);
   expect(screen.getByText("该范围有 0 条成员记录。")).toBeTruthy();
   expect(read).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button", {name:"引用到对话"})).toBeNull();
+  expect(screen.queryByRole("button", {name:/^引用/})).toBeNull();
+  expect(onReference).toHaveBeenLastCalledWith(null);
 });
 
 it("keeps a scoped member reference identical for discussion clicks and drags across scope changes", async () => {
@@ -113,7 +118,7 @@ it("keeps a scoped member reference identical for discussion clicks and drags ac
     rerender(<NativeSourceTable {...props} member={scope} />);
     const received = vi.fn();
     window.addEventListener(RESEARCH_ATTACHMENT_EVENT,received,{once:true});
-    fireEvent.click(screen.getByRole("button",{name:"引用到对话"}));
+    fireEvent.click(screen.getByRole("button",{name:`引用全部 ${scope.rows.length} 条`}));
     const transfer = new Map<string,string>();
     fireEvent.dragStart(screen.getByRole("button",{name:`查看${scope.scopeLabel}（${scope.rows.length} 条）`}), {
       dataTransfer:{setData:(type:string, data:string)=>transfer.set(type,data)},
