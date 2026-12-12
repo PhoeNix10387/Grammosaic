@@ -949,3 +949,22 @@ it("passes an explicit opening request only to the figure it addresses", () => {
   rerender(<ResearchResults {...props} requestedReading={position} reading={{...position, artifact_name: "second.view.json"}}/>);
   expect(screen.getByTestId("code-reader").dataset.request).toBeUndefined();
 });
+
+it("shares one collapsible reading area between direct findings and other judgments about the file", async () => {
+  const target = { kind: "code" as const, id: "current", artifact_name: "contrast.view.json" };
+  vi.mocked(codeApi.findings).mockResolvedValue([
+    { ...claim, id: "chart", code_targets: [target] },
+    { ...claim, id: "cited", code_targets: [], cited_code_targets: [target], summary: "跨图结论" },
+  ]);
+  render(<ResearchResults {...props} reading={{ run_id: "current", artifact_name: target.artifact_name }} />);
+  expect(await screen.findByRole("region", { name: "对应解读" })).toBeTruthy();
+  const cited = () => screen.queryByRole("region", { name: "引用此文件的判断" });
+  expect(cited()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "引用此文件的判断 1" }));
+  expect(cited()?.textContent).toContain("跨图结论");
+  expect(screen.queryByRole("region", { name: "对应解读" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "收起图下解读" }));
+  expect(cited()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "展开图下解读" }));
+  expect(cited()?.textContent).toContain("跨图结论");
+});

@@ -500,6 +500,11 @@ export function SourceExploration({
     (row) => `${explorationColumnId(row)}:${row.object_key}` === active,
   );
   const detailRow = inspectedRow ?? selectedRow;
+  // Only abbreviate a source code when it still identifies one column.
+  const codes = displayedColumns.map((id) => materialFor(id)?.measurement.id.split(":").at(-1));
+  const shortCodes = new Map(displayedColumns.map((id, i) => [
+    id, codes.indexOf(codes[i]) === codes.lastIndexOf(codes[i]) ? codes[i] : undefined,
+  ]));
   const records = mode === "table" && overview && (
     <section className="exploration-observations" aria-label="原观察表" data-restricted={restrictRows || undefined}>
       <div className="observation-heading">
@@ -519,27 +524,29 @@ export function SourceExploration({
         {window !== "records" && <button className="text-button" onClick={() => setWindow("records")}>
           放大数据表
         </button>}
-        <span className="muted">
-          {rows.length ? firstRow + 1 : 0}–{firstRow + rows.length}
-        </span>
-        <button
-          className="icon-button"
-          aria-label="上一页"
-          title="上一页"
-          disabled={pageRead.pending || firstRow === 0}
-          onClick={() => turnPage(Math.max(0, firstRow - limit))}
-        >
-          <Icon name="chevron-left" size={16} />
-        </button>
-        <button
-          className="icon-button"
-          aria-label="下一页"
-          title="下一页"
-          disabled={pageRead.pending || firstRow + limit >= matching.length}
-          onClick={() => turnPage(firstRow + limit)}
-        >
-          <Icon name="chevron-right" size={16} />
-        </button>
+        <div className="observation-paging">
+          <span className="muted">
+            {rows.length ? firstRow + 1 : 0}–{firstRow + rows.length}
+          </span>
+          <button
+            className="icon-button"
+            aria-label="上一页"
+            title="上一页"
+            disabled={pageRead.pending || firstRow === 0}
+            onClick={() => turnPage(Math.max(0, firstRow - limit))}
+          >
+            <Icon name="chevron-left" size={16} />
+          </button>
+          <button
+            className="icon-button"
+            aria-label="下一页"
+            title="下一页"
+            disabled={pageRead.pending || firstRow + limit >= matching.length}
+            onClick={() => turnPage(firstRow + limit)}
+          >
+            <Icon name="chevron-right" size={16} />
+          </button>
+        </div>
       </div>
       <div className="observation-table-scroll" ref={recordScroll}>
         <table>
@@ -549,10 +556,10 @@ export function SourceExploration({
                 "选择",
                 "对象",
                 ...(query && query.variables.length > 1 ? ["变量"] : []),
-                "语言编码",
-                "语系",
                 "原值",
                 "状态",
+                "语言编码",
+                "语系",
                 "观察编号",
                 "位置",
               ].map((label) => (
@@ -600,12 +607,15 @@ export function SourceExploration({
                   </button>
                 </td>
                 {query && query.variables.length > 1 && (
-                  <td>{name(explorationColumnId(row))}</td>
+                  <td className="observation-variable" title={name(explorationColumnId(row))}>
+                    <span>{name(explorationColumnId(row))}</span>
+                    {shortCodes.get(explorationColumnId(row)) && <code>{shortCodes.get(explorationColumnId(row))}</code>}
+                  </td>
                 )}
+                <td className="observation-value" title={JSON.stringify(row.raw_value)}>{rawValueLabel(row)}</td>
+                <td className="observation-status" data-gap={row.status === "no_observation" || undefined}>{availabilityLabel[row.status] ?? row.status}</td>
                 <td className="observation-code">{row.glottocode ?? "—"}</td>
                 <td>{row.family_name ?? row.family_root ?? "—"}</td>
-                <td title={JSON.stringify(row.raw_value)}>{rawValueLabel(row)}</td>
-                <td data-gap={row.status === "no_observation" || undefined}>{availabilityLabel[row.status] ?? row.status}</td>
                 <td>{row.observation_id ?? "—"}</td>
                 <td>
                   {row.latitude == null || row.longitude == null
