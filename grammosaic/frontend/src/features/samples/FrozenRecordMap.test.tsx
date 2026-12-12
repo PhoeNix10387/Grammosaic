@@ -204,6 +204,7 @@ it("selects actual Area point identities, zooms to their original sites and retu
   );
   expect(area.getAttribute("aria-pressed")).toBe("mixed");
   expect(area.querySelector(".member-area-count")?.textContent).toBe("1/2");
+  expect(screen.getByText(/圈内为选中数/).textContent).toContain("色环按语言等分固定配对");
   expect(area.getAttribute("aria-description")).toContain("选中语言记录 1/2");
   expect(area.hasAttribute("data-dimmed")).toBe(false);
   const neighbor = screen.getByRole("button", { name: /Another Area/ });
@@ -224,6 +225,7 @@ it("selects actual Area point identities, zooms to their original sites and retu
     screen.queryByRole("button", { name: /Maritime Southeast Asia/ }),
   ).toBeNull();
   const marker = root.container.querySelector('[data-object-key="pair-b"]')!;
+  expect(screen.queryByText(/圈内为选中数/)).toBeNull();
   expect(marker.hasAttribute("aria-hidden")).toBe(false);
   expect(
     screen.getByRole("button", { name: "语言 · 未分区语言 · 未知" }),

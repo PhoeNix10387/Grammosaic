@@ -76,11 +76,13 @@ def _encode(declaration, raw):
 
 def freeze_language_outcome(declaration, outcomes, language_keys):
     """Encode source values on the exact language axis shared by all model components."""
+    keys = list(language_keys)
+    values = [outcomes[k] for k in keys]
     return dict(
         outcome=declaration.model_dump(),
-        language_keys=list(language_keys),
-        source_outcomes=[outcomes[k] for k in language_keys],
-        y=[_encode(declaration, outcomes[k]) for k in language_keys],
+        language_keys=keys,
+        source_outcomes=values,
+        y=[_encode(declaration, value) for value in values],
     )
 
 
@@ -124,6 +126,7 @@ def freeze_regression_input(
         decomposition=decomposition,
         family_roots=family_roots,
         include_intercept=not isinstance(outcome, OrdinalLogit),
+        free_threshold_location=isinstance(outcome, OrdinalLogit),
     )
     if result["issues"]:
         raise ValueError("; ".join(i.message for i in result["issues"]))

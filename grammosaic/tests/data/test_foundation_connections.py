@@ -77,6 +77,23 @@ def test_both_endpoint_geography_and_missing_objects(foundation):
     json.dumps(result)
 
 
+def test_native_iso_without_glottocode_stays_on_its_source_object(foundation):
+    from research_data.access import open_database
+
+    with open_database("wals", root=ROOT) as db:
+        codes = dict(db.connection.execute(
+            "SELECT language_id, iso639p3code FROM languages WHERE COALESCE(glottocode, '') = ''"
+        ))
+    objects = [item for item in foundation.objects(source="wals") if not item["glottocode"]]
+    assert any(codes[item["source_id"]] for item in objects)
+    assert any(not codes[item["source_id"]] for item in objects)
+    for item in objects:
+        native = codes[item["source_id"]]
+        assert item["iso639_3_candidates"] == ({"wals": [native]} if native else {})
+        assert item["glottolog_iso639_3"] is None
+        assert not item["iso639_3_conflict"]
+
+
 def test_original_numeric_reference_kinds_and_grafts(foundation):
     refs = foundation.references()
     kinds = {

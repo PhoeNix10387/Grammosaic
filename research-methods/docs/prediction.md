@@ -18,6 +18,8 @@ The same module provides the following scale-specific operations:
 
 **PSIS-LOO (R).** Source the packaged `validation.R`, or use `source(Sys.getenv("RESEARCH_VALIDATION_R"))` in the workbench. In `psis_loo(log_lik, observation_keys, chain_id=NULL, r_eff=NULL)`, each column contains the log likelihood contribution for one held-out unit. Supply chain IDs for MCMC draws or an explicit relative efficiency justified by the draw mechanism. The function returns a native loo object with held-out keys as pointwise row names and diagnostics including Pareto k. Prediction for an unseen family requires an evaluation design that holds out families.
 
+The saved language-level diagnostic flags each non-finite Pareto k and each value at or above `min(1 - 1/log10(S), 0.7)` for `S` posterior draws. A flag on either side affects the reliability of the paired total. Inspect the affected language before interpreting the difference. See the [loo diagnostic guidance](https://mc-stan.org/loo/reference/pareto-k-diagnostic.html).
+
 ## Method references
 
 Posterior predictive assessment compares selected observed features with replicated outcomes. The statistic and replication design specify what the check can detect. [Gelman, Meng & Stern (1996)](https://www3.stat.sinica.edu.tw/statistica/j6n4/j6n41/j6n41.htm), [Stan User’s Guide](https://mc-stan.org/docs/stan-users-guide/posterior-predictive-checks.html).

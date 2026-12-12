@@ -226,6 +226,14 @@ class MemoryEntry(Model):
     material_dependencies: list[MaterialDependency] = Field(default_factory=list)
     pending_impacts: list[JudgmentImpact] = Field(default_factory=list)
 
+    @property
+    def revision_reason(self) -> str | None:
+        """Only the review that changed this exact predecessor explains the edge."""
+        review = self.judgment_review
+        if review and review.reviewed_record_id == self.supersedes and review.outcome in {"revise", "withdraw"}:
+            return review.reason
+        return None
+
     @classmethod
     def from_saved(cls, payload):
         # A projected read is disposable. Only locations resolved at write time persist.

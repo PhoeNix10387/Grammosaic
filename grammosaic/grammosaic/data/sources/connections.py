@@ -132,22 +132,25 @@ class FoundationConnections:
         with open_database("glottolog", root=self.root) as db:
             for code, iso in db.iso_identifiers():
                 sources[code]["glottolog"].add(iso)
-        for source, table in (
-            ("wals", "languages"),
-            ("autotyp", "languages"),
-            ("dplace", "languoids"),
+        for source, table, id_column in (
+            ("wals", "languages", "language_id"),
+            ("grambank", "languages", "language_id"),
+            ("autotyp", "languages", "language_id"),
+            ("dplace", "languoids", "languoid_id"),
         ):
             with open_database(source, root=self.root) as db:
-                for code, iso in db.connection.execute(
-                    f"SELECT DISTINCT glottocode, iso639p3code FROM {table} "
-                    "WHERE glottocode IS NOT NULL AND iso639p3code IS NOT NULL"
-                ):
-                    if code.strip() and iso.strip():
-                        sources[code.strip()][source].add(iso.strip())
+                if "iso639p3code" not in db.schema(table)["columns"]:
+                    continue
+                for row in db.table(table, [id_column, "glottocode", "iso639p3code"], raw=True):
+                    iso = (row["iso639p3code"] or "").strip()
+                    if iso:
+                        # A native ISO without a Glottocode identifies only this source row.
+                        key = (row["glottocode"] or "").strip() or (source, row[id_column])
+                        sources[key][source].add(iso)
         return sources
 
-    def iso_identity(self, glottocode):
-        sources = self._iso_sources.get(glottocode, {})
+    def iso_identity(self, glottocode, *, source=None, source_id=None):
+        sources = self._iso_sources.get(glottocode or (source, source_id), {})
         candidates = {iso for codes in sources.values() for iso in codes}
         canonical = next(iter(sources.get("glottolog", ())), None)
         return {
@@ -199,7 +202,11 @@ class FoundationConnections:
                 )
             }
             row.update(
-                geography=geo, language_reference=ref, **self.iso_identity(row["glottocode"])
+                geography=geo,
+                language_reference=ref,
+                **self.iso_identity(
+                    row["glottocode"], source=row["source"], source_id=row["source_id"]
+                ),
             )
             rows.append(row)
         return _safe(rows)

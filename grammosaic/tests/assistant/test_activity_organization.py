@@ -273,7 +273,7 @@ def test_actual_task_result_is_a_readable_assistant_delivery(tools):
     source = next(
         item for item in sources if item.ref.kind == "message" and item.ref.id == identity
     )
-    assert source.title == "助手交付" and source.primary_activity_id == group["activity"]["id"]
+    assert source.title == "助手回复" and source.primary_activity_id == group["activity"]["id"]
     result = tools.call(ctx, "workspace.activity.source", {"kind": "message", "id": identity})
     assert result.status == "ok", result
     returned = result.data["value"]["source"]

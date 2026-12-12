@@ -52,6 +52,12 @@ def test_material_observation_context_files_without_preparations(foundation_app,
     original = payloads["materials"]
     assert original["variables"][0]["adopted_interpretations"][-1]["statement"] == statement
     assert len(original["observations"]) > 1000
+    unknown = next(r for r in original["observations"] if r["status"] == "unknown")
+    assert unknown["raw_value"] == unknown["raw_record"]["value_raw"] == "?"
+    assert unknown["physical_state"] == "null"
+    assert unknown["value"] is None
+    absent = next(r for r in original["observations"] if r["status"] == "no_observation")
+    assert absent["raw_value"] is None and absent["raw_record"] is None
     assert payloads["observations"]["variables"][0]["adopted_interpretations"] == []
     assert [item.provenance["reading"] for item in resolved] == [
         "adopted_materials",
@@ -254,6 +260,21 @@ def test_raw_field_filter_applies_before_projection_and_preserves_original_rows(
         read_source_table(service.exploration_assets(), "grambank", table="observations", columns=["value"])
 
 
+def test_ambiguous_source_categories_remain_visible_but_do_not_establish_absence(foundation_app):
+    from grammosaic.data.exploration.foundation_reading import read_population
+    from grammosaic.data.exploration.types import ExplorationQuery
+
+    _, service = foundation_app
+    query = ExplorationQuery(variables=["dplace:WNAI434", "dplace:SCCS1132", "dplace:EA042"])
+    population, _ = read_population(service.evidence.foundation, query)
+    for code in ("WNAI434-NA", "SCCS1132-0"):
+        rows = [r for r in population.observations if r.raw_code == code]
+        assert rows and all(r.raw_value and r.observation_id for r in rows)
+        assert all(r.status == "mixed" and not r.unit_usable and r.value is None for r in rows)
+    partial = [r for r in population.observations if r.raw_code == "EA042-9"]
+    assert partial and all(r.unit_usable and r.value == "EA042-9" for r in partial)
+
+
 def test_joint_coverage_identifies_repeated_observations_as_objects(foundation_app):
     from grammosaic.research.data_connections import read_connections
 
@@ -273,18 +294,23 @@ def test_native_source_filter_accepts_an_explicit_absence():
     fields = {"name": "languages", "kind": "source_table", "source": "grambank", "table": "languages"}
     assert SourceTableInput(**fields, filters=None) == SourceTableInput(**fields)
 
-def test_table_lookup_resolves_source_objects_before_reading_values(foundation_app):
+def lookup_tables(foundation_app, ids, codes):
     from grammosaic.assistant.tools.handlers.variables import VariablesTools
     from grammosaic.assistant.workflows.contracts import VariableRead
 
     reader = VariablesTools()
     _, reader.service = foundation_app
     reader.evidence = reader.service.evidence
-    value = reader.read_variables(None, VariableRead(
-        ids=["grambank:GB020", "grambank:GB021", "wals:49A"],
-        lookup_objects=[{"field": "iso639_3", "value": iso} for iso in ("jpn", "cym", "epo")],
-    ))
-    sources = {v["source"]: v for v in value["source_tables"]}
+    query = VariableRead(
+        ids=ids, lookup_objects=[{"field": "iso639_3", "value": code} for code in codes]
+    )
+    return {v["source"]: v for v in reader.read_variables(None, query)["source_tables"]}
+
+
+def test_table_lookup_resolves_source_objects_before_reading_values(foundation_app):
+    sources = lookup_tables(
+        foundation_app, ["grambank:GB020", "grambank:GB021", "wals:49A"], ["jpn", "cym", "epo"]
+    )
     assert list(sources) == ["grambank", "wals"]
     japanese, welsh, absent = sources["grambank"]["object_lookup"]["objects"]
     assert japanese["candidates"][0]["source_id"] == "nucl1643"
@@ -292,6 +318,23 @@ def test_table_lookup_resolves_source_objects_before_reading_values(foundation_a
     assert welsh["candidate_count"] == 1 and absent["candidate_count"] == 0
     assert sources["wals"]["object_lookup"]["objects"][1]["candidate_count"] > 1
     assert any(t["table"] == "observations" for t in sources["grambank"]["tables"])
+
+
+def test_table_lookup_finds_source_iso_even_without_glottocode(foundation_app):
+    sources = lookup_tables(foundation_app, ["wals:49A"], ["sqi"])
+    [lookup] = sources["wals"]["object_lookup"]["objects"]
+    native = next(item for item in lookup["candidates"] if item["source_id"] == "alb")
+    assert not native["glottocode"]
+    assert native["iso639_3_candidates"] == {"wals": ["sqi"]}
+
+
+def test_society_lookup_preserves_the_collection_of_each_iso_candidate(foundation_app):
+    sources = lookup_tables(foundation_app, ["dplace:EA033"], ["eng", "fin"])
+    english, finnish = sources["dplace"]["object_lookup"]["objects"]
+    candidates = {r["source_id"]: r["collection_id"] for r in english["candidates"]}
+    assert candidates["Cf1"] == candidates["Cf3"] == "dplace-dataset-ea"
+    assert candidates["CCMCstan1293"] == "dplace-dataset-ccmc"
+    assert {r["collection_id"] for r in finnish["candidates"]} == {"dplace-dataset-ccmc"}
 
 
 def test_lookup_collection_reference_mounts_original_rows_for_each_source(foundation_app):

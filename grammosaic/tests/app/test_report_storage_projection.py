@@ -370,6 +370,7 @@ def test_literature_preserves_actual_chapter_authorship_and_location():
 
 def test_two_readers_of_same_public_chapter_share_one_citation():
     from types import SimpleNamespace
+
     from grammosaic.app.report_narrative import literature_sources
 
     chapter = {"id": "39", "citation": "Chapter author. Chapter in edited volume.", "url": "https://example.org/chapter/39"}
@@ -468,6 +469,7 @@ def test_variable_document_title_and_text_have_distinct_support():
 
 def test_located_probability_readings_separate_mean_median_interval_and_direction():
     from research_methods.models.binary.probabilities import posterior_summary
+
     from grammosaic.app.report_quantities import quantity_text
     from grammosaic.modeling.methods.result_semantics import result_quantity_semantics
 
@@ -517,8 +519,97 @@ def test_citing_a_matched_passage_retains_its_own_source_location(html):
         assert "页码" not in str(literature_sources([evidence]))
 
 
+def test_exact_library_unit_retains_its_chapter_across_reopening_and_in_the_writing_index():
+    from grammosaic.app.evidence.references import saved_library_unit
+    from grammosaic.app.report_narrative import literature_sources
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+
+    def chapter(n):
+        return {"id": str(n), "citation": f"Author {n}", "url": f"https://example.org/ch/{n}"}
+
+    page = {
+        "source": {"work_id": "book", "title": "Book", "location_kind": "chapter"},
+        "units": [{"text": f"Passage {n}", "chapter": chapter(n)} for n in (1, 2)],
+    }
+    original = {"tool": "literature.contents", "status": "ok", "data": {"value": page}}
+    readings = []
+    for i in range(2):
+        pointer = f"/data/value/units/{i}/text"
+        direct = report_evidence("P#" + pointer, original, page["units"][i]["text"])
+        unit = saved_library_unit(original, pointer)
+        target = "P#" + pointer
+        read = {"tool": "literature.read", "status": "ok", "data": {"value": unit},
+                "result_ref": f"R{i}", "input": {"source_ref": target}, "object_ref": target}
+        entry = source_entries({f"R{i}": read})[target]
+        assert entry["reading"]["location"]["chapter"] == chapter(i + 1)
+        reopened = report_evidence(f"R{i}", read, read)
+        assert reopened.value["source"]["chapter"] == direct.value["source"]["chapter"] == chapter(i + 1)
+        readings.extend((direct, reopened))
+    assert "chapter" not in page["source"]
+    assert [entries for _, entries in literature_sources(readings)] == [
+        [chapter(i)["citation"], chapter(i)["url"]] for i in (1, 2)
+    ]
+
+
+def test_selected_neighbor_uses_its_own_page_instead_of_the_hit_page_range():
+    from grammosaic.app.report_narrative import literature_sources
+
+    reading = {"source": {"work_id": "A", "title": "Book"},
+               "content": {"hit": {"pages": [3, 4], "text": "Hit"},
+                           "adjacent_blocks": [{"page": 5, "text": "Exception"}]}}
+    artifact = {"tool": "literature.read", "status": "ok", "data": {"value": reading}}
+    ref = "R#/data/value/content/adjacent_blocks/0/text"
+    selected = report_evidence(ref, artifact, "Exception")
+    assert selected.value["location"] == {"page": 5}
+    assert literature_sources([selected]) == [([ref], ["Book", "页码：5"])]
+
+
+def test_source_directory_can_credit_the_dataset_without_claiming_a_passage_was_read():
+    from grammosaic.app.report_narrative import literature_sources, report_source_reading
+
+    details = {"variable": {"name": "Feature"}, "dataset": {"citation": "Dataset credit"}}
+    receipt = {"tool": "variables.source", "data": {"items": [{"source_details": details}]}}
+    for pointer in ("", "/data/items/0", "/data/items/0/source_details/variable/name"):
+        item = report_evidence("R#" + pointer, receipt, None)
+        assert literature_sources([item])[0][1] == ["Dataset credit"]
+        assert item.reading_scope == "citation_only" and not report_source_reading(item)
+
+
+@pytest.mark.parametrize("kind,role,section", [
+    ("page_number", "marginal", "section"), ("header", "marginal", "section"),
+    ("doc_title", "body", "block"), ("paragraph_title", "body", "block"),
+    ("index", "navigation", "block"),
+])
+def test_library_navigation_does_not_become_source_prose_on_selection_or_quotation(kind, role, section):
+    from grammosaic.app.evidence.references import saved_library_unit
+    from grammosaic.app.report_narrative import literature_sources, report_source_reading
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+
+    source = {"work_id": "A", "title": "Title", "venue": "Venue"}
+    label = {"kind": kind, "role": role, "anchor": "block", "section": section, "text": "Label"}
+    body = {"kind": "text", "role": "body", "text": "Original wording."}
+    page = {"tool": "literature.contents", "status": "ok", "result_ref": "P",
+            "data": {"value": {"source": source, "units": [label, body]}}}
+    chosen = "/data/value/units/0/text"
+    selected = saved_library_unit(page, chosen)
+    assert selected["content"]["text"] == "Label"
+    for ref in ("P#/data/value/units/0", "P#" + chosen):
+        assert not report_source_reading(report_evidence(ref, page, None))
+    for tool, value in (("literature.read", selected), ("literature.quote", {**label, "source": source})):
+        receipt = {"tool": tool, "result_ref": "R", "status": "ok", "data": {"value": value}}
+        assert not report_source_reading(report_evidence("R", receipt, receipt))
+        assert not source_entries({"R": receipt})
+    reading = report_evidence("P#/data/value/units/1/text", page, body["text"])
+    assert report_source_reading(reading) and "Venue" in literature_sources([reading])[0][1]
+    assert report_source_reading(report_evidence("P", page, page))
+
+
 def test_public_definition_can_be_cited_without_a_second_copy_of_the_source():
-    from grammosaic.app.report_narrative import report_evidence, report_source_reading, literature_sources
+    from grammosaic.app.report_narrative import (
+        literature_sources,
+        report_evidence,
+        report_source_reading,
+    )
     def item(id):
         return {"measurement":{"id":id}, "definition":{"id":id, "name":"Word order",
             "definition":"Both orders can occur in this construction.",

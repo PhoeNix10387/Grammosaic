@@ -64,7 +64,9 @@ class SavedLOO(LOONumbers):
             raise ValueError("LOOIC differs from elpd_loo")
         threshold = min(1 - 1 / math.log10(self.draws), 0.7)
         missing = sum(p.pareto_k is None for p in self.pointwise)
-        bad = sum(p.pareto_k is None or p.pareto_k > threshold for p in self.pointwise)
+        bad = sum(
+            p.pareto_k is None or p.pareto_k >= self.pareto_k_threshold for p in self.pointwise
+        )
         if (
             not math.isclose(self.pareto_k_threshold, threshold)
             or self.nonfinite_pareto_k_count != missing

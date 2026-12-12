@@ -10,6 +10,7 @@ from grammosaic.data.exploration.descriptive import describe
 from grammosaic.data.exploration.measurement_reading import (
     measurement_value,
     numeric_definition,
+    observation_status,
     observation_value,
     source_code_counts,
     source_measurement,
@@ -260,13 +261,7 @@ def read_observations(
                 value = observation_value(
                     measurement, interpreted, interpretations=[shared[card.id], *adopted[card.id]]
                 )
-                status = (
-                    "usable"
-                    if value is not None and interpreted.semantic == "substantive"
-                    else "undetermined"
-                    if interpreted.semantic in {"substantive", "uninterpreted"}
-                    else interpreted.semantic
-                )
+                status = observation_status(value, interpreted.semantic)
                 ordinal = observation.location.ordinal
                 raw = raw_rows[ordinal]
                 observations[card.id][identifier].append(
@@ -632,13 +627,7 @@ def _project_products(
                         interpretations=[product.interpretation, *adopted_readings],
                     )
                     if row.raw_value is not None:
-                        row.status = (
-                            "usable"
-                            if row.value is not None
-                            else "undetermined"
-                            if meaning.semantic in {"substantive", "uninterpreted"}
-                            else meaning.semantic
-                        )
+                        row.status = observation_status(row.value, meaning.semantic)
                     row.unit_usable = (
                         None if row.unit_observation_count > 1 else row.status == "usable"
                     )

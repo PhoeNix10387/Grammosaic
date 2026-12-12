@@ -97,6 +97,39 @@ def _category(reference, scientific, row, field, handle):
     return reading.select_value(field) if field else reading
 
 
+def _comparison_context(owned, score, row=None):
+    context = {side: owned[side] for side in ("left", "right") if side in owned}
+    designs, flagged = {}, {}
+    for side, member in (("left", "old"), ("right", "new")):
+        endpoint = score.get(member) or {}
+        frozen = endpoint.get("input") or {}
+        terms = frozen.get("terms", (frozen.get("specification") or {}).get("terms"))
+        if terms is not None:
+            names = {m["variable_id"]: m["name"] for m in frozen.get("measurements", [])}
+            designs[side] = [
+                term.get("label")
+                or term.get("name")
+                or names.get(term["variable_id"])
+                or term["variable_id"]
+                for term in terms
+            ]
+        diagnostics = (endpoint.get("loo") or {}).get("result") or {}
+        if row is None:
+            if count := diagnostics.get("bad_pareto_k_count"):
+                flagged[side] = count
+        else:
+            # A warning on another held-out language does not apply to this point.
+            threshold = diagnostics.get("pareto_k_threshold")
+            key = member + "_pareto_k"
+            if threshold is not None and key in row and (row[key] is None or row[key] >= threshold):
+                flagged[side] = 1
+    if designs:
+        context["predictors"] = designs
+    if flagged:
+        context["unreliable_holdouts"] = flagged
+    return context
+
+
 def cited_quantities(reference, artifact, pointer):
     """Read the selected quantities only. A whole fit does not cite every plotted point."""
     tool = artifact.get("tool")
@@ -128,17 +161,6 @@ def cited_quantities(reference, artifact, pointer):
         score = owned.get("value") or {}
         if not score.get("score_semantics") or not score.get("comparable"):
             return []
-        context = {side: owned[side] for side in ("left", "right") if side in owned}
-        designs = {}
-        for side, member in (("left", "old"), ("right", "new")):
-            model_input = (score.get(member) or {}).get("input") or {}
-            if "terms" in model_input:
-                designs[side] = [
-                    term.get("label") or term.get("name") or term["variable_id"]
-                    for term in model_input["terms"]
-                ]
-        if designs:
-            context["predictors"] = designs
         point = re.fullmatch(
             r"/data/value/value/pointwise/(0|[1-9][0-9]*)(?:/elpd_new_minus_old)?", pointer
         )
@@ -152,7 +174,7 @@ def cited_quantities(reference, artifact, pointer):
                     values={"elpd_new_minus_old": row["elpd_new_minus_old"]},
                     semantics={k: meaning[k] for k in ("unit", "observation_unit", "direction")},
                     context={
-                        **context,
+                        **_comparison_context(owned, score, row),
                         "object_key": row.get("language_object_key", row.get("observation_key")),
                     },
                 )
@@ -170,7 +192,7 @@ def cited_quantities(reference, artifact, pointer):
                 kind="paired_elpd_difference",
                 values={key: score[key] for key in selected},
                 semantics=score["score_semantics"],
-                context=context,
+                context=_comparison_context(owned, score),
             )
         ]
     if tool == "workspace.reference" and owned.get("kind") == "result":

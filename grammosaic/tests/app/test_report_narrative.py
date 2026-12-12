@@ -111,6 +111,40 @@ def test_model_figure_accepts_optional_presentation_labels_without_changing_esti
         ReportFigure(result_handle="check", kind="predictive", event_label="事件")
 
 
+def test_report_links_distinguish_saved_analyses_and_same_named_charts_by_run():
+    from types import SimpleNamespace
+
+    from grammosaic.app.report_narrative import ReportEvidence, render_narrative
+    from grammosaic.research.objects import RecordTarget
+
+    evidence = ReportEvidence(
+        reference="read#/data/value", tool="code.execute",
+        workbench_objects=[
+            RecordTarget(kind="code", id="one"),
+            RecordTarget(kind="code", id="two"),
+            RecordTarget(kind="code", id="two", artifact_name="plot.view.json"),
+            RecordTarget(kind="code", id="missing", artifact_name="plot.view.json"),
+        ],
+    )
+    draft = ReportDraft(
+        title="Title", answer=claim("Answer"), process=[claim("Methods")],
+        findings=[ReportFinding(title="Finding", claim=claim("Result"))],
+    )
+    saved = [
+        dict(run_id="one", name="plot.view.json", execution={"title": "整体比较"},
+             view_manifest={"title": "总体"}),
+        dict(run_id="two", name="plot.view.json", execution={"title": "分组比较"},
+             view_manifest={"title": "甲 < 乙"}),
+    ]
+    html = render_narrative(
+        SimpleNamespace(narrative=draft, evidence=[evidence], analyses=[], code_artifacts=saved),
+        {}, "today", "Details",
+    )
+    assert "查看分析《整体比较》" in html and "查看分析《分组比较》" in html
+    assert "查看图表《甲 &lt; 乙》" in html and "查看图表《总体》" not in html
+    assert "查看 plot.view.json" in html
+
+
 def test_reader_background_and_methods_precede_findings_and_technical_readings():
     from types import SimpleNamespace
 

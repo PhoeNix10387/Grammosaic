@@ -172,15 +172,31 @@ def _clustered_bootstrap(
         confidence_level=confidence_level,
         clusters=None,
     )
-    contributing = [
-        row
-        for row in (*before, *after)
-        if row.value is not None and row.weight > 0 and (contrast is None or row.group in contrast)
-    ]
+
+    def contributors(rows):
+        return {
+            row.language_id
+            for row in rows
+            if row.value is not None
+            and row.weight > 0
+            and (contrast is None or row.group in contrast)
+        }
+
+    left, right = contributors(before), contributors(after)
+    contributing = left | right
+    # A second sample adds resampling units to the joint draw, never to the
+    # observed support of the other estimate.
+    support = {
+        "baseline": len(left - {None}),
+        "alternative": len(right - {None}),
+    }
+    result["endpoint_clusters"] = support
+    sufficient = {name: n >= 2 for name, n in support.items()}
+    sufficient["delta"] = all(sufficient.values())
     intervals = dict(baseline=[], alternative=[], delta=[])
-    clusters = sorted({row.language_id for row in contributing if row.language_id is not None})
+    clusters = sorted(contributing - {None})
     result["clusters"] = len(clusters)
-    if any(row.language_id is None for row in contributing):
+    if None in contributing:
         status = "missing_language_cluster"
     elif clusters_changed:
         status = "changed_language_cluster"
@@ -201,9 +217,12 @@ def _clustered_bootstrap(
             ):
                 if value is not None:
                     intervals[name].append(value)
-        status = (
-            "estimated" if len(intervals["delta"]) >= 2 else "insufficient_estimable_replicates"
-        )
+        if not sufficient["delta"]:
+            status = "insufficient_language_clusters"
+        else:
+            status = (
+                "estimated" if len(intervals["delta"]) >= 2 else "insufficient_estimable_replicates"
+            )
     alpha = (1 - confidence_level) / 2
     return {
         **result,
@@ -212,7 +231,7 @@ def _clustered_bootstrap(
             name: dict(
                 successful_replicates=len(values),
                 interval=np.quantile(values, [alpha, 1 - alpha]).tolist()
-                if len(values) >= 2
+                if sufficient[name] and len(values) >= 2
                 else None,
             )
             for name, values in intervals.items()

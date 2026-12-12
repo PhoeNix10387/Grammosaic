@@ -8,6 +8,7 @@ import pytest
 from grammosaic.data.measurements.semantics import default_interpretation
 from grammosaic.data.samples.analysis_wide import project_wide
 from grammosaic.data.samples.analysis_wide_reader import AnalysisWideReader
+from grammosaic.modeling.methods import model_comparison
 from grammosaic.modeling.methods.additive_support import collect_support
 from tests.fixtures.modeling.additive import fixture, prepared, rebind
 
@@ -26,6 +27,35 @@ def language_predictor(source, index=1):
         )
         for i, o in enumerate(source.population.languages)
     ]
+
+
+def test_same_language_control_retains_its_identity_when_societies_are_added():
+    source, catalog, mixed, _ = fixture(["continuous", "continuous"])
+    language_predictor(source)
+    mixed.parameters.spatial = None
+    mixed.parameters.phylogeny = None
+    reader, mixed = prepared(source, catalog, mixed)
+    mixed.terms[0].source_role = "language"
+    mixed.terms[1].source_role = "society"
+    language = mixed.model_copy(update={"terms": [mixed.terms[0]], "society_collection_id": None})
+    sample = model_comparison.common_sample(reader, [language, mixed])
+    pairs = {(r["language_object_key"], r["society_object_key"]) for r in sample["contributions"]}
+
+    def member(spec):
+        meta = dict(
+            specification=spec.model_dump(mode="json"),
+            likelihood="language_Bernoulli",
+            comparison_sample=sample,
+        )
+        return meta, collect_support(reader, spec, common_pairs=pairs)["rows"]
+
+    left, right = member(language), member(mixed)
+    assert (len(left[1]), len(right[1])) == (8, 16)
+    assert model_comparison._comparability(*left, *right) == []
+    assert model_comparison._comparability(*right, *left) == []
+    # A single inconsistent copy must not be hidden by the other society.
+    right[1][-1]["original_cells"]["X1"]["observation"]["pointer"] = "/different"
+    assert model_comparison._comparability(*left, *right) == ["X1 的冻结测量值或观察来源不同。"]
 
 
 @pytest.mark.parametrize("mixed", [False, True])

@@ -873,7 +873,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
                 identity,
                 "revises",
                 "撤回原判断" if entry.action == "retire" else "修订原判断",
-                entry.summary or entry.text,
+                entry.revision_reason or entry.summary or entry.text,
             )
         for challenged in entry.challenges_record_ids:
             edge(

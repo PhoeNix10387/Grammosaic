@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 
 from grammosaic.data.measurements.models import (
     CategoryInterpretation,
@@ -29,6 +30,7 @@ _DECLARATIONS = {
     "missing": "source_missing",
     "missing data": "source_missing",
     "not recorded": "source_missing",
+    "not coded": "source_missing",
     "not applicable": "not_applicable",
     "insufficient data": "unknown",
     "insufficient information": "unknown",
@@ -37,13 +39,31 @@ _DECLARATIONS = {
     "insufficient information for coding": "unknown",
     "some information, but insufficient to code": "unknown",
     "some information but insufficient to code": "unknown",
-    "absent or not recorded": "mixed",
     "uncertain": "uncertain",
 }
 
 
 def _normalized(text):
     return " ".join(text.casefold().replace("’", "'").strip(" .").split())
+
+
+def _declared_semantic(text):
+    """Recognize whole declarations and explicit alternatives, never a keyword alone."""
+    if text in _DECLARATIONS:
+        return _DECLARATIONS[text]
+    parts = re.split(r",? or |\s*/\s*", text)
+    if len(parts) != 2 or not all(parts):
+        return None
+    left, right = (_DECLARATIONS.get(part) for part in parts)
+    if left and right:
+        return left if left == right else "mixed"
+    # A single negative category pooled with unavailable cases cannot establish absence.
+    for part, other in ((parts[0], right), (parts[1], left)):
+        if other in {"source_missing", "not_applicable"} and (
+            part == "absent" or re.fullmatch(r"no [\w -]+", part)
+        ):
+            return "mixed"
+    return None
 
 
 def _numeric(text):
@@ -94,19 +114,13 @@ def default_interpretation(definition: MeasurementDefinition) -> Interpretation:
     for category in domain.categories:
         label = (category.label or "").strip()
         description = (category.description or "").strip()
-        declarations = {
-            _DECLARATIONS[text]
-            for value in (label, description)
-            if (text := _normalized(value)) in _DECLARATIONS
-        }
-        meanings = [value for value in (label, description) if value]
-        substantive = [
-            value
-            for value in meanings
-            if _normalized(value) not in _DECLARATIONS
-            and not _numeric(value)
-            and _normalized(value) not in {"na", "n/a", "?", "-"}
-        ]
+        meanings = {_normalized(value) for value in (label, description) if value}
+        declared = {text: _declared_semantic(text) for text in meanings}
+        declarations = {meaning for meaning in declared.values() if meaning}
+        substantive = any(
+            not meaning and not _numeric(text) and text not in {"na", "n/a", "?", "-"}
+            for text, meaning in declared.items()
+        )
         if declarations and substantive:
             declarations.add("substantive")
         if len(declarations) > 1:
@@ -291,8 +305,13 @@ def compile_interpretation(definition: MeasurementDefinition, interpretations=()
                 support="source_declared",
                 reason="Grambank coding guide defines the original '?' value as unclear or unknown",
             )
+        # CSVW may have decoded the declared marker to null. Retain the
+        # literal for matching without treating a bare null as a declaration.
+        value = observation.value
+        if value is None and observation.conditions.get("source_missing") is True:
+            value = observation.conditions.get("raw_value")
         meaning = read_value(
-            value=observation.value,
+            value=value,
             code=observation.code,
             physical_state=observation.physical_state,
         )

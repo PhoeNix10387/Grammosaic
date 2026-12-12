@@ -139,18 +139,17 @@ def lookup_object_keys(foundation, source, selectors):
     if source not in OBJECT_SOURCES:
         return {"available": False, "reason": "Use the native source table for this database."}
     rows = foundation.connections.objects(source=source)
+    fields = ("source_id", "name", "glottocode", "object_id", "iso639_3_candidates",
+              "iso639_3_conflict")
+    if source == "dplace":
+        fields += ("collection_id",)
     results = []
     for item in selectors:
         matches = [row for row in rows if _object_matches(row, item.field, item.value)]
         query = {"kind": "objects", "source": source, item.field: item.value}
         results.append({
             **item.model_dump(), "candidate_count": len(matches),
-            "candidates": [
-                {key: row[key] for key in (
-                    "source_id", "name", "glottocode", "object_id", "iso639_3_candidates",
-                    "iso639_3_conflict",
-                )} for row in matches[:8]
-            ],
+            "candidates": [{key: row[key] for key in fields} for row in matches[:8]],
             **({"all_matches": {"tool": "data.connections", "arguments": query}}
                if len(matches) > 8 else {}),
         })

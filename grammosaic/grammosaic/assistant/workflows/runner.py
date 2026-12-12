@@ -301,7 +301,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             visible.add("start")
         return visible
 
-    def native_surface(self):
+    def native_surface(self, *, hosted=False):
         """Registered tool contracts become native functions without a decision union."""
         from grammosaic.assistant.tools.native_schema import control_parameters, function_parameters
 
@@ -343,10 +343,16 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             permitted.update(self.tools.tools)
         if permitted or self.brief_delivery:
             parameters = control_parameters(ToolsStep)
-            parameters["properties"]["names"]["description"] = (
+            description = (
                 "Capability routes or exact function names to open together. "
-                "Use [] when only setting keep_readings. Exposed functions can be called directly."
+                "Exposed functions can be called directly."
             )
+            if hosted:
+                # Only the locally assembled reading segment can pin a reading.
+                parameters["properties"].pop("keep_readings")
+            else:
+                description += " Use [] when only setting keep_readings."
+            parameters["properties"]["names"]["description"] = description
             add("tools", parameters, {"kind": "tools"})
         add(
             "skill", control_parameters(SkillStep), {"kind": "skill"},
@@ -1421,7 +1427,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 direct.add("analysis.job")
             if direct:
                 self.open_tools(direct & self.permitted_routes())
-            native_tools, schema, dispatch = self.native_surface()
+            native_tools, schema, dispatch = self.native_surface(hosted=conversation.hosted)
             permitted, unavailable = self.permitted_routes(), self.tool_availability()
             if capability_key != (permitted, unavailable):
                 surface.frame["capabilities"] = capability_navigation(
@@ -1697,7 +1703,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         )
                     else:
                         result = self.apply(decision)
-                        if isinstance(step, ToolsStep) and step.keep_readings is not None:
+                        if not conversation.hosted and isinstance(step, ToolsStep) and step.keep_readings is not None:
                             requested = self.handles.encode(step.keep_readings)
                             unavailable = surface.select_readings(requested)
                             result["kept_readings"] = [r for r in requested if r not in unavailable]
@@ -1952,7 +1958,9 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             for column in feedback["data"]["value"].get("variables", [])
                             if "meaning_from" in column
                         )
-                if feedback.get("status") == "ok":
+                # Successful host controls (including variable search) return
+                # their navigation directly, without a ToolResult status field.
+                if feedback.get("status", "ok") == "ok":
                     permitted = self.permitted_routes()
                     if isinstance(step, CallStep) and (object_kind := {
                         "analysis.result": "result", "measurement.read": "material",

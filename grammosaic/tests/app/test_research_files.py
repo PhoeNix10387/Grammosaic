@@ -164,6 +164,33 @@ def test_csv_with_field_beyond_preview_limit_is_still_downloadable(clients):
     assert client.get(root + "/download").content == original
 
 
+def test_ambiguous_json_is_downloadable_but_not_previewed_as_last_value(clients):
+    client, _, _ = clients
+    rid = create(client)["id"]
+    original = b'[{"id":"001","score":0,"score":1}]'
+    response = upload(client, rid, original, "ambiguous.json")
+    response.raise_for_status()
+    item = response.json()
+    assert not item["readable"]
+    root = f"/api/researches/{rid}/files/{item['id']}"
+    assert client.get(root + "/content").status_code == 400
+    assert client.get(root + "/download").content == original
+
+
+def test_formula_is_visible_as_source_text_without_a_cached_result(clients):
+    client, _, _ = clients
+    rid = create(client)["id"]
+    book = openpyxl.Workbook()
+    book.active.append(["id", "score"])
+    book.active.append(["001", "=2+1"])
+    content = io.BytesIO()
+    book.save(content)
+    book.close()
+    item = upload(client, rid, content.getvalue(), "scores.xlsx").json()
+    root = f"/api/researches/{rid}/files/{item['id']}"
+    assert client.get(root + "/content").json()["rows"] == [["001", "=2+1"]]
+
+
 def test_excel_sheets_and_json_structure(clients):
     a, _, _ = clients
     rid = create(a)["id"]

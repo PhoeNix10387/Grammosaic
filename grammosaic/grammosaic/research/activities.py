@@ -675,7 +675,7 @@ def _catalog(session, record, *, links=None, messages=None, include_operations=T
                 record,
                 "message",
                 event.id,
-                "助手交付"
+                "助手回复"
                 if event.kind in {"reply", "result", "model_completed"}
                 else "后台接续"
                 if event.source == "host_continuation"
@@ -867,7 +867,7 @@ def activity_readings(session, research_id, *, entries=None):
                             record_id=entry.id, previous_title=prior.title,
                             title=entry.title or entry.summary or entry.text,
                             previous=prior.summary or prior.text, current=entry.summary or entry.text,
-                            reason=reviewed.get(entry.id) or "",
+                            reason=entry.revision_reason or reviewed.get(entry.id) or "",
                             needs_review=record_reading(entry) == "pending",
                         )
                     break

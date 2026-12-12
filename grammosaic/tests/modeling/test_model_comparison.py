@@ -121,6 +121,21 @@ def test_same_count_is_not_same_sample(changed):
     assert comparison._comparability(meta, rows, meta, other)
 
 
+def test_swapping_social_cells_within_one_language_changes_the_predictor():
+    reader, spec = reader_and_spec(("continuous",))
+    rows = collect_support(reader, spec)["rows"]
+    changed = deepcopy(rows)
+    a, b = [
+        r["original_cells"]
+        for r in changed
+        if r["language_object_key"] == rows[0]["language_object_key"]
+    ]
+    a["X1"], b["X1"] = b["X1"], a["X1"]
+    meta = dict(specification=spec.model_dump(mode="json"), likelihood="language_Bernoulli")
+    reasons = comparison._comparability(meta, rows, meta, changed)
+    assert reasons == ["X1 的冻结测量值或观察来源不同。"]
+
+
 def test_y_event_and_processing_changes_are_not_scored():
     reader, spec = reader_and_spec(("continuous",))
     rows = collect_support(reader, spec)["rows"]
@@ -252,6 +267,11 @@ def test_score_read_verifies_consumed_artifacts_and_exact_seals(tmp_path, monkey
         )
 
     original = read(for_comparison_scores=False)
+    endpoint = comparison.compare_prediction_scores(original, original)["old"]["input"]
+    assert endpoint["measurements"] == [
+        {"variable_id": m.variable_id, "name": m.name} for m in view.measurements
+    ]
+    assert "design" not in endpoint
     fit = output / "fit.rds"
     fit.write_bytes(b"unrelated fit bytes")
     assert read() == original

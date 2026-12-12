@@ -216,10 +216,15 @@ it("shows joint cell proportions without fabricating absent combinations", () =>
       ],
     },
   } as typeof summary;
-  render(<ExplorationDescription value={value} name={(id) => id} />);
+  render(<ExplorationDescription value={value} name={(id) => id} selectedObjects={["language:1"]} />);
   const matrix = screen.getAllByRole("table")[0];
+  expect(screen.getByText(/当前选区不改变本表的统计范围/)).toBeTruthy();
   expect(matrix.textContent).toContain("75%");
   expect(matrix.textContent).toContain("25%");
+  expect(screen.getByText(/每种语言共计 1/)).toBeTruthy();
+  expect(matrix.querySelector("td small")?.textContent).toBe("0.75 / 1");
+  fireEvent.change(screen.getByLabelText("比例分母"), {target: {value: "row"}});
+  expect(matrix.querySelector("td small")?.textContent).toBe("0.75 / 0.75");
   expect(matrix.querySelectorAll('td[title="未返回该组合"]')).toHaveLength(2);
   expect(screen.getByText("联合与条件比例数值")).toBeTruthy();
 });
@@ -281,16 +286,19 @@ it("missing mode separates original reading from authoritative common combinatio
 });
 
 it("transposes a wide asymmetric joint matrix and swaps displayed conditional proportions", () => {
-  const cells = Array.from({ length: 6 }, (_, index) => ({
-    row: index === 5 ? "c" : "a",
+  const cells = Array.from({ length: 8 }, (_, index) => ({
+    row: index === 7 ? "c" : "a",
     column: `column-${index}`,
     weight: index + 1,
-    joint_proportion: (index + 1) / 21,
-    row_proportion: 0.2,
-    column_proportion: 0.8,
+    joint_proportion: (index + 1) / 36,
+    row_proportion: index === 7 ? 1 : (index + 1) / 28,
+    column_proportion: 1,
   }));
   const value = {
     ...summary,
+    basis: "language_equal",
+    candidate_unit: "original_language",
+    total_weight: 36,
     pair: {
       kind: "category_category",
       variables: ["grambank:Y", "dplace:X"],
@@ -311,13 +319,14 @@ it("transposes a wide asymmetric joint matrix and swaps displayed conditional pr
   expect(matrix.querySelectorAll("tbody tr")).toHaveLength(6);
   const firstRow = matrix.querySelector("tbody tr")!;
   expect(firstRow.querySelector("th")?.textContent).toBe("column-0");
-  expect(firstRow.querySelector("td")?.textContent).toBe("4.762%");
+  expect(firstRow.querySelector("td")?.firstChild?.textContent).toBe("2.778%");
   expect(firstRow.querySelector("td")?.getAttribute("title")).toContain(
-    "行条件比例 80%；列条件比例 20%",
+    "行条件比例 100%；列条件比例 3.571%",
   );
-  for (const [mode, expected] of [["row", "80%"], ["column", "20%"], ["joint", "4.762%"]]) {
+  for (const [mode, expected, ratio] of [["row", "100%", "1 / 1"], ["column", "3.571%", "1 / 28"], ["joint", "2.778%", "1 / 36"]]) {
     fireEvent.change(screen.getByLabelText("比例分母"), {target: {value: mode}});
-    expect(firstRow.querySelector("td")?.textContent).toBe(expected);
+    expect(firstRow.querySelector("td")?.firstChild?.textContent).toBe(expected);
+    expect(firstRow.querySelector("td small")?.textContent).toBe(ratio);
     expect(firstRow.querySelectorAll("td")[1].textContent).toBe("—");
   }
   expect(screen.getByTitle("社会变量完整名称").textContent).toContain("行 ↓");
@@ -326,8 +335,8 @@ it("transposes a wide asymmetric joint matrix and swaps displayed conditional pr
   const exact = screen.getAllByRole("table")[1];
   const originalFirstRow = exact.querySelector("tbody tr")!;
   expect(originalFirstRow.textContent).toContain("acolumn-0");
-  expect(originalFirstRow.querySelectorAll("td")[2].textContent).toBe("20%");
-  expect(originalFirstRow.querySelectorAll("td")[3].textContent).toBe("80%");
+  expect(originalFirstRow.querySelectorAll("td")[2].textContent).toBe("3.571%");
+  expect(originalFirstRow.querySelectorAll("td")[3].textContent).toBe("100%");
 });
 
 it("shows twelve categories continuously with their full-population proportions and exact values", () => {

@@ -43,6 +43,15 @@ def measurement_value(definition, *, value, code, physical_state, semantic, inte
     return str(raw) if raw is not None else None
 
 
+def observation_status(value, semantic):
+    """Classify one observed cell before any selection of categories or objects."""
+    if semantic == "substantive" and value is not None:
+        return "usable"
+    if semantic in {"substantive", "uninterpreted"}:
+        return "undetermined"
+    return semantic
+
+
 def observation_value(definition, interpreted, *, interpretations=()):
     observation = interpreted.observation
     return measurement_value(

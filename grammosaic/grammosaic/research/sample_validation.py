@@ -82,7 +82,7 @@ class MaskingRequest(SampleSource):
     seed: int = Field(default=0, ge=0)
 
 
-def _source(data):
+def _source(data, *, weighting="members"):
     return {
         "sample_ref": data.sample_ref,
         "scenario_ref": data.scenario_ref,
@@ -91,6 +91,7 @@ def _source(data):
         "members": len(data.rows),
         "languages": len({r["language_id"] for r in data.rows if r["language_id"]}),
         "societies": len({r["society_id"] for r in data.rows if r["society_id"]}),
+        "matching": data.matching,
         "match_filter": data.selection.get("match_filter"),
         "source_read": (
             {
@@ -98,7 +99,10 @@ def _source(data):
                 "arguments": {"view": "overview", "scenario_ref": data.scenario_ref},
             }
             if data.scenario_ref
-            else {"tool": "exploration.sample", "arguments": {"sample_ref": data.sample_ref}}
+            else {
+                "tool": "exploration.sample",
+                "arguments": {"sample_ref": data.sample_ref, "weighting": weighting},
+            }
         ),
     }
 
@@ -187,7 +191,7 @@ def sensitivity(service, owner, study, args):
                 "The frozen meaning or coding of a compared column differs across samples."
             )
         selections[choice.label] = {
-            **_source(data),
+            **_source(data, weighting=choice.weighting),
             "weighting": choice.weighting,
             "target_column": target,
             "group_column": group,

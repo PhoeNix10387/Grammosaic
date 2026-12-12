@@ -19,6 +19,7 @@ import {
   useAssistantEvents,
 } from "./AssistantActivity";
 import { Assistant } from "./Assistant";
+import { AssistantPageLinks } from "./AssistantPageLinks";
 import type { Event, Task } from "./taskState";
 import type { Study } from "../../shared/study";
 import { useAssistant, type Assistance } from "./useAssistant";
@@ -363,6 +364,34 @@ it("distinguishes read failures from task failure and retries inline with shared
   view.rerender(panel({ ...task, generation: 2 }));
   expect(inline().queryByText(/重试未确认/)).toBeNull();
   expect(inline().queryByRole("button", { name: "重试本轮" })).toBeNull();
+});
+
+it("keeps a readable comparison distinct from a failed explanation, including in history", () => {
+  const failed = {
+    ...task, status: "failed", error: "解读中断",
+    products: [{
+      label: "查看共同样本比较图", target: { kind: "comparison_group", id: "p" },
+      comparison_progress: {
+        baseline_readable: true, result_ids: ["baseline", "one", "two"], total: 3,
+        presented_at: "2026-12-11T10:00:00Z", read_version: "complete",
+      },
+    }],
+  } as Task;
+  const open = vi.fn();
+  const links = <AssistantPageLinks task={failed} onOpenDelivery={open} />;
+  const view = render(<>
+    <AssistantActivity task={failed} events={[]} error={false} onRetryTask={vi.fn()} />
+    {links}
+  </>);
+  const message = "已有比较结果可读，解读未完成";
+  expect(screen.getByRole("status").textContent).toContain(message);
+  expect(screen.getAllByText(message)).toHaveLength(1);
+  expect(screen.getByRole("alert").textContent).toContain("解读中断");
+  expect(screen.getByRole("button", { name: "重试本轮" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "查看共同样本比较图" }));
+  expect(open).toHaveBeenCalledWith({ kind: "comparison_group", id: "p" });
+  view.rerender(<AssistantPageLinks task={failed} onOpenDelivery={open} historical />);
+  expect(screen.getByText(message)).toBeTruthy();
 });
 
 it("replays an unconfirmed retry receipt and rejects a fresh retry of a superseded failure", async () => {

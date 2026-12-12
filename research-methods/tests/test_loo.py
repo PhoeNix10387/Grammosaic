@@ -15,6 +15,8 @@ def synthetic_loo():
     code = (
         r"""
 source('__BINARY_R__/loo.R')
+stopifnot(identical(.unreliable_pareto_k(c(.69,.7,.71,NA,Inf), .7),
+                    c(FALSE,TRUE,TRUE,TRUE,TRUE)))
 set.seed(12)
 eta <- matrix(rnorm(4000,.2,.15),2000,2)
 data <- data.frame(language_object_key=c('a','b'),y=c(0L,1L))
@@ -53,6 +55,11 @@ def test_actual_loo_package_and_saved_language_binding():
     validate_loo_sample(parsed, rows)
     with pytest.raises(ValueError, match="identities"):
         validate_loo_sample(parsed, [dict(language_object_key="a", y=1)])
+    value["pointwise"][0]["pareto_k"] = value["pareto_k_threshold"]
+    with pytest.raises(ValidationError, match="reliability"):
+        SavedLOO.model_validate(value)
+    value.update(bad_pareto_k_count=1, reliable=False)
+    assert not SavedLOO.model_validate(value).reliable
     value["looic"] += 1
     with pytest.raises(ValidationError, match="total"):
         SavedLOO.model_validate(value)

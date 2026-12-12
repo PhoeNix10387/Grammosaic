@@ -47,6 +47,8 @@ def test_quote_preserves_nested_paths_and_rejects_changed_text(tmp_path):
     reader = ChunkReader(path)
     unit = units[0]
     result = reader.quote(unit["id"], 0, len(unit["text"]), unit["text_sha256"])
+    assert result["kind"] == "text" and result["role"] == "body"
+    assert result["section"] == unit["section"]
     assert not result["continuous_source"]
     assert [x["text"] for x in result["fragments"]] == ["ŋa", "my arrow"]
     assert result["limitations"] == [{"kind": "known_limit"}]

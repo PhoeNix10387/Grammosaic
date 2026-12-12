@@ -7,7 +7,6 @@ from sqlalchemy import event as sql_event
 
 from grammosaic.app.storage import EventRow, MemoryRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
-from grammosaic.research.history_reading import _excerpt
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -17,7 +16,15 @@ def ok(response):
     return response.json()
 
 
-def test_history_excerpts_keep_whole_measurements_and_artifact_names():
+def test_history_excerpt_preserves_decimal_comparisons_and_filenames():
+    from grammosaic.research.history_reading import _excerpt
+
+    sentence = "第一组 11/12（91.7%），第二组 3/10（30.0%）。"
+    text = sentence + "See groups.csv for counts. Results follow."
+    assert _excerpt(text, "") == sentence
+    assert _excerpt(text, "30.0%") == sentence
+    assert _excerpt(text, "groups.csv") == "See groups.csv for counts."
+
     text = "点选 26.7 个百分点。抽样频率是 0.005%。See round_languages.csv. Next result."
     assert _excerpt(text, "") == "点选 26.7 个百分点。"
     assert _excerpt(text, "0.005") == "抽样频率是 0.005%。"

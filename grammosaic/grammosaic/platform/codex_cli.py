@@ -156,7 +156,13 @@ class CodexSol:
     def _project_response(self, body, tool_step, tools):
         output = []
         if tool_step:
-            allowed = {tool["name"] for tool in (tools or ()) if tool.get("type") == "function"}
+            # Saved read recipes spell the same issued function with dots. Keep
+            # the original spelling for the journal; the runner binds the call.
+            allowed = {
+                name
+                for tool in (tools or ()) if tool.get("type") == "function"
+                for name in (tool["name"], tool["name"].replace("__", "."))
+            }
             if not isinstance(body.get("text"), str) or not isinstance(body.get("calls"), list):
                 raise DeepSeekResponseError("Invalid Codex action response", code="provider_error")
             for call in body["calls"]:

@@ -24,14 +24,15 @@ def overview(value, base):
                 k: {**case, "result_ref": base + "/details/population/units/" + case["unit_id"]}
                 for k, case in value["support"]["examples"].items()
             }
-        summary["target_levels_read"] = {
-            "tool": "exploration.sample",
-            "arguments": {
-                "sample_ref": value["sample_ref"],
-                "view": "levels",
-                "column_id": value["target"]["column"],
-            },
-        }
+        if value["target"]["kind"] != "continuous":
+            summary["target_levels_read"] = {
+                "tool": "exploration.sample",
+                "arguments": {
+                    "sample_ref": value["sample_ref"],
+                    "view": "levels",
+                    "column_id": value["target"]["column"],
+                },
+            }
     return summary
 
 

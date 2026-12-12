@@ -308,7 +308,8 @@ it("makes the activity graph available before the judgment index when both are p
 
 it("keeps the time index and the source separate when returning to a search", async () => {
   const message = source("42", "message", "助手交付", {
-    primary_activity_id: null, activity_ids: [], excerpt: "相差 **26.7** 个百分点。",
+    primary_activity_id: null, activity_ids: [],
+    details: { event_kind: "result" }, excerpt: "相差 **26.7** 个百分点。",
   });
   history.mockResolvedValue(response([message]));
   const reader: NonNullable<React.ComponentProps<typeof ResearchHistoryView>["reader"]> = {};
@@ -442,6 +443,29 @@ it("aborts stale original reads when another original message is selected", asyn
   );
   expect(screen.queryByText("过时请求的原话")).toBeNull();
   expect((original.mock.calls[0][3] as AbortSignal).aborted).toBe(true);
+});
+
+it("reads assistant excerpts without markup or nested links and preserves literal user text", async () => {
+  history.mockImplementation(async () => response([
+    source("43", "message", "助手回复", {
+      details: { event_kind: "result" },
+      excerpt: "- **91.7%**（见[原表](table.csv)）",
+    }),
+    source("44", "message", "原问题", { excerpt: "保留 **91.7%**" }),
+    source("45", "message", "助手回复", {
+      details: { event_kind: "reply" },
+      excerpt: "**原图用 408 作分母，比例为 91.7%。",
+    }),
+  ]));
+  render(<Harness />);
+  fireEvent.click(await screen.findByRole("button", { name: "查找研究原话" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "91.7" } });
+  fireEvent.submit(screen.getByRole("search"));
+  const reply = await screen.findByRole("button", { name: /助手回复.*91\.7%.*原表/ });
+  expect(reply.textContent).toContain("91.7%（见原表）");
+  expect(reply.querySelector("a,button")).toBeNull();
+  expect(screen.getByText("原图用 408 作分母，比例为 91.7%。")).toBeTruthy();
+  expect(screen.getByText("保留 **91.7%**")).toBeTruthy();
 });
 
 it("finds and opens a saved activity even when it has no directly associated raw sources", async () => {

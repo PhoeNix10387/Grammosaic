@@ -142,7 +142,7 @@ export function memberScopes(table: MemberTable) {
   add("denominator", "完整分母", table.proportion?.denominator);
   const alreadyListed = (rows: number[]) => scopes.some(scope =>
     scope.rows.length === rows.length && scope.rows.every((index, i) => index === rows[i]));
-  if (!alreadyListed(table.rows)) add("all", "全部已绑定成员", table.rows);
+  if (!alreadyListed(table.rows)) add("all", "全部成员", table.rows);
   for (const group of table.groups) {
     if (!table.proportion || !alreadyListed(group.rows)) add("group:" + group.label, group.label, group.rows);
   }

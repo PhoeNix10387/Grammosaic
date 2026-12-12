@@ -6,12 +6,15 @@ from math import isclose, isfinite, sqrt
 
 def inverse_empirical_quantile(values, p):
     """First observed value reaching p, with explicit caller-owned record weights."""
-    values = sorted(values)
+    values = list(values)
+    if any(not isfinite(w) or w < 0 for _, w in values):
+        raise ValueError("Quantile weights must be finite and nonnegative")
+    values = sorted((v, w) for v, w in values if w > 0)
     if not values:
         return None
+    if p == 1:
+        return values[-1][0]
     scale = max(weight for _, weight in values)
-    if not scale:
-        return values[0][0]
     values = [(value, weight / scale) for value, weight in values]
     cutoff = p * sum(weight for _, weight in values)
     running = 0.0
@@ -42,7 +45,7 @@ def weighted_distribution(
         kind=kind, valid_units=len(rows), weight=weight, numeric=None, histogram=[], categories=[]
     )
     if kind == "continuous":
-        values = sorted((float(v), w) for v, w in rows)
+        values = sorted((float(v), w) for v, w in rows if w > 0)
 
         def quantile(p):
             return inverse_empirical_quantile(values, p)
@@ -76,12 +79,12 @@ def weighted_distribution(
         for value, w in rows:
             counts[str(value)] += w
         labels = {str(k): str(v) for k, v in (category_labels or {}).items()}
-        declared_order = category_order
-        display_order = (
-            [str(code) for code in declared_order]
-            if declared_order
-            else [str(code) for code in display_order]
+        declared_order = list(map(str, category_order)) if category_order is not None else []
+        ranks = set(declared_order)
+        ranked = len(ranks) == len(declared_order) and all(
+            code in ranks for code, mass in counts.items() if mass > 0
         )
+        display_order = declared_order or [str(code) for code in display_order]
         order = list(
             dict.fromkeys([code for code in display_order if code in counts] + sorted(counts))
         )
@@ -97,7 +100,7 @@ def weighted_distribution(
                     proportion=counts[code] / weight if weight else None,
                     cumulative_proportion=cumulative / weight
                     # Source row order is a display order, not scientific ordinal evidence.
-                    if kind == "ordinal" and weight and declared_order is not None
+                    if kind == "ordinal" and weight and ranked and code in ranks
                     else None,
                 )
             )
@@ -110,11 +113,16 @@ def weighted_contingency(rows, row_order, column_order):
     cells, row_weights, column_weights = defaultdict(float), defaultdict(float), defaultdict(float)
     total_weight = 0
     for x, y, w in rows:
+        if not isfinite(w) or w < 0:
+            raise ValueError("Contingency weights must be finite and nonnegative")
         x, y = str(x), str(y)
         cells[x, y] += w
         row_weights[x] += w
         column_weights[y] += w
         total_weight += w
+    # Ordering the axes cannot remove a cell whose weight is in the denominator.
+    row_codes = dict.fromkeys([*map(str, row_order), *row_weights])
+    column_codes = dict.fromkeys([*map(str, column_order), *column_weights])
     return [
         dict(
             row=x,
@@ -124,6 +132,6 @@ def weighted_contingency(rows, row_order, column_order):
             row_proportion=cells[x, y] / row_weights[x] if row_weights[x] else None,
             column_proportion=cells[x, y] / column_weights[y] if column_weights[y] else None,
         )
-        for x in map(str, row_order)
-        for y in map(str, column_order)
+        for x in row_codes
+        for y in column_codes
     ]

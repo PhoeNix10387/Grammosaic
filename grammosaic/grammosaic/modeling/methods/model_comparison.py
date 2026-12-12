@@ -266,25 +266,36 @@ def _comparability(old_meta, old_rows, new_meta, new_rows):
     new_sample = effective_sample(new_meta, new_rows)
     if not same_observations(old_sample, new_sample):
         reasons.append("实际语言、Y 观察身份、社会贡献或语言内权重不同；需在共同样本重新拟合。")
-    common_ids = {t.variable_id for t in old_spec.terms} & {t.variable_id for t in new_spec.terms}
+    old_roles, new_roles = [
+        {t.variable_id: t.source_role for t in spec.terms} for spec in (old_spec, new_spec)
+    ]
+    common_ids = old_roles.keys() & new_roles.keys()
+    mixed_grain = _social(old_spec) != _social(new_spec)
     for vid in sorted(common_ids | ({old_spec.y_id} & {new_spec.y_id})):
         if old_meta.get("derived_products", {}).get(vid) != new_meta.get(
             "derived_products", {}
         ).get(vid):
             reasons.append(f"{vid} 的冻结加工定义／来源不同。")
 
+        if vid == old_spec.y_id:
+            continue  # Outcome identity and coding are checked in the effective sample.
+
         def cells(rows, variable_id=vid):
-            return sorted(
+            # On shared support a language-only predictor is repeated across the
+            # other model's societies. Keep *every distinct* source/value per language.
+            return {
                 (
                     r["language_object_key"],
-                    r["society_object_key"] or "",
+                    None if mixed_grain else r["society_object_key"],
                     json.dumps(r["original_cells"].get(variable_id), sort_keys=True),
                 )
                 for r in rows
-            )
+            }
 
-        # Background models deliberately have one actual row per language.
-        if vid != old_spec.y_id and cells(old_rows) != cells(new_rows):
+        role_changed = None not in (old_roles[vid], new_roles[vid]) and (
+            old_roles[vid] != new_roles[vid]
+        )
+        if role_changed or cells(old_rows) != cells(new_rows):
             reasons.append(f"{vid} 的冻结测量值或观察来源不同。")
     return reasons
 
@@ -430,17 +441,27 @@ def _model_differences(old_meta, new_meta):
 
 def compare_prediction_scores(old: ComparisonMember, new: ComparisonMember):
     """Read the relation between frozen fits, keeping its support and per-language evidence."""
+
     def endpoint(member):
         return {
             "loo": comparison_loo(member.result),
-            "input": member.input.model_dump(mode="json", include={
-                "input_id", "specification", "outcome", "sample",
-            }),
+            "input": member.input.model_dump(
+                mode="json",
+                include={
+                    "input_id": True,
+                    "specification": True,
+                    "outcome": True,
+                    "sample": True,
+                    "measurements": {"__all__": {"variable_id", "name"}},
+                },
+            ),
         }
 
     return {
         **_score_members(old, new),
-        "differences": [item.model_dump(mode="json") for item in _model_differences(old.meta, new.meta)],
+        "differences": [
+            item.model_dump(mode="json") for item in _model_differences(old.meta, new.meta)
+        ],
         "old": endpoint(old),
         "new": endpoint(new),
     }
@@ -470,5 +491,8 @@ def compare_saved_results(
             service.result_view(member.input, member.result, inp, res, expected_result_id=rid)
         )
     return ModelComparison(
-        old=views[0], new=views[1], differences=_model_differences(members[0].meta, members[1].meta), **_score_members(*members)
+        old=views[0],
+        new=views[1],
+        differences=_model_differences(members[0].meta, members[1].meta),
+        **_score_members(*members),
     )

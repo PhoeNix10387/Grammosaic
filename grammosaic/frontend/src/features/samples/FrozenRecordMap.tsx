@@ -750,10 +750,15 @@ export function FrozenRecordMap({
         {groupNearby && hasSelection && <button type="button"
           onClick={() => locatePoints(points.filter(p => p.selected))}>定位选区</button>}
       </div>
-      {groupNearby && <span className="map-inventory">
+      {groupNearby && !areaOverview && <span className="map-inventory">
         {selectionMode === "isolate" ? "分支内 " : ""}{points.length} 个地图点
         {locations && locations.length < points.length && " · 数字表示附近点数"}
       </span>}
+      {areaOverview && hasSelection && (
+        <span className="member-area-key">
+          圈内为选中数 / 本区可定位总数。色环{areaBasis}。
+        </span>
+      )}
       <span className="member-map-credit">
         <a href="/map-source.txt" target="_blank" rel="noreferrer">
           Natural Earth

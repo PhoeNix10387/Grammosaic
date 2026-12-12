@@ -14,6 +14,7 @@ import {
   type ResearchPath,
 } from "../../shared/api/workspace";
 import { MarkdownReading } from "../../shared/MarkdownReading";
+import Markdown from "react-markdown";
 import type { MemoryEntry } from "../../shared/api/memory";
 import { literatureAuthors, webReadingLabel } from "../../shared/literature";
 import { PendingReferenceReading } from "../assistant/ReferenceReading";
@@ -1110,8 +1111,20 @@ function SourceRow({
   );
   const title = sourceTitle(source);
   const type = sourceLabels[source.ref.kind] ?? "研究内容";
-  const excerpt = source.excerpt?.trim().replace(/\*\*([^*\n]+)\*\*/g, "$1");
-  const generic = title === type || (source.ref.kind === "message" && ["用户消息", "助手交付"].includes(title));
+  const excerpt = source.excerpt?.trim();
+  const generic = title === type ||
+    (source.ref.kind === "message" && ["用户消息", "助手交付", "助手回复"].includes(title));
+  // Keep literal user text. Assistant excerpts are inside a button, so flatten links and images.
+  const summary = excerpt && source.ref.kind === "message" && source.details?.event_kind !== "message" ? (
+    <Markdown
+      allowedElements={["strong", "em", "code", "br", "img"]}
+      unwrapDisallowed
+      components={{ img: ({ alt }) => <span>{alt}</span> }}
+    >
+      {/* A sentence excerpt can end before the closing emphasis marker. */}
+      {excerpt.replace(/^\*\*(?=[^*]+$)/, "")}
+    </Markdown>
+  ) : excerpt;
   return (
     <button
       className={`history-source${selected && sourceKey(selected) === sourceKey(source.ref) ? " is-selected" : ""}`}
@@ -1124,8 +1137,8 @@ function SourceRow({
         <span>{generic && excerpt ? title : type}</span>
       </span>
       <span className="history-source-content">
-        <strong>{generic && excerpt ? excerpt : title}</strong>
-        {!generic && excerpt && excerpt !== title && <span>{excerpt}</span>}
+        <strong>{generic && excerpt ? summary : title}</strong>
+        {!generic && excerpt && excerpt !== title && <span>{summary}</span>}
         {activity && <small>{activity.title}</small>}
       </span>
       {attention[source.status ?? ""] && (

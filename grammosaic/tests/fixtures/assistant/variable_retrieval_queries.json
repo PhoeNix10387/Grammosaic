@@ -1,6 +1,6 @@
 {
   "schema": "variable-retrieval-target-check-v2",
-  "judgment_policy": "Targets fixed from FoundationCatalog source descriptors and code categories before rankings. Direct targets are intentionally selected, non-exhaustive anchors; background IDs are related reading, not positives. No precision or exhaustive relevance claims. WALS 58A and 58B share chapter 58 but measure different properties.",
+  "judgment_policy": "Targets are selected from source definitions, codebooks and measurement-specific chapter sections. Direct targets are non-exhaustive anchors. Background IDs are related reading. No precision or exhaustive relevance claims. A scope contrast records a question the listed measurements cannot directly resolve and is excluded from recall scoring.",
   "concepts": [
     {
       "id": "alienability",
@@ -482,8 +482,14 @@
       "id": "possessive_noun_count",
       "domain": "linguistic",
       "queries": {
+        "en": "how many different appositive nouns, including possessive classifiers, can carry possessive marking for a noun that cannot take it itself",
+        "zh": "中心名词不能带领属标记时，可由多少种同位的领属名词（含领属分类词）代为标记"
+      },
+      "scope_contrast": {
         "en": "number of nouns that obligatorily take possessive inflection",
-        "zh": "必须带领属屈折标记的名词数量"
+        "zh": "必须带领属屈折标记的名词数量",
+        "insufficient_measurements": ["wals:58A", "wals:58B"],
+        "basis": "Chapter 58 §1 records existence. Section 2 counts nouns used in a different construction. Neither map gives the size of the obligatorily possessed noun inventory."
       },
       "direct_targets": [
         "wals:58B"
@@ -496,7 +502,7 @@
           "id": "wals:58B",
           "role": "direct",
           "name": "Number of Possessive Nouns",
-          "decisive_excerpt": "",
+          "decisive_excerpt": "nouns conventionalized or grammatically specialized for use in apposition to the possessed noun",
           "code_meanings": [
             "None reported",
             "One",
@@ -505,7 +511,7 @@
           ],
           "chapter_id": "58",
           "descriptor_sha256": "c2501fe98ecc270dfbc0281a8754cdd8d0f97595fc467c17ae9a6507fc3f7426",
-          "rationale": "Measures the requested property directly."
+          "rationale": "Chapter 58 §2 groups counts of appositive possessive nouns, including possessive classifiers. The lowest category is none reported."
         },
         {
           "id": "wals:58A",

@@ -6,6 +6,7 @@ language_log_likelihood <- function(eta, y) {
   # Stable Bernoulli logit likelihood, including large positive/negative predictors.
   sweep(eta,2,y,`*`) - pmax(eta,0) - log1p(exp(-abs(eta)))
 }
+.unreliable_pareto_k <- function(k, threshold) !is.finite(k) | k >= threshold
 psis_language_loo <- function(log_lik, data, seed) {
   stopifnot(requireNamespace("loo",quietly=TRUE),is.matrix(log_lik),
     ncol(log_lik)==nrow(data),!anyDuplicated(data$language_object_key),
@@ -14,7 +15,7 @@ psis_language_loo <- function(log_lik, data, seed) {
   k <- as.numeric(loo::pareto_k_values(result))
   ess <- as.numeric(loo::psis_n_eff_values(result))
   threshold <- min(1-1/log10(nrow(log_lik)),0.7)
-  bad <- !is.finite(k) | k>threshold
+  bad <- .unreliable_pareto_k(k, threshold)
   finite_or_null <- function(x) if(length(x)==1L && is.finite(x)) as.numeric(x) else NULL
   estimates <- result$estimates
   points <- result$pointwise

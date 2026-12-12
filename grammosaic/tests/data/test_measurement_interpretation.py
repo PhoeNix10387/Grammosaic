@@ -61,6 +61,9 @@ def observation(measurement, code, *, value=None, physical="present"):
     "label,semantic",
     [
         ("Missing /p/", "substantive"),
+        ("Agriculture, type unknown", "substantive"),
+        ("Child task, no data on sex", "substantive"),
+        ("One coder says don't know or not applicable", "substantive"),
         ("Ages 10–15", "substantive"),
         ("0–10% agriculture", "substantive"),
         ("Don't know", "unknown"),
@@ -68,6 +71,11 @@ def observation(measurement, code, *, value=None, physical="present"):
         ("Insufficient information to code", "unknown"),
         ("Some information, but insufficient to code", "unknown"),
         ("Not applicable", "not_applicable"),
+        ("Not coded", "source_missing"),
+        ("Insufficient information, or not coded", "mixed"),
+        ("Absent or not recorded", "mixed"),
+        ("No change / Not applicable", "mixed"),
+        ("No marking or missing data", "mixed"),
         ("99", "uninterpreted"),
     ],
 )

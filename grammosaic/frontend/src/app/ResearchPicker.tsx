@@ -280,7 +280,7 @@ export function ResearchPicker({
                     ))}
                   </div>
                 )}
-                <small id={id + "-hint"}>问题可以继续修改，点击「开始研究」后助手才会收到。</small>
+                <small id={id + "-hint"}>可以先修改问题。点击「开始研究」创建研究并将问题发给助手。</small>
                 {pendingQuestion && !locked && (
                   <p className="picker-pending-note" role="status">
                     前一次创建结果尚未确认，请用原问题重试后再编辑。

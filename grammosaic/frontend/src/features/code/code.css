@@ -229,6 +229,9 @@
   user-select: none;
   touch-action: pan-x;
 }
+.native-code-chart :is(svg, [role="button"]):focus:not(:focus-visible) {
+  outline: none;
+}
 .research-results-figures .native-code-chart > svg:not([data-categorical]) { min-width: 440px; }
 .native-code-chart > svg[data-categorical] { min-width: 280px; }
 .native-code-legend > [tabindex] { pointer-events: bounding-box; cursor: default; }

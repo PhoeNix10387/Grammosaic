@@ -204,3 +204,41 @@ def test_unrecorded_web_acquisition_cannot_establish_a_page_read():
     reading.pop("reading")
     assert web_reading_purpose(reading)[0] == "located_receipt"
     assert selected_source_observation(artifact, "") == {"scope": "undetermined_source_text"}
+
+
+@pytest.mark.parametrize("field,origin", [
+    ("summary", "search_service_summary"), ("snippet", "search_result_excerpt"),
+])
+def test_adopted_web_lead_keeps_its_text_origin_when_used_for_writing(field, origin):
+    from grammosaic.assistant.tasks.writing_sources import located_writing_source
+
+    artifact = {"tool": "web.search", "status": "ok", "result_ref": "W", "data": {"items": [{
+        "url": "https://example.org/work", "title": "Paper",
+        "summary": "Service summary", "snippet": "Search excerpt",
+    }]}}
+    ref = f"W#/data/items/0/{field}"
+    entry = located_writing_source(ref, {"W": artifact}.get)
+    assert entry["reading_kind"] == "web_discovery"
+    assert entry["citation"]["text_origins"] == {field: origin}
+    assert entry["citation"]["scope"] == "search_snippet"
+    assert entry["citation"]["source_ref"] == ref
+
+
+def test_reopening_a_page_does_not_promote_a_selected_heading_to_body_text():
+    from grammosaic.app.evidence.references import standalone_web_reading
+    from grammosaic.assistant.tasks.writing_sources import located_writing_source
+
+    page = {"tool": "web.fetch", "status": "ok", "data": {"value": {
+        "title": "Paper", "url": "https://example.org/work", "passages": ["# Paper", "Body text."],
+        "reading_scope": "returned_page_text",
+    }}}
+    read = {"tool": "literature.read", "result_ref": "R", "status": "ok",
+            "data": {"value": standalone_web_reading(page, "")}}
+    for i, scope in enumerate(("title_only", "page_read")):
+        direct = report_evidence(f"P#/data/value/passages/{i}", page, None)
+        ref = f"R#/data/value/content/passages/{i}"
+        reopened = report_evidence(ref, read, None)
+        assert direct.reading_scope == reopened.reading_scope == scope
+        assert report_source_reading(reopened) == bool(i)
+        entry = located_writing_source(ref, {"R": read}.get)
+        assert (entry or {}).get("reading_kind") == ("web_source" if i else None)

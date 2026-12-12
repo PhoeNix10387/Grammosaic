@@ -541,6 +541,38 @@ def test_explicit_null_reuses_dependency_without_transcribing_content_hash(lab):
     assert cleared.material_dependencies == []
 
 
+@pytest.mark.parametrize(("outcome", "action"), [("revise", "correct"), ("withdraw", "retire")])
+def test_recorded_review_reason_follows_its_exact_judgment_change(lab, outcome, action):
+    from grammosaic.research.path import read as read_path
+
+    prior = finding(lab, aspects=["scope"])
+    group = lab.client.post(lab.root + "/activities", json=op(title="分区核查")).json()
+    lab.client.post(lab.root + "/activities/sources", json=op(
+        activity_id=group["id"], sources=[{"kind": "record", "id": prior.id}], primary=True,
+    )).raise_for_status()
+    change_scope(lab)
+    (trigger,) = triggers(lab, prior)
+    reason = "范围调整后只剩一个地区，无法再比较地区差异。"
+    reviewed = record(
+        lab, record_type="finding", action=action, supersedes=prior.id,
+        related_record_ids=[record(lab).id], summary="收窄原判断" if action == "correct" else "撤回原判断",
+        judgment_review=dict(
+            reviewed_record_id=prior.id, trigger_record_ids=[trigger], outcome=outcome, reason=reason,
+        ),
+    )
+    path = read_path(lab.service, lab.owner, lab.research_id)
+    (edge,) = [item for item in path.edges if item.kind == "revises" and item.target == "finding:" + reviewed.id]
+    assert edge.source == "finding:" + prior.id
+    assert edge.reason == reason
+    catalog = lab.client.get(lab.root + "/history/work").json()
+    change = catalog["activities"][0]["reviewed_change"]
+    if action == "correct":
+        assert change["record_id"] == reviewed.id and change["reason"] == reason
+    else:
+        assert change is None
+        assert all(item["id"] not in {prior.id, reviewed.id} for item in catalog["research_path"]["findings"])
+
+
 def test_sample_change_projects_expert_correction_to_every_reader(lab):
     from grammosaic.app.reports import _cited_judgment_updates
     from grammosaic.assistant.tasks.memory import snapshot

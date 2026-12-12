@@ -23,6 +23,10 @@ export function AssistantPageLinks({
   const openCoverage = task.result?.sample_coverage && onOpenCoverage;
   const group = task.products?.find(item => item.target.kind === "comparison_group");
   const liveLabel = !historical && readableWorkLabel(task);
+  // A failed turn already shows the available comparison in its retry panel.
+  const productStatus = group
+    ? (historical || task.status !== "failed") && comparisonDeliveryLabel(task)
+    : liveLabel || (progress && `当前进展 · ${progress.label}`);
   const memberIds = new Set(group?.comparison_progress?.result_ids);
   const products = onOpenDelivery ? (task.products ?? []).filter(({ target }) =>
     !(target.kind === "job" && target.result_id && memberIds.has(target.result_id)) &&
@@ -46,10 +50,10 @@ export function AssistantPageLinks({
   if (!openCandidates && !openCoverage && !products.length && !progress) return null;
   return (
     <nav className="assistant-page-links" aria-label={historical ? "此前讨论页面" : "当前讨论页面"}>
-      {(liveLabel || readingHistory || group || progress) && (
+      {(readingHistory || productStatus) && (
         <small className="assistant-product-status">
           {readingHistory && <strong>本轮成果</strong>}
-          {group ? comparisonDeliveryLabel(task) : liveLabel || (progress && `当前进展 · ${progress.label}`)}
+          {productStatus}
         </small>
       )}
       <ul aria-label="本轮成果">

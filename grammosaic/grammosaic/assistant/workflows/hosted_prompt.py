@@ -76,7 +76,7 @@ class HostedPrompt(ResearchPrompt):
         # These operations have already run. A new thread has no pending native
         # calls; give it their observed outcomes as host evidence.
         outcomes = [
-            {"operation": item["name"], "outcome": json.loads(item["output"])}
+            {"operation": item["name"], "outcome": item["outcome"]}
             for item in self.exchanges if item.get("type") == "function_call_output"
         ]
         self.exchanges = [item for item in self.exchanges if item.get("role") == "developer"]
@@ -121,8 +121,18 @@ class HostedPrompt(ResearchPrompt):
             })
         self.question_sent = True
         self.state = {"guidance": _digest(guidance), "frame": snapshot}
-        messages.extend(item for item in self.exchanges if item.get("type") == "function_call_output"
-                        or item.get("role") == "developer")
+        for item in self.exchanges:
+            if item.get("type") == "function_call_output":
+                # Only a receipt adjacent to its CLI reply can refer to submitted
+                # fields by call. Recovery and interjections need the effective values.
+                call_id = item["call_id"]
+                result = reference_code_submission(item["outcome"], call_id, self.exchanges)
+                result = reference_call_input(result, call_id, item["submitted"])
+                messages.append({"type": "function_call_output", "call_id": call_id,
+                                 "name": item["name"], "call_position": item["call_position"],
+                                 "output": _json(result)})
+            elif item.get("role") == "developer":
+                messages.append(item)
         return messages
 
     def resume_after_interjection(self):
@@ -130,7 +140,7 @@ class HostedPrompt(ResearchPrompt):
         # to the question. Attribute the original batch's receipts to its own calls.
         receipts = [
             {"operation": item["name"], "call_id": item["call_id"],
-             "outcome": json.loads(item["output"])}
+             "outcome": item["outcome"]}
             for item in self.exchanges if item.get("type") == "function_call_output"
         ]
         self.exchanges = [item for item in self.exchanges if item.get("role") == "developer"]
@@ -149,14 +159,13 @@ class HostedPrompt(ResearchPrompt):
         if not call_id:
             self.exchanges.append({"role": "developer", "content": _json(result)})
             return
-        result = reference_code_submission(result, call_id, self.exchanges)
-        result = reference_call_input(result, call_id, submitted)
         if result.get("result_ref"):
             self.seen_refs.add(result["result_ref"])
         calls = [item for item in self.exchanges if item.get("type") == "function_call"]
         call_position, call = next((n, item) for n, item in enumerate(calls, 1) if item["call_id"] == call_id)
         self.exchanges.append({"type": "function_call_output", "call_id": call_id,
-                               "name": call["name"], "call_position": call_position, "output": _json(result)})
+                               "name": call["name"], "call_position": call_position,
+                               "outcome": result, "submitted": submitted})
 
     def _locate_evidence(self, frame):
         # The actual requested view is delivered in its tool receipt. The index
@@ -166,15 +175,13 @@ class HostedPrompt(ResearchPrompt):
             if entry["result_ref"] not in self.seen_refs:
                 directory.append(entry)
             elif entry.get("available_for_writing"):
-                # Citation eligibility is determined by the host after the tool returns.
+                # Citation eligibility does not imply whole-work coverage. Keep the
+                # acquisition scope and location without repeating source wording.
                 directory.append({key: entry[key] for key in (
-                    "result_ref", "original_ref", "available_for_writing", "source", "citation"
+                    "result_ref", "original_ref", "available_for_writing", "source", "citation",
+                    "reading_kind", "reading",
                 ) if key in entry})
         frame["saved_evidence"] = directory
-
-    def select_readings(self, references):
-        # Previously issued locations remain addressable across turns and after compaction.
-        return [ref for ref in (references or []) if ref.partition("#")[0] not in self.handles.locations]
 
     def close_read_batch(self, start, **kwargs):
         # The next message carries the receipts themselves, without a segment handoff.

@@ -16,7 +16,13 @@ from grammosaic.data.samples.analysis_wide import VERSION, key, wide_identity_pa
 from grammosaic.data.samples.analysis_wide_reader import AnalysisWideReader
 from grammosaic.data.samples.frozen_review import FrozenPreparationReader
 from grammosaic.research import code
-from grammosaic.research.code_inputs import file_layout, file_preview, json_layout, read_examples, value_manifest
+from grammosaic.research.code_inputs import (
+    file_layout,
+    file_preview,
+    json_layout,
+    read_examples,
+    value_manifest,
+)
 from grammosaic.research.objects import WorkspacePlan
 from tests.fixtures.assistant.frozen_reviews import frozen as frozen
 from tests.fixtures.assistant.frozen_reviews import save_plan, specification
@@ -89,6 +95,9 @@ def test_table_layout_uses_headers_and_lossless_string_cell_semantics():
         "cell_type": "string",
     }
     assert file_layout(b"not-json", "json")["type"] == "unparsed"
+    ambiguous = b'[{"value": 1, "value": 2}]'
+    assert file_layout(ambiguous, "json")["type"] == "unparsed"
+    assert file_preview(ambiguous, "json")["status"] == "unavailable"
 
 
 def test_mount_preview_reads_real_json_rows_and_table_cells_by_format():
@@ -340,6 +349,40 @@ def test_value_manifest_reads_original_named_object_without_globals(clients, lan
     assert result.status == "succeeded", (result.error, result.stderr)
     assert result.input_manifest == manifest
     assert code.read_run(service, owner, rid, result.id).input_manifest == manifest
+
+
+@pytest.mark.parametrize("language", ["python", "r"])
+def test_upload_reader_examples_preserve_original_identifiers_and_codes(clients, language):
+    client, _, _ = clients
+    rid = create(client)["id"]
+    owner = client.get("/api/auth/me").json()["id"]
+    data = "id\tscore\n001\tNA\n002\t0\n".encode("utf-16")
+    response = client.post(
+        f"/api/researches/{rid}/files",
+        params={"filename": "original.tsv", "purpose": "data", "operation_id": uuid4().hex},
+        headers={"Content-Type": "application/octet-stream"},
+        content=data,
+    )
+    response.raise_for_status()
+    file_id = response.json()["id"]
+    body = client.get(f"/api/researches/{rid}/files/{file_id}/content").json()
+    assert body["rows"] == [["001", "NA"], ["002", "0"]]
+    example = read_examples("/work/files/table", "tsv", upload=data)[language]
+    assertion = (
+        "assert [(r['id'], r['score']) for r in value] == [('001','NA'), ('002','0')]"
+        if language == "python"
+        else "stopifnot(identical(value$id, c('001','002')), identical(value$score, c('NA','0')))"
+    )
+    request = command(
+        example + "\n" + assertion,
+        files=[{"kind": "upload", "name": "table", "file_id": file_id}],
+    ).model_copy(update={"language": language})
+    result = code.execute(client.app.state.relationships.research, owner, rid, request)
+    assert result.status == "succeeded", (result.error, result.stderr)
+    mounted, = result.resolved_files
+    assert mounted.read_examples[language] == example
+    assert mounted.layout["columns"] == ["id", "score"]
+    assert mounted.preview["first_rows"] == [{"0": "001", "1": "NA"}, {"0": "002", "1": "0"}]
 
 
 @pytest.mark.parametrize("language", ["python", "r"])

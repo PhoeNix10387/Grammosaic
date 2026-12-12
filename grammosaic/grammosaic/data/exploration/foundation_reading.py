@@ -4,6 +4,7 @@ from collections import defaultdict
 
 from grammosaic.data.exploration.measurement_reading import (
     numeric_definition,
+    observation_status,
     observation_value,
     source_code_counts,
 )
@@ -16,8 +17,8 @@ from grammosaic.data.exploration.types import (
 from grammosaic.data.measurements.foundation import FoundationMeasurementSource
 from grammosaic.data.measurements.semantics import compile_interpretation, default_interpretation
 from grammosaic.data.measurements.store import content_reference
-from grammosaic.data.samples.coordinates import valid_area_point
 from grammosaic.data.samples.classification_topology import classification_closure
+from grammosaic.data.samples.coordinates import valid_area_point
 from grammosaic.data.samples.preparation_types import SourceIdentity
 from grammosaic.data.samples.readable_utils import key
 from grammosaic.data.sources.foundation import source_version, split_identity
@@ -236,11 +237,7 @@ def read_population(
                     for _, i in interpreted
                 ]
                 statuses = [
-                    "usable"
-                    if value is not None and i.semantic == "substantive"
-                    else "undetermined"
-                    if i.semantic in {"substantive", "uninterpreted"}
-                    else i.semantic
+                    observation_status(value, i.semantic)
                     for (_, i), value in zip(interpreted, values, strict=True)
                 ]
                 records = list(zip(interpreted, values, statuses, strict=True))
@@ -269,7 +266,7 @@ def read_population(
                             value_present=observation.physical_state != "absent_field"
                             if observation
                             else False,
-                            raw_value=observation.value if observation else None,
+                            raw_value=observation.conditions["raw_value"] if observation else None,
                             raw_code=observation.code if observation else None,
                             value=value,
                             status=status,

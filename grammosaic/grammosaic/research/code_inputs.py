@@ -16,6 +16,7 @@ from grammosaic.data.exploration.types import ExplorationQuery, MatchingLanguage
 from grammosaic.data.samples.analysis_wide import VERSION as WIDE_VERSION
 from grammosaic.data.samples.analysis_wide_reader import WideQuery
 from grammosaic.data.sources.domain_files import PublicSource
+from grammosaic.data.sources.record_files import delimited_rows, read_record_json, text_encoding
 from grammosaic.errors import AssetChangedError, ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import PlanScope
@@ -236,30 +237,39 @@ class ResolvedCodeFile(Model):
     read_examples: dict[str, str] = Field(default_factory=dict)
 
 
-def read_examples(path, fmt, object_name=None):
+def read_examples(path, fmt, object_name=None, *, upload=None):
     """Literal paths and JSON keys, independent of guessed filename extensions."""
     quoted = json.dumps(path, ensure_ascii=False)
     if fmt == "json":
-        python = f"import json\nvalue = json.load(open({quoted}, encoding='utf-8'))"
+        python = f"import json\nvalue = json.load(open({quoted}, 'rb'))"
         r = f"value <- jsonlite::fromJSON({quoted}, simplifyVector = FALSE)"
         if object_name is not None:
             key = json.dumps(object_name, ensure_ascii=False)
             python += f"[{key}]"
             r += f"[[{key}]]"
     elif fmt in {"csv", "tsv"}:
+        encoding = text_encoding(upload or b"")
         separator = f", delimiter={chr(9)!r}" if fmt == "tsv" else ""
         python = (
             "import csv\n"
             f"value = list(csv.DictReader(open({quoted}, "
-            f"encoding='utf-8-sig', newline=''){separator}))"
+            f"encoding={encoding!r}, newline=''){separator}))"
         )
         reader = "read.delim" if fmt == "tsv" else "read.csv"
-        r = f"value <- {reader}({quoted}, check.names = FALSE)"
+        options = ""
+        if upload is not None:
+            # Keep original keys and missing-value tokens until the fields are interpreted.
+            r_encoding = "UTF-16" if encoding == "utf-16" else "UTF-8-BOM"
+            options = (
+                f', fileEncoding = "{r_encoding}", colClasses = "character", '
+                'na.strings = character(), row.names = NULL'
+            )
+        r = f"value <- {reader}({quoted}, check.names = FALSE{options})"
     elif fmt == "xlsx":
         python = (
             "import openpyxl\n"
             f"book = openpyxl.load_workbook(open({quoted}, 'rb'), "
-            "read_only=True, data_only=True)"
+            "read_only=True, data_only=False)"
         )
         r = f"value <- readxl::read_excel({quoted})"
     elif fmt == "pdf":
@@ -346,16 +356,14 @@ def json_layout(value):
 def file_layout(data, fmt):
     if fmt == "json":
         try:
-            return json_layout(json.loads(data))
+            return json_layout(read_record_json(data))
         except (ValueError, RecursionError):
             # User artifacts may declare JSON while containing other bytes.
             return {"type": "unparsed", "declared_format": fmt}
     if fmt in {"csv", "tsv"}:
         try:
-            reader = csv.DictReader(
-                io.StringIO(data.decode("utf-8-sig")), delimiter="\t" if fmt == "tsv" else ","
-            )
-            return {"type": "table", "columns": reader.fieldnames or [], "cell_type": "string"}
+            columns = next(delimited_rows(data, fmt), [])
+            return {"type": "table", "columns": columns, "cell_type": "string"}
         except (UnicodeDecodeError, csv.Error):
             return {"type": "unparsed", "declared_format": fmt}
     return {"type": "file", "format": fmt}
@@ -388,7 +396,7 @@ def preview_value(value, depth=0):
 def file_preview(data, fmt, payload=None):
     if fmt == "json":
         try:
-            value = json.loads(data) if payload is None else payload
+            value = read_record_json(data) if payload is None else payload
         except (ValueError, RecursionError):
             return {"status": "unavailable", "reason": "unsupported_json"}
         if isinstance(value, dict):
@@ -419,10 +427,7 @@ def file_preview(data, fmt, payload=None):
         return {"status": "available", "structure": view}
     if fmt in {"csv", "tsv"}:
         try:
-            reader = csv.reader(
-                io.StringIO(data.decode("utf-8-sig"), newline=""),
-                delimiter="\t" if fmt == "tsv" else ",",
-            )
+            reader = delimited_rows(data, fmt)
             columns = next(reader, [])
             positions = list(islice((i for i, name in enumerate(columns) if len(name) <= 100), 12))
             view = {
@@ -891,7 +896,9 @@ def resolve_files(service, owner, research_id, requests, directory):
                 provenance=provenance,
                 layout=layout,
                 preview=file_preview(data, fmt, payload),
-                read_examples=read_examples("/work/files/" + item.name, fmt),
+                read_examples=read_examples(
+                    "/work/files/" + item.name, fmt, upload=data if item.kind == "upload" else None
+                ),
             )
         )
     directory.chmod(0o555)

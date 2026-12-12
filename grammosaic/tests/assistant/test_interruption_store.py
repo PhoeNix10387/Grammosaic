@@ -9,6 +9,37 @@ from tests.fixtures.assistant.actions import action_lab, clients, owned, saved, 
 from tests.fixtures.workspace import op
 
 
+def test_duplicate_stop_receipt_cannot_cancel_a_resumed_attempt(action_lab):
+    from tests.fixtures.assistant.actions import tools
+
+    lab = action_lab
+    original = start(lab)
+    url = f"/api/researches/{lab.research['id']}/tasks/{original['id']}"
+    stop = op(expected_version=original["version"])
+
+    def send(action, body):
+        response = lab.a.post(f"{url}/{action}", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def register(row):
+        tool, ctx = tools(lab, row)
+        lab.runtime.contexts[row["id"], row["generation"]] = ctx
+        tool.close()
+        return ctx
+
+    old = register(original)
+    stopped = send("stop", stop)
+    assert old.cancelled.is_set()
+    resumed = send("continue", op(expected_version=stopped["version"]))
+    current = register(resumed)
+    assert send("stop", stop) == stopped
+    assert not current.cancelled.is_set()
+    assert lab.runtime.store.live(resumed["id"], resumed["generation"])
+    send("stop", op(expected_version=resumed["version"]))
+    assert current.cancelled.is_set()
+
+
 @pytest.mark.parametrize("decision", ["stopped", "superseded", "fulfilled"])
 def test_multiple_questions_preserve_source_and_resolve_only_its_work(action_lab, decision):
     lab = action_lab
