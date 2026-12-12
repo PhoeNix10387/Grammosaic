@@ -11,6 +11,7 @@ import { request } from "../../shared/api/client";
 import type { BoundTable } from "../code/chartMemberTables";
 import { Icon } from "../../shared/Icon";
 import { PairReading, RecordReading } from "./SampleReading";
+import { useSamplePreview } from "./useSamplePreview";
 import {
   rowLanguages,
   updateSelection,
@@ -99,6 +100,7 @@ function Distribution({
   const [view, setView] = useState<SpatialLayout>("split");
   const [mode, setMode] = useState<"dim" | "isolate">("dim");
   const sample = read.value;
+  const preview = useSamplePreview(sample);
   const selectedTitle = rows ? (scope?.label ?? scopeLabel) : undefined;
   const sourceLabel = selectedTitle
     ? title
@@ -193,7 +195,8 @@ function Distribution({
     return { colors, labels };
   }, [groups]);
   const segments = new Map<string, { color: string; label: string }[]>();
-  for (const [id, records] of Object.entries(sample?.source_rows_by_language ?? {})) {
+  for (const { language_id: id } of sample?.topology.languages ?? []) {
+    const records = sample?.source_rows_by_language?.[id] ?? [];
     const labels = new Map<string, string>();
     for (const i of records) {
       const label = groupIndex.labels.get(i);
@@ -257,7 +260,7 @@ function Distribution({
       )
     ) : undefined;
   return (
-    <section className="saved-sample" aria-label="样本分布">
+    <section ref={preview.section} className="saved-sample" aria-label="样本分布">
       <header>
         <button onClick={back}>← 返回{origin}</button>
         <div className="saved-sample-heading">
@@ -307,11 +310,12 @@ function Distribution({
               <button
                 className="text-button"
                 onClick={() => openRecords("missing")}
-                title="没有对应地图点的原行，包括缺少语言标识的记录"
+                title="所属语言没有任何地图点的原行，包括缺少语言标识的记录"
               >
                 未定位 {missing.size} 条
               </button>
             )}
+            <span ref={preview.readout} className="sample-preview" aria-hidden="true" />
             <div className="sample-legend">
               {groups?.map(
                 (g, i) =>
@@ -390,11 +394,10 @@ function Distribution({
                         type="button"
                         className="primary"
                         onClick={() =>
-                          askAboutSelection(
-                            source.researchId,
-                            reference,
-                            ...(contextReference ? [contextReference] : []),
-                          )
+                          askAboutSelection(source.researchId, reference, {
+                            context: contextReference,
+                            label: selectedPair?.label,
+                          })
                         }
                       >
                         <Icon name="chat" size={14} /> 询问助手
@@ -435,6 +438,7 @@ function Distribution({
             tree={
               sample.topology.languages.length > 0 && (
                 <ExplorationTopology
+                  sampleOverview
                   topology={sample.topology}
                   highlightedLanguageIds={selected.size ? choice.ids : null}
                   languageColorSegments={sample.topology.languages.length > 1 ? segments : undefined}

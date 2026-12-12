@@ -14,6 +14,7 @@ type S = components["schemas"];
 /** Point selection is local viewing; filtering and adoption are explicit actions. */
 export function ExplorationTopology({
   topology,
+  sampleOverview,
   selectedLanguage,
   highlightedLanguageIds,
   onSelection,
@@ -28,6 +29,7 @@ export function ExplorationTopology({
   name = (id) => id,
 }: {
   topology: S["ExplorationClassificationTopology"];
+  sampleOverview?: boolean;
   coverage?: ClassificationCoverage;
   selectedLanguage?: string;
   highlightedLanguageIds?: string[] | null;
@@ -77,6 +79,7 @@ export function ExplorationTopology({
   const structure = (
     <ClassificationForest
       value={topology}
+      sampleOverview={sampleOverview}
       languageColorSegments={languageColorSegments}
       coverage={coverage}
       onInspectLanguage={
@@ -137,7 +140,7 @@ export function ExplorationTopology({
         onSelection(
           { languageIds, label: (id ? model.nodes.get(id)?.name : undefined) ?? undefined },
           "replace",
-          languageIds.length ? "isolate" : undefined,
+          languageIds.length ? (sampleOverview ? "dim" : "isolate") : undefined,
         )
       }
       onSelectNode={(id, ids, operation = "replace") => {

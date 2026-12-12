@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { hierarchy, pack } from "d3-hierarchy";
+import { hierarchy, pack, type HierarchyCircularNode } from "d3-hierarchy";
 import { availabilityColors, plotColors } from "../../shared/scientificVisuals";
 import type {
   ClassificationCoverage,
@@ -74,6 +74,60 @@ function projectCrowns(
       };
 }
 
+// Arrange small, similarly sized crowns on aligned rows. One shared scale
+// preserves every language's area, including languages in singleton crowns.
+function alignCrowns(root: HierarchyCircularNode<CrownMark>, width: number, height: number, model: ClassificationForestModel) {
+  const roots = root.children ?? [];
+  if (roots.length < 2 || roots.length > 28 || roots.some((r) => r.value! > 8)) return;
+  const w = width - 20;
+  const h = height - 68;
+  let columns = 0;
+  let score = 0;
+  for (let count = 1; count <= roots.length && w / count >= 92; count++) {
+    const row = h / Math.ceil(roots.length / count);
+    const fit = Math.min(w / count, row * 1.52);
+    if (row >= 54 && fit > score) {
+      columns = count;
+      score = fit;
+    }
+  }
+  if (!columns) return;
+  const cellWidth = w / columns;
+  const cellHeight = h / Math.ceil(roots.length / columns);
+  const font = cellWidth >= 125 ? 12 : 11;
+  const limit = Math.floor((cellWidth - 8) / (font * 0.55));
+  const wrap = roots.some(({ data }) =>
+    data.kind === "group" && (model.nodes.get(data.id)!.name ?? model.nodes.get(data.id)!.glottocode).length > limit,
+  );
+  const label = wrap ? 32 : 20;
+  const radius = Math.min(45, (cellHeight - label - 4) / 2, cellWidth / 3);
+  const scale = radius / Math.max(...roots.map((r) => r.r));
+  roots.forEach((group, index) => {
+    const { x, y } = group;
+    const column = index % columns;
+    const row = Math.floor(index / columns);
+    const count = Math.min(columns, roots.length - row * columns);
+    const cx = w / 2 + (column - (count - 1) / 2) * cellWidth;
+    const cy = 30 + (row + 0.5) * cellHeight - label / 2;
+    for (const node of group.descendants()) {
+      node.x = cx + (node.x - x) * scale;
+      node.y = cy + (node.y - y) * scale;
+      node.r *= scale;
+    }
+  });
+  return { limit, radius, font };
+}
+
+function crownLines(name: string, limit: number) {
+  if (name.length <= limit) return [name];
+  const mid = Math.ceil(name.length / 2);
+  const breaks = Array.from(name.matchAll(/[ -]/g), (match) => match.index + 1)
+    .filter((n) => n <= limit && name.length - n <= limit);
+  const split = breaks.sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid))[0] ?? Math.min(mid, limit);
+  const rest = name.slice(split);
+  return [name.slice(0, split).trim(), rest.length > limit ? rest.slice(0, limit - 1) + "…" : rest];
+}
+
 function sectors(segments: readonly ClassificationColorSegment[], r: number) {
   if (segments.length === 1) return <circle r={r} fill={segments[0].color} />;
   const total = segments.reduce(
@@ -93,6 +147,7 @@ function sectors(segments: readonly ClassificationColorSegment[], r: number) {
 
 export function ClassificationCrowns({
   model,
+  sampleOverview,
   roots,
   focus,
   size,
@@ -106,6 +161,7 @@ export function ClassificationCrowns({
   onInspectLanguage,
 }: {
   model: ClassificationForestModel;
+  sampleOverview?: boolean;
   roots: string[];
   focus: string | null;
   size: { width: number; height: number };
@@ -130,20 +186,21 @@ export function ClassificationCrowns({
   onInspectLanguage?: (id: string) => void;
 }) {
   const { width, height } = size;
-  const marks = useMemo(() => {
+  const { marks, grid } = useMemo(() => {
     const root = hierarchy(projectCrowns(model, roots, focus), (mark) =>
       mark.kind === "language" ? undefined : mark.children,
     )
       .sum((mark) => (mark.kind === "language" ? 1 : 0))
       .sort((a, b) => b.value! - a.value!);
-    if (!root.value) return [];
-    return pack<CrownMark>()
-      .size([Math.max(1, width - 20), Math.max(1, height - 20)])
+    if (!root.value) return { marks: [] };
+    const packed = pack<CrownMark>()
+      .size([Math.max(1, width - 20), Math.max(1, height - (sampleOverview ? 86 : 20))])
       .padding((node) => (node.depth === 0 ? 7 : node.depth === 1 ? 3 : 1))(
         root,
-      )
-      .descendants();
-  }, [model, roots, focus, width, height]);
+      );
+    const grid = sampleOverview && !focus ? alignCrowns(packed, width, height, model) : undefined;
+    return { marks: packed.descendants(), grid };
+  }, [model, roots, focus, width, height, sampleOverview]);
   const operation = (event: {
     shiftKey: boolean;
     ctrlKey: boolean;
@@ -188,12 +245,17 @@ export function ClassificationCrowns({
   }
 
   return (
-    <g className="classification-crowns" transform="translate(10,10)">
+    <g
+      className="classification-crowns"
+      data-indexed={!!grid || undefined}
+      transform={sampleOverview && !grid ? "translate(10,53)" : "translate(10,10)"}
+    >
       {groups.map(({ data, id, ids, name, node, selected, depth, r, x, y }) => (
         <g
           key={id}
           className="classification-crown-group"
           data-node-id={id}
+          data-language-ids={sampleOverview && depth === 1 ? JSON.stringify(ids) : undefined}
           data-depth={depth}
           data-highlighted={selected > 0}
           data-muted={muted.has(data)}
@@ -301,7 +363,7 @@ export function ClassificationCrowns({
         );
       })}
       {groups
-        .filter(({ depth, r }) => depth === 1 && r >= 28)
+        .filter(({ depth, r }) => depth === 1 && (grid || r >= 28))
         .map(({ data, id, ids, name, selected, r, x, y }) => {
           const maxLength = Math.max(8, Math.floor(r / 4));
           const count =
@@ -312,13 +374,23 @@ export function ClassificationCrowns({
             <g
               key={id}
               className="classification-crown-label"
+              data-language-ids={sampleOverview ? JSON.stringify(ids) : undefined}
               data-muted={muted.has(data)}
+              data-highlighted={selected > 0}
               aria-hidden="true"
               onClick={(event) => {
                 if (event.detail < 2) onSelect(id, ids, operation(event));
               }}
               onDoubleClick={() => onFocus(id)}
             >
+              {grid ? (
+                <text x={x} y={y + grid.radius + 14} style={{ fontSize: grid.font }}>
+                  <title>{name} · {count} 种语言</title>
+                  {crownLines(name, grid.limit).map((line, i) =>
+                    <tspan key={i} x={x} dy={i ? 13 : 0}>{line}</tspan>
+                  )}
+                </text>
+              ) : <>
               <text x={x} y={y - r + 15}>
                 {name.length > maxLength
                   ? `${name.slice(0, maxLength - 1)}…`
@@ -327,6 +399,7 @@ export function ClassificationCrowns({
               <text x={x} y={y + r - 5}>
                 {count}
               </text>
+              </>}
             </g>
           );
         })}

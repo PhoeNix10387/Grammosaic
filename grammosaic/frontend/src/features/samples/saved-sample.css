@@ -231,3 +231,30 @@ button.sample-pair:focus-visible { outline-offset: -3px; }
   .sample-selection .primary { padding-inline: 6px; }
   .sample-reading-bar input { width: 100%; }
 }
+
+.sample-preview {
+  flex: 1 1 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  color: var(--color-plot-ink);
+  font-weight: 600;
+}
+.sample-pair { scroll-margin-top: 38px; }
+.saved-sample :is(.sample-map-cluster,.member-map-object,.classification-crowns > g)[data-linked] {
+  opacity: 1 !important;
+}
+.saved-sample .classification-crown-language[data-linked] .classification-crown-language-outline {
+  stroke: var(--color-plot-ink);
+  stroke-width: 1.8;
+  stroke-dasharray: none;
+}
+.saved-sample .classification-crown-label[data-linked] { text-decoration: underline; }
+.saved-sample .classification-tree-node[data-linked] .classification-node-label { text-decoration: underline; }
+.saved-sample :is(.sample-lineage-language,.member-map-overlap-row)[data-linked] {
+  background: var(--color-selected-surface);
+}
+@container sample (max-width: 520px) {
+  .sample-preview { display: none; }
+}

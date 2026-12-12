@@ -181,6 +181,7 @@ export function Assistant({
   const dragOrigin = useRef<{ y: number; height: number } | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const handledAttachment = useRef<ResearchAttachment>(undefined);
+  const [draftLabels, setDraftLabels] = useState(new Map<string, string>());
   useEffect(() => {
     if (requestedTask) {
       setFocused(requestedTask.id);
@@ -297,6 +298,12 @@ export function Assistant({
   // A filled recommendation can explicitly have no references.
   const ordinaryReferences =
     recommendationDraft?.references.filter(hasDiscussionReference) ?? attachedReferences;
+  useEffect(() => {
+    if (!draftLabels.size) return;
+    const active = new Set(ordinaryReferences.map(researchReferenceKey));
+    const retained = [...draftLabels].filter(([key]) => active.has(key));
+    if (retained.length !== draftLabels.size) setDraftLabels(new Map(retained));
+  }, [ordinaryReferences, draftLabels]);
   const editingRecommendation = !replyQuestion && recommendationDraft;
   const discussionReferences = quotation
     ? appendReferences(ordinaryReferences, quotation.references)
@@ -592,6 +599,14 @@ export function Assistant({
     // attachment still targets whichever editor the researcher is using.
     if (attachment.intent === "ask") {
       setReplyQuestionId(undefined);
+      const [first] = attachment.references;
+      if (first?.kind === "code" && first.row_indices?.length && attachment.selectionLabel) {
+        // The workspace clones and deduplicates attachments. Key the display
+        // label by its saved source and rows, outside the submission payload.
+        const key = researchReferenceKey(first);
+        const label = `${attachment.selectionLabel} · ${first.row_indices.length} 条记录`;
+        setDraftLabels((prev) => new Map(prev).set(key, label));
+      }
       addOrdinaryReferences(attachment.references.filter(hasDiscussionReference));
       if (editingMessage) setQuestionWhileEditing(true);
       else requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
@@ -1072,7 +1087,7 @@ export function Assistant({
               }
             >
               {hasObjectDetail(value) ? <AssistantDetail
-                title={referenceLabel(value)}
+                title={draftLabels.get(researchReferenceKey(value)) ?? referenceLabel(value)}
                 discussionReference={value}
               >
                 {(close) => (
@@ -1109,7 +1124,7 @@ export function Assistant({
                 <div className="assistant-attachment-window">
                   {submittedReferences.slice(2).map((value, extraIndex) => (
                     <div key={JSON.stringify(value)}>
-                      <strong>{referenceLabel(value)}</strong>
+                      <strong>{draftLabels.get(researchReferenceKey(value)) ?? referenceLabel(value)}</strong>
                       {hasObjectDetail(value) && <AssistantDetail
                         title="查看原对象"
                         discussionReference={value}

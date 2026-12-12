@@ -739,3 +739,47 @@ it("keeps an original-record list open while selection changes and offers SVG an
   expect(inspect).toHaveBeenLastCalledWith("L2");
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+it("shows every populated start, keeping selected branches separate at missing edges and internal associations", () => {
+  const value = classificationFixture();
+  const onFocusCrown = vi.fn();
+  const onSelectNode = vi.fn();
+  const props = {
+    sampleOverview: true,
+    value,
+    model: classificationForest(value),
+    highlightedIds: ["L0", "L1", "L2", "L3", "L4", "L6"],
+    chooseLanguage: vi.fn(),
+    selectBranch: vi.fn(),
+    onSelectNode,
+    onFocusCrown,
+  };
+  const { container, rerender } = render(<ClassificationForest {...props} />);
+  expect(container.querySelectorAll(".classification-crowns[data-indexed] .classification-crown-label")).toHaveLength(2);
+  const marks = [...container.querySelectorAll(".classification-crown-language circle:first-of-type")];
+  expect(marks).toHaveLength(5);
+  expect(new Set(marks.map((el) => el.getAttribute("r"))).size).toBe(1);
+  const family = screen.getByRole("button", { name: "高亮分类 Source family" });
+  fireEvent.keyDown(family, { key: "Enter" });
+  expect(onSelectNode).toHaveBeenCalledWith("root", ["L0", "L1", "L2", "L3"], "replace");
+  fireEvent.click(screen.getByRole("button", { name: "展开所选分支" }));
+  const paths = screen.getByRole("region", { name: "选中语言的分类路径" });
+  expect(paths.querySelectorAll("[data-node-id]")).toHaveLength(5);
+  expect(paths.querySelectorAll('[data-node-id="branch"] > [data-language-id]')).toHaveLength(2);
+  expect(paths.querySelector('[data-node-id="internal"] > [data-language-id="L2"]')).toBeTruthy();
+  expect(paths.querySelector('[data-node-id="fragment"]')?.hasAttribute("data-parent-id")).toBe(false);
+  expect(within(paths).getByText("上级缺失")).toBeTruthy();
+  expect(within(paths).getByText(/没有对应分类节点的语言 · Node absent/)).toBeTruthy();
+  expect([...paths.querySelectorAll("[data-parent-id]")].map((el) => ({
+    child_id: el.getAttribute("data-node-id"),
+    parent_id: el.getAttribute("data-parent-id"),
+  }))).toEqual(value.edges);
+  fireEvent.keyDown(paths, { key: "Escape" });
+  expect(paths.isConnected).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "返回森林" }));
+  expect(onFocusCrown).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "原分类边" }));
+  expect(container.querySelector(".classification-edge")).toBeTruthy();
+  rerender(<ClassificationForest {...props} highlightedIds={null} />);
+  expect(screen.queryByRole("button", { name: "展开所选分支" })).toBeNull();
+});

@@ -63,15 +63,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function serve(mapping: Record<string, number[]>) {
+function serve(mapping: Record<string, number[]>, withPoints = true) {
   const distribution = {
     records: Object.values(mapping).flat().length,
     unidentified_records: 0,
     topology: classificationFixture(),
     source_rows_by_language: mapping,
-    points: [
+    points: withPoints ? [
       { key: "map-0", language_id: "L0", name: "Alpha", longitude: 12, latitude: 16, society: false },
-    ],
+    ] : [],
   };
   vi.stubGlobal(
     "fetch",
@@ -105,6 +105,18 @@ it("links a verified pair to original rows, preserves spatial readers and attach
   const tab = await screen.findByRole("button", { name: "配对 1" });
   expect(read).toHaveBeenCalledWith("r", "audit", expect.anything());
   const canvas = screen.getByRole("group", { name: "样本地理分布" });
+  const point = await within(canvas).findByRole("button", { name: /语言 · Alpha/ });
+  const original = screen.getByRole("button", { name: "高亮原语言 Original zero" });
+  fireEvent.pointerOver(point);
+  expect(original.hasAttribute("data-linked")).toBe(true);
+  expect(original.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.pointerOut(point);
+  expect(original.hasAttribute("data-linked")).toBe(false);
+  fireEvent.focus(original);
+  expect(point.hasAttribute("data-linked")).toBe(true);
+  fireEvent.blur(original);
+  expect(point.hasAttribute("data-linked")).toBe(false);
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [0, 2] }));
   fireEvent.click(tab);
   fireEvent.click(screen.getByRole("button", { name: /Family.*Alpha.*Beta/ }));
   const ref = { kind: "code", run_id: "original", artifact_name: "members.csv", row_indices: [0, 2] };
@@ -117,13 +129,45 @@ it("links a verified pair to original rows, preserves spatial readers and attach
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, event, { once: true });
   fireEvent.click(screen.getByRole("button", { name: "询问助手" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "选择第 1 条记录" }));
-  expect(event.mock.calls[0][0].detail).toEqual({ researchId: "r", intent: "ask", references: [ref] });
+  expect(event.mock.calls[0][0].detail).toEqual({
+    researchId: "r", intent: "ask", references: [ref], selectionLabel: "Family",
+  });
   expect(onReference).toHaveBeenLastCalledWith({ ...ref, row_indices: [2] });
   fireEvent.click(screen.getByRole("button", { name: "并列" }));
   expect(screen.getByRole("group", { name: "样本地理分布" })).toBe(canvas);
   expect(
     screen.getByRole("button", { name: "高亮原语言 Original zero" }).getAttribute("aria-pressed"),
   ).toBe("true");
+});
+
+it("keeps the forest and original rows accessible when no point is located or pairing is ambiguous", async () => {
+  serve({ L0: [0], L1: [2] }, false);
+  vi.spyOn(codeApi, "read").mockResolvedValue({
+    artifacts: [{ name: companion.name, url: "/api/bound.csv" }],
+  } as CodeRun);
+  vi.spyOn(codeApi, "text").mockResolvedValue("family,language\nFamily,Alpha\nFamily,Beta");
+  const context = { kind: "code" as const, run_id: "chart", artifact_name: "plot.view.json" };
+  render(
+    <SavedSampleDistribution
+      origin="图表" source={source} path="/distribution" title="No coordinates" rows={[0, 2]}
+      tableText={csv(records)} companion={companion} contextReference={context} back={vi.fn()}
+    />,
+  );
+  await screen.findByText("配对未核实");
+  expect(screen.queryByRole("button", { name: /^配对/ })).toBeNull();
+  expect(screen.queryByRole("group", { name: "样本地理分布" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "未定位 2 条" }));
+  expect(within(await screen.findByRole("table")).getAllByRole("checkbox")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择第 3 条记录" }));
+  fireEvent.click(screen.getByRole("button", { name: "谱系" }));
+  expect(screen.getByRole("button", { name: "高亮原语言 Original one" }).getAttribute("aria-pressed")).toBe("true");
+  const event = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, event, { once: true });
+  fireEvent.click(screen.getByRole("button", { name: "询问助手" }));
+  expect(event.mock.calls[0][0].detail.references).toEqual([
+    { kind: "code", run_id: "original", artifact_name: "members.csv", row_indices: [2] },
+    context,
+  ]);
 });
 
 it("keeps a single row narrow even if its language has two records; lists unmapped rows separately", async () => {

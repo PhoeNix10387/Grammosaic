@@ -8,6 +8,7 @@ import {
   type ZoomBehavior,
 } from "d3-zoom";
 import { Modal } from "../../shared/Modal";
+import { SampleLineage } from "./SampleLineage";
 import type { components } from "../../shared/api/generated";
 import {
   ClassificationCrowns,
@@ -125,6 +126,7 @@ export function classificationForest(value: ClassificationStructure) {
 /** A family overview with access to the original classification edges. */
 export function ClassificationForest({
   value,
+  sampleOverview,
   model,
   highlightedIds,
   activeLanguageId,
@@ -146,6 +148,7 @@ export function ClassificationForest({
   annotationReadout?: ReactNode;
   onInspectLanguage?: (languageId: string) => void;
   value: ClassificationStructure;
+  sampleOverview?: boolean;
   model: ClassificationForestModel;
   highlightedIds: string[] | null;
   activeLanguageId?: string;
@@ -254,6 +257,12 @@ export function ClassificationForest({
     else select(drawing.current).attr("transform", transform.toString());
   };
   const highlighted = new Set(highlightedIds ?? []);
+  const [showPaths, setShowPaths] = useState(false);
+  const pathsTrigger = useRef<HTMLButtonElement>(null);
+  const pathsOpen = sampleOverview && showPaths && highlighted.size > 0;
+  useEffect(() => {
+    if (!highlightedIds?.length) setShowPaths(false);
+  }, [highlightedIds?.length]);
   const navigate = (id: string | null) => {
     setFocus(id);
     if (!tree) {
@@ -463,10 +472,14 @@ export function ClassificationForest({
   const name = (id: string) =>
     model.nodes.get(id)!.name ?? model.nodes.get(id)!.glottocode;
   const zoom = (factor: number) =>
-    setView((old) => ({
-      ...old,
-      k: Math.max(0.2, Math.min(4, old.k * factor)),
-    }));
+    setView((old) => {
+      const k = Math.max(0.2, Math.min(4, old.k * factor));
+      return {
+        k,
+        x: size.width / 2 - (size.width / 2 - old.x) * k / old.k,
+        y: size.height / 2 - (size.height / 2 - old.y) * k / old.k,
+      };
+    });
   const coverageCounts = (ids: string[]) => {
     const counts = {
       usable: 0,
@@ -501,6 +514,17 @@ export function ClassificationForest({
   while (crownRoot && model.parents.has(crownRoot))
     crownRoot = model.parents.get(crownRoot)!;
   const navigationFocus = tree ? currentFocus : currentCrownFocus;
+  const switchTree = (
+    <button
+      type="button"
+      onClick={() => {
+        setTree(!tree);
+        if (!tree && !currentFocus && currentCrownFocus) setFocus(currentCrownFocus);
+      }}
+    >
+      {tree ? "冠图概览" : "原分类边"}
+    </button>
+  );
   const matches = (item: S["ClassificationLanguage"]) =>
     `${item.name ?? ""} ${item.language_id} ${item.glottocode ?? ""}`
       .toLowerCase()
@@ -555,6 +579,7 @@ export function ClassificationForest({
         data-node-id={id}
         transform={`translate(${x},${y})`}
         className="classification-tree-node"
+        data-language-id={sampleOverview && ids.length === 1 ? ids[0] : undefined}
         data-highlighted={ids.some((lid) => highlighted.has(lid))}
       >
         <title>
@@ -679,6 +704,8 @@ export function ClassificationForest({
     <section
       className="classification-forest"
       data-view={tree ? "edges" : "crowns"}
+      data-sample={sampleOverview}
+      data-paths={pathsOpen || undefined}
       aria-label="Glottolog 分类森林"
     >
       {value.language_count > 0 && (
@@ -694,7 +721,7 @@ export function ClassificationForest({
               aria-label="返回森林"
               onClick={() => {
                 navigate(null);
-                if (!tree) onFocusCrown?.(null, []);
+                if (!tree && !sampleOverview) onFocusCrown?.(null, []);
               }}
             >
               ⌂
@@ -727,6 +754,7 @@ export function ClassificationForest({
             >
               ⛶
             </button>
+            {sampleOverview && switchTree}
             <details className="classification-more">
               <summary aria-label="其他分类操作" title="其他分类操作">
                 ⋯
@@ -776,16 +804,7 @@ export function ClassificationForest({
                 >
                   ⓘ
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTree(!tree);
-                    if (!tree && !currentFocus && currentCrownFocus)
-                      setFocus(currentCrownFocus);
-                  }}
-                >
-                  {tree ? "冠图概览" : "原分类边"}
-                </button>
+                {!sampleOverview && switchTree}
                 {!tree && rootIds.length > 0 && (
                   <select
                     className="classification-root-picker"
@@ -842,7 +861,17 @@ export function ClassificationForest({
                 </details>
               </div>
             </details>
-            {!!highlightedIds?.length && (
+            {sampleOverview && highlighted.size > 0 && (
+              <button
+                type="button"
+                className="sample-branch-trigger"
+                ref={pathsTrigger}
+                onClick={() => setShowPaths(true)}
+              >
+                展开所选分支
+              </button>
+            )}
+            {!sampleOverview && !!highlightedIds?.length && (
               <button
                 type="button"
                 title="清除分类高亮"
@@ -941,6 +970,7 @@ export function ClassificationForest({
             {!tree && (
               <ClassificationCrowns
                 model={model}
+                sampleOverview={sampleOverview}
                 roots={value.display_root_ids}
                 focus={currentCrownFocus}
                 size={size}
@@ -982,6 +1012,27 @@ export function ClassificationForest({
             {tree && [...positions].map(([id, p]) => node(id, p.x, p.y))}
           </g>
         </svg>
+      )}
+      {sampleOverview && !pathsOpen && !tree && rootIds.length > 0 && (
+        <div className="sample-forest-count">
+          Glottolog · {currentCrownFocus ? name(currentCrownFocus) : `${rootIds.length} 个分类起点`}
+          {value.unknown_language_count > 0 && (
+            <button type="button" onClick={() => { setPanel("unknown"); setRecordPage(0); }}>
+              {value.unknown_language_count} 种未完整映射
+            </button>
+          )}
+        </div>
+      )}
+      {pathsOpen && (
+        <SampleLineage
+          selected={highlighted}
+          model={model}
+          segments={languageColorSegments}
+          close={() => {
+            setShowPaths(false);
+            requestAnimationFrame(() => pathsTrigger.current?.focus());
+          }}
+        />
       )}
       {annotationReadout && (
         <aside className="classification-annotation-readout">

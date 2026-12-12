@@ -171,7 +171,7 @@ function View({
         references={discussion ? [discussion, ...addedReferences] : addedReferences}
         attachmentRequest={attachmentRequest}
         addReference={(reference) =>
-          setAddedReferences((current) => [...current, reference])
+          setAddedReferences((current) => [...current, structuredClone(reference)])
         }
         clearReferences={clearReferences}
       />
@@ -341,6 +341,19 @@ it("opens the selected checklist reply and keeps the resolved question visible o
     expect(within(checklist).queryByText(other.question)).toBeNull(),
   );
   expect(screen.getAllByText(other.question)).toHaveLength(1);
+});
+
+it("keeps the verified pair name in the draft when a different code selection is in view", async () => {
+  const pair: DiscussionRequest = { kind: "code", run_id: "r1", artifact_name: "members.csv", row_indices: [2, 5] };
+  const attachment: ResearchAttachment = {
+    researchId: "r", intent: "ask", selectionLabel: "Family", references: [pair],
+  };
+  const { rerender } = render(<View attachmentRequest={attachment} />);
+  await screen.findByRole("button", { name: "Family · 2 条记录" });
+  rerender(<View attachmentRequest={attachment} implicit={{ ...pair, row_indices: [2] }} />);
+  expect(screen.getByRole("button", { name: "Family · 2 条记录" })).toBeTruthy();
+  expect(screen.getByText(/members.csv（第 3 条记录）/)).toBeTruthy();
+  expect(attachment.references).toEqual([pair]);
 });
 
 it("keeps an explicit selection question in the ordinary draft while a formal reply is in progress", async () => {

@@ -27,6 +27,11 @@ export function PairReading({
     if (key) directions.set(key, (directions.get(key) ?? 0) + 1);
   }
   const visible = direction ? pairs.filter((p) => p.direction === direction) : pairs;
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const selected = list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    selected?.scrollIntoView?.({ block: "nearest" });
+  }, [direction]);
   return (
     <section className="sample-reading" aria-label="配对对照">
       <div className="sample-reading-bar">
@@ -44,7 +49,7 @@ export function PairReading({
         </div>
         <span title={file}>配对依据 · {file}</span>
       </div>
-      <div className="sample-pairs">
+      <div className="sample-pairs" ref={list}>
         <div className="sample-pair-heading" aria-hidden="true">
           <span>配对组</span>
           <span>{pairs[0].sides[0].role}</span>
@@ -109,6 +114,9 @@ export function RecordReading({
   const list = useRef<HTMLDivElement>(null);
   const search = query.trim().toLocaleLowerCase();
   const current = filter === "selected" && !selected.size ? "all" : filter;
+  useLayoutEffect(() => {
+    if (!selected.size && filter === "selected") setFilter("all");
+  }, [selected.size, filter]);
   const matches = indices.filter(
     (i) =>
       (current === "all" || (current === "selected" ? selected.has(i) : missing.has(i))) &&
