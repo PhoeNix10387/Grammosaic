@@ -4,6 +4,7 @@ import fieldNotes from "../assets/field-notes.webp";
 import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
 import { WorkspaceNavigation } from "./WorkspaceNavigation";
 import { LayoutMenu } from "./LayoutMenu";
+import { AssistantWindowBar, useAssistantWindow } from "./AssistantWindow";
 import { useWorkbenchLayout } from "./useWorkbenchLayout";
 import { analysisPageTitles } from "./workPageTitles";
 import { useHistoryCatalog, useResearchPath } from "../features/research-history/useResearchPath";
@@ -262,11 +263,18 @@ export function Workspace({
               : viewedCenter === "exploration" && activeExploration
                 ? activeExploration.id
                 : "overview";
+  const blockedWindowMessage = "浏览器未能打开独立窗口。助手已留在工作台，可以继续讨论。";
+  const assistantWindow = useAssistantWindow(study.server.id, (blocked) => {
+    showLocalAssistant(true);
+    if (blocked) setCommandError(blockedWindowMessage);
+  });
+  const detached = !!assistantWindow.view;
   const layout = useWorkbenchLayout(
     activeTab === "overview" ? "overview" :
       activeTab === "candidates" || activeTab.startsWith("coverage:") || viewedCenter === "exploration"
         ? "materials" : viewedCenter === "processing" ? "processing" : "analyses",
     !!context.inspector_collapsed,
+    detached,
   );
   const { focused, setFocused, materialsOpen, setMaterialsOpen, assistantOpen } = layout;
   const [asking, setAsking] = useState<"short" | "full">();
@@ -297,7 +305,7 @@ export function Workspace({
     return () => window.removeEventListener("keydown", escape);
   }, [asking, focused]);
   const quick = asking === "short";
-  const setAssistantOpen = (open: boolean) => {
+  const showLocalAssistant = (open: boolean) => {
     if (!open && asking) {
       closeQuestion();
       return;
@@ -306,10 +314,21 @@ export function Workspace({
     layout.show("assistant", open);
     if (!layout.narrow) study.updateContext({ inspector_collapsed: !open });
   };
+  const setAssistantOpen = (open: boolean) => {
+    if (detached && open) assistantWindow.focus();
+    else showLocalAssistant(open);
+  };
+  const recallAssistant = () => assistantWindow.release();
+  const detachAssistant = () => {
+    if (commandError === blockedWindowMessage) setCommandError("");
+    setAsking(undefined);
+    assistantWindow.open();
+  };
   const placeAssistant = (position: typeof layout.assistant) => {
+    assistantWindow.release(false);
     layout.place("assistant", position);
     if (position !== "floating") setAssistantExpanded(false);
-    setAssistantOpen(true);
+    showLocalAssistant(true);
   };
   const priorShelf = useRef({ research: study.server.id, ids: study.server.bag });
   useEffect(() => {
@@ -1137,7 +1156,10 @@ export function Workspace({
       const request = (event as CustomEvent<ResearchAttachment>).detail;
       if (request.researchId !== study.server.id) return;
       setAttachmentRequest(request);
-      if (request.intent === "ask" && !assistantOpen && !document.querySelector("dialog[open]")) {
+      if (detached) {
+        if (request.intent === "ask") pauseFollowing();
+        assistantWindow.focus();
+      } else if (request.intent === "ask" && !assistantOpen && !document.querySelector("dialog[open]")) {
         if (document.activeElement instanceof HTMLElement) questionTrigger.current = document.activeElement;
         setAsking(current => current ?? "short");
         pauseFollowing();
@@ -1145,7 +1167,7 @@ export function Workspace({
     };
     window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
     return () => window.removeEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
-  }, [study.updateContext, layout.narrow, assistantOpen, study.server.id]);
+  }, [study.updateContext, layout.narrow, assistantOpen, study.server.id, detached]);
   const addReference = (value: ResearchObjectReference) => {
     setReferences((old) =>
       old.some((item) => researchReferenceKey(item) === researchReferenceKey(value))
@@ -1217,10 +1239,10 @@ export function Workspace({
     <Assistant
       study={study}
       onExplore={openExploration}
-      expanded={layout.assistant === "floating" && !layout.narrow && assistantExpanded}
+      expanded={!detached && layout.assistant === "floating" && !layout.narrow && assistantExpanded}
       embeddedHeader
       quick={quick}
-      onRequireDiscussion={() => setAsking("full")}
+      onRequireDiscussion={() => detached ? assistantWindow.focus() : setAsking("full")}
       activityNames={Object.fromEntries((catalog.value?.activities ?? []).map(item => [item.id, item.title]))}
       variableNames={variableNames}
       requestedTask={requestedTask}
@@ -1489,6 +1511,8 @@ export function Workspace({
   return (
     <GroupProgressContext.Provider value={analysisGroups}>
     <ModalAssistantProvider
+      windowSlot={assistantWindow.view?.slot}
+      onRecall={recallAssistant}
       homeCollapsed={!assistantOpen && !asking}
       workStatusHome={workStatusHome}
       assistant={assistant}
@@ -1531,6 +1555,8 @@ export function Workspace({
         />
       }
     >
+      {assistantWindow.view && <AssistantWindowBar view={assistantWindow.view}
+        title={study.server.title || study.server.question || "新研究"} onReturn={recallAssistant} />}
       <div
         className="app-shell research-shell"
         data-focused={focused || undefined}
@@ -1699,8 +1725,8 @@ export function Workspace({
           }}
           following={following}
           onFollow={() => (following ? pauseFollowing() : resumeFollowing())}
-          onChoose={() => run(async () => { await study.flush(); choose(); })}
-          onLogout={() => run(async () => { await study.flush(); logout(); })}
+          onChoose={() => run(async () => { assistantWindow.release(false); await study.flush(); choose(); })}
+          onLogout={() => run(async () => { assistantWindow.release(false); await study.flush(); logout(); })}
           onSelect={id => {
             layout.show("materials", false);
             selectWorkPage(id);
@@ -1727,14 +1753,22 @@ export function Workspace({
             setReadReply(replyKey);
             setAttachmentRequest(undefined);
             setRequestedTask({ id: latestTurn.id });
-            if (focused || asking) setAsking("full");
+            if (detached) assistantWindow.focus();
+            else if (focused || asking) setAsking("full");
             else setAssistantOpen(true);
           } : undefined}
           onAssistant={setAssistantOpen}
+          onRecall={detached ? recallAssistant : undefined}
           layout={!layout.narrow && !focused && <LayoutMenu
             placement={layout.assistant}
+            detached={detached}
+            onDetach={detachAssistant}
             onPlace={placeAssistant}
-            onReset={() => { layout.reset(); setAssistantExpanded(false); }}
+            onReset={() => {
+              if (detached) { assistantWindow.release(false); showLocalAssistant(true); }
+              layout.reset();
+              setAssistantExpanded(false);
+            }}
             hasWindows={layout.hasWindows}
             hidden={layout.hiddenWindows}
             onHide={() => layout.setHiddenWindows(!layout.hiddenWindows)}
@@ -1745,7 +1779,7 @@ export function Workspace({
         <div
           className="workbench"
           data-front={layout.narrow && asking === "full" ? "assistant" :
-            layout.narrow && !focused && !quick ? layout.front : undefined}
+            layout.narrow && !focused && !quick && !(detached && layout.front === "assistant") ? layout.front : undefined}
         >
           <WorkspacePanel
             id="workspace-materials"
@@ -2184,6 +2218,7 @@ export function Workspace({
               requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#workspace-assistant textarea")?.focus());
             }}
             launcherId="workspace-assistant-toggle"
+            onDetach={detachAssistant}
             bottom
             draft={prompt}
             reveal={attachmentRequest ?? requestedTask}

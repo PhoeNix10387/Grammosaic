@@ -2,7 +2,9 @@ import { Icon } from "../../shared/Icon";
 import { useState, type Ref } from "react";
 
 async function copyMessage(text: string, button: HTMLButtonElement) {
-  if (navigator.clipboard?.writeText) {
+  const document = button.ownerDocument;
+  const navigator = document.defaultView?.navigator;
+  if (navigator?.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
       return true;
@@ -11,12 +13,11 @@ async function copyMessage(text: string, button: HTMLButtonElement) {
     }
   }
   const active = document.activeElement;
-  const field = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement
-    ? active : undefined;
+  const field = active?.matches("textarea, input") ? active as HTMLTextAreaElement | HTMLInputElement : undefined;
   const start = field?.selectionStart;
   const end = field?.selectionEnd;
   const direction = field?.selectionDirection ?? undefined;
-  const selection = window.getSelection();
+  const selection = document.getSelection();
   const anchor = selection?.anchorNode;
   const focus = selection?.focusNode;
   const anchorOffset = selection?.anchorOffset ?? 0;
@@ -38,7 +39,7 @@ async function copyMessage(text: string, button: HTMLButtonElement) {
     return false;
   } finally {
     temporary.remove();
-    if (active instanceof HTMLElement) active.focus({ preventScroll: true });
+    (active as HTMLElement | null)?.focus?.({ preventScroll: true });
     if (field && start != null && end != null) {
       field.setSelectionRange(start, end, direction);
     } else if (selection && anchor?.isConnected && focus?.isConnected && ranges.length === 1) {
@@ -91,7 +92,7 @@ export function AssistantMessageActions({
         onClick={(event) => {
           const message = event.currentTarget.closest(".assistant-message");
           const controls = event.currentTarget.closest(".assistant-message-actions");
-          const selection = window.getSelection();
+          const selection = event.currentTarget.ownerDocument.getSelection();
           const range = selection?.rangeCount === 1 ? selection.getRangeAt(0) : undefined;
           const excerpt = range && !range.collapsed && message?.contains(range.commonAncestorContainer)
             && controls && !range.intersectsNode(controls) ? selection?.toString() : undefined;

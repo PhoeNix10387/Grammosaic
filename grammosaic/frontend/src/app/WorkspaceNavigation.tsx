@@ -23,6 +23,7 @@ type Props = {
   onMaterials: (open: boolean) => void;
   assistantOpen: boolean;
   onAssistant: (open: boolean) => void;
+  onRecall?: () => void;
   onReply?: () => void;
   onResult?: () => void;
   returnReport?: { title: string; open: () => void };
@@ -87,16 +88,18 @@ export function WorkspaceNavigation(props: Props) {
         <span role="status">新回复</span><Icon name="reply" size={16}/>
       </button>}
       <button id="workspace-assistant-toggle" className="study-tool study-assistant"
-        aria-label={assistantOpen ? "收起助手" : "打开助手"}
-        title={assistantOpen ? "收起助手" : "打开助手"}
-        aria-expanded={assistantOpen} aria-controls="workspace-assistant"
+        aria-label={props.onRecall ? "前往独立助手" : assistantOpen ? "收起助手" : "打开助手"}
+        title={props.onRecall ? "前往独立助手" : assistantOpen ? "收起助手" : "打开助手"}
+        aria-expanded={props.onRecall ? undefined : assistantOpen} aria-controls={props.onRecall ? undefined : "workspace-assistant"}
         onDragEnter={event => {
-          if (hasResearchElementDrag(event.dataTransfer)) props.onAssistant(true);
+          if (!props.onRecall && hasResearchElementDrag(event.dataTransfer)) props.onAssistant(true);
         }}
         onDragOver={props.onDragOver} onDrop={props.onDrop}
         onClick={() => { dismissNarrowDirectory(); props.onAssistant(!assistantOpen); }}>
-        <Icon name="chat" size={16} /><span>助手</span>
+        <Icon name={props.onRecall ? "window" : "chat"} size={16} /><span>{props.onRecall ? "独立助手" : "助手"}</span>
       </button>
+      {props.onRecall && <button type="button" className="study-tool" aria-label="收回助手" title="收回助手"
+        onClick={props.onRecall}><Icon name="contract" size={16} /><span>收回</span></button>}
     </header>
     <aside className="workspace-sidebar study-directory" aria-label="工作台导航"
       hidden={focused} data-expanded={expanded}>

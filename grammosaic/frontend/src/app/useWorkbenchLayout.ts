@@ -33,7 +33,7 @@ function preferences(): Preferences {
   }
 }
 
-export function useWorkbenchLayout(scope: Scope, collapsed: boolean) {
+export function useWorkbenchLayout(scope: Scope, collapsed: boolean, detached = false) {
   const [saved, setSaved] = useState(preferences);
   const [focused, setFocused] = useState(false);
   const [hiddenWindows, setHiddenWindows] = useState(false);
@@ -70,9 +70,9 @@ export function useWorkbenchLayout(scope: Scope, collapsed: boolean) {
     show("materials", open);
   };
   const hasWindows = !narrow && !focused && (
-    (materials && shelf === "floating") || (!collapsed && assistant === "floating")
+    (materials && shelf === "floating") || (!detached && !collapsed && assistant === "floating")
   );
-  const oneSide = width < 1000 && shelf !== "floating" &&
+  const oneSide = !detached && width < 1000 && shelf !== "floating" &&
     (assistant === "left" || assistant === "right");
   const place = (panel: Panel, placement: Placement) => {
     setSaved(current => ({ ...current, [panel === "materials" ? "shelf" : scope]: placement }));
@@ -81,7 +81,7 @@ export function useWorkbenchLayout(scope: Scope, collapsed: boolean) {
   return {
     focused, setFocused, narrow, front, show, place,
     assistant, shelf, setMaterialsOpen,
-    assistantOpen: !focused && (narrow ? front === "assistant" :
+    assistantOpen: !detached && !focused && (narrow ? front === "assistant" :
       !(oneSide && materials && front !== "assistant") &&
       !collapsed && !(hiddenWindows && assistant === "floating")),
     materialsOpen: !focused && (narrow ? front === "materials" :

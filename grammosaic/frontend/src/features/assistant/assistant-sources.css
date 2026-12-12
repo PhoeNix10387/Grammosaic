@@ -6,6 +6,7 @@
 
 .assistant-source {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   min-width: 0;
   padding-block: 6px;
@@ -19,15 +20,26 @@
 }
 
 .assistant-source-work .research-element {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  row-gap: 2px;
   min-width: 0;
   max-width: 100%;
   flex: 1;
   text-align: start;
 }
 
-.assistant-source-work .research-element-label {
+.assistant-source-work .research-element-label,
+.assistant-source-work .research-element small {
+  grid-column: 2;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.assistant-source-work .research-element small {
+  opacity: 1;
+  color: var(--color-text-secondary);
 }
 
 .assistant-source-pages {

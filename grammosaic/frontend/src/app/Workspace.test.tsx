@@ -2788,6 +2788,116 @@ it("takes an explanation-only arrival to its discussion without reopening the ea
   expect(state.resultRequests.get(codeAnalysis.id)).toEqual(earlierReading);
 });
 
+function separateAssistant() {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const child = frame.contentWindow!;
+  const close = vi.spyOn(child, "close").mockImplementation(() => {});
+  const focus = vi.spyOn(child, "focus").mockImplementation(() => {});
+  const open = vi.spyOn(window, "open").mockReturnValue(child);
+  return {
+    child, close, focus, open,
+    dismiss() {
+      cleanup();
+      open.mockRestore();
+      frame.remove();
+    },
+  };
+}
+
+it("keeps one assistant in the other window as the main window switches readings and only accepts this study's selections", () => {
+  const popup = separateAssistant();
+  try {
+    render(<View initialContext={{ inspector_collapsed: false }} />);
+    const input = screen.getByLabelText("助手草稿") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "先核对缺失的两行" } });
+    const button = (name: string) => screen.getByRole("button", { name });
+    fireEvent.click(button("工作台布局"));
+    fireEvent.click(button("助手独立窗口"));
+    expect(screen.queryByLabelText("助手草稿")).toBeNull();
+    expect(screen.queryByRole("separator", { name: "调整研究助手宽度" })).toBeNull();
+    const other = within(popup.child.document.body);
+    expect(other.getByLabelText("助手草稿")).toBe(input);
+    expect(input.value).toBe("先核对缺失的两行");
+    fireEvent.click(button("前往独立助手"));
+    expect(popup.focus).toHaveBeenCalledOnce();
+    expect(popup.open).toHaveBeenCalledOnce();
+    const selection = { kind: "code" as const, run_id: "old", artifact_name: "rows.csv", row_indices: [0, 5] };
+    act(() => askAboutSelection("other", selection));
+    expect(other.getByLabelText("待加入的引用").textContent).toBe("");
+    act(() => askAboutSelection("r", selection));
+    expect(JSON.parse(other.getByLabelText("待加入的引用").textContent!)).toMatchObject({ researchId: "r", references: [selection] });
+    const history = openHistory();
+    expect(history.queryByLabelText("助手草稿")).toBeNull();
+    expect(JSON.parse(other.getByLabelText("窗口讨论对象").textContent!)).toEqual({ kind: "research_path" });
+    fireEvent.change(input, { target: { value: "副屏上的续写" } });
+    fireEvent.click(history.getByRole("button", { name: "收回独立助手" }));
+    expect(history.getByLabelText("助手草稿")).toBe(input);
+    expect(popup.close).toHaveBeenCalledOnce();
+    closeHistory();
+    expect(screen.getByLabelText("助手草稿")).toBe(input);
+    expect(input.value).toBe("副屏上的续写");
+  } finally { popup.dismiss(); }
+});
+
+it("keeps the draft available when the browser blocks the requested window", () => {
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  try {
+    render(<View initialContext={{ inspector_collapsed: true }} />);
+    const draft = screen.getByLabelText("助手草稿");
+    fireEvent.click(screen.getByRole("button", { name: "工作台布局" }));
+    fireEvent.click(screen.getByRole("button", { name: "助手独立窗口" }));
+    expect(screen.getByRole("alert").textContent).toContain("浏览器未能打开独立窗口");
+    expect(screen.getByRole("textbox", { name: "助手草稿" })).toBe(draft);
+    expect(screen.queryByRole("button", { name: "收回助手" })).toBeNull();
+  } finally { open.mockRestore(); }
+});
+
+it.each(["load", "error"])("keeps the form in the main document until the separate stylesheet reports %s", event => {
+  const popup = separateAssistant();
+  const sheet = document.createElement("link");
+  sheet.rel = "stylesheet";
+  sheet.href = "/test-workspace.css";
+  document.head.append(sheet);
+  try {
+    render(<View initialContext={{ inspector_collapsed: false }} />);
+    const input = screen.getByLabelText("助手草稿");
+    fireEvent.click(screen.getByRole("button", { name: "在独立窗口打开助手" }));
+    expect(input.ownerDocument).toBe(document);
+    expect(popup.close).not.toHaveBeenCalled();
+    const link = popup.child.document.querySelector('link[rel="stylesheet"]')!;
+    fireEvent(link, new Event(event));
+    if (event === "load") {
+      expect(input.ownerDocument).toBe(popup.child.document);
+      expect(screen.queryByLabelText("助手草稿")).toBeNull();
+    } else {
+      expect(popup.close).toHaveBeenCalledOnce();
+      expect(screen.getByLabelText("助手草稿")).toBe(input);
+    }
+  } finally {
+    sheet.remove();
+    popup.dismiss();
+  }
+});
+
+it.each(["pagehide", "disconnected", "session-expired", "switch", "unmount"])("reclaims the composer on %s", async reason => {
+  const popup = separateAssistant();
+  try {
+    const view = render(<View initialContext={{ inspector_collapsed: false }} />);
+    const input = screen.getByLabelText("助手草稿");
+    fireEvent.click(screen.getByRole("button", { name: "在独立窗口打开助手" }));
+    expect(input.ownerDocument).toBe(popup.child.document);
+    if (reason === "disconnected") popup.child.document.querySelector("main")!.remove();
+    else if (reason === "switch") fireEvent.click(screen.getByRole("button", { name: "我的研究／新研究" }));
+    else if (reason === "unmount") view.unmount();
+    else if (reason === "session-expired") fireEvent(window, new Event(reason));
+    else fireEvent(popup.child, new Event(reason));
+    await waitFor(() => expect(popup.close).toHaveBeenCalledOnce(), { timeout: 2000 });
+    expect(popup.child.document.querySelector("textarea")).toBeNull();
+    if (reason !== "unmount") expect(screen.getByLabelText("助手草稿")).toBe(input);
+  } finally { popup.dismiss(); }
+});
+
 it("remembers the assistant dock by page kind and briefly hides floating windows", () => {
   render(<View/>);
   selectWorkPage("保存分析");

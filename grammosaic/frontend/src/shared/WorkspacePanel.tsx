@@ -53,7 +53,7 @@ export function readLayout(id: string, width: number): Layout {
 export function WorkspacePanel({
   id, title, icon, side, open, onOpenChange, children, expanded = false,
   onDock, launcherId, floatingHeaderActions, placement, onPlacementChange,
-  fullPage = false, bottom = false, draft, reveal, questionMode, onToggleQuestion,
+  fullPage = false, bottom = false, draft, reveal, questionMode, onToggleQuestion, onDetach,
 }: {
   id: string;
   title: string;
@@ -74,6 +74,7 @@ export function WorkspacePanel({
   reveal?: object;
   questionMode?: "short" | "full";
   onToggleQuestion?: () => void;
+  onDetach?: () => void;
 }) {
   const [layout, setLayout] = useState<Layout>(() =>
     readLayout(id, side === "left" ? 300 : id === "workspace-assistant" ? 344 : 380),
@@ -228,6 +229,10 @@ export function WorkspacePanel({
           {!floating && !fullPage && !questionMode && <button type="button" title="改为悬浮窗口"
             aria-label={`悬浮${title}`} onClick={() => place("floating")}>
             <Icon name="undock" size={15} />
+          </button>}
+          {onDetach && !fullPage && !questionMode && !compact && <button type="button"
+            className="workspace-detach" title="在独立窗口打开助手" aria-label="在独立窗口打开助手" onClick={onDetach}>
+            <Icon name="window" size={16} />
           </button>}
           {collapsible && <button type="button" title={foldLabel} aria-label={foldLabel}
             aria-expanded={!compact} onClick={() => setFolded(!folded)}>

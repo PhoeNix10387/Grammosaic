@@ -87,6 +87,7 @@
 @container (max-width: 310px) {
   .workspace-auxiliary.docked .workspace-panel-handle { padding-inline: 7px; }
   .workspace-auxiliary.docked .workspace-panel-handle > svg { display: none; }
+  .workspace-auxiliary.docked .workspace-panel-handle > .workspace-detach { display: none; }
 }
 .workspace-auxiliary.floating[data-dragging-object] {
   opacity: 0.12;

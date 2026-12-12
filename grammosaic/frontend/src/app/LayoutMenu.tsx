@@ -9,13 +9,15 @@ const choices: { placement: Placement; title: string; icon: IconName }[] = [
   { placement: "floating", title: "自由浮动", icon: "undock" },
 ];
 
-export function LayoutMenu({ placement, onPlace, onReset, hasWindows, hidden, onHide }: {
+export function LayoutMenu({ placement, onPlace, onReset, hasWindows, hidden, onHide, detached, onDetach }: {
   placement: Placement;
   onPlace: (value: Placement) => void;
   onReset: () => void;
   hasWindows: boolean;
   hidden: boolean;
   onHide: () => void;
+  detached: boolean;
+  onDetach: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const host = useRef<HTMLDivElement>(null);
@@ -62,11 +64,16 @@ export function LayoutMenu({ placement, onPlace, onReset, hasWindows, hidden, on
       {open && <div className="layout-options" role="group" aria-label="助手位置">
         <small>为同类工作页记住位置</small>
         {choices.map(item => <button key={item.placement} type="button"
-          aria-pressed={placement === item.placement}
+          aria-pressed={!detached && placement === item.placement}
           onClick={() => { onPlace(item.placement); dismiss(); }}>
           <Icon name={item.icon} size={17}/>{item.title}
-          {placement === item.placement && <Icon name="check" size={14}/>}
+          {!detached && placement === item.placement && <Icon name="check" size={14}/>}
         </button>)}
+        <small>仅本次研究</small>
+        <button type="button" aria-pressed={detached} onClick={() => { dismiss(); onDetach(); }}>
+          <Icon name="window" size={17}/>助手独立窗口
+          {detached && <Icon name="check" size={14}/>}
+        </button>
         <button onClick={() => { onReset(); dismiss(); }}><Icon name="history" size={16}/>恢复默认停靠</button>
       </div>}
     </div>

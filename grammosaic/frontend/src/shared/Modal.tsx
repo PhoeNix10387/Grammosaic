@@ -6,7 +6,7 @@ import React, {
   useState,
 } from "react";
 import type { ModalDiscussionReference } from "./ModalAssistant";
-import { ModalAssistantContext } from "./ModalAssistant";
+import { ModalAssistantContext, RecallAssistantContext } from "./ModalAssistant";
 import type { CSSProperties, RefObject } from "react";
 import "./modal.css";
 import { Icon } from "./Icon";
@@ -72,12 +72,14 @@ export function Modal({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const assistantDock = useContext(ModalAssistantContext);
+  const recall = useContext(RecallAssistantContext);
   const assistantSlot = useRef<HTMLElement>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   // A short stacked layout cannot fit both a document and the composer.
   // Keep the desktop preference and both mounted while switching between them.
   const [compactView, setCompactView] = useState<"reader" | "assistant">();
-  const assistantCollapsed = compactView ? compactView === "reader" : dockCollapsed;
+  const assistantCollapsed = !!recall || (compactView ? compactView === "reader" : dockCollapsed);
+  const assistantAction = recall ? "收回独立助手" : assistantCollapsed ? "展开助手" : "收起助手";
   const revealAssistant = () => {
     setDockCollapsed(false);
     setCompactView(current => current && "assistant");
@@ -225,23 +227,24 @@ export function Modal({
           <button
             type="button"
             className="modal-assistant-toggle"
-            aria-label={assistantCollapsed ? "展开助手" : "收起助手"}
-            title={assistantCollapsed ? "展开助手" : "收起助手"}
+            aria-label={assistantAction}
+            title={assistantAction}
             aria-expanded={!assistantCollapsed}
             aria-controls={`${id}-assistant`}
             onDragEnter={(event) => {
-              if (hasResearchElementDrag(event.dataTransfer))
+              if (!recall && hasResearchElementDrag(event.dataTransfer))
                 revealAssistant();
             }}
             onDragOver={allowResearchAttachmentDrop}
             onDrop={dropResearchAttachment}
             onClick={() => {
+              if (recall) return recall();
               restoreReading.current = assistantDock.preserveReading();
               if (compactView) setCompactView(assistantCollapsed ? "assistant" : "reader");
               else setDockCollapsed(value => !value);
             }}
           >
-            <Icon name={compactView === "assistant" ? "book" : "chat"} size={18} />
+            <Icon name={recall ? "contract" : compactView === "assistant" ? "book" : "chat"} size={18} />
           </button>
         )}
         {close && (
@@ -272,7 +275,7 @@ export function Modal({
         layout === "reading" && "modal-reading",
         assistantDock && "modal-with-assistant",
         assistantDock && assistantCollapsed && "modal-assistant-collapsed",
-        compactView === "assistant" && "modal-compact-assistant",
+        !recall && compactView === "assistant" && "modal-compact-assistant",
         className,
       ]
         .filter(Boolean)

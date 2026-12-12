@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 
 const paths = {
+  window: <><path d="M10 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-5" /><rect x="12" y="3" width="10" height="8" rx="1.4"/><path d="m7 16 5-5" /></>,
   "panel-right": <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></>,
   "panel-bottom": <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18"/></>,
   layout: <><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M14 9v12"/></>,

@@ -70,6 +70,7 @@ function restoreReading(reading: Reading[]) {
   }
 }
 export const ModalAssistantContext = createContext<Dock | null>(null);
+export const RecallAssistantContext = createContext<(() => void) | undefined>(undefined);
 export const AssistantInModalContext = createContext(false);
 export const ModalDiscussionContext =
   createContext<ResearchObjectReference | null>(null);
@@ -81,6 +82,8 @@ export function ModalAssistantProvider({
   homeCollapsed = false,
   discussionRequest,
   attachmentRequest,
+  windowSlot,
+  onRecall,
   children,
 }: {
   assistant: ReactNode;
@@ -89,6 +92,8 @@ export function ModalAssistantProvider({
   homeCollapsed?: boolean;
   discussionRequest?: { id: string; questionId?: string };
   attachmentRequest?: object;
+  windowSlot?: HTMLElement;
+  onRecall?: () => void;
   children: ReactNode;
 }) {
   const homeHidden = useRef(homeCollapsed);
@@ -106,7 +111,7 @@ export function ModalAssistantProvider({
     element.className = "research-work-dock-content";
     return element;
   });
-  const dock = useMemo<Dock & { watch: () => () => void }>(() => {
+  const dock = useMemo<Dock & { watch: () => () => void; moveTo: (slot?: HTMLElement) => void }>(() => {
     const slots: {
       element: HTMLElement;
       home: boolean;
@@ -114,6 +119,7 @@ export function ModalAssistantProvider({
       reveal?: () => void;
     }[] = [];
     let mounted = false;
+    let separate: HTMLElement | undefined;
     const placeWork = () => {
       if (!mounted) return;
       const dialog = slots.at(-1)?.element.closest("dialog");
@@ -137,14 +143,7 @@ export function ModalAssistantProvider({
       !host.closest("[hidden]") &&
       host.getClientRects().length > 0;
     const remember = (event?: Event) => {
-      if (
-        event &&
-        !(
-          event.target instanceof HTMLElement &&
-          event.target.matches(".assistant-output")
-        )
-      )
-        return;
+      if (event && !(event.target as Element | null)?.matches?.(".assistant-output")) return;
       if (visible()) reading = captureReading(host);
     };
     const preserveReading = () => {
@@ -155,20 +154,34 @@ export function ModalAssistantProvider({
     const place = () => {
       const restore = preserveReading();
       const destination = slots.at(-1);
-      setInModal(!!destination && !destination.home);
+      setInModal(!separate && !!destination && !destination.home);
       publishReference();
-      if (destination) destination.element.appendChild(host);
-      else host.remove();
+      const container = separate ?? destination?.element;
+      if (!container) host.remove();
+      else if (host.parentElement !== container) container.appendChild(host);
       placeWork();
       restore();
     };
     return {
+      moveTo(slot) {
+        if (separate === slot) return;
+        separate = slot;
+        if (!slot) slots.at(-1)?.reveal?.();
+        place();
+        const owner = host.ownerDocument;
+        owner.defaultView?.requestAnimationFrame?.(() => {
+          if (separate !== slot || !visible() || host.ownerDocument !== owner) return;
+          // Closing the other window must not take focus away from a main-page edit.
+          if (!slot && owner.activeElement?.matches("input, textarea, [contenteditable=true]")) return;
+          host.querySelector<HTMLTextAreaElement>("textarea:not(:disabled)")?.focus({ preventScroll: true });
+        });
+      },
       collapsedOnOpen() {
         const parent = slots.at(-1);
         return parent && !parent.home ? parent.element.hidden : homeHidden.current;
       },
       reveal() {
-        slots.at(-1)?.reveal?.();
+        if (!separate) slots.at(-1)?.reveal?.();
       },
       watch() {
         mounted = true;
@@ -178,6 +191,7 @@ export function ModalAssistantProvider({
           mounted = false;
           host.removeEventListener("scroll", remember, true);
           workHost.remove();
+          if (separate) host.remove();
         };
       },
       preserveReading,
@@ -199,22 +213,25 @@ export function ModalAssistantProvider({
     };
   }, [host, workHost, workStatusHome]);
   useLayoutEffect(() => dock.watch(), [dock]);
+  useLayoutEffect(() => dock.moveTo(windowSlot), [dock, windowSlot]);
   useLayoutEffect(() => {
     if (discussionRequest || attachmentRequest) dock.reveal();
   }, [dock, discussionRequest, attachmentRequest]);
   // Keep one portal target: moving between dialogs must not remount the assistant.
   return (
     <ModalAssistantContext.Provider value={dock}>
-      {children}
-      {workStatus && createPortal(workStatus, workHost)}
-      {createPortal(
-        <AssistantInModalContext.Provider value={inModal}>
-          <ModalDiscussionContext.Provider value={discussionReference}>
-            {assistant}
-          </ModalDiscussionContext.Provider>
-        </AssistantInModalContext.Provider>,
-        host,
-      )}
+      <RecallAssistantContext.Provider value={windowSlot ? onRecall : undefined}>
+        {children}
+        {workStatus && createPortal(workStatus, workHost)}
+        {createPortal(
+          <AssistantInModalContext.Provider value={inModal}>
+            <ModalDiscussionContext.Provider value={discussionReference}>
+              {assistant}
+            </ModalDiscussionContext.Provider>
+          </AssistantInModalContext.Provider>,
+          host,
+        )}
+      </RecallAssistantContext.Provider>
     </ModalAssistantContext.Provider>
   );
 }
