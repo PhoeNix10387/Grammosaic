@@ -69,7 +69,32 @@ it("plots actual table rows and selects only explicitly bound source rows", asyn
     { visualization_id: "domain", keys: ["society:2"] },
   ]);
   expect(screen.getByText(/所选对象 · 1 个/)).toBeTruthy();
+  const ask = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, ask, { once: true });
+  fireEvent.click(screen.getByRole("button", {name: "询问助手"}));
+  expect(ask.mock.calls[0][0].detail).toEqual({
+    researchId: "study", intent: "ask",
+    references: [{kind: "code", run_id: "run", artifact_name: artifact.name, selection_ids: ["original"]}],
+  });
   expect(document.querySelector("iframe")).toBeNull();
+});
+
+it("annotates a single member-bound point with the plotted value and its declared unit", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value,
+    chart: { kind: "line", show_legend: false, source: value.chart.source, x: "gap", y: "share", y_label: "轮次占比（%）" },
+    columns: ["gap", "share"],
+    rows: [["0", "1"], ["3", "0.005"]],
+    selections: [{
+      ...value.selections![0], label: "第十轮",
+      sources: [
+        {...value.chart.source, row_indices: [7]},
+        {run_id: "run", artifact_name: "members.csv", sample_members: true, row_indices: [0, 2]},
+      ],
+    }],
+  });
+  const {container} = render(<NativeCodeView run={run} artifact={artifact} />);
+  await waitFor(() => expect(container.querySelector("[data-annotation]")?.textContent).toBe("第十轮 · 0.005%"));
 });
 
 it("keeps a zero-width bar mouse-selectable at the baseline without drawing a positive value", async () => {
@@ -886,14 +911,22 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
     fireEvent.click(screen.getByRole("button", {name: "查看所选成员 · 2 条"}));
     expect(await screen.findByRole("cell", {name: "third"})).toBeTruthy();
     expect(screen.queryByRole("cell", {name: "omitted"})).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", {name: "选择第 3 条记录"}));
+    expect(screen.getByRole("button", {name: "探索勾选的 1 条"})).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name: "询问助手"}));
+    fireEvent.click(screen.getByRole("checkbox", {name: "选择第 1 条记录"}));
+    expect(attach.mock.lastCall?.[0].detail).toEqual({
+      researchId: "study", intent: "ask",
+      references: [{kind: "code", run_id: "earlier", artifact_name: "languages.csv", row_indices: [2]}],
+    });
     fireEvent.change(picker, {target: {value: options[1].value}});
     expect(await screen.findByRole("cell", {name: "village B"})).toBeTruthy();
     expect(screen.queryByRole("cell", {name: "third"})).toBeNull();
-    fireEvent.click(screen.getByRole("button", {name: "引用到对话"}));
+    fireEvent.click(screen.getByRole("button", {name: "引用全部 2 条"}));
     expect(attach.mock.lastCall?.[0].detail.references).toEqual([{
       kind: "code", run_id: "recent", artifact_name: "pairs.csv", row_indices: [0, 1],
     }]);
-    fireEvent.click(screen.getByRole("button", {name: "探索选区分布"}));
+    fireEvent.click(screen.getByRole("button", {name: "探索图中选区 · 2 条"}));
     expect(await screen.findByText("1 种语言 · 2 条选中记录（记录单位为语言—社会配对）")).toBeTruthy();
     expect(geography.mock.lastCall?.[0]).toContain("/recent/distribution/pairs.csv");
     expect(JSON.parse(String(geography.mock.lastCall?.[1]?.body))).toEqual([0, 1]);

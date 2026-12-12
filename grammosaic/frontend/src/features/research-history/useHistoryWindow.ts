@@ -6,7 +6,7 @@ import type { HistoryGraphPlace } from "./ActivityCanvas";
 type TurnArrival = ActivityArrival & { taskId: string; generation: number; related: string[] };
 
 /** Preserve a selection when reopening the same turn; reveal each new delivery once. */
-export function useHistoryWindow(research: string, latest: TurnArrival | undefined, reportOpen: boolean) {
+export function useHistoryWindow(research: string, latest: TurnArrival | undefined, suppressOpen: boolean) {
   const [isOpen, setOpen] = useState(false);
   const bookmark = useMemo<{current: HistoryGraphPlace | undefined}>(() => ({ current: undefined }), [research, latest?.key]);
   const [canReturn, setReturn] = useState(false);
@@ -26,8 +26,8 @@ export function useHistoryWindow(research: string, latest: TurnArrival | undefin
     setReturn(false);
     select(undefined);
     setArrival(latest);
-    if (!reportOpen) setOpen(true);
-  }, [research, latest?.key, reportOpen]);
+    if (!suppressOpen) setOpen(true);
+  }, [research, latest?.key, suppressOpen]);
 
   return {
     isOpen, selection, select, arrival, bookmark, canReturn,

@@ -16,8 +16,16 @@ type Transfer = Pick<DataTransfer, "getData" | "types">;
 export type ResearchAttachment = {
   researchId: string;
   references: ResearchObjectReference[];
+  intent?: "ask";
 };
 export const RESEARCH_ATTACHMENT_EVENT = "grammosaic:attach-research-object";
+
+export function askAboutSelection(researchId: string, reference: ResearchObjectReference) {
+  window.dispatchEvent(new CustomEvent<ResearchAttachment>(
+    RESEARCH_ATTACHMENT_EVENT,
+    { detail: { researchId, references: [structuredClone(reference)], intent: "ask" } },
+  ));
+}
 
 export function requestResearchAttachment(
   researchId: string,

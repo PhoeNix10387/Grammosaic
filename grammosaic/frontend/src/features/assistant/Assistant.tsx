@@ -83,6 +83,8 @@ export function Assistant({
   setPrompt,
   onComposeEdit,
   onMessageAccepted,
+  quick,
+  onRequireDiscussion,
   onOpenCoverage,
   openCandidates,
   onNavigate,
@@ -146,6 +148,8 @@ export function Assistant({
   setPrompt: (v: string) => void;
   onComposeEdit?: () => void;
   onMessageAccepted?: () => void;
+  quick?: boolean;
+  onRequireDiscussion?: () => void;
   onOpenCoverage?: (taskId: string) => void;
 }) {
   const inModal = useContext(AssistantInModalContext);
@@ -412,6 +416,11 @@ export function Assistant({
     references: ResearchObjectReference[];
   }>();
   const editingMessage = messageEdit && editableMessage?.event_id === messageEdit.event_id;
+  const [questionWhileEditing, setQuestionWhileEditing] = useState(false);
+  useLayoutEffect(() => {
+    if (!editingMessage) setQuestionWhileEditing(false);
+    if (quick && (editingMessage || replyQuestion)) onRequireDiscussion?.();
+  }, [quick, editingMessage, replyQuestion, onRequireDiscussion]);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const restoreEditFocus = useRef(false);
   useLayoutEffect(() => {
@@ -579,6 +588,15 @@ export function Assistant({
       return;
     }
     setDropError("");
+    // An explicit new question belongs to the discussion draft. An ordinary
+    // attachment still targets whichever editor the researcher is using.
+    if (attachment.intent === "ask") {
+      setReplyQuestionId(undefined);
+      addOrdinaryReferences(attachment.references.filter(hasDiscussionReference));
+      if (editingMessage) setQuestionWhileEditing(true);
+      else requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+      return;
+    }
     if (messageEdit && messageEdit.event_id === editableMessage?.event_id) {
       setMessageEdit((draft) => {
         if (!draft) return draft;
@@ -756,6 +774,9 @@ export function Assistant({
         {task && userMessage && originalQuestion ? (
           <>
             <div className="assistant-message assistant-current-message">
+              {editingMessage && questionWhileEditing && (
+                <p role="status">选区已加入提问草稿。完成或取消本次编辑后可继续提问。</p>
+              )}
               {editingMessage ? (
                 <AssistantMessageEditor key={messageEdit.event_id}
                   original={editableMessage} draft={messageEdit} busy={busy}
@@ -1041,6 +1062,7 @@ export function Assistant({
           </div>
         )}
         <div className="workspace-reference-list" aria-label="消息引用">
+          {quick && submittedReferences.length > 0 && <strong>随消息发送</strong>}
           {submittedReferences.slice(0, 2).map((value, index) => (
             <span
               key={JSON.stringify(value)}

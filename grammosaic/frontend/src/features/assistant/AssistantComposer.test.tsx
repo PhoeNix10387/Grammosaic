@@ -343,6 +343,20 @@ it("opens the selected checklist reply and keeps the resolved question visible o
   expect(screen.getAllByText(other.question)).toHaveLength(1);
 });
 
+it("keeps an explicit selection question in the ordinary draft while a formal reply is in progress", async () => {
+  const { rerender } = render(<View />);
+  await screen.findByRole("button", { name: "填写回答" });
+  fillAnswer();
+  fireEvent.change(message(), { target: { value: "先核对资料" } });
+  rerender(<View attachmentRequest={{ researchId: "r", intent: "ask", references: [variable("所选资料")] }} />);
+  expect(message().value).toBe("未发送的普通消息");
+  expect(screen.getByRole("button", { name: "所选资料" })).toBeTruthy();
+  fillAnswer();
+  expect(message().value).toBe("先核对资料");
+  expect(screen.queryByRole("button", { name: "所选资料" })).toBeNull();
+  expect(writes).toHaveLength(0);
+});
+
 it("preserves the ordinary draft and each formal draft when switching questions or exiting", async () => {
   const other = { ...question, id: "q2", question: "比较哪两个类别？" };
   questions.push(other);

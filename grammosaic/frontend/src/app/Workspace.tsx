@@ -260,7 +260,40 @@ export function Workspace({
     !!context.inspector_collapsed,
   );
   const { focused, setFocused, materialsOpen, setMaterialsOpen, assistantOpen } = layout;
+  const [asking, setAsking] = useState<"short" | "full">();
+  const questionTrigger = useRef<HTMLElement | null>(null);
+  const closeQuestion = () => {
+    setAsking(undefined);
+    const trigger = questionTrigger.current;
+    if (trigger?.isConnected && document.getElementById("workspace-assistant")?.contains(document.activeElement)) {
+      trigger.focus({ preventScroll: true });
+    }
+  };
+  // The assistant form is a portal. Listen after local menus, selections and
+  // IME composition have had a chance to consume Escape.
+  useEffect(() => {
+    if (!asking && !focused) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing ||
+          document.querySelector("dialog[open]") ||
+          (event.target instanceof Element && event.target.closest("[role=menu]"))) return;
+      event.preventDefault();
+      if (asking) closeQuestion();
+      else {
+        setFocused(false);
+        document.getElementById("workspace-focus")?.focus();
+      }
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [asking, focused]);
+  const quick = asking === "short";
   const setAssistantOpen = (open: boolean) => {
+    if (!open && asking) {
+      closeQuestion();
+      return;
+    }
+    setAsking(undefined);
     layout.show("assistant", open);
     if (!layout.narrow) study.updateContext({ inspector_collapsed: !open });
   };
@@ -288,6 +321,10 @@ export function Workspace({
     void fn().catch((e) => setCommandError(e.message));
   };
   const navigateDisplay = (patch: Partial<ViewState>) => {
+    if (layout.narrow) {
+      layout.show("assistant", false);
+      setAsking(undefined);
+    }
     setComparisonId(undefined);
     setCoverageId(undefined);
     setStandalone(undefined);
@@ -583,10 +620,15 @@ export function Workspace({
     });
   };
   const assistance = useAssistant(study);
-  const { arrival, latestTurn } = useTurnDelivery(
+  const { arrival, latestTurn, replyKey } = useTurnDelivery(
     study.server.id, assistance.tasks,
   );
-  const history = useHistoryWindow(study.server.id, arrival, reportOpen);
+  const [readReply, setReadReply] = useState<string>();
+  const manualReading = !following && (activeTab !== "overview" || focused);
+  const history = useHistoryWindow(study.server.id, arrival, reportOpen || manualReading);
+  useEffect(() => {
+    if (replyKey && !manualReading) setReadReply(replyKey);
+  }, [replyKey]);
 
   const discussionTask = currentConversationTask(
     assistance.tasks,
@@ -1077,19 +1119,23 @@ export function Workspace({
   useEffect(() => {
     const attach = (event: Event) => {
       const request = (event as CustomEvent<ResearchAttachment>).detail;
+      if (request.researchId !== study.server.id) return;
       setAttachmentRequest(request);
-      setAssistantOpen(true);
+      if (request.intent === "ask" && !assistantOpen && !document.querySelector("dialog[open]")) {
+        if (document.activeElement instanceof HTMLElement) questionTrigger.current = document.activeElement;
+        setAsking(current => current ?? "short");
+        pauseFollowing();
+      } else setAssistantOpen(true);
     };
     window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
     return () => window.removeEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
-  }, [study.updateContext, layout.narrow]);
+  }, [study.updateContext, layout.narrow, assistantOpen, study.server.id]);
   const addReference = (value: ResearchObjectReference) => {
     setReferences((old) =>
       old.some((item) => researchReferenceKey(item) === researchReferenceKey(value))
         ? old
         : [...old, structuredClone(value)],
     );
-    setAssistantOpen(true);
   };
   const [visibleReferences, setVisibleReferences] = useState<
     Record<string, ResearchObjectReference | null>
@@ -1099,6 +1145,7 @@ export function Workspace({
   const [newDiscussion, setNewDiscussion] = useState(false);
   const openDiscussion = (id: string, questionId?: string) => {
     setNewDiscussion(false);
+    setAttachmentRequest(undefined);
     setRequestedTask({ id, questionId });
     setAssistantOpen(true);
   };
@@ -1106,6 +1153,8 @@ export function Workspace({
   useEffect(() => {
     comparisonOrigins.current.clear();
     setReferences([]);
+    setAsking(undefined);
+    setReadReply(undefined);
     setAttachmentRequest(undefined);
     setPrompt("");
     setRecommendationDraft(null);
@@ -1152,6 +1201,8 @@ export function Workspace({
       onExplore={openExploration}
       expanded={layout.assistant === "floating" && !layout.narrow && assistantExpanded}
       embeddedHeader
+      quick={quick}
+      onRequireDiscussion={() => setAsking("full")}
       activityNames={Object.fromEntries((catalog.value?.activities ?? []).map(item => [item.id, item.title]))}
       variableNames={variableNames}
       requestedTask={requestedTask}
@@ -1189,6 +1240,7 @@ export function Workspace({
         if (following) { setFollowing(false); draftPausedFollow.current = true; }
       }}
       onMessageAccepted={() => {
+        if (quick) closeQuestion();
         if (!draftPausedFollow.current) return;
         draftPausedFollow.current = false;
         localStorage.removeItem(followPreference);
@@ -1416,7 +1468,7 @@ export function Workspace({
   return (
     <GroupProgressContext.Provider value={analysisGroups}>
     <ModalAssistantProvider
-      homeCollapsed={!assistantOpen}
+      homeCollapsed={!assistantOpen && !asking}
       workStatusHome={workStatusHome}
       assistant={assistant}
       discussionRequest={requestedTask}
@@ -1461,13 +1513,6 @@ export function Workspace({
       <div
         className="app-shell research-shell"
         data-focused={focused || undefined}
-        onKeyDown={(event) => {
-          if (!focused || event.key !== "Escape" || event.defaultPrevented ||
-              event.nativeEvent.isComposing || (event.target as Element).closest("dialog, [role=menu]")) return;
-          event.preventDefault();
-          setFocused(false);
-          document.getElementById("workspace-focus")?.focus();
-        }}
         data-view-saving={study.viewPending || undefined}
         onPointerDownCapture={(event) => {
           if (
@@ -1649,7 +1694,14 @@ export function Workspace({
           }}
           materialsOpen={materialsOpen}
           onMaterials={setMaterialsOpen}
-          assistantOpen={assistantOpen}
+          assistantOpen={assistantOpen || !!asking}
+          onReply={manualReading && latestTurn && replyKey && readReply !== replyKey ? () => {
+            setReadReply(replyKey);
+            setAttachmentRequest(undefined);
+            setRequestedTask({ id: latestTurn.id });
+            if (focused || asking) setAsking("full");
+            else setAssistantOpen(true);
+          } : undefined}
           onAssistant={setAssistantOpen}
           layout={!layout.narrow && !focused && <LayoutMenu
             placement={layout.assistant}
@@ -1664,7 +1716,8 @@ export function Workspace({
         />
         <div
           className="workbench"
-          data-front={layout.narrow && !focused ? layout.front : undefined}
+          data-front={layout.narrow && asking === "full" ? "assistant" :
+            layout.narrow && !focused && !quick ? layout.front : undefined}
         >
           <WorkspacePanel
             id="workspace-materials"
@@ -2080,14 +2133,19 @@ export function Workspace({
             title="研究助手"
             icon="chat"
             side="right"
-            open={assistantOpen}
+            open={assistantOpen || !!asking}
+            questionMode={asking}
+            onToggleQuestion={() => {
+              setAsking(quick ? "full" : "short");
+              requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#workspace-assistant textarea")?.focus());
+            }}
             launcherId="workspace-assistant-toggle"
             bottom
             draft={prompt}
             reveal={attachmentRequest ?? requestedTask}
-            placement={layout.assistant}
+            placement={quick ? "bottom" : layout.assistant}
             onPlacementChange={placeAssistant}
-            fullPage={layout.narrow}
+            fullPage={layout.narrow && !quick}
             expanded={layout.assistant === "floating" && assistantExpanded}
             floatingHeaderActions={
               <button

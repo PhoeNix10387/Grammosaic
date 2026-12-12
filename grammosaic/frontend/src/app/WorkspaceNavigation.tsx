@@ -22,6 +22,7 @@ type Props = {
   onMaterials: (open: boolean) => void;
   assistantOpen: boolean;
   onAssistant: (open: boolean) => void;
+  onReply?: () => void;
   onDragOver: DragEventHandler<HTMLButtonElement>;
   onDrop: DragEventHandler<HTMLButtonElement>;
   following: boolean;
@@ -74,6 +75,10 @@ export function WorkspaceNavigation(props: Props) {
         <span>{focusLabel}</span>
       </button>
       {props.layout}
+      {props.onReply && <button type="button" className="study-tool study-reply"
+        aria-label="查看新回复" title="查看新回复" onClick={props.onReply}>
+        <span role="status">新回复</span><Icon name="reply" size={16}/>
+      </button>}
       <button id="workspace-assistant-toggle" className="study-tool study-assistant"
         aria-label={assistantOpen ? "收起助手" : "打开助手"}
         title={assistantOpen ? "收起助手" : "打开助手"}

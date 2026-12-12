@@ -53,7 +53,7 @@ export function readLayout(id: string, width: number): Layout {
 export function WorkspacePanel({
   id, title, icon, side, open, onOpenChange, children, expanded = false,
   onDock, launcherId, floatingHeaderActions, placement, onPlacementChange,
-  fullPage = false, bottom = false, draft, reveal,
+  fullPage = false, bottom = false, draft, reveal, questionMode, onToggleQuestion,
 }: {
   id: string;
   title: string;
@@ -72,6 +72,8 @@ export function WorkspacePanel({
   bottom?: boolean;
   draft?: string;
   reveal?: object;
+  questionMode?: "short" | "full";
+  onToggleQuestion?: () => void;
 }) {
   const [layout, setLayout] = useState<Layout>(() =>
     readLayout(id, side === "left" ? 300 : id === "workspace-assistant" ? 344 : 380),
@@ -86,7 +88,7 @@ export function WorkspacePanel({
   const edge = placement ?? (expanded ? "floating" : layout.placement);
   const floating = edge === "floating" && !fullPage;
   const horizontal = edge === "bottom";
-  const collapsible = !fullPage && (floating || horizontal);
+  const collapsible = !fullPage && !questionMode && (floating || horizontal);
   const compact = collapsible && folded;
   const min = horizontal ? 172 : 260;
   const max = Math.max(min, horizontal ? Math.floor(screen.h * .55) : Math.min(720, Math.floor((screen.w - 80) / 3)));
@@ -152,7 +154,7 @@ export function WorkspacePanel({
   const close = () => {
     setFolded(false);
     onOpenChange(false);
-    if (launcherId) requestAnimationFrame(() => document.getElementById(launcherId)?.focus());
+    if (launcherId && !questionMode) requestAnimationFrame(() => document.getElementById(launcherId)?.focus());
   };
   const position = layout.position;
   const floatingStyle: CSSProperties = {
@@ -172,6 +174,7 @@ export function WorkspacePanel({
       data-floating-edge={open && floating && !position ? side : undefined}
       data-panel={id}
       data-folded={compact || undefined}
+      data-question={questionMode}
       style={{
         "--aux-width": `${horizontal ? layout.width : size}px`,
         "--aux-height": `${size}px`,
@@ -188,7 +191,7 @@ export function WorkspacePanel({
         onDrag={event => { if (hasResearchElementDrag(event.dataTransfer)) setDraggingObject(true); }}
         onDragEnd={() => setDraggingObject(false)}
         onKeyDown={event => {
-          if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && (floating || fullPage)) {
+          if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && (floating || fullPage || questionMode)) {
             event.stopPropagation();
             close();
           }
@@ -202,10 +205,13 @@ export function WorkspacePanel({
             if (collapsible && !(event.target as Element).closest("button")) setFolded(!folded);
           }}>
           <Icon name={icon} size={16} />
-          <strong>{title}</strong>
+          <strong>{questionMode === "short" ? "询问助手" : title}</strong>
+          {questionMode && <button className="toggle-discussion" type="button" onClick={onToggleQuestion}>
+            {questionMode === "short" ? "展开讨论" : "返回提问"}
+          </button>}
           {compact && draft && <span className="folded-draft">草稿 · {draft}</span>}
           {floating && floatingHeaderActions && <div className="workspace-panel-actions">{floatingHeaderActions}</div>}
-          {!fullPage && <div className="workspace-panel-placement" role="group" aria-label="停靠位置">
+          {!fullPage && !questionMode && <div className="workspace-panel-placement" role="group" aria-label="停靠位置">
             <button type="button" title="固定到左侧" aria-label={`左侧固定${title}`}
               aria-pressed={edge === "left"} onClick={() => place("left")}>
               <Icon name="panel-left" size={15} />
@@ -219,7 +225,7 @@ export function WorkspacePanel({
               <Icon name="panel-bottom" size={15}/>
             </button>}
           </div>}
-          {!floating && !fullPage && <button type="button" title="改为悬浮窗口"
+          {!floating && !fullPage && !questionMode && <button type="button" title="改为悬浮窗口"
             aria-label={`悬浮${title}`} onClick={() => place("floating")}>
             <Icon name="undock" size={15} />
           </button>}
@@ -233,7 +239,7 @@ export function WorkspacePanel({
         </header>
         <div hidden={compact} className="workspace-panel-content">{children}</div>
       </aside>
-      {open && !floating && !fullPage && !compact && (
+      {open && !floating && !fullPage && !compact && questionMode !== "short" && (
         <div className="workspace-panel-divider" role="separator"
           aria-label={`调整${title}${horizontal ? "高度" : "宽度"}`}
           aria-orientation={horizontal ? "horizontal" : "vertical"}

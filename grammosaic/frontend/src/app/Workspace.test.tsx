@@ -16,6 +16,7 @@ import type { Research, ViewState } from "../shared/api/client";
 import { ApiError } from "../shared/api/client";
 import type { Proposal } from "../shared/api/client";
 import {
+  askAboutSelection,
   readResearchElementsDrop,
   requestResearchAttachment,
   writeResearchElementDrag,
@@ -1637,6 +1638,27 @@ it("preserves both panels, the active reader and the draft across focus mode", (
   expect(screen.getByLabelText("助手草稿")).toBe(draft);
   expect(draft.value).toBe("对照原始语言记录");
 });
+it("keeps the same draft when expanding a selection question, and dismisses it before focus mode", () => {
+  render(<View />);
+  selectWorkPage("保存分析");
+  const draft = screen.getByLabelText("助手草稿") as HTMLTextAreaElement;
+  fireEvent.change(draft, {target: {value: "只比较两条原行"}});
+  fireEvent.click(screen.getByRole("button", {name: "专注画布"}));
+  act(() => askAboutSelection("r", {
+    kind: "code", run_id: "code-b", artifact_name: "pairs.csv", row_indices: [0, 2],
+  }));
+  fireEvent.click(screen.getByRole("button", {name: "展开讨论"}));
+  expect(screen.getByLabelText("助手草稿")).toBe(draft);
+  fireEvent.click(screen.getByRole("button", {name: "返回提问"}));
+  expect(draft.value).toBe("只比较两条原行");
+  fireEvent.keyDown(draft, {key: "Escape", isComposing: true});
+  expect(screen.getByRole("button", {name: "展开讨论"})).toBeTruthy();
+  fireEvent.keyDown(draft, {key: "Escape"});
+  expect(screen.queryByRole("button", {name: "展开讨论"})).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "退出沉浸"}));
+  expect(screen.getByLabelText("助手草稿")).toBe(draft);
+  expect(draft.value).toBe("只比较两条原行");
+});
 const codeAnalysis: ResearchAnalysis = {
   id: "b",
   title: "开放代码分析",
@@ -2555,8 +2577,11 @@ it("announces a newly completed discussion on its own activity once and respects
   state.tasks = [{...state.tasks[0], status: "succeeded", primary_activity_id: "follow-up-activity"}, state.tasks[1]];
   view.rerender(<View />);
   expect(screen.getByRole("tabpanel", {name: "保存分析"})).toBeTruthy();
-  expect(await screen.findByRole("dialog", {name: "研究历程"})).toBeTruthy();
-  expect(screen.getByLabelText("本轮推进").textContent).toBe("follow-up-activity");
+  expect(screen.queryByRole("dialog", {name: "研究历程"})).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "查看新回复"}));
+  expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({id: "follow-up"});
+  expect(screen.queryByRole("button", {name: "查看新回复"})).toBeNull();
+  expect(openHistory().getByLabelText("本轮推进").textContent).toBe("follow-up-activity");
 });
 
 it("keeps a read-only explanation beside its original figure and announces a subsequent correction", async () => {

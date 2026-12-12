@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { codeApi, type CodeArtifact } from "../../shared/api/code";
 import {
   ResearchElement,
   requestResearchAttachment,
 } from "../../shared/ResearchElement";
 import { CodeArtifactPreview } from "./CodeArtifactPreview";
+import type { ResearchObjectReference } from "../../shared/api/workspace";
 
 export function NativeSourceTable({
   researchId,
@@ -12,16 +13,26 @@ export function NativeSourceTable({
   name: chartName,
   rowIndices,
   member,
+  expanded,
+  onExpand,
+  onReference,
+  children,
 }: {
   researchId: string;
   runId: string;
   name: string;
   rowIndices: number[];
+  expanded?: boolean;
+  onExpand?: (open: boolean) => void;
+  onReference?: (reference: ResearchObjectReference | null) => void;
+  children?: ReactNode;
   member?: { key: string; runId: string; name: string; rows: number[]; glottocodeColumn?: string | null; label?: string; scopeLabel?: string; memberUnit?: string | null };
 }) {
   const id = useId();
   const region = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
+  const controls = useRef<HTMLDivElement>(null);
+  const [localOpen, setOpen] = useState(false);
+  const open = expanded ?? localOpen;
   const [plotForMember, setPlotForMember] = useState<string>();
   const target = plotForMember === member?.key ? undefined : member;
   const empty = target?.rows.length === 0;
@@ -30,7 +41,15 @@ export function NativeSourceTable({
   const [source, setSource] = useState<{ runId: string; artifact: CodeArtifact; text: string }>();
   const [error, setError] = useState("");
   useEffect(() => {
-    if (open) region.current?.focus({ preventScroll: true });
+    if (open && (empty || source?.runId !== runId || source.artifact.name !== name)) {
+      onReference?.(null);
+    }
+  }, [open, empty, source, runId, name, !!onReference]);
+  useEffect(() => {
+    if (open) {
+      region.current?.focus({ preventScroll: true });
+      controls.current?.scrollIntoView?.({ block: "nearest" });
+    }
   }, [open]);
   useEffect(() => {
     if (!open || empty) return;
@@ -53,27 +72,38 @@ export function NativeSourceTable({
     : target ? `查看所选成员 · ${target.rows.length} 条` : "查看原始数表";
   return (
     <>
-      <div className="native-source-actions">
+      <div className="native-source-actions" ref={controls}>
+        {children}
         <ResearchElement
           researchId={researchId}
           reference={empty ? null : reference}
-          label={open ? "收起数表" : caption}
+          label={open ? "返回图表" : caption}
           controls={id}
           expanded={open}
-          onOpen={() => setOpen((value) => !value)}
+          onOpen={() => {
+            (onExpand ?? setOpen)(!open);
+            if (open) requestAnimationFrame(() => {
+              const root = controls.current?.closest(".native-code-view");
+              const target = root?.querySelector<SVGElement>('[data-source-row][aria-pressed="true"]') ??
+                root?.querySelector<SVGElement>('.native-code-chart svg');
+              target?.focus({ preventScroll: true });
+            });
+          }}
         />
         {target?.memberUnit && <span>记录单位为{target.memberUnit}</span>}
         {!empty && <button
           type="button"
+          className="cite-table"
           title={target ? "所选成员记录" : "整表"}
           onClick={() => requestResearchAttachment(researchId, reference)}
         >
-          引用到对话
+          {target ? `引用全部 ${target.rows.length} 条` : "引用整表"}
         </button>}
       </div>
       <div
         id={id}
         ref={region}
+        className="source-table-region"
         role="region"
         aria-label="原始数表"
         tabIndex={-1}
@@ -98,6 +128,7 @@ export function NativeSourceTable({
             runId={runId}
             rowIndices={target ? undefined : rowIndices}
             visibleRowIndices={target?.rows}
+            onReference={onReference}
             glottocodeColumn={target?.glottocodeColumn}
             memberUnit={target?.memberUnit ?? undefined}
             locateSelection
