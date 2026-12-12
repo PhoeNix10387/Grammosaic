@@ -801,6 +801,25 @@ it("reads a judgment, a linked activity and original messages from the overview 
   expect(selection().source).toEqual({ kind: "message", id: "12" });
 });
 
+it("lets someone read an existing analysis list before any judgment, even as the next turn finishes", async () => {
+  state.catalog.mockResolvedValue({
+    activities: [], analyses: [],
+    items: [{ title: "语序分组检查", activity_ids: [], target: { kind: "analysis", id: "a" } }],
+  });
+  const task = { id: "ongoing", research_id: "r", generation: 1, status: "running", references: [],
+    products: [], created_at: "2026-10-24T06:00:00Z", updated_at: "2026-10-24T06:00:00Z" } as unknown as Task;
+  state.tasks = [task];
+  const view = render(<View initialContext={{ center: "overview" }} />);
+  const entry = await screen.findByRole("button", { name: "语序分组检查" });
+  fireEvent.wheel(entry);
+  state.tasks = [{ ...task, status: "succeeded" }];
+  view.rerender(<View />);
+  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  expect(screen.getByRole("button", { name: "查看新回复" })).toBeTruthy();
+  fireEvent.click(entry);
+  expect(await screen.findByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
+});
+
 it("opens and reopens the history overview from one catalog read", async () => {
   const fullPath = vi.spyOn(workspaceApi, "path");
   try {

@@ -160,6 +160,7 @@ export function Workspace({
     id: string;
   }>();
   const followPreference = `grammosaic:following:${study.server.id}`;
+  const [reviewingOverview, setReviewingOverview] = useState(false);
   const [following, setFollowing] = useState(
     () => localStorage.getItem(followPreference) !== "paused",
   );
@@ -183,6 +184,8 @@ export function Workspace({
       )
     )
       return;
+    if (event.target instanceof Element && event.target.closest(".research-overview"))
+      setReviewingOverview(true);
     pauseFollowing();
   };
   const [visualizations, setVisualizations] = useState<VisualizationSummary[]>(
@@ -630,7 +633,6 @@ export function Workspace({
     study.server.id, assistance.tasks,
   );
   const [readReply, setReadReply] = useState<string>();
-  const [reviewingOverview, setReviewingOverview] = useState(false);
   const manualReading = reportOpen || (!following && (activeTab !== "overview" || focused ||
     reviewingOverview || draftPausedFollow.current || !!requestedTask));
   const history = useHistoryWindow(study.server.id, arrival, manualReading);
@@ -730,6 +732,8 @@ export function Workspace({
     codeRuns.runs.map((run) => [run.id, run.status, run.finished_at]),
   ]);
   const catalog = useHistoryCatalog(study.server.id, pathVersion, history.isOpen || activeTab === "overview");
+  const overviewContent = catalog.value?.activities.length || catalog.value?.items.length ||
+    catalog.value?.research_path?.findings.length || Object.keys(catalog.value?.research_path?.pending_judgments ?? {}).length;
   const [fullPathFor, setFullPathFor] = useState<string>();
   useEffect(() => {
     if (!history.isOpen) setFullPathFor(undefined);
@@ -1821,9 +1825,7 @@ export function Workspace({
               aria-label="研究工作页"
             >
               {activeTab === "overview" && (
-                delivery || latestTarget || catalog.value?.activities.length || catalog.value?.items.length ||
-                  catalog.value?.research_path?.findings.length || Object.keys(catalog.value?.research_path?.pending_judgments ?? {}).length ||
-                  (catalog.error && !history.isOpen) ?
+                delivery || latestTarget || overviewContent || (catalog.error && !history.isOpen) ?
                 <ResearchOverview
                   question={study.server.question?.trim() || study.server.title}
                   catalog={catalog.value}

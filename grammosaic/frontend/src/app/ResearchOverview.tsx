@@ -29,6 +29,7 @@ export function ResearchOverview({ question, catalog, delivery, error, retry, on
   const pending = Object.entries(path?.pending_judgments ?? {});
   const activities = [...(catalog?.activities ?? [])].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
   const reports = catalog?.items.filter(item => item.target.kind === "report") ?? [];
+  const analyses = catalog?.items.filter(item => item.target.kind === "analysis") ?? [];
   const read = (id: string) => onHistory({ source: { kind: "record", id } });
   const hasJudgment = !!(findings.length || pending.length);
   const recent = <section aria-label="近期研究活动">
@@ -82,6 +83,13 @@ export function ResearchOverview({ question, catalog, delivery, error, retry, on
             <h2>待复核判断</h2>
             {pending.map(([id, title]) => <button key={id} className="overview-link" onClick={() => read(id)}>
               <span>{title}</span><Icon name="arrow-right" size={15} />
+            </button>)}
+          </section>}
+          {!hasJudgment && analyses.length > 0 && <section aria-label="已有分析">
+            <h2>已有分析</h2>
+            {analyses.slice(0, 4).map(item => <button className="overview-link" key={item.target.id}
+              onClick={() => onOpen(item.target)}>
+              <span>{item.title}</span><Icon name="arrow-right" size={15} />
             </button>)}
           </section>}
           {!hasJudgment && recent}
