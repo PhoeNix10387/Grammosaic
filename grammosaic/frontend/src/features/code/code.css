@@ -220,6 +220,7 @@
   user-select: none;
   touch-action: pan-x;
 }
+.native-code-chart > svg[data-categorical] { min-width: 280px; }
 .native-code-chart svg:focus-visible,
 .native-code-chart [role="button"]:focus-visible {
   outline: 2px solid var(--color-emphasis);

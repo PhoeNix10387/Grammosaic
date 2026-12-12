@@ -239,6 +239,22 @@
 .figure-notes .research-finding:first-child { border-top: 0; }
 .figure-notes > .research-figure-findings[hidden] { display: none; }
 
+/* A short reader needs room for the cited marks before the member controls.
+   Keep the chart, its caption and the notes on one scrolling surface. */
+.code-reading-with-findings:has(.native-code-figure:not([hidden])) {
+  container: figure-reader / size;
+  overflow: auto;
+}
+@container figure-reader (max-height: 360px) or (max-width: 420px) {
+  .code-reading-with-findings > .code-artifact-viewport,
+  .code-reading-with-findings > .figure-notes {
+    flex: none;
+    max-height: none;
+    overflow: visible;
+  }
+  .native-code-view > .native-code-source { order: 1; }
+}
+
 @container (max-width: 850px) {
   .research-results-body.has-notes {
     grid-template-columns: minmax(0, 1fr);

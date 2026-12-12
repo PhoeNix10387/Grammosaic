@@ -46,16 +46,21 @@ const labelWidth = (text: string) =>
       0,
     );
 
-// Keep complete labels, wrapping words where possible and long words/CJK by character.
-function labelLines(text: string, width: number): string[] {
+// The two bold, 14px categorical headings share a row above 12px tick labels.
+const headingWidth = (text: string) => [...text].reduce(
+  (sum, c) => sum + (/\s/u.test(c) ? 5 : c.charCodeAt(0) > 255 ? 14 : 11), 0,
+);
+
+// Keep short units and words together, wrapping long words/CJK by character.
+function labelLines(text: string, width: number, measure = labelWidth): string[] {
   const lines: string[] = [];
   let line = "",
     used = 0;
   for (const token of text.match(
-    /[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*|\s+|./gu,
+    /[（(][^（）()\n]{1,10}[）)]|[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*|\s+|./gu,
   ) ?? []) {
-    for (const part of labelWidth(token) > width ? [...token] : [token]) {
-      const length = labelWidth(part);
+    for (const part of measure(token) > width ? [...token] : [token]) {
+      const length = measure(part);
       if (line && used + length > width) {
         lines.push(line.trimEnd());
         line = "";
@@ -441,14 +446,17 @@ export function NativeCodeView({
   const longestXTick = categoryScatter
     ? 0
     : 7 * Math.max(...xTicks.map((tick) => tick.label.length));
+  // Category names wrap into taller rows. Reserve space for the values even
+  // when the original is read beside a dock or on a narrow screen.
   const left = categorical
-    ? 252
+    ? Math.min(252, Math.max(112, Math.round(plotSize.width * 0.41)))
     : Math.max(
         80,
         8 + longestXTick / 2,
         16 + 7 * Math.max(...yTicks.map((tick) => tick.label.length)),
       );
-  const right = Math.min(plotSize.width - 52, plotSize.width - 8 - longestXTick / 2);
+  const rightMargin = categorical ? Math.min(52, Math.round(plotSize.width * 0.08)) : 52;
+  const right = plotSize.width - Math.max(rightMargin, 8 + longestXTick / 2);
   const x = axisScale(xDomain, left, right);
   if (longestXTick > (right - left) / 4) xTicks = axisTicks(xDomain, 2).ticks;
   if (bar && !xTicks.some((tick) => tick.value === 0)) {
@@ -467,11 +475,13 @@ export function NativeCodeView({
   const headingLines = labelLines(
     categorical ? (chart.x_label ?? chart.x) : (chart.y_label ?? chart.y),
     categorical ? left - 32 : right - left,
+    categorical ? headingWidth : labelWidth,
   );
   if (verticalAxis?.span) headingLines.push(verticalAxis.span);
   const xLabelLines = labelLines(
     categorical ? (chart.y_label ?? chart.y) : (chart.x_label ?? chart.x),
     right - left,
+    categorical ? headingWidth : labelWidth,
   );
   if (horizontalAxis.span) xLabelLines.push(horizontalAxis.span);
   const showLegend = gi >= 0 && (chart.show_legend ?? true);
@@ -887,6 +897,7 @@ export function NativeCodeView({
           dragSelectedMark(event, run.research_id, selectedReference);
       }}>
         <svg
+          data-categorical={categorical || undefined}
           ref={svg}
           xmlns="http://www.w3.org/2000/svg"
           viewBox={`0 0 ${plotSize.width} ${chartHeight}`}

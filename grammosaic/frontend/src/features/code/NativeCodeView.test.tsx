@@ -79,6 +79,25 @@ it("plots actual table rows and selects only explicitly bound source rows", asyn
   expect(document.querySelector("iframe")).toBeNull();
 });
 
+it("fits both categorical axes and the cited mark in a narrow original without splitting its unit", async () => {
+  const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(288);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  try {
+    const chart = { ...value.chart, x_label: "WALS 81A 主导语序", y_label: "后置介词类占本组有记录语言的比例（%）" };
+    vi.mocked(codeApi.view).mockResolvedValue({ ...value, chart });
+    const { container } = render(<NativeCodeView run={run} artifact={artifact} selectionIds={["original"]} />);
+    await waitFor(() => expect(container.querySelector("svg[data-categorical]")?.getAttribute("viewBox")).toMatch(/^0 0 288 /));
+    const parts = (axis: string) => Array.from(container.querySelectorAll('[data-role="' + axis + '"] tspan'), el => el.textContent);
+    expect(parts("category-axis")).toEqual(["WALS 81A", "主导语序"]);
+    expect(parts("x-axis").join("")).toBe(chart.y_label);
+    expect(parts("x-axis").at(-1)).toContain("（%）");
+    expect(container.querySelector('svg [aria-pressed="true"] [data-selection-outline]')).toBeTruthy();
+  } finally {
+    width.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("annotates a single member-bound point with the plotted value and its declared unit", async () => {
   vi.mocked(codeApi.view).mockResolvedValue({
     ...value,
