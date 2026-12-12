@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -303,6 +304,38 @@ it("keeps missing and undefined counts attached to the actual supplied distribut
   expect(screen.getByText(/有效原对象 7/)).toBeTruthy();
 });
 
+it("labels only shared scopes once and keeps focus when choosing a tool and returning", async () => {
+  const editor = (scope: string) => (
+    <TransformEditor
+      numeric
+      codes={[]}
+      busy={false}
+      execute={vi.fn()}
+      inputs={[
+        { id: "a", name: "同名指标", numeric: true, scopeLabel: "全部来源" },
+        { id: "b", name: "同名指标", numeric: true, scopeLabel: scope },
+      ]}
+    />
+  );
+  const { rerender } = render(editor("全部来源"));
+  const inputs = within(screen.getByLabelText("加工输入"));
+  expect(inputs.getAllByText("全部来源")).toHaveLength(1);
+  rerender(editor("排除 Tupian"));
+  expect(inputs.getByText("全部来源").parentElement?.textContent).toContain(
+    "同名指标",
+  );
+  expect(inputs.getByText("排除 Tupian").parentElement?.textContent).toContain(
+    "同名指标",
+  );
+  const firstTool = () => screen.getByRole("button", { name: /^公式/ });
+  fireEvent.click(firstTool());
+  const picker = screen.getByLabelText("加工工具");
+  await waitFor(() => expect(document.activeElement).toBe(picker));
+  fireEvent.change(picker, { target: { value: "" } });
+  await waitFor(() => expect(document.activeElement).toBe(firstTool()));
+  expect(screen.queryByLabelText("加工公式")).toBeNull();
+});
+
 it("builds a multi-input arithmetic formula with named tokens and shares the exact semantic method", () => {
   const execute = vi.fn(),
     change = vi.fn(),
@@ -323,14 +356,17 @@ it("builds a multi-input arithmetic formula with named tokens and shares the exa
   );
   expect(screen.getByLabelText("加工输入").textContent).toContain("人口");
   expect(screen.getByRole("button", { name: "降维" })).toBeTruthy();
+  expect(screen.queryByLabelText("加工工具")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /公式.*输入代号/ }));
+  expect(screen.getByText("请输入公式。")).toBeTruthy();
   expect(screen.getByLabelText("加工工具")).toHaveProperty("value", "formula");
   expect(screen.queryByRole("img")).toBeNull();
   expect(
     screen
-      .getByRole("button", { name: "生成并存入材料架" })
-      .compareDocumentPosition(screen.getByLabelText("加工公式")) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
+      .getByLabelText("加工公式")
+      .compareDocumentPosition(
+        screen.getByRole("button", { name: "生成并存入材料架" }),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(screen.getByLabelText("加工公式")).toHaveProperty("value", "");
   expect(change).not.toHaveBeenCalled();
@@ -355,6 +391,7 @@ it("builds a multi-input arithmetic formula with named tokens and shares the exa
   fireEvent.drop(screen.getByLabelText("加工公式"), {
     dataTransfer: { getData: () => "x2" },
   });
+  expect(screen.queryByText("请输入公式。")).toBeNull();
   expect(screen.getByLabelText("加工公式")).toHaveProperty(
     "value",
     " x1 /  x2",
@@ -381,9 +418,7 @@ it("offers named numeric functions and explicit weighted composite input rows", 
       inputs={[{ id: "a", name: "甲", numeric: true }]}
     />,
   );
-  fireEvent.change(screen.getByLabelText("加工工具"), {
-    target: { value: "numeric" },
-  });
+  fireEvent.click(screen.getByRole("button", { name: /^对数尺度/ }));
   expect(
     Array.from(
       (screen.getByLabelText("对数底数") as HTMLSelectElement).options,
@@ -398,15 +433,21 @@ it("offers named numeric functions and explicit weighted composite input rows", 
     function: "log10",
   });
   fireEvent.click(screen.getByRole("button", { name: "指标构造" }));
-  fireEvent.change(screen.getByLabelText("加工工具"), {
-    target: { value: "composite" },
-  });
+  fireEvent.click(screen.getByRole("button", { name: /^复合指标/ }));
   fireEvent.change(screen.getByLabelText("组合方式"), {
     target: { value: "weighted_mean" },
   });
   fireEvent.change(screen.getByLabelText("权重 甲"), {
+    target: { value: "0" },
+  });
+  expect(screen.getByText(/权重不能为负/)).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "生成并存入材料架" }),
+  ).toHaveProperty("disabled", true);
+  fireEvent.change(screen.getByLabelText("权重 甲"), {
     target: { value: "2" },
   });
+  expect(screen.queryByText(/权重不能为负/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "生成并存入材料架" }));
   expect(execute.mock.calls.at(-1)![0].method).toEqual({
     kind: "composite",
@@ -427,9 +468,7 @@ it("clears incompatible parameters when switching bin and composite methods", ()
       inputs={[{ id: "a", name: "甲", numeric: true }]}
     />,
   );
-  fireEvent.change(screen.getByLabelText("加工工具"), {
-    target: { value: "bin" },
-  });
+  fireEvent.click(screen.getByRole("button", { name: /^明确阈值分组/ }));
   expect(screen.queryByLabelText("分箱方法")).toBeNull();
   expect(
     (
@@ -438,6 +477,10 @@ it("clears incompatible parameters when switching bin and composite methods", ()
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
+  fireEvent.change(screen.getByLabelText("切点（逗号分隔）"), {
+    target: { value: "2, 2" },
+  });
+  expect(screen.getByText(/切点，数值不能重复/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText("切点（逗号分隔）"), {
     target: { value: "2, 8" },
   });
@@ -457,9 +500,7 @@ it("clears incompatible parameters when switching bin and composite methods", ()
     ).disabled,
   ).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "指标构造" }));
-  fireEvent.change(screen.getByLabelText("加工工具"), {
-    target: { value: "composite" },
-  });
+  fireEvent.click(screen.getByRole("button", { name: /^复合指标/ }));
   fireEvent.change(screen.getByLabelText("组合方式"), {
     target: { value: "weighted_mean" },
   });
@@ -555,9 +596,7 @@ it.each([
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "降维" }));
-    fireEvent.change(screen.getByLabelText("加工工具"), {
-      target: { value: "reduction" },
-    });
+    fireEvent.click(screen.getByRole("button", { name: /^降维 / }));
     expect(execute).not.toHaveBeenCalled();
     expect(change).toHaveBeenLastCalledWith(
       expect.any(String),

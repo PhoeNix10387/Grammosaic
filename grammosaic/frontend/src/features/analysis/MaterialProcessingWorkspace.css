@@ -13,6 +13,11 @@
   max-inline-size: 1040px;
 }
 
+.material-processing-page > .material-processing-workspace:has(.transform-command-bar) {
+  padding-block-end: 0;
+  scroll-padding-block-end: 124px;
+}
+
 .material-processing-workspace > .read-feedback:empty {
   display: none;
 }
@@ -68,56 +73,45 @@
 }
 
 .material-processing-inputs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: var(--space-inline) var(--space-section);
+  max-block-size: 24vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
   margin: 0;
   padding: 0;
   list-style: none;
+  font-size: var(--text-title);
+  font-weight: 500;
 }
-
-.material-processing-inputs li {
-  padding: 3px 8px;
-  border: 1px solid var(--line, #d9dfda);
-  border-radius: 8px;
-}
-
-.material-processing-scope-context,
 .material-processing-scope-save {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-inline);
 }
-
+.material-processing-scope-save > p {
+  flex: 1 1 18rem;
+  margin-inline-end: auto;
+}
 .material-processing-scope-context > p,
 .material-processing-scope-save > p {
+  margin-block: 4px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-control);
+  overflow-wrap: anywhere;
+}
+.material-processing-workspace p[role="alert"] {
   margin: 0;
-  color: var(--text-muted);
-  font-size: var(--text-small);
+  padding: var(--space-related);
+  color: var(--color-danger);
+  background: var(--color-surface-soft);
+  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
 }
 
-/* Keep editing surfaces bounded and readable without affecting result readers. */
-.material-processing-workspace > .transform-editor > .transform-inputs {
-  margin-bottom: 16px;
-}
-.material-processing-workspace > .transform-editor > .transform-command-bar {
-  gap: 12px 16px;
-  padding: 14px 0;
-  border-block-end: 1px solid var(--color-border);
-}
-.material-processing-workspace .transform-command-bar > label:first-of-type {
-  flex: 1 1 13rem;
-}
-.material-processing-workspace .transform-command-bar select {
-  min-width: 0;
-  flex: 1;
-}
-.material-processing-workspace
-  > .transform-editor
-  > .transform-estimation-context {
-  padding-block: 8px;
-}
 .material-processing-workspace > .transform-editor > .category-merge-workbench {
   gap: 24px;
   margin-top: 16px;
@@ -125,10 +119,6 @@
 .material-processing-workspace .category-merge-picker,
 .material-processing-workspace .category-targets {
   gap: 12px;
-}
-.material-processing-workspace .category-column-heading {
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--color-border);
 }
 .material-processing-workspace .category-merge-option {
   min-height: 52px;
@@ -141,17 +131,10 @@
   padding: 14px;
   gap: 12px;
 }
-.material-processing-workspace .transform-draft-status {
-  margin-top: 16px;
-  color: var(--color-text-secondary);
-}
 @container (max-width: 720px) {
   .material-processing-workspace
     > .transform-editor
     > .category-merge-workbench {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .material-processing-workspace .transform-command-bar > label {
-    flex-basis: 13rem;
   }
 }

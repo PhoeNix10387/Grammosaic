@@ -10,7 +10,13 @@ import { CodeRunReading } from "../code/CodeRunsPanel";
 import { Modal } from "../../shared/Modal";
 import { ProcessingControls } from "./ProcessingControls";
 import { Icon } from "../../shared/Icon";
-import { useEffect, useState, type CSSProperties, type DragEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent,
+} from "react";
 import { workspaceApi } from "../../shared/api/workspace";
 import { useRelationshipRead } from "./useRelationships";
 import { ReadFeedback } from "../../shared/ReadFeedback";
@@ -319,15 +325,6 @@ export function TransformEditor({
     );
     event.dataTransfer.effectAllowed = "move";
   };
-  const groupsValid =
-    groups.length > 0 &&
-    groups.every(
-      (group) =>
-        group.name.trim() &&
-        group.members.length > 0 &&
-        group.members.every((id) => codes.some((code) => code.ID === id)),
-    ) &&
-    new Set(groups.map((group) => group.name.trim())).size === groups.length;
   const [basis] = useState<"variable" | "common_sample">(
     restored?.basis ?? initialDraft?.estimation_basis ?? "variable",
   );
@@ -387,6 +384,12 @@ export function TransformEditor({
   const serialized = JSON.stringify(semanticDraft);
   const alreadySaved = !!savedRequest && serialized === savedRequest;
 
+  const tools = useRef<HTMLDivElement>(null);
+  const commonScope = inputs.every(
+    (input) => input.scopeLabel === inputs[0]?.scopeLabel,
+  )
+    ? inputs[0]?.scopeLabel
+    : undefined;
   const chooseOperation = (kind: string) => {
     const defaults: Record<string, TransformRequest["method"]> = {
       reduction: { kind: "reduction", algorithm: reductionAlgorithm },
@@ -411,6 +414,16 @@ export function TransformEditor({
       composite: { kind: "composite", mode: "mean", unit: unit ?? "" },
     };
     setMethod(defaults[kind]);
+    if (inputs.length && (!operation || !kind)) {
+      // The list and the compact picker replace each other.
+      requestAnimationFrame(() =>
+        tools.current
+          ?.querySelector<HTMLElement>(
+            ".transform-tool select, .transform-start button",
+          )
+          ?.focus(),
+      );
+    }
     if (kind === "category_merge" && !groups.length) addGroup();
   };
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -418,29 +431,64 @@ export function TransformEditor({
     inputs[0]?.id ?? "",
   );
   const distribution = source?.descriptive?.variables[0];
-  const methodValid =
-    !!actualMethod &&
-    (!reductionOnly || actualMethod.kind === "reduction") &&
-    finiteParameters(actualMethod) &&
-    (actualMethod.kind !== "reduction" ||
-      (inputs.length >= 2 && actualMethod.algorithm === reductionAlgorithm)) &&
-    (operation !== "category_merge" || groupsValid) &&
-    (actualMethod.kind !== "formula" || !!actualMethod.expression.trim()) &&
-    (actualMethod.kind !== "binary" ||
-      actualMethod.selected_codes.length > 0) &&
-    (actualMethod.kind !== "bin" ||
-      (!!actualMethod.cutpoints.length &&
-        actualMethod.cutpoints.every(
+  function draftIssue() {
+    if (!actualMethod) return;
+    if (reductionOnly && actualMethod.kind !== "reduction")
+      return "请选择降维工具。";
+    if (
+      actualMethod.kind === "reduction" &&
+      (inputs.length < 2 || actualMethod.algorithm !== reductionAlgorithm)
+    ) {
+      return "请核对输入类型，并为至少两项输入重新选择降维方法。";
+    }
+    if (actualMethod.kind === "category_merge") {
+      if (!groups.length) return "请先新建目标类别。";
+      if (groups.some((group) => !group.name.trim()))
+        return "请填写每个目标类别的名称。";
+      if (
+        new Set(groups.map((group) => group.name.trim())).size !== groups.length
+      )
+        return "目标类别的名称不能重复。";
+      if (
+        groups.some(
+          (group) =>
+            !group.members.length ||
+            group.members.some((id) => !codes.some((code) => code.ID === id)),
+        )
+      ) {
+        return "每个目标类别至少需要一个有效的原类别。";
+      }
+    }
+    if (actualMethod.kind === "formula" && !actualMethod.expression.trim())
+      return "请输入公式。";
+    if (actualMethod.kind === "binary" && !actualMethod.selected_codes.length)
+      return "请选择至少一个事件类别。";
+    if (
+      actualMethod.kind === "bin" &&
+      (!actualMethod.cutpoints.length ||
+        !actualMethod.cutpoints.every(
           (value, i, array) =>
             Number.isFinite(value) && (i === 0 || value > array[i - 1]),
-        ))) &&
-    (actualMethod.kind !== "composite" ||
-      actualMethod.mode !== "weighted_mean" ||
-      (!!actualMethod.weights?.length &&
-        actualMethod.weights.every(
+        ))
+    )
+      return "请按从小到大的顺序输入切点，数值不能重复。";
+    if (
+      actualMethod.kind === "composite" &&
+      actualMethod.mode === "weighted_mean" &&
+      (!actualMethod.weights?.length ||
+        !actualMethod.weights.every(
           (value) => Number.isFinite(value) && value >= 0,
-        ) &&
-        actualMethod.weights.some((value) => value > 0)));
+        ) ||
+        !actualMethod.weights.some((value) => value > 0))
+    )
+      return "权重不能为负，至少一项须大于 0。";
+    if (!finiteParameters(actualMethod))
+      return actualMethod.kind === "category_score"
+        ? "请为每个类别填写有效分数。"
+        : "请填写有效的数值参数。";
+  }
+  const issue = draftIssue();
+  const methodValid = !!actualMethod && !issue;
   useEffect(() => {
     if (semanticDraft && methodValid) onDraftChange?.(semanticDraft);
   }, [serialized, methodValid, onDraftChange]);
@@ -476,141 +524,124 @@ export function TransformEditor({
       disabled={busy}
     >
       {!!inputs.length && (
-        <div className="transform-inputs" aria-label="加工输入" data-single={inputs.length === 1 || undefined}>
-          {inputs.map((input, i) => (
-            <span key={input.id}>
-              <small className="transform-input-key">x{i + 1}</small>
-              <span className="transform-input-caption">
-                <strong>{input.name}</strong>
-                {(input.scopeLabel || input.unit) && (
-                  <small>
-                    {[input.scopeLabel, input.unit].filter(Boolean).join(" · ")}
-                  </small>
+        <section className="transform-inputs" aria-label="加工输入">
+          <div className="transform-input-heading">
+            <strong>加工输入 · {inputs.length} 项</strong>
+            {commonScope && <span>{commonScope}</span>}
+          </div>
+          <div className="transform-input-list">
+            {inputs.map((input, i) => (
+              <div key={input.id}>
+                <span className="transform-input-key">x{i + 1}</span>
+                <div className="transform-input-caption">
+                  <strong>{input.name}</strong>
+                  {((!commonScope && input.scopeLabel) || input.unit) && (
+                    <small>
+                      {[!commonScope && input.scopeLabel, input.unit]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                  )}
+                </div>
+                {onRemoveInput && inputs.length > 1 && (
+                  <button
+                    type="button"
+                    aria-label={`移除加工输入 ${input.name}`}
+                    onClick={() => onRemoveInput(input.id)}
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
                 )}
-              </span>
-              {onRemoveInput && inputs.length > 1 && (
-                <button
-                  type="button"
-                  aria-label={`移除加工输入 ${input.name}`}
-                  onClick={() => onRemoveInput?.(input.id)}
-                >
-                  ×
-                </button>
-              )}
-            </span>
-          ))}
-        </div>
-      )}
-      {!reductionOnly && (
-        <div
-          className="view-segment transform-families"
-          role="group"
-          aria-label="加工方法类别"
-        >
-          {[
-            ["category", "类别整理"],
-            ["numeric", "测量表示"],
-            ["combine", "指标构造"],
-            ["reduction", operationLabel.reduction],
-          ]
-            .filter(
-              ([id]) =>
-                id === "combine" ||
-                (id === "reduction" && inputs.length >= 2) ||
-                (inputs.length <= 1 &&
-                  ((id === "numeric" && numeric) ||
-                    (id === "category" && !numeric))),
-            )
-            .map(([id, label]) => (
-              <button
-                type="button"
-                key={id}
-                aria-pressed={activeFamily === id}
-                onClick={() => {
-                  if (activeFamily !== id) {
-                    setFamily(id as TransformFamily);
-                    setMethod(undefined);
-                  }
-                }}
-              >
-                {label}
-              </button>
+              </div>
             ))}
-        </div>
-      )}
-      <div className="transform-parameter-bar transform-command-bar">
-        {!inputs.length && (
-          <strong>
-            {sourceName}
-            {unit ? ` · ${unit}` : ""}
-          </strong>
-        )}
-        <label>
-          加工工具
-          <select
-            aria-label="加工工具"
-            value={operation}
-            onChange={(e) => chooseOperation(e.target.value)}
-          >
-            <option value="">加工…</option>
-            {operations.map((kind) => (
-              <option key={kind} value={kind}>
-                {operationLabel[kind]}
-              </option>
-            ))}
-          </select>
-        </label>
-        {operation && (
-          <>
-            <label>
-              产物名称
-              <input
-                aria-label="产物名称"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </label>
-          </>
-        )}
-        {operation && !alreadySaved && (
-          <button
-            className={serialized === calculatedRequest ? undefined : "primary"}
-            title={
-              operation === "reduction"
-                ? "保存降维计算，再选择要保存为材料的成分"
-                : "生成独立变量，参数固定，保留原变量，不自动采用"
-            }
-            type="button"
-            disabled={!methodValid}
-            onClick={() => semanticDraft && execute(semanticDraft)}
-          >
-            {operation === "reduction"
-              ? generating
-                ? "正在计算降维…"
-                : serialized === calculatedRequest
-                  ? "重新计算降维"
-                  : "计算降维"
-              : generating
-                ? "正在生成…"
-                : "生成并存入材料架"}
-          </button>
-        )}
-      </div>
-      {!operation && !!inputs.length && (
-        <section className="transform-start" aria-label="选择加工工具">
-          <p>想怎样处理这{inputs.length}项输入？</p>
-          {operations.map((kind) => (
-            <button key={kind} type="button" onClick={() => chooseOperation(kind)}>
-              <strong>{operationLabel[kind]}</strong>
-              <span>{kind === "formula" && inputs.length === 1
-                ? "用 x1 表示输入，例如用 x1 * 100 换算比例。"
-                : operationHints[kind]}</span>
-              <Icon name="chevron-right" size={16} />
-            </button>
-          ))}
-          <small>选择工具后可先编辑参数。生成的变量单独存入材料架，保留原始输入。</small>
+          </div>
         </section>
       )}
+      <div className="transform-tools" ref={tools}>
+        <div className="transform-methods">
+          {!reductionOnly && (
+            <div
+              className="view-segment transform-families"
+              role="group"
+              aria-label="加工方法类别"
+            >
+              {[
+                ["category", "类别整理"],
+                ["numeric", "测量表示"],
+                ["combine", "指标构造"],
+                ["reduction", operationLabel.reduction],
+              ]
+                .filter(
+                  ([id]) =>
+                    id === "combine" ||
+                    (id === "reduction" && inputs.length >= 2) ||
+                    (inputs.length <= 1 &&
+                      ((id === "numeric" && numeric) ||
+                        (id === "category" && !numeric))),
+                )
+                .map(([id, label]) => (
+                  <button
+                    type="button"
+                    key={id}
+                    aria-pressed={activeFamily === id}
+                    onClick={() => {
+                      if (activeFamily !== id) {
+                        setFamily(id as TransformFamily);
+                        setMethod(undefined);
+                      }
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+            </div>
+          )}
+          {!inputs.length && (
+            <strong>
+              {sourceName}
+              {unit ? ` · ${unit}` : ""}
+            </strong>
+          )}
+          {(!inputs.length || operation) && (
+            <label className="transform-tool">
+              加工工具
+              <select
+                aria-label="加工工具"
+                value={operation}
+                onChange={(e) => chooseOperation(e.target.value)}
+              >
+                <option value="">选择加工工具…</option>
+                {operations.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {operationLabel[kind]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        {!operation && !!inputs.length && (
+          <section className="transform-start" aria-label="选择加工工具">
+            <h3>选择加工工具</h3>
+            {operations.map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                onClick={() => chooseOperation(kind)}
+              >
+                <strong>{operationLabel[kind]}</strong>
+                <span>
+                  {kind === "formula" && inputs.length === 1
+                    ? "用 x1 表示输入，例如用 x1 * 100 换算比例。"
+                    : operationHints[kind]}
+                </span>
+                <Icon name="chevron-right" size={16} />
+              </button>
+            ))}
+            <small>新变量将单独存入材料架，原始输入保持不变。</small>
+          </section>
+        )}
+      </div>
       {operation && (
         <>
           <div className="transform-estimation-context">
@@ -630,6 +661,16 @@ export function TransformEditor({
             >
               加工规则与范围
             </button>
+            {operation !== "category_merge" && (
+              <button
+                className="text-button"
+                type="button"
+                aria-expanded={sourceOpen}
+                onClick={() => setSourceOpen(!sourceOpen)}
+              >
+                原分布
+              </button>
+            )}
           </div>
           {helpOpen && (
             <aside className="transform-help" aria-label="加工规则与范围说明">
@@ -640,6 +681,53 @@ export function TransformEditor({
                   : "只处理有效原观察，缺失不插补；无定义或非有限计算结果单独计数。估计参数生成后固定，改变观察范围不会重估。"}
               <p>计算范围：{scopeLabel}</p>
             </aside>
+          )}
+          {operation !== "category_merge" && sourceOpen && (
+            <section className="transform-source-reading">
+              {inputs.length > 1 && (
+                <label>
+                  分布预览轴
+                  <select
+                    aria-label="查看原输入分布"
+                    value={distributionInput}
+                    onChange={(event) =>
+                      setDistributionInput(event.target.value)
+                    }
+                  >
+                    {inputs.map((input) => (
+                      <option key={input.id} value={input.id}>
+                        {input.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <TransformDistribution
+                value={
+                  inputs.length > 1
+                    ? (sources?.[distributionInput]?.descriptive
+                        ?.variables[0] ??
+                      source?.descriptive?.variables.find(
+                        (value) => value.variable_id === distributionInput,
+                      ))
+                    : distribution
+                }
+                label={
+                  inputs.length > 1
+                    ? `原分布 · ${inputs.find((input) => input.id === distributionInput)?.name}`
+                    : "原分布"
+                }
+                unit={
+                  inputs.length > 1
+                    ? (sources?.[distributionInput]?.variables[0]?.measurement
+                        ?.value_domain.unit ??
+                      source?.variables.find(
+                        (value) => value.variable_id === distributionInput,
+                      )?.measurement?.value_domain.unit)
+                    : unit
+                }
+              />
+            </section>
           )}
           {operation === "category_merge" && (
             <div className="category-merge-workbench">
@@ -876,65 +964,45 @@ export function TransformEditor({
               inputs={inputs}
             />
           )}
-          {operation !== "category_merge" && (
-            <div className="transform-reading-tools">
-              <button
-                className="text-button"
-                type="button"
-                aria-expanded={sourceOpen}
-                onClick={() => setSourceOpen(!sourceOpen)}
-              >
-                原分布
-              </button>
-            </div>
-          )}
-          {operation !== "category_merge" && sourceOpen && (
-            <section className="transform-source-reading">
-              {inputs.length > 1 && (
-                <label>
-                  分布预览轴
-                  <select
-                    aria-label="查看原输入分布"
-                    value={distributionInput}
-                    onChange={(event) =>
-                      setDistributionInput(event.target.value)
-                    }
-                  >
-                    {inputs.map((input) => (
-                      <option key={input.id} value={input.id}>
-                        {input.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              <TransformDistribution
-                value={
-                  inputs.length > 1
-                    ? (sources?.[distributionInput]?.descriptive
-                        ?.variables[0] ??
-                      source?.descriptive?.variables.find(
-                        (value) => value.variable_id === distributionInput,
-                      ))
-                    : distribution
-                }
-                label={
-                  inputs.length > 1
-                    ? `原分布 · ${inputs.find((input) => input.id === distributionInput)?.name}`
-                    : "原分布"
-                }
-                unit={
-                  inputs.length > 1
-                    ? (sources?.[distributionInput]?.variables[0]?.measurement
-                        ?.value_domain.unit ??
-                      source?.variables.find(
-                        (value) => value.variable_id === distributionInput,
-                      )?.measurement?.value_domain.unit)
-                    : unit
-                }
+          <div className="transform-command-bar">
+            <label>
+              产物名称
+              <input
+                aria-label="产物名称"
+                placeholder="可选"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
               />
-            </section>
-          )}
+            </label>
+            {!alreadySaved && (
+              <button
+                className={
+                  serialized === calculatedRequest ? undefined : "primary"
+                }
+                title={
+                  operation === "reduction"
+                    ? "保存降维计算，再选择要保存为材料的成分"
+                    : "生成独立变量，参数固定，保留原变量，不自动采用"
+                }
+                type="button"
+                disabled={!methodValid}
+                onClick={() => semanticDraft && execute(semanticDraft)}
+              >
+                {operation === "reduction"
+                  ? generating
+                    ? "正在计算降维…"
+                    : serialized === calculatedRequest
+                      ? "重新计算降维"
+                      : "计算降维"
+                  : generating
+                    ? "正在生成…"
+                    : "生成并存入材料架"}
+              </button>
+            )}
+            <small className="transform-draft-status" aria-live="polite">
+              {issue}
+            </small>
+          </div>
         </>
       )}
     </fieldset>

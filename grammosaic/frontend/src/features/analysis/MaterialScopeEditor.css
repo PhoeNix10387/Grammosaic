@@ -1,33 +1,35 @@
 .material-scope-editor {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--space);
 }
 .material-scope-editor fieldset {
   flex: 1 1 340px;
   min-width: 0;
   margin: 0;
-  padding: 6px 8px 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
+  padding: 0;
+  border: 0;
 }
-.material-scope-editor fieldset:only-child {
-  max-inline-size: 680px;
+.material-scope-editor legend {
+  padding: 0;
+  margin-block-end: var(--space-inline);
+  font-size: var(--text-title);
+  font-weight: 500;
 }
 .material-scope-editor p {
   margin: 6px 0 0;
-  font-size: var(--text-small);
-  color: var(--text-muted);
+  font-size: var(--text-control);
+  color: var(--color-text-secondary);
 }
 .material-scope-list-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 6px;
+  gap: var(--space-inline);
+  margin-bottom: var(--space-related);
 }
 .material-scope-list-tools > :is(select, input, button) {
   padding-block: 4px;
-  font-size: var(--text-small);
+  font-size: var(--text-control);
 }
 .material-scope-list-tools select {
   max-width: 100%;
@@ -41,7 +43,7 @@
   flex: none;
 }
 .material-scope-list {
-  max-height: 330px;
+  max-height: clamp(200px, 36vh, 460px);
   overflow: auto;
   border: 1px solid var(--color-border);
   border-radius: 6px;
@@ -49,24 +51,29 @@
 .material-scope-choice,
 .material-scope-list-heading {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 6em 2.5em 2.5em;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 2.75rem 2.75rem;
   align-items: center;
   gap: 6px;
-  padding: 4px 7px;
-  font-size: var(--text-small);
+  padding: 7px var(--space-related);
+  font-size: var(--text-body);
 }
 .material-scope-list--all
   > :is(.material-scope-choice, .material-scope-list-heading) {
-  grid-template-columns: minmax(0, 1fr) 6em 2.5em;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 2.75rem;
 }
 .material-scope-list-heading {
   position: sticky;
   top: 0;
   z-index: 1;
+  font-size: var(--text-control);
+  color: var(--color-text-secondary);
   background: var(--color-surface-soft);
 }
-.material-scope-choice {
-  border-top: 1px solid var(--color-border);
+.material-scope-choice:is(:hover, :focus-within) {
+  background: var(--color-surface-soft);
+}
+.material-scope-choice:has(:checked) {
+  background: var(--color-selected-surface);
 }
 .material-scope-choice-name {
   display: flex;
@@ -76,13 +83,11 @@
   min-width: 0;
 }
 .material-scope-choice-name > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .material-scope-choice-name small {
-  color: var(--text-muted);
-  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-control);
 }
 .material-scope-list-heading > span:nth-child(2),
 .material-scope-choice > span:nth-child(2) {
@@ -101,5 +106,5 @@
   accent-color: var(--color-primary);
 }
 .material-scope-list > p {
-  padding: 0 7px 6px;
+  padding: var(--space-inline) var(--space-related) var(--space);
 }

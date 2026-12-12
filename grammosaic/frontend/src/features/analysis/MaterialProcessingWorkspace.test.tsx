@@ -224,9 +224,7 @@ it("preserves the input group and draft through failure, then shows the saved co
       onOpenMaterials={onOpenMaterials}
     />,
   );
-  fireEvent.change(await screen.findByLabelText("加工工具"), {
-    target: { value: "formula" },
-  });
+  fireEvent.click(await screen.findByRole("button", { name: /^公式 / }));
   fireEvent.change(screen.getByLabelText("加工公式"), {
     target: { value: "x1 + x2" },
   });
@@ -347,9 +345,7 @@ it("reports a saved calculation before any component save, and retries the origi
       onOpenMaterials={onOpenMaterials}
     />,
   );
-  fireEvent.change(await screen.findByLabelText("加工工具"), {
-    target: { value: "reduction" },
-  });
+  fireEvent.click(await screen.findByRole("button", { name: /^降维 / }));
   expect(workspaceApi.transformMaterials).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "计算降维" }));
   expect(
@@ -476,9 +472,7 @@ it("restores an unfinished transform instead of replacing it with a valid defaul
     onOpenMaterials: vi.fn(),
   };
   const view = render(<MaterialProcessingWorkspace {...props} />);
-  fireEvent.change(await screen.findByLabelText("加工工具"), {
-    target: { value: "affine" },
-  });
+  fireEvent.click(await screen.findByRole("button", { name: /^单位换算/ }));
   fireEvent.change(screen.getByLabelText("倍数"), { target: { value: "" } });
   fireEvent.change(screen.getByLabelText("产物名称"), {
     target: { value: "未完成加工" },
@@ -519,9 +513,7 @@ it("retains local editor controls on acknowledgement and reloads an external dra
     onOpenMaterials: vi.fn(),
   };
   const view = render(<MaterialProcessingWorkspace {...props} />);
-  fireEvent.change(await screen.findByLabelText("加工工具"), {
-    target: { value: "numeric" },
-  });
+  fireEvent.click(await screen.findByRole("button", { name: /^对数尺度/ }));
   fireEvent.click(screen.getByRole("button", { name: "原分布" }));
   view.rerender(<MaterialProcessingWorkspace {...props} draft={draft} />);
   expect(
