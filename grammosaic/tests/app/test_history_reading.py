@@ -7,6 +7,7 @@ from sqlalchemy import event as sql_event
 
 from grammosaic.app.storage import EventRow, MemoryRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
+from grammosaic.research.history_reading import _excerpt
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -14,6 +15,14 @@ from tests.fixtures.workspace import create, op
 def ok(response):
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_history_excerpts_keep_whole_measurements_and_artifact_names():
+    text = "点选 26.7 个百分点。抽样频率是 0.005%。See round_languages.csv. Next result."
+    assert _excerpt(text, "") == "点选 26.7 个百分点。"
+    assert _excerpt(text, "0.005") == "抽样频率是 0.005%。"
+    assert _excerpt(text, "round_languages.csv") == "See round_languages.csv."
+    assert _excerpt(text, "next") == "Next result."
 
 
 def test_normal_history_excludes_internal_worker_replies_and_operation_records(clients):

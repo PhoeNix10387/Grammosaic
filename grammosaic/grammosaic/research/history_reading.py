@@ -564,7 +564,9 @@ def _excerpt(text, query):
     text = text.strip()
     if not text:
         return None
-    paragraphs = re.split(r"\n\s*\n|(?<=[。！？.!?])\s*", text)
+    # Only split an ASCII full stop before whitespace. Periods inside a
+    # measurement or a saved filename are part of the original observation.
+    paragraphs = re.split(r"\n\s*\n|(?<=[。！？!?])\s*|(?<=\.)\s+", text)
     return next(
         (part.strip() for part in paragraphs if query and query in part.casefold()),
         paragraphs[0].strip(),
