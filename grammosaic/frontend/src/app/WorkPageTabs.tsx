@@ -145,8 +145,10 @@ export function WorkPageTabs({
                 }
                 size={16}
               />
-              {items.length > 1 && <small className="work-page-group">{group.title}</small>}
-              <span>{page.title.replace(/^(分析|资料|加工|结果) · /u, "")}</span>
+              {selected ? <>
+                {items.length > 1 && <small className="work-page-group">{group.title}</small>}
+                <span>{page.title.replace(/^(分析|资料|加工|结果) · /u, "")}</span>
+              </> : <span>{group.title}</span>}
             </button>
             {items.length > 1 && (
               <button

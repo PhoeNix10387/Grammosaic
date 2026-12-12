@@ -64,6 +64,14 @@ export function WorkspaceNavigation(props: Props) {
         aria-label="返回报告" title={"返回报告 · " + props.returnReport.title} onClick={props.returnReport.open}>
         <Icon name="arrow-left" size={16}/><span>返回报告</span>
       </button>}
+      {props.onResult && <button type="button" className="study-tool study-reply"
+        aria-label="查看新结果" title="查看新结果" onClick={props.onResult}>
+        <span role="status">新结果</span><Icon name="arrow-right" size={16}/>
+      </button>}
+      {props.onReply && <button type="button" className="study-tool study-reply"
+        aria-label="查看新回复" title="查看新回复" onClick={props.onReply}>
+        <span role="status">新回复</span><Icon name="reply" size={16}/>
+      </button>}
       <button className="study-tool workspace-follow" hidden={focused}
         aria-pressed={props.following} aria-label="跟随助手"
         title={props.following ? "正在跟随已保存的研究成果，点击暂停" : "返回最新成果并继续跟随"}
@@ -79,14 +87,6 @@ export function WorkspaceNavigation(props: Props) {
         <span>{focusLabel}</span>
       </button>
       {props.layout}
-      {props.onResult && <button type="button" className="study-tool study-reply"
-        aria-label="查看新结果" title="查看新结果" onClick={props.onResult}>
-        <span role="status">新结果</span><Icon name="arrow-right" size={16}/>
-      </button>}
-      {props.onReply && <button type="button" className="study-tool study-reply"
-        aria-label="查看新回复" title="查看新回复" onClick={props.onReply}>
-        <span role="status">新回复</span><Icon name="reply" size={16}/>
-      </button>}
       <button id="workspace-assistant-toggle" className="study-tool study-assistant"
         aria-label={props.onRecall ? "前往独立助手" : assistantOpen ? "收起助手" : "打开助手"}
         title={props.onRecall ? "前往独立助手" : assistantOpen ? "收起助手" : "打开助手"}

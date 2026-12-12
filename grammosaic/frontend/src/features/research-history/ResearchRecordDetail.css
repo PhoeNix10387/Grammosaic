@@ -1,6 +1,4 @@
 .research-record-detail {
-  --record-annotation-margin: var(--color-decoration-line);
-  --record-annotation-paper: var(--color-surface-soft);
   container-type: inline-size;
   color: var(--color-text);
   font-size: var(--text-reading);
@@ -86,12 +84,7 @@
 }
 
 .research-record-detail section[data-record-actor="user"] {
-  border-inline-start: 3px solid var(--record-annotation-margin);
-  background-image: linear-gradient(
-    to right,
-    var(--record-annotation-paper),
-    transparent 72px
-  );
+  background: var(--color-surface-soft);
 }
 
 .research-record-single > section[data-record-actor="user"] {
@@ -110,7 +103,6 @@
 }
 
 .research-record-version-current {
-  border-bottom-color: var(--color-primary);
   background: var(--color-selected-surface);
   color: var(--color-primary);
 }

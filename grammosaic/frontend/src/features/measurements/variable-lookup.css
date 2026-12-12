@@ -1,9 +1,8 @@
 .lookup-navigation {
   display: flex;
   flex: none;
-  gap: 20px;
-  padding: 0 var(--workbench-gutter);
-  border-bottom: 1px solid var(--color-border);
+  gap: var(--space-inline);
+  padding: 6px var(--workbench-gutter);
 }
 .lookup-navigation button, .lookup-sources button {
   display: inline-flex;
@@ -16,9 +15,14 @@
   font-size: 13px;
   padding: 0 2px;
 }
-.lookup-navigation button { min-height: 44px; }
+.lookup-navigation button {
+  min-height: 32px;
+  padding: 0 var(--space-related);
+  border-radius: var(--radius-control);
+}
+.lookup-navigation button:hover { background: var(--color-surface-soft); }
 .lookup-navigation [aria-pressed="true"] {
-  box-shadow: inset 0 -2px var(--color-primary);
+  background: var(--color-selected-surface);
   color: var(--color-primary);
   font-weight: 600;
 }
@@ -138,7 +142,7 @@
 }
 .lookup-list li.lookup-none { padding: 24px 4px; color: var(--color-text-secondary); }
 .lookup-list li:hover { background: var(--color-surface-soft); }
-.lookup-list li[data-selected] { background: var(--color-selected-surface); box-shadow: inset 3px 0 var(--color-primary); }
+.lookup-list li[data-selected] { background: var(--color-selected-surface); }
 .lookup-list input { width: 16px; height: 16px; min-height: 0; accent-color: var(--color-primary); cursor: pointer; }
 .lookup-list li > button {
   flex: 1;

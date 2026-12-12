@@ -8,6 +8,25 @@ const pages: WorkPage[] = [
   { id: "second", title: "变量探索 2", group: "materials", type: "变量探索" },
   { id: "analysis", title: "分析甲", group: "analyses" },
 ];
+it("shows the current work title and keeps background titles available when only the group is printed", () => {
+  const work: WorkPage[] = [
+    ...pages,
+    { id: "edit", title: "加工 · Order of Subject, Object and Verb", group: "processing" },
+  ];
+  const tabs = (active: string) =>
+    <WorkPageTabs pages={work} active={active} onSelect={vi.fn()} onClose={vi.fn()} />;
+  const view = render(tabs("overview"));
+  const labels = () => screen.getAllByRole("tab").map(tab => tab.textContent);
+  expect(labels()).toEqual(["变量", "加工", "分析"]);
+  const edit = screen.getByRole("tab", { name: work[3].title });
+  expect(edit.title).toBe(work[3].title);
+  view.rerender(tabs("edit"));
+  expect(labels()).toEqual(["变量", "Order of Subject, Object and Verb", "分析"]);
+  expect(edit.tabIndex).toBe(0);
+  fireEvent.click(screen.getByRole("button", { name: "切换变量页面" }));
+  expect(screen.getByRole("menuitem", { name: "变量探索 2" })).toBeTruthy();
+});
+
 it("groups open pages, opens menus without navigation, and restores menu focus", async () => {
   const select = vi.fn();
   render(

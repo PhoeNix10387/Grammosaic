@@ -106,7 +106,6 @@
 .relationship-stale {
   background: var(--color-selected-surface);
   padding: 10px 12px;
-  border-left: 3px solid var(--color-primary);
 }
 
 .relationship-runtime-entry {

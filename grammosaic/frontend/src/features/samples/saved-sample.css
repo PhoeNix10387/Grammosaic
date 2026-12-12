@@ -197,9 +197,12 @@
 button.sample-pair:hover, .sample-records tbody tr:hover { background: var(--color-surface-soft); }
 button.sample-pair[aria-pressed="true"], .sample-records tr[aria-selected="true"] {
   background: var(--color-selected-surface);
-  box-shadow: inset 3px 0 var(--color-primary);
 }
-button.sample-pair[aria-pressed="mixed"] { box-shadow: inset 3px 0 var(--color-emphasis); }
+button.sample-pair[aria-pressed="mixed"] {
+  background: var(--color-surface-soft);
+  outline: 1px dashed var(--color-emphasis);
+  outline-offset: -2px;
+}
 button.sample-pair:focus-visible { outline-offset: -3px; }
 .sample-records table { width: 100%; border-spacing: 0; white-space: nowrap; }
 .sample-records :is(td,th) { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--color-border); }

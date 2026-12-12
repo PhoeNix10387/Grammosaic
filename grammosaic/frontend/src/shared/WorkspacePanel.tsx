@@ -226,7 +226,7 @@ export function WorkspacePanel({
               <Icon name="panel-bottom" size={15}/>
             </button>}
           </div>}
-          {!floating && !fullPage && !questionMode && <button type="button" title="改为悬浮窗口"
+          {!floating && !fullPage && !questionMode && <button type="button" className="workspace-undock" title="改为悬浮窗口"
             aria-label={`悬浮${title}`} onClick={() => place("floating")}>
             <Icon name="undock" size={15} />
           </button>}

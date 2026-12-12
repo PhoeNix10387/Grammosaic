@@ -26,8 +26,9 @@
 }
 .markdown-reading blockquote {
   margin-inline: 0;
-  padding-left: 1em;
-  border-left: 3px solid var(--color-border);
+  padding: .5em 1em;
+  background: var(--color-surface-soft);
+  border-radius: var(--radius-control);
   color: var(--color-text-secondary);
 }
 .markdown-reading table {

@@ -150,7 +150,8 @@
 }
 .suggestion-adopted {
   padding: 6px 9px;
-  border-left: 2px solid var(--color-primary);
+  background: var(--color-selected-surface);
+  border-radius: var(--radius-control);
   margin: 4px 0;
   font-size: 11px;
 }

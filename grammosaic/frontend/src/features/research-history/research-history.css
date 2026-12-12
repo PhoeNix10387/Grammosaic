@@ -413,7 +413,6 @@
   text-align: left;
   font: inherit;
   border: 0;
-  border-left: 2px solid var(--color-border);
   background: var(--color-surface-soft);
   padding: 12px 16px;
   margin-bottom: 8px;
@@ -1024,10 +1023,6 @@
   font-weight: 600;
   line-height: 1.55;
   text-wrap: pretty;
-}
-.history-finding-path {
-  border-inline-start: 3px solid var(--color-primary);
-  padding-inline-start: 19px;
 }
 .history-finding-path article + article { border-top: 1px solid var(--color-decoration-line); padding-top: 16px; margin-top: 18px; }
 .history-finding-path h4 { margin: 0; font-size: 17px; line-height: 1.55; }

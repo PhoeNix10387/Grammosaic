@@ -198,7 +198,7 @@
 .picker-confirm blockquote {
   margin: 20px 0 0;
   padding: 12px 16px;
-  border-left: 3px solid #b2645a;
+  border-radius: var(--radius-control);
   background: #fbf5f3;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -234,7 +234,7 @@
 .modal.research-picker-dialog .modal-heading:has(.picker-imprint) h2 { font-size: 19px; }
 .picker-heading-actions { margin-left: auto; }
 .picker-heading-actions button { display: flex; align-items: center; gap: 5px; }
-.picker-row:has([aria-current="true"]) { box-shadow: inset 3px 0 var(--color-primary); }
+.picker-row:has([aria-current="true"]) { background: var(--color-selected-surface); }
 .picker-question-field textarea::placeholder { color: var(--color-text-secondary); font-size: 14px; }
 .picker-examples { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .picker-examples span { font-size: var(--text-small); color: var(--color-text-secondary); margin-right: 4px; }

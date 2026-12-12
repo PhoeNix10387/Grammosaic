@@ -428,7 +428,6 @@
   flex: 0 0 auto;
   gap: 4px;
   padding-block: 2px 4px;
-  border-bottom: 1px solid var(--color-border);
 }
 .bag-material-tabs button {
   flex: 1;

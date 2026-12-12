@@ -160,6 +160,15 @@
   min-height: 24px;
   border-radius: 6px;
 }
+/* These shortcuts duplicate the study bar's layout picker. Reserve their space
+   so the close and detach buttons stay put when the header receives focus. */
+@media (hover: hover) and (pointer: fine) {
+  #workspace-assistant.docked .workspace-panel-handle:not(:hover, :focus-within)
+    > :is(.workspace-panel-placement, .workspace-undock) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
 .workspace-panel-handle button:hover,
 .workspace-panel-handle button[aria-pressed="true"] {
   background: var(--color-selected-surface);

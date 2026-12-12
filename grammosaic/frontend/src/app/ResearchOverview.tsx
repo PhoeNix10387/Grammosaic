@@ -69,8 +69,8 @@ export function ResearchOverview({ question, catalog, delivery, error, retry, on
               </button></h3>
               {finding.summary && finding.summary !== finding.title && <p>{finding.summary}</p>}
               {finding.qualification && <p className="overview-qualification">{finding.qualification}</p>}
-              <EvidenceLinks evidence={finding.evidence} onOpen={onEvidence} />
               <div className="overview-foot">
+                <EvidenceLinks evidence={finding.evidence} onOpen={onEvidence} />
                 <button className="text-button" onClick={() => read(finding.id)}>阅读判断与限定 <Icon name="arrow-right" size={14} /></button>
                 {activities.filter(item => finding.activity_ids.includes(item.id)).map(item =>
                   <button key={item.id} className="text-button" onClick={() => onHistory({ activity_id: item.id })}>

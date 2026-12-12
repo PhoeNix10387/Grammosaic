@@ -1,9 +1,14 @@
 /* Shared design values */
 :root {
   --text-small: 12px;
+  --text-control: 13px;
   --text-body: 14px;
   --text-title: 15px;
   --text-reading: 14px;
+  --text-prose: 15px;
+  --text-section: 18px;
+  --leading-control: 1.5;
+  --leading-prose: 1.8;
   --research-reading-title-font: "Noto Serif SC", "Songti SC", SimSun, Georgia, serif;
   --research-reading-title-size: clamp(25px, 3.5cqi, 39px);
   --research-reading-inset: clamp(16px, 2.8cqi, 38px);
@@ -42,6 +47,9 @@
   --workbench-toolbar-height: 44px;
   --workbench-panel-padding: 14px;
   --space: 16px;
+  --space-inline: 8px;
+  --space-related: 12px;
+  --space-section: 24px;
   --control-height: 32px;
   --radius-control: 7px;
   --radius-panel: 12px;
@@ -52,5 +60,5 @@
   background: var(--color-page);
   font-synthesis: none;
   font-size: var(--text-body);
-  line-height: 1.5;
+  line-height: var(--leading-control);
 }

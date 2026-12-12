@@ -48,7 +48,6 @@
 .wide-scope-summary {
   padding: 0.65rem 0.8rem;
   background: var(--color-page);
-  border-left: 3px solid var(--color-primary);
 }
 .wide-scope-summary p {
   margin: 0.35rem 0;
