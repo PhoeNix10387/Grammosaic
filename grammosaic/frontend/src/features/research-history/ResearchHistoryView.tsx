@@ -532,7 +532,7 @@ function HistoryView({
               aria-pressed={mode === "overview" && !searching}
               onClick={overview}
             >
-              研究总览
+              研究脉络
             </button>
             <button
               aria-pressed={mode === "chronological" && !searching}
@@ -623,7 +623,7 @@ function HistoryView({
         className={`history-scroll${showGraph ? (showReader ? (readerLeft ? " with-local-reader reader-left" : " with-local-reader") : " is-overview-only") : ""}`}
       >
         {showGraph && (
-          <div className="history-overview" aria-label="研究总览画布">
+          <div className="history-overview" aria-label="研究脉络画布">
             <div className={showQuestionPath ? "history-path-scroll" : "history-canvas-container"}>
             {showQuestionPath && researchPath && <ResearchQuestionPath path={researchPath} onOpen={onOpen}
               onRead={id => readRelation(null, id)} additional={additionalWork} />}

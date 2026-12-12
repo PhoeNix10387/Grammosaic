@@ -1033,7 +1033,7 @@ it("distinguishes the turn's primary activity and other recorded memberships fro
 it("opens the overview for an ungrouped delivery without highlighting an unrelated activity", async () => {
   render(<ResearchHistoryView research="research" version="1" active path={path}
     arrival={{key: "first:1"}} onSelect={vi.fn()} onOpen={onOpen} />);
-  await waitFor(() => expect(screen.getByRole("button", {name: "研究总览"}).getAttribute("aria-pressed")).toBe("true"));
+  await waitFor(() => expect(screen.getByRole("button", {name: "研究脉络"}).getAttribute("aria-pressed")).toBe("true"));
   expect(document.querySelector(".history-arrival")).toBeNull();
 });
 
