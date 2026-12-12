@@ -9,7 +9,7 @@ export type TableExploration = {
   rows?: number[];
   glottocodeColumn?: string;
   memberUnit?: string;
-  groups?: Scope[];
+  groups?: (Scope & { color?: string })[];
   companion?: BoundTable;
   tableText?: string;
   label?: string;

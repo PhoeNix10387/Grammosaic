@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { NativeCodeView } from "./NativeCodeView";
@@ -69,7 +70,7 @@ it("plots actual table rows and selects only explicitly bound source rows", asyn
   expect(onObjects).toHaveBeenCalledWith([
     { visualization_id: "domain", keys: ["society:2"] },
   ]);
-  expect(screen.getByText(/所选对象 · 1 个/)).toBeTruthy();
+  expect(screen.getByText("原群组 · 群组")).toBeTruthy();
   const ask = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, ask, { once: true });
   fireEvent.click(screen.getByRole("button", {name: "询问助手"}));
@@ -460,6 +461,63 @@ it.each(["point_interval", "scatter", "line"] as const)(
     expect(point.getAttribute("r")).toBe(radius);
   },
 );
+it("previews legend groups without clearing selected marks or changing their colors", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue(value);
+  const reference = vi.fn();
+  render(<NativeCodeView run={run} artifact={artifact} onReference={reference} />);
+  const chart = await screen.findByRole("group", { name: "原比例" });
+  const legend = within(screen.getByRole("group", { name: "图例" }));
+  const group = legend.getByRole("group", { name: "two" });
+  const other = chart.querySelector('[data-source-row="4"]')!;
+  const color = other.querySelector("rect")!.getAttribute("fill");
+  const selected = screen.getByRole("button", { name: "A · two: 0.75" });
+  fireEvent.click(within(selected).getByText("0.75"));
+  expect(selected.getAttribute("aria-pressed")).toBe("true");
+  const count = reference.mock.calls.length;
+  fireEvent.pointerEnter(legend.getByRole("group", { name: "one" }));
+  expect(selected.hasAttribute("data-legend-muted")).toBe(false);
+  fireEvent.pointerEnter(group);
+  expect(other.getAttribute("data-legend-muted")).toBe("true");
+  expect(other.querySelector("rect")!.getAttribute("fill")).toBe(color);
+  fireEvent.pointerLeave(group);
+  expect(other.hasAttribute("data-legend-muted")).toBe(false);
+  fireEvent.focus(group);
+  fireEvent.click(group);
+  expect(other.hasAttribute("data-legend-muted")).toBe(true);
+  expect(selected.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.blur(group);
+  expect(other.hasAttribute("data-legend-muted")).toBe(false);
+  expect(reference).toHaveBeenCalledTimes(count);
+});
+
+it("carries the plotted series color and row IDs to geography and returns to the legend", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value, columns: [...value.columns, "glottocode"],
+    rows: value.rows.map((row, i) => [...row, "lang" + i]),
+  });
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    new Response(JSON.stringify({ records: 1, unidentified_records: 0, points: [],
+      topology: { languages: [], language_count: 1 }, source_rows_by_language: {} })),
+  );
+  try {
+    render(<NativeCodeView run={run} artifact={artifact} />);
+    const group = await screen.findByRole("button", {name: "查看two的地理与谱系分布"});
+    const color = group.querySelector("rect")!.getAttribute("fill");
+    fireEvent.keyDown(group, {key: "Enter"});
+    const picker = await screen.findByRole("group", {name: "分布范围"});
+    const option = within(picker).getByRole("button", { name: "two 1" });
+    expect(option.getAttribute("aria-pressed")).toBe("true");
+    const style = document.createElement("i").style;
+    style.background = color!;
+    expect(option.querySelector("i")!.style.background).toBe(style.background);
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual([7]);
+    fireEvent.click(screen.getByRole("button", {name: "← 返回图表"}));
+    await waitFor(() => expect(document.activeElement).toBe(group));
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
 it("shows declared groups in order even when a group has no rows", async () => {
   vi.mocked(codeApi.view).mockResolvedValue({
     ...value,
@@ -843,6 +901,7 @@ it.each([true, false])(
     try {
       render(<NativeCodeView run={run} artifact={artifact} />);
       await screen.findByRole("group", { name: "原比例" });
+      if (showLegend) fireEvent.focus(screen.getByRole("group", { name: "two" }));
       fireEvent.click(screen.getByRole("button", { name: "下载静态 SVG" }));
       expect(exported).toBeTruthy();
       const text = await new Promise<string>((resolve, reject) => {
@@ -854,6 +913,9 @@ it.each([true, false])(
       const svg = new DOMParser().parseFromString(text, "image/svg+xml");
       expect(svg.querySelector("parsererror")).toBeNull();
       expect(svg.documentElement.getAttribute("width")).toBe("800");
+      expect(svg.querySelector("[data-legend-muted]")).toBeNull();
+      expect([...svg.querySelectorAll('[data-role="bar-value"]')].map(n => n.textContent))
+        .toEqual(["0.25", "0.75"]);
       const legend = svg.querySelector('[aria-label="图例"]');
       expect(!!legend).toBe(showLegend);
       if (legend) {
@@ -926,7 +988,11 @@ it("opens an aggregate's saved population and carries only the requested subset 
     fireEvent.click(await screen.findByRole("button", {name: "A · two: 0.75"}));
     fireEvent.click(screen.getByRole("button", {name: "探索选区分布"}));
     await screen.findByText("3 种语言 · 范围内 3 条记录");
-    fireEvent.change(screen.getByRole("combobox", {name: "分布范围"}), {target: {value: "1"}});
+    const scope = within(screen.getByRole("group", {name: "分布范围"}));
+    const subset = scope.getByRole("button", {name: "异侧 2"});
+    expect(scope.getByRole("button", {name: "全部 3"}).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(subset);
+    expect(subset.getAttribute("aria-pressed")).toBe("true");
     await screen.findByText("2 种语言 · 范围内 2 条记录");
     expect(fetch.mock.lastCall?.[0]).toContain("/upstream/distribution/members.csv?glottocode_column=member_code");
     expect(JSON.parse(String(fetch.mock.lastCall?.[1]?.body))).toEqual([1, 5]);
@@ -978,7 +1044,7 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
     expect(await screen.findByRole("cell", {name: "third"})).toBeTruthy();
     expect(screen.queryByRole("cell", {name: "omitted"})).toBeNull();
     fireEvent.click(screen.getByRole("checkbox", {name: "选择第 3 条记录"}));
-    const explore = screen.getByRole("button", {name: "探索勾选的 1 条"});
+    const explore = screen.getByRole("button", {name: "探索所选分布"});
     geography.mockResolvedValueOnce(new Response(JSON.stringify({
       records: 1, unidentified_records: 0, points: [], topology: {languages: [], language_count: 1},
     })));
@@ -1003,7 +1069,8 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
     expect(attach.mock.lastCall?.[0].detail.references).toEqual([{
       kind: "code", run_id: "recent", artifact_name: "pairs.csv", row_indices: [0, 1],
     }]);
-    fireEvent.click(screen.getByRole("button", {name: "探索图中选区 · 2 条"}));
+    expect(screen.getAllByRole("button", {name: /^探索/})).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", {name: "探索成员分布"}));
     expect(await screen.findByText("1 种语言 · 范围内 2 条记录（记录单位为语言—社会配对）")).toBeTruthy();
     expect(geography.mock.lastCall?.[0]).toContain("/recent/distribution/pairs.csv");
     expect(JSON.parse(String(geography.mock.lastCall?.[1]?.body))).toEqual([0, 1]);

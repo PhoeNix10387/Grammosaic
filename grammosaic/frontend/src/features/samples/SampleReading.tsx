@@ -1,3 +1,4 @@
+import { Icon } from "../../shared/Icon";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { SamplePair, SampleTable } from "./sampleRecords";
 
@@ -15,11 +16,13 @@ export function PairReading({
   colors,
   direction,
   filter,
+  onReadPair,
 }: Selection & {
   pairs: SamplePair[];
   colors: Map<number, string>;
   direction: string;
   filter: (direction: string) => void;
+  onReadPair: () => void;
 }) {
   const directions = new Map<string, number>();
   for (const pair of pairs) {
@@ -27,6 +30,9 @@ export function PairReading({
     if (key) directions.set(key, (directions.get(key) ?? 0) + 1);
   }
   const visible = direction ? pairs.filter((p) => p.direction === direction) : pairs;
+  const chosen = selected.size === 2 && visible.find(pair =>
+    pair.sides.every(side => selected.has(side.row)),
+  );
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const selected = list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
@@ -47,6 +53,11 @@ export function PairReading({
             </button>
           ))}
         </div>
+        {chosen && (
+          <button type="button" className="sample-pair-source" onClick={onReadPair}>
+            <Icon name="table" size={14} /> 核对原行 {chosen.sides.map(side => side.row + 1).join("、")}
+          </button>
+        )}
         <span title={file}>配对依据 · {file}</span>
       </div>
       <div className="sample-pairs" ref={list}>
@@ -162,6 +173,7 @@ export function RecordReading({
             setPage(0);
           }}
         />
+        {search && <span role="status">匹配 {matches.length} 条</span>}
         <span title={file}>{file}</span>
         {count > 1 && (
           <div>

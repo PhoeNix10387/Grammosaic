@@ -44,6 +44,10 @@ const groupColors = [
   ...categoricalColors.filter((_, i) => i !== 2 && i !== 3),
 ];
 
+type SampleGroup = { label: string; rows: number[]; color?: string };
+const groupColor = (group: SampleGroup, index: number) =>
+  group.color ?? groupColors[index % groupColors.length];
+
 export function SavedSampleDistribution(props: Parameters<typeof Distribution>[0]) {
   // A different bound population cannot inherit a selection or a camera.
   return (
@@ -73,7 +77,7 @@ function Distribution({
   source?: SampleSource;
   companion?: BoundTable;
   tableText?: string;
-  groups?: { label: string; rows: number[] }[];
+  groups?: SampleGroup[];
   scopeLabel?: string;
   memberUnit?: string;
   contextReference?: ResearchObjectReference;
@@ -130,6 +134,13 @@ function Distribution({
   const clear = () => {
     setMode("dim");
     setChoice({ ids: [] });
+  };
+  const changeGroup = (next: string) => {
+    if (next === group) return;
+    clear();
+    setReading("space");
+    setDirection("");
+    setGroup(next);
   };
   const selectRows = (
     items: number[],
@@ -189,7 +200,7 @@ function Distribution({
       for (const row of g.rows) {
         const mixed = labels.has(row) && labels.get(row) !== g.label;
         labels.set(row, mixed ? "多组" : g.label);
-        colors.set(row, mixed ? plotColors.axis : groupColors[i % groupColors.length]);
+        colors.set(row, mixed ? plotColors.axis : groupColor(g, i));
       }
     });
     return { colors, labels };
@@ -238,6 +249,7 @@ function Distribution({
         colors={groupIndex.colors}
         direction={direction}
         filter={setDirection}
+        onReadPair={() => openRecords("selected")}
       />
     ) : reading === "members" && source ? (
       table.pending ? (
@@ -259,6 +271,8 @@ function Distribution({
         </p>
       )
     ) : undefined;
+  const inlineGroups = groups && groups.length <= 4 && groups.every(g => g.label.length <= 12);
+  const total = initialRows?.length ?? (groups && new Set(groups.flatMap(g => g.rows)).size);
   return (
     <section ref={preview.section} className="saved-sample" aria-label="样本分布">
       <header>
@@ -267,28 +281,29 @@ function Distribution({
           <h3>{selectedTitle || title}</h3>
           {sourceLabel !== (selectedTitle || title) && <span>{sourceLabel}</span>}
         </div>
-        {groups && (
-          <select
-            aria-label="分布范围"
-            value={group}
-            onChange={(event) => {
-              clear();
-              setReading("space");
-              setDirection("");
-              setGroup(event.target.value);
-            }}
-          >
+        {!!groups?.length && (inlineGroups ? (
+          <div className="sample-legend sample-group-picker" role="group" aria-label="分布范围">
+            <button type="button" aria-pressed={!scope} onClick={() => changeGroup("")}>
+              全部 <span>{total}</span>
+            </button>
+            {groups.map((g, i) => (
+              <button key={i} type="button" aria-pressed={scope === g}
+                onClick={() => changeGroup(String(i))}>
+                <i aria-hidden="true" style={{ background: groupColor(g, i) }} />
+                {g.label} <span>{g.rows.length}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <select aria-label="分布范围" value={group} onChange={event => changeGroup(event.target.value)}>
             <option value="">
-              {initialRows ? "全部所选成员" : "全部绘图记录"} ·{" "}
-              {initialRows?.length ?? new Set(groups.flatMap((g) => g.rows)).size}
+              {initialRows ? "全部所选成员" : "全部绘图记录"} · {total}
             </option>
             {groups.map((g, i) => (
-              <option key={i} value={i}>
-                {g.label} · {g.rows.length} 条
-              </option>
+              <option key={i} value={i}>{g.label} · {g.rows.length} 条</option>
             ))}
           </select>
-        )}
+        ))}
       </header>
 
       {read.pending && <p role="status">正在读取样本分布…</p>}
@@ -316,17 +331,16 @@ function Distribution({
               </button>
             )}
             <span ref={preview.readout} className="sample-preview" aria-hidden="true" />
-            <div className="sample-legend">
-              {groups?.map(
-                (g, i) =>
-                  (!scope || scope === g) && (
-                    <span key={i}>
-                      <i style={{ background: groupColors[i % groupColors.length] }} />
-                      {g.label} {g.rows.length}
-                    </span>
-                  ),
-              )}
-            </div>
+            {!inlineGroups && !!groups?.length && (
+              <div className="sample-legend" role="group" aria-label="分组图例">
+                {groups.map((g, i) => (!scope || scope === g) && (
+                  <span key={i}>
+                    <i aria-hidden="true" style={{ background: groupColor(g, i) }} />
+                    {g.label} {g.rows.length}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
           <SpatialWorkbench
             view={view}

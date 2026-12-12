@@ -87,6 +87,12 @@
   display: flex;
   flex: 0 0 auto;
 }
+.classification-toolbar button,
+.classification-more > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 .classification-toolbar button {
   padding: 3px;
   height: 32px;

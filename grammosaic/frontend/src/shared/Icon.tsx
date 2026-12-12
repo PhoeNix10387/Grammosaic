@@ -27,6 +27,8 @@ const paths = {
       <path d="m16 16 4.5 4.5" />
     </>
   ),
+  minus: <path d="M5 12h14" />,
+  home: <path d="M3 11 12 3l9 8M5 9v11h5v-6h4v6h5V9" />,
   plus: <path d="M12 5v14M5 12h14" />,
   close: <path d="m6 6 12 12M18 6 6 18" />,
   "chevron-left": <path d="m14 5-7 7 7 7" />,

@@ -78,7 +78,9 @@ it("opens the selected members from their source table and preserves their origi
   await screen.findByRole("cell", {name:"Third"});
   expect(screen.queryByText("Second")).toBeNull();
   expect(screen.getAllByRole("row")).toHaveLength(3);
-  expect(screen.getByRole("checkbox", {name:"选择第 3 条记录"})).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: "原行" })).toBeTruthy();
+  expect(screen.getByRole("checkbox", {name:"选择第 3 条记录"}).closest("label")?.textContent).toBe("3");
+  expect(screen.queryByRole("checkbox", {name:"选择第 2 条记录"})).toBeNull();
   const attach = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach, {once:true});
   fireEvent.click(screen.getByRole("button",{name:"引用全部 2 条"}));

@@ -1,3 +1,4 @@
+import { Icon } from "../../shared/Icon";
 import { navigateSpatialObjects, spatialObjectKeys } from "./spatialKeyboard";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { select } from "d3-selection";
@@ -724,7 +725,7 @@ export function ClassificationForest({
                 if (!tree && !sampleOverview) onFocusCrown?.(null, []);
               }}
             >
-              ⌂
+              <Icon name="home" size={15} />
             </button>
             <button
               type="button"
@@ -732,7 +733,7 @@ export function ClassificationForest({
               aria-label="分类树放大"
               onClick={() => zoom(1.25)}
             >
-              ＋
+              <Icon name="plus" size={15} />
             </button>
             <button
               type="button"
@@ -740,7 +741,7 @@ export function ClassificationForest({
               aria-label="分类树缩小"
               onClick={() => zoom(0.8)}
             >
-              −
+              <Icon name="minus" size={15} />
             </button>
             <button
               type="button"
@@ -752,12 +753,12 @@ export function ClassificationForest({
                 )
               }
             >
-              ⛶
+              <Icon name="expand" size={15} />
             </button>
             {sampleOverview && switchTree}
             <details className="classification-more">
               <summary aria-label="其他分类操作" title="其他分类操作">
-                ⋯
+                <Icon name="more" size={15} />
               </summary>
               <div>
                 {" "}

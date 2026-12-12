@@ -1,3 +1,4 @@
+import { Icon } from "../../shared/Icon";
 import { navigateSpatialObjects, spatialObjectKeys } from "./spatialKeyboard";
 import { formatNumber } from "../../shared/formatNumber";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -733,7 +734,7 @@ export function FrozenRecordMap({
           title="放大地图"
           onClick={() => scale(1.5)}
         >
-          ＋
+          <Icon name="plus" size={15} />
         </button>
         <button
           type="button"
@@ -741,7 +742,7 @@ export function FrozenRecordMap({
           title="缩小地图"
           onClick={() => scale(1 / 1.5)}
         >
-          −
+          <Icon name="minus" size={15} />
         </button>
         <button type="button" onClick={reset}>
           全球

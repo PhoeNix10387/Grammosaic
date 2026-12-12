@@ -40,7 +40,7 @@ export function CodeArtifactPreview({
   locateSelection?: boolean;
   visibleRowIndices?: number[];
   companion?: BoundTable;
-  groups?: {label: string; rows: number[]}[];
+  groups?: TableExploration["groups"];
   glottocodeColumn?: string | null;
   memberUnit?: string;
   onReference?: (reference: ResearchObjectReference | null) => void;
@@ -125,7 +125,7 @@ export function CodeArtifactPreview({
                   }, event.currentTarget);
                 } else setDistribution({path, rows, subset: !!chosen.length});
               }}>
-                {chosen.length ? `探索勾选的 ${chosen.length} 条` : visibleRows ? "探索成员分布" : "探索整表分布"}
+                {chosen.length ? "探索所选分布" : visibleRows ? "探索成员分布" : "探索整表分布"}
               </button>
             )}
             {!locateSelection && (
@@ -148,7 +148,7 @@ export function CodeArtifactPreview({
                     <ResearchElement
                       researchId={researchId!}
                       reference={selectedRows}
-                      label={`所选数表对象 · ${chosen.length} 条`}
+                      label={`已勾选 ${chosen.length} 条`}
                       detail="加入讨论"
                       onOpen={() => requestResearchAttachment(researchId!, selectedRows)}
                     />
@@ -163,7 +163,7 @@ export function CodeArtifactPreview({
                 </button>
               </>
             ) : (
-              <span>勾选记录后可直接询问助手。</span>
+              <span className="code-table-hint">勾选原行后可询问助手</span>
             )}
           </div>
         )}
@@ -173,7 +173,7 @@ export function CodeArtifactPreview({
               <tr>
                 {selectable && (
                   <th scope="col" className="code-table-select-column">
-                    选择
+                    原行
                   </th>
                 )}
                 {columns.map((cell, index) => (
@@ -202,19 +202,22 @@ export function CodeArtifactPreview({
                 >
                   {selectable && (
                     <td className="code-table-select-column">
-                      <input
-                        type="checkbox"
-                        disabled={invalidSelection}
-                        aria-label={`选择第 ${index + 1} 条记录`}
-                        checked={chosenRows.has(index)}
-                        onChange={(event) =>
-                          setSelected(
-                            event.target.checked
-                              ? [...chosen, index].sort((a, b) => a - b)
-                              : chosen.filter((value) => value !== index),
-                          )
-                        }
-                      />
+                      <label>
+                        <input
+                          type="checkbox"
+                          disabled={invalidSelection}
+                          aria-label={`选择第 ${index + 1} 条记录`}
+                          checked={chosenRows.has(index)}
+                          onChange={(event) =>
+                            setSelected(
+                              event.target.checked
+                                ? [...chosen, index].sort((a, b) => a - b)
+                                : chosen.filter((value) => value !== index),
+                            )
+                          }
+                        />
+                        <span>{index + 1}</span>
+                      </label>
                     </td>
                   )}
                   {row.map((cell, column) => (

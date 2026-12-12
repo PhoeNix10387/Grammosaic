@@ -121,10 +121,15 @@ it("links a verified pair to original rows, preserves spatial readers and attach
   fireEvent.click(screen.getByRole("button", { name: /Family.*Alpha.*Beta/ }));
   const ref = { kind: "code", run_id: "original", artifact_name: "members.csv", row_indices: [0, 2] };
   expect(onReference).toHaveBeenLastCalledWith(ref);
-  fireEvent.click(screen.getByRole("button", { name: "成员" }));
+  fireEvent.click(screen.getByRole("button", { name: "核对原行 3、1" }));
   const table = await screen.findByRole("table");
   expect(within(table).getAllByRole("checkbox")).toHaveLength(2);
   expect(screen.queryByText("excluded")).toBeNull();
+  const search = screen.getByRole("searchbox", { name: "查找原行" });
+  fireEvent.change(search, { target: { value: "Alpha" } });
+  expect(screen.getByText("匹配 1 条")).toBeTruthy();
+  expect(within(table).getByRole("checkbox", { name: "选择第 3 条记录" })).toBeTruthy();
+  fireEvent.change(search, { target: { value: "" } });
   const event = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, event, { once: true });
   fireEvent.click(screen.getByRole("button", { name: "询问助手" }));

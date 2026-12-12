@@ -730,5 +730,5 @@ it("selects the original row when viewing only unresolved pairings", async () =>
   fireEvent.click(await screen.findByRole("button",{name:"待判对应 1"}));
   expect(screen.queryByText("a")).toBeNull();
   fireEvent.click(screen.getByRole("checkbox",{name:"选择第 2 条记录"}));
-  expect(screen.getByText("所选数表对象 · 1 条")).toBeTruthy();
+  expect(screen.getByText("已勾选 1 条")).toBeTruthy();
 });

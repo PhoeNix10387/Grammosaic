@@ -13,6 +13,7 @@ export function NativeSourceTable({
   runId: chartRun,
   name: chartName,
   rowIndices,
+  plotGroups,
   member,
   expanded,
   onExpand,
@@ -24,6 +25,7 @@ export function NativeSourceTable({
   runId: string;
   name: string;
   rowIndices: number[];
+  plotGroups?: TableExploration["groups"];
   expanded?: boolean;
   onExpand?: (open: boolean) => void;
   onReference?: (reference: ResearchObjectReference | null) => void;
@@ -114,9 +116,9 @@ export function NativeSourceTable({
         hidden={!open}
       >
         {open && member && (
-          <select aria-label="核对的数表" value={target ? "member" : "plot"} onChange={event => setPlotForMember(event.target.value === "plot" ? member.key : undefined)}>
-            <option value="member">{member.scopeLabel ?? member.label ?? "所选成员"}（{member.name}，{member.rows.length} 条记录）</option>
-            <option value="plot">绘图原表</option>
+          <select aria-label="核对的数表" title={name} value={target ? "member" : "plot"} onChange={event => setPlotForMember(event.target.value === "plot" ? member.key : undefined)}>
+            <option value="member">{member.scopeLabel ?? "成员表"} · {member.name}（{member.rows.length} 条）</option>
+            <option value="plot">绘图原表 · {chartName}</option>
           </select>
         )}
         {open && (empty ? <p>该范围有 0 条成员记录。</p> : error ? (
@@ -133,7 +135,7 @@ export function NativeSourceTable({
             rowIndices={target ? undefined : rowIndices}
             visibleRowIndices={target?.rows}
             companion={target?.scopeLabel ? undefined : target?.companion}
-            groups={target?.scopeLabel ? undefined : target?.groups}
+            groups={target ? (target.scopeLabel ? undefined : target.groups) : plotGroups}
             onExplore={onExplore && ((sample, trigger) => {
               const label = [target?.label, target?.scopeLabel, sample.label].filter(Boolean).join(" · ");
               onExplore({ ...sample, label }, trigger);
