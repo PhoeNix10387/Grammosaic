@@ -8,6 +8,7 @@ from pathlib import Path
 from grammosaic.app.http import create_app
 from grammosaic.config import PROJECT_ROOT, ResourceConfig
 from grammosaic.platform.codex_cli import CodexSol, ContinuousCodexSol
+from grammosaic.platform.database import sqlite_file
 from scripts.ops.codex_surrogate import cli_runtime_info
 
 
@@ -38,4 +39,11 @@ def create_published_app():
 
 
 def create_development_app():
-    return _workbench(ResourceConfig(cli_scope="development"), development=True)
+    config = ResourceConfig(cli_scope="development")
+    root = config.runtime_root.resolve()
+    development = (PROJECT_ROOT / "runtime/development").resolve()
+    if not os.environ.get("GRAMMOSAIC_RUNTIME_ROOT") or development not in root.parents:
+        raise ValueError("Development API requires a task directory under runtime/development/.")
+    if root not in sqlite_file(config.database_url, writable=True).path.parents:
+        raise ValueError("Development API database must be inside its isolated runtime.")
+    return _workbench(config, development=True)

@@ -5,7 +5,6 @@ import json
 import logging
 import threading
 from dataclasses import dataclass
-from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import select, text
@@ -896,12 +895,13 @@ class RelationshipService:
             frozen = binding["plan"]
             if kind == "input":
                 source_path = self._path(binding["ordinary"])
+                catalog_path = self._path(binding["catalog"])
                 # Verify ordinary content identity independently of its readable identity.
                 from grammosaic.data.samples.frozen_review import FrozenPreparationReader
 
                 reader = FrozenPreparationReader.open(
                     source_path,
-                    Path(binding["catalog"]),
+                    catalog_path,
                     expected_preparation_id=frozen["preparation"]["source_preparation_id"],
                 )
                 if (
@@ -928,7 +928,7 @@ class RelationshipService:
                     arguments = [common["specifications"], common["member_index"], directory]
                 prepare(
                     source_path,
-                    Path(binding["catalog"]),
+                    catalog_path,
                     *arguments,
                     resources=self.config,
                     stop_requested=lambda: self.cancelled(identity, generation, directory),

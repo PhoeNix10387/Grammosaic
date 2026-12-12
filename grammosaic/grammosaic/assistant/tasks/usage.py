@@ -6,7 +6,6 @@ import hashlib
 import json
 import threading
 from contextlib import asynccontextmanager, nullcontext
-from pathlib import Path
 
 from sqlalchemy import text
 
@@ -187,9 +186,9 @@ class ResearchUsage:
     async def slot(self, research_id, cancelled, *, on_wait=None):
         # Different studies can run concurrently. Across workers/processes a study can
         # only send again once the preceding provider receipt has reached its journal.
-        raw_path = self.database.engine.url.database
-        if raw_path and raw_path != ":memory:":
-            folder = Path(raw_path).resolve().parent / ".research-model-locks"
+        path = self.database.sqlite_path
+        if path is not None:
+            folder = path.parent / ".research-model-locks"
             folder.mkdir(mode=0o700, exist_ok=True)
             lockfile = folder / hashlib.sha256(research_id.encode()).hexdigest()
             handle = lockfile.open("a")

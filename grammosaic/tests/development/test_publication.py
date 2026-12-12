@@ -293,6 +293,27 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
     ]
 
 
+def test_publication_backs_up_the_same_file_it_pins_with_connection_options(publication, monkeypatch):
+    from grammosaic.platform.database import sqlite_file
+
+    monkeypatch.chdir(publication.config.runtime_root)
+    path = publication.database.rename(publication.database.with_name("study #1.db"))
+    url = "sqlite+pysqlite:///file:state/study%20%231.db?timeout=2&mode=rw&uri=true"
+    config = publication.config.model_copy(update={"database_url_override": url})
+    monkeypatch.setattr(publish_internal, "ResourceConfig", lambda: config)
+    publish_internal.main()
+    release = (config.runtime_root / "current-release").resolve()
+    deployment = json.loads((release / "deployment.json").read_text())
+    monkeypatch.chdir(release)
+    target = sqlite_file(deployment["database_url_override"])
+    assert target.path == path and dict(target.url.query) == {"mode": "rw", "timeout": "2", "uri": "true"}
+    with sqlite3.connect(release / "accounts-before.sqlite3") as snapshot:
+        assert snapshot.execute("SELECT * FROM preserved_research").fetchone() == ("original-input",)
+        assert not snapshot.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_tasks'").fetchone()
+    with sqlite3.connect(path) as active:
+        assert active.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_tasks'").fetchone()
+
+
 def test_invalid_database_does_not_stop_existing_service(publication):
     publication.database.unlink()
     with pytest.raises(RuntimeError, match="existing SQLite"):

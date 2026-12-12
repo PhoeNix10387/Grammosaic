@@ -2,23 +2,30 @@
 
 import argparse
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy.schema import CreateIndex
 
-from grammosaic.app.accounts.initialization import initialize_accounts
 from grammosaic.app.storage import ARTIFACT_READING_INDEX, PATH_ARTIFACT_INDEX, PROPOSAL_START_INDEX, TABLES
 from grammosaic.config import ResourceConfig
-from grammosaic.platform.database import Base, Database
+from grammosaic.platform.database import Base, Database, sqlite_file
+
+
+def backup_sqlite(path: Path, backup: Path):
+    with (
+        closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source,
+        closing(sqlite3.connect(backup)) as target,
+    ):
+        source.backup(target)
+        if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise RuntimeError("Recovery backup failed integrity check")
 
 
 def initialize(config):
     url = config.database_url
-    prefix = "sqlite+pysqlite:///"
-    if not url.startswith(prefix) or ":memory:" in url:
-        raise ValueError("Initialization requires a file-backed SQLite database")
-    path = Path(url.removeprefix(prefix))
+    path = sqlite_file(url, writable=True).path
     backup = None
     if path.exists():
         directory = config.runtime_root / "backups"
@@ -26,11 +33,15 @@ def initialize(config):
         backup = directory / (
             "before-workspace-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f") + ".sqlite3"
         )
-        with (
-            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as source,
-            sqlite3.connect(backup) as target,
-        ):
-            source.backup(target)
+        backup_sqlite(path, backup)
+    initialize_schema(url)
+    print(f"Workspace tables ready; recovery snapshot: {backup or 'new empty installation'}")
+
+
+def initialize_schema(url: str):
+    """Apply the shared account and research schema after taking a recovery snapshot."""
+    from grammosaic.app.accounts.initialization import initialize_accounts
+
     database = Database(url)
     try:
         initialize_accounts(database)
@@ -41,7 +52,6 @@ def initialize(config):
                 connection.execute(CreateIndex(index, if_not_exists=True))
     finally:
         database.dispose()
-    print(f"Workspace tables ready; recovery snapshot: {backup or 'new empty installation'}")
 
 
 if __name__ == "__main__":

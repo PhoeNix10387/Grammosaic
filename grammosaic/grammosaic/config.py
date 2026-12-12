@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from functools import cached_property
 from pathlib import Path
 from typing import Literal
 
@@ -52,7 +51,7 @@ class ResourceConfig(BaseSettings):
     def codex_home(self) -> Path:
         return self.runtime_root.resolve() / "cli-state" / (self.cli_scope or self.environment)
 
-    @cached_property
+    @property
     def database_url(self) -> str:
         if self.database_url_override:
             return self.database_url_override

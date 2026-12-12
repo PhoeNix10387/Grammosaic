@@ -45,7 +45,7 @@ def frozen(clients, monkeypatch):
     reader = slim(source, catalog, research_id=research["id"], execution_id="saved-preparation")
     catalog.directory = config.runtime_root / "synthetic-catalog"
     catalog.id = reader.header.catalog_context_id
-    paths = {"ordinary": "synthetic-wide", "catalog": str(catalog.directory)}
+    paths = {"ordinary": "synthetic-wide", "catalog": str(catalog.directory.relative_to(config.runtime_root))}
     write_analysis_wide(reader.header, reader.table, config.runtime_root / paths["ordinary"])
     binding = reader.binding()
     monkeypatch.setattr(FrozenPreparationReader, "open", lambda *args, **kwargs: reader)

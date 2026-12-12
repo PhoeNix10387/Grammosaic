@@ -80,6 +80,20 @@ print('completed')
         code.read_artifact(service, owner, research_id, result.id, "result.json")
 
 
+def test_restore_checks_saved_code_artifacts_before_exposing_the_copy(coding, tmp_path):
+    from scripts.ops.restore_workspace import restore_runtime
+
+    service, owner, rid, _, _, config = coding
+    run = code.execute(service, owner, rid, command("open('outputs/table.csv', 'w').write('a,b\\n1,2\\n')"))
+    assert run.status == "succeeded"
+    path, _ = code.read_artifact(service, owner, rid, run.id, "table.csv")
+    target = tmp_path.with_name(tmp_path.name + "-restore")
+    path.write_bytes(b"a,b\n1,3\n")
+    with pytest.raises(ValueError, match="differs"):
+        restore_runtime(config.runtime_root, target)
+    assert not target.exists()
+
+
 def test_code_failure_timeout_and_stop(coding):
     service, owner, research_id, *_ = coding
     failed = code.execute(

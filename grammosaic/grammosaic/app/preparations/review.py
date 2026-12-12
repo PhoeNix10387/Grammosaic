@@ -2,7 +2,6 @@
 
 import sqlite3
 from copy import deepcopy
-from pathlib import Path
 
 from grammosaic.app.preparations import review_contracts as contracts
 from grammosaic.app.storage import RelationshipRevisionRow
@@ -108,7 +107,7 @@ class FrozenReviewService:
 
         def open_reader():
             # Only the row's original catalog directory is used. No current pointer fallback.
-            catalog = Path(paths["catalog"]) if paths.get("catalog") else None
+            catalog = self.preparations._path(paths, "catalog") if paths.get("catalog") else None
             reader = FrozenPreparationReader.open(
                 self.preparations._path(paths, "ordinary"),
                 catalog,

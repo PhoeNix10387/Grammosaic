@@ -2,7 +2,6 @@
 
 import logging
 from copy import deepcopy
-from pathlib import Path
 from uuid import uuid4
 
 from pydantic import Field
@@ -214,7 +213,7 @@ def resume_common_sample(actions, identity, generation):
         specifications = [bound.specification.model_dump(mode="json") for bound in bounds]
         reader = FrozenPreparationReader.open(
             preparations._path(paths, "ordinary"),
-            Path(paths["catalog"]),
+            preparations._path(paths, "catalog"),
             expected_preparation_id=frozen["source_preparation_id"],
         )
         fixed = request.get("fixed_observations", False)

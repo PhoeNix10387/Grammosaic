@@ -1,31 +1,33 @@
-"""Explicitly remove all private research records, retaining accounts and public data."""
+"""Reset research database rows while retaining accounts. Does not erase external files."""
 
 import argparse
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
-from pathlib import Path
 
 from grammosaic.config import ResourceConfig
+from grammosaic.platform.database import sqlite_file
 
 
 def reset(config):
-    prefix = "sqlite+pysqlite:///"
-    if not config.database_url.startswith(prefix) or ":memory:" in config.database_url:
-        raise ValueError("A file-backed SQLite installation is required")
-    path = Path(config.database_url.removeprefix(prefix))
+    path = sqlite_file(config.database_url, writable=True).path
     if not path.is_file():
         raise FileNotFoundError(path)
     directory = config.runtime_root / "backups"
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
     backup = directory / f"before-research-reset-{stamp}.sqlite3"
-    with sqlite3.connect(path) as db, sqlite3.connect(backup) as target:
+    with (
+        closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db,
+        closing(sqlite3.connect(backup)) as target,
+    ):
         db.backup(target)
         if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Recovery backup failed integrity check")
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE")
+        accounts = db.execute("SELECT count(*) FROM users").fetchone()[0]
         tables = {
             name
             for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -35,9 +37,10 @@ def reset(config):
             name: db.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
             for name in sorted(tables)
         }
-        # Delete children before parents, including tables introduced by any domain.
+        # Order distinct tables. A script revision can reference its parent in
+        # the same table. SQLite checks that constraint after the whole DELETE.
         dependencies = {
-            name: {row[2] for row in db.execute(f'PRAGMA foreign_key_list("{name}")')}
+            name: {row[2] for row in db.execute(f'PRAGMA foreign_key_list("{name}")') if row[2] != name}
             for name in tables
         }
         pending = set(tables)
@@ -55,7 +58,6 @@ def reset(config):
         if db.execute("PRAGMA foreign_key_check").fetchall():
             raise ValueError("Research reset left invalid references")
         db.commit()
-        accounts = db.execute("SELECT count(*) FROM users").fetchone()[0]
     report = {
         "time": stamp,
         "backup": str(backup),

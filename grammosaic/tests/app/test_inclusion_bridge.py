@@ -18,6 +18,12 @@ from tests.fixtures.workspace import op
 def setup(f, saved, monkeypatch):
     _, parent = ready_input(f, saved)
     service = f.a.app.state.inclusions
+
+    def open_context(path):
+        assert path == f.catalog.directory
+        return f.catalog
+
+    monkeypatch.setattr("grammosaic.app.relationships.inclusion.open_analysis_context", open_context)
     # Hold the normal executor; tests invoke the queued job deterministically.
     monkeypatch.setattr(service.relationships, "dispatch", lambda job: None)
     command = op(
@@ -156,6 +162,7 @@ def test_predictive_only_job_never_prepares_or_fits(frozen, saved, monkeypatch):
     service.work(check_job["id"], 1)
     assert [x["kind"] for x in calls] == ["posterior"]
     assert calls[0]["expected_input_id"] == "i" and calls[0]["expected_result_id"] == "r"
+    assert calls[0]["catalog"] is f.catalog
     completed = service.relationships.job(f.owner, f.research["id"], check_job["id"])
     assert completed["status"] == "succeeded"
     assert completed["predictive"]["posterior"] == "available"

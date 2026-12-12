@@ -488,10 +488,11 @@ def test_only_fingerprinted_frontend_assets_can_be_cached(tmp_path):
 
 
 def test_runtime_restore_uses_one_snapshot_and_only_research_assets(tmp_path):
+    from scripts.ops.initialize_workspace import initialize
     from scripts.ops.restore_workspace import restore_runtime
 
     source, target = tmp_path / "snapshot", tmp_path / "study"
-    (source / "state").mkdir(parents=True)
+    initialize(ResourceConfig(runtime_root=source, database_url_override=None))
     with sqlite3.connect(source / "state/accounts.sqlite3") as db:
         db.execute("CREATE TABLE scripts(version TEXT)")
         db.execute("INSERT INTO scripts VALUES('frozen revision')")

@@ -2,14 +2,59 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
-from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy import URL, Engine, create_engine, event, make_url, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
 class Base(DeclarativeBase):
     pass
+
+
+@dataclass(frozen=True)
+class SQLiteFile:
+    path: Path
+    url: URL
+    read_only: bool
+
+
+def _sqlite_file(url: URL, dialect) -> SQLiteFile | None:
+    # Ask the same driver that opens the connection to separate Python options
+    # from the SQLite filename. Only file: URIs use percent encoding.
+    args, options = dialect.create_connect_args(url)
+    filename = args[0]
+    if not filename or filename == ":memory:":
+        return None
+    uri = options.get("uri") and filename.startswith("file:")
+    read_only = False
+    if uri:
+        parts = urlsplit(filename)
+        if parts.netloc not in ("", "localhost"):
+            raise ValueError("Expected a local SQLite file URI")
+        filename = unquote(parts.path, errors="strict")
+        if not filename or filename == ":memory:" or url.query.get("mode") == "memory":
+            return None
+        read_only = url.query.get("mode") == "ro" or str(url.query.get("immutable")).lower() in {
+            "1", "yes", "true", "on",
+        }
+    path = Path(filename).resolve()
+    return SQLiteFile(path, url.set(database=path.as_uri() if uri else str(path)), read_only)
+
+
+def sqlite_file(url: str, *, writable: bool = False) -> SQLiteFile:
+    """Locate an installation without connecting to SQLite or creating a directory."""
+    parsed = make_url(url)
+    if parsed.drivername not in {"sqlite", "sqlite+pysqlite"}:
+        raise ValueError("Expected a file-backed SQLite database")
+    target = _sqlite_file(parsed, parsed.get_dialect()())
+    if target is None:
+        raise ValueError("Expected a file-backed SQLite database")
+    if writable and target.read_only:
+        raise ValueError("Expected a writable SQLite database")
+    return target
 
 
 class Database:
@@ -19,7 +64,7 @@ class Database:
             connect_args={"check_same_thread": False},
             future=True,
         )
-        self._configure_sqlite(self.engine)
+        self.sqlite_path = self._configure_sqlite(self.engine)
         self.session_factory = sessionmaker(
             bind=self.engine,
             class_=Session,
@@ -27,19 +72,13 @@ class Database:
         )
 
     @staticmethod
-    def _configure_sqlite(engine: Engine) -> None:
+    def _configure_sqlite(engine: Engine) -> Path | None:
         if engine.dialect.name != "sqlite":
-            return
+            return None
 
-        args, options = engine.dialect.create_connect_args(engine.url)
-        filename = args[0]
-        file_uri = options.get("uri") and filename.startswith("file:")
-        if filename != ":memory:" and not file_uri:
-            Path(filename).parent.mkdir(parents=True, exist_ok=True)
-        query = engine.url.query
-        read_only = file_uri and (
-            query.get("mode") == "ro" or query.get("immutable") in {"1", "yes", "true", "on"}
-        )
+        target = _sqlite_file(engine.url, engine.dialect)
+        if target and not target.url.database.startswith("file:"):
+            target.path.parent.mkdir(parents=True, exist_ok=True)
 
         @event.listens_for(engine, "connect")
         def set_sqlite_pragmas(dbapi_connection: object, _record: object) -> None:
@@ -47,9 +86,11 @@ class Database:
             cursor.execute("PRAGMA foreign_keys=ON")
             # Allow brief competing writes and disk stalls without replaying a transaction.
             cursor.execute("PRAGMA busy_timeout=15000")
-            if not read_only:
+            if not (target and target.read_only):
                 cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
+
+        return target.path if target else None
 
     @contextmanager
     def session(self) -> Iterator[Session]:

@@ -106,6 +106,9 @@ def test_ready_and_owned_reads_share_request_binding(clients, monkeypatch, colle
     assert len(submitted) == 1
     assert submitted[0]["background_delivery"]
     with service.database.session() as session:
+        paths = session.get(PreparationRow, queued["id"]).binding
+        assert paths["catalog"] == "catalog"
+        assert service._path(paths, "catalog") == catalog.directory
         delivery = session.get(ResearchRecord, research["id"]).payload["delegations"][-1]
         assert delivery["id"] == original["id"]
         assert delivery["status"] == "delivering" and delivery["task_id"] == submitted[0]["id"]

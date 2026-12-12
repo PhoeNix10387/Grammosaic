@@ -66,12 +66,22 @@ def launch(tmp_path, settings):
             "GRAMMOSAIC_RUNTIME_ROOT": str(ROOT / "runtime/development/test-entry"),
             "GRAMMOSAIC_DATABASE_URL_OVERRIDE": f"sqlite+pysqlite:///{ROOT}/runtime/state/accounts.sqlite3",
         },
+        {
+            "GRAMMOSAIC_RUNTIME_ROOT": str(ROOT / "runtime/development/test-entry"),
+            "GRAMMOSAIC_DATABASE_URL_OVERRIDE": "sqlite:///file:runtime/state/other.db?mode=rw&uri=true",
+        },
     ],
 )
-def test_api_rejects_unisolated_store(tmp_path, settings):
-    result = launch(tmp_path, settings)
-    assert result.returncode != 0
-    assert "LAUNCH" not in result.stdout
+def test_api_rejects_unisolated_store(monkeypatch, settings):
+    from scripts.ops import serve_workspace
+
+    monkeypatch.delenv("GRAMMOSAIC_RUNTIME_ROOT", raising=False)
+    monkeypatch.delenv("GRAMMOSAIC_DATABASE_URL_OVERRIDE", raising=False)
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(serve_workspace, "_workbench", lambda *a, **kw: pytest.fail("opened store"))
+    with pytest.raises(ValueError, match="Development API"):
+        serve_workspace.create_development_app()
 
 
 @pytest.mark.parametrize("port", [None, "19019"])
@@ -81,6 +91,7 @@ def test_api_assembles_isolated_launch(tmp_path, port):
         settings["GRAMMOSAIC_API_PORT"] = port
     result = launch(tmp_path, settings)
     assert result.returncode == 0, result.stderr
+    assert "scripts.ops.serve_workspace:create_development_app" in result.stdout
     assert f"LAUNCH {port or '9022'}\n" in result.stdout
 
 
@@ -131,7 +142,9 @@ def test_development_api_starts_without_a_frontend_build_or_prewarm(tmp_path, mo
         "model": "test", "cli_version": "test", "service_user": "test",
     })
     monkeypatch.setattr(serve_workspace, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setenv("GRAMMOSAIC_RUNTIME_ROOT", str(tmp_path / "isolated-runtime"))
+    root = tmp_path / "runtime/development/isolated-runtime"
+    monkeypatch.setenv("GRAMMOSAIC_RUNTIME_ROOT", str(root))
+    monkeypatch.setenv("GRAMMOSAIC_DATABASE_URL_OVERRIDE", f"sqlite+pysqlite:///{root.as_uri()}/study.db?uri=true")
     monkeypatch.setenv("GRAMMOSAIC_DEPLOYMENT_FILE", str(tmp_path / "absent-release.json"))
     captured = {}
 
@@ -150,4 +163,4 @@ def test_development_api_starts_without_a_frontend_build_or_prewarm(tmp_path, mo
         assert client.get("/").status_code == 404
         assert client.get("/api/check").json() == {"ready": True}
     assert captured["prewarm_retrieval"] is False
-    assert captured["config"].runtime_root == tmp_path / "isolated-runtime"
+    assert captured["config"].runtime_root == root

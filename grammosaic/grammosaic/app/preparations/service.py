@@ -426,7 +426,9 @@ class PreparationService:
                 },
                 binding={
                     "ordinary": str((root / "ordinary").relative_to(self.config.runtime_root)),
-                    "catalog": str(catalog.directory.resolve()),
+                    "catalog": str(
+                        catalog.directory.resolve().relative_to(self.config.runtime_root.resolve())
+                    ),
                 },
             )
             if committed and hasattr(self.research, "actions"):

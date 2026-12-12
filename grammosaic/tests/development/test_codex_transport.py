@@ -344,7 +344,10 @@ def test_workbenches_check_service_login_before_opening_the_store(monkeypatch, t
     monkeypatch.delenv("GRAMMOSAIC_CODEX_SOL", raising=False)
     calls = []
 
-    monkeypatch.setenv("GRAMMOSAIC_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setattr(entry, "PROJECT_ROOT", tmp_path)
+    root = tmp_path / "runtime/development/isolated"
+    monkeypatch.setenv("GRAMMOSAIC_RUNTIME_ROOT", str(root))
+    monkeypatch.delenv("GRAMMOSAIC_DATABASE_URL_OVERRIDE", raising=False)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "desktop"))
 
     def check(*, codex_home, check_login):
@@ -358,7 +361,7 @@ def test_workbenches_check_service_login_before_opening_the_store(monkeypatch, t
         app = start()
         assert app["assistant_client_factory"] is ContinuousCodexSol
         assert app["prewarm_retrieval"] is prewarm
-    assert calls == [tmp_path / "cli-state" / role for role in ("development", "production")]
+    assert calls == [root / "cli-state" / role for role in ("development", "production")]
 
     def unavailable(**kwargs):
         raise RuntimeError("CLI account logged out")

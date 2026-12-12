@@ -2,16 +2,15 @@
 
 import json
 import sqlite3
-from pathlib import Path
-
-from sqlalchemy.engine import make_url
+from contextlib import closing
 
 from grammosaic.config import ResourceConfig
+from grammosaic.platform.database import sqlite_file
 
 
 def inspect():
-    path = Path(make_url(ResourceConfig().database_url).database).resolve()
-    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+    path = sqlite_file(ResourceConfig().database_url).path
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         result = {
             "database": str(path),
         }

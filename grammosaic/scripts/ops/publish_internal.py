@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,6 +25,8 @@ import research_methods
 
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.config import PROJECT_ROOT, ResourceConfig, variable_search_root
+from grammosaic.platform.database import sqlite_file
+from scripts.ops.initialize_workspace import backup_sqlite, initialize_schema
 
 NAME = "grammosaic-internal"
 FRONTEND = "grammosaic-frontend"
@@ -34,7 +37,7 @@ API_WORKERS = 1
 
 def require_idle(path, uploads):
     """Check the same store used by the running release just before handover."""
-    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         row = db.execute(
             """SELECT
                EXISTS(SELECT 1 FROM workspace_tasks WHERE status IN ('queued','running','stopping')),
@@ -133,8 +136,9 @@ def publish(config, args, scratch, destination):
     from grammosaic.assistant.tasks.runtime import RESEARCH_TASK_WORKERS
     from scripts.ops.codex_surrogate import cli_runtime_info
 
-    path = Path(config.database_url.removeprefix("sqlite+pysqlite:///"))
-    if not config.database_url.startswith("sqlite+pysqlite:///") or not path.is_file():
+    target_db = sqlite_file(config.database_url, writable=True)
+    path = target_db.path
+    if not path.is_file():
         raise RuntimeError("Expected existing SQLite account store; no initialization is performed")
     definition = config.runtime_root / "internal-service.json"
     previous_definition = (
@@ -195,9 +199,7 @@ def publish(config, args, scratch, destination):
     settings = config.model_dump(mode="json")
     settings.update(
         runtime_root=str(config.runtime_root.resolve()),
-        database_url_override=(
-            f"sqlite+pysqlite:///{path.resolve()}" if config.database_url_override else None
-        ),
+        database_url_override=str(target_db.url) if config.database_url_override else None,
         data_root=str(config.data_root.resolve()),
         models_root=str(config.models_root.resolve()),
         literature_root=str(config.literature_root.resolve()),
@@ -371,24 +373,7 @@ def publish(config, args, scratch, destination):
         switched = True
         definition_changed = True
         definition.write_text(next_definition)
-        from sqlalchemy.schema import CreateIndex
-
-        from grammosaic.app.accounts.initialization import initialize_accounts
-        from grammosaic.app.storage import ARTIFACT_READING_INDEX, PATH_ARTIFACT_INDEX, PROPOSAL_START_INDEX, TABLES
-        from grammosaic.platform.database import Base, Database
-
-        database = Database(config.database_url)
-        try:
-            # Register account metadata before resolving owner foreign keys. Existing
-            # account/session tables and rows are retained by checkfirst initialization.
-            initialize_accounts(database)
-            Base.metadata.create_all(database.engine, tables=TABLES, checkfirst=True)
-            # create_all skips indexes on an existing table.
-            with database.engine.begin() as connection:
-                for index in (PATH_ARTIFACT_INDEX, ARTIFACT_READING_INDEX, PROPOSAL_START_INDEX):
-                    connection.execute(CreateIndex(index, if_not_exists=True))
-        finally:
-            database.dispose()
+        initialize_schema(str(target_db.url))
         for app in existing:
             manage("delete", app)
         for app in (NAME, FRONTEND):
@@ -429,13 +414,7 @@ def publish(config, args, scratch, destination):
 
 def save_release(release, destination, path, hashes, assistant_runtime):
     backup = release / "accounts-before.sqlite3"
-    with (
-        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as source,
-        sqlite3.connect(backup) as target,
-    ):
-        source.backup(target)
-        if target.execute("pragma integrity_check").fetchone()[0] != "ok":
-            raise RuntimeError("Recovery backup failed integrity check")
+    backup_sqlite(path.resolve(), backup)
     with backup.open("rb") as stream:
         hashes[backup.name] = hashlib.file_digest(stream, "sha256").hexdigest()
     (release / "manifest.json").write_text(

@@ -6,7 +6,6 @@ import logging
 import sqlite3
 import threading
 import zlib
-from pathlib import Path
 from time import monotonic
 from typing import Literal
 from uuid import uuid4
@@ -403,13 +402,13 @@ class TaskStore:
     def poll_tag(self, owner, research_id, *, view=None):
         # data_version is comparable only on the same connection. This read-only
         # observer never holds a transaction between requests.
-        path = self.database.engine.url.database
-        if not path or path == ":memory:" or self.database.engine.dialect.name != "sqlite":
+        path = self.database.sqlite_path
+        if path is None:
             return None
         with self._poll_lock:
             if self._poll_reader is None:
                 self._poll_reader = sqlite3.connect(
-                    Path(path).resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False
+                    path.as_uri() + "?mode=ro", uri=True, check_same_thread=False
                 )
                 self._poll_epoch = uuid4().hex
             version = self._poll_reader.execute("PRAGMA data_version").fetchone()[0]

@@ -12,6 +12,7 @@ from grammosaic.app.relationships import inclusion_contracts as c
 from grammosaic.app.relationships.contracts import JobOut, OwnedInput, RunPredictiveProgress
 from grammosaic.app.relationships.service import guard_jobs
 from grammosaic.app.storage import RelationshipJobRow
+from grammosaic.data.samples.foundation_context import open_analysis_context
 from grammosaic.data.samples.frozen_review import FrozenPreparationReader
 from grammosaic.errors import ConflictError, StaleVersionError
 from grammosaic.modeling.methods import inclusion_predictive, inclusion_service
@@ -110,7 +111,8 @@ class InclusionService:
             s._update(row, "running")
             binding, payload = deepcopy(row.binding), deepcopy(row.payload)
             session.commit()
-        root = s.config.runtime_root / "relationships" / identity / str(generation)
+        relative = Path("relationships") / identity / str(generation)
+        root = s.config.runtime_root / relative
 
         def stop():
             return s.cancelled(identity, generation)
@@ -123,15 +125,17 @@ class InclusionService:
                 raise InterruptedError("Inclusion stopped before preparation")
             request = binding["request"]
             if binding.get("checks_only"):
-                input_directory = Path(binding["inclusion_input_directory"])
-                result_directory = Path(binding["inclusion_result_directory"])
+                input_directory = s._path(binding["inclusion_input_directory"])
+                result_directory = s._path(binding["inclusion_result_directory"])
+                catalog = open_analysis_context(s._path(binding["catalog"]))
                 input_id, result_id = payload["inclusion_input_id"], payload["content_result_id"]
             else:
                 reader = FrozenPreparationReader.open(
                     s._path(binding["ordinary"]),
-                    Path(binding["catalog"]),
+                    s._path(binding["catalog"]),
                     expected_preparation_id=binding["plan"]["preparation"]["source_preparation_id"],
                 )
+                catalog = reader.catalog
                 inp = inclusion_service.prepare_inclusion_saved(
                     reader,
                     s._path(binding["relationship_input_directory"]),
@@ -146,12 +150,13 @@ class InclusionService:
                     identity,
                     generation,
                     inclusion_input_id=inp.input_id,
-                    paths={"inclusion_input_directory": str(root / "input")},
+                    paths={"inclusion_input_directory": str(relative / "input")},
                 )
                 result = inclusion_service.fit_inclusion_saved(
                     root / "input",
                     root / "run",
                     expected_input_id=inp.input_id,
+                    catalog=catalog,
                     stop_requested=stop,
                     on_process_started=process,
                 )
@@ -159,7 +164,7 @@ class InclusionService:
                     identity,
                     generation,
                     content_result_id=result.result_id,
-                    paths={"inclusion_result_directory": str(root / "run")},
+                    paths={"inclusion_result_directory": str(relative / "run")},
                 )
                 input_directory, result_directory = root / "input", root / "run"
                 input_id, result_id = inp.input_id, result.result_id
@@ -177,6 +182,7 @@ class InclusionService:
                     try:
                         inclusion_predictive.calculate_inclusion_predictive(
                             input_directory,
+                            catalog=catalog,
                             kind=kind,
                             expected_input_id=input_id,
                             expected_relationship_input_id=payload["input_id"],
@@ -241,8 +247,9 @@ class InclusionService:
         _, job, binding = before
         reader = s._read(
             inclusion_service.open_inclusion,
-            binding["inclusion_input_directory"],
-            binding["inclusion_result_directory"],
+            s._path(binding["inclusion_input_directory"]),
+            s._path(binding["inclusion_result_directory"]),
+            catalog=s._read(open_analysis_context, s._path(binding["catalog"])),
             expected_input_id=command.inclusion_input_id,
             expected_result_id=command.content_result_id,
             expected_relationship_input_id=job["input_id"],
@@ -264,7 +271,7 @@ class InclusionService:
             )
         elif operation == "predictive":
             directory = (
-                Path(
+                s._path(
                     binding["inclusion_input_directory"]
                     if command.kind == "prior"
                     else binding["inclusion_result_directory"]

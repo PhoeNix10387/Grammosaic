@@ -585,6 +585,7 @@ def read_inclusion_result_view(
     expected_input_id,
     expected_result_id,
     expected_relationship_input_id,
+    catalog=None,
 ) -> InclusionResultView:
     return open_inclusion(
         input_directory,
@@ -592,6 +593,7 @@ def read_inclusion_result_view(
         expected_input_id=expected_input_id,
         expected_result_id=expected_result_id,
         expected_relationship_input_id=expected_relationship_input_id,
+        catalog=catalog,
     ).result_view()
 
 
@@ -620,6 +622,7 @@ def fit_inclusion_saved(
     result_directory,
     *,
     expected_input_id,
+    catalog=None,
     stop_requested=lambda: False,
     on_process_started=None,
 ):
@@ -655,6 +658,7 @@ def fit_inclusion_saved(
         view = read_inclusion_result_view(
             inp,
             output,
+            catalog=catalog,
             expected_input_id=expected_input_id,
             expected_result_id=manifest["id"],
             expected_relationship_input_id=meta["original_input_id"],
