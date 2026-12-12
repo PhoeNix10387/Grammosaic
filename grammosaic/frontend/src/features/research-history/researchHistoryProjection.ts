@@ -13,6 +13,7 @@ export type ActivityArrival = { key: string; activity?: string; related?: string
 export type { Activity, HistoryReading, HistorySource };
 export type SourceRef = components["schemas"]["ActivitySourceRef"];
 export type HistorySelection = {
+  chronological?: boolean;
   activity_id?: string | null;
   source?: SourceRef | null;
 };

@@ -145,14 +145,14 @@ function HistoryView({
   const [query, setQuery] = useState("");
   const [after, setAfter] = useState("");
   const [before, setBefore] = useState("");
-  const [mode, setMode] = useState<"overview" | "chronological">("overview");
+  const [mode, setMode] = useState<"overview" | "chronological">(selection?.chronological ? "chronological" : "overview");
   const [submitted, setSubmitted] = useState({
     query: "",
     after: "",
     before: "",
   });
   useEffect(() => {
-    if (!arrival) return;
+    if (!arrival || selection) return;
     setMode("overview");
     setSearchOpen(false);
     setQuery("");
@@ -411,6 +411,7 @@ function HistoryView({
           ? chosenActivity.id
           : (source.primary_activity_id ?? source.activity_ids?.[0] ?? null),
       source: source.ref,
+      ...(mode === "chronological" && { chronological: true }),
     });
   }
   function readRelation(activityId: string | null, recordId: string) {
@@ -537,6 +538,7 @@ function HistoryView({
               aria-pressed={mode === "chronological" && !searching}
               onClick={() => {
                 setMode("chronological");
+                onSelect({ ...selection, chronological: true });
                 setSearchOpen(false);
                 setQuery("");
                 setAfter("");

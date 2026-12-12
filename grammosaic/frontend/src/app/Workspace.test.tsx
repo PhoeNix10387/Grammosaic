@@ -561,6 +561,7 @@ beforeAll(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.mocked(researchActionsApi.questions).mockReset().mockResolvedValue([]);
   localStorage.clear();
   state.delivery.mockReset().mockResolvedValue(null);
   state.tasks = [];
@@ -761,6 +762,44 @@ it.each(["原方法", "原运行", "原代码图", "原报告"])(
     expect(state.savePlan).not.toHaveBeenCalled();
   },
 );
+
+it("reads a judgment, a linked activity and original messages from the overview without losing the place on delivery", async () => {
+  state.catalog.mockResolvedValue({
+    activities: [{ id: "act", title: "核对抽样" } as Awaited<ReturnType<typeof workspaceApi.activityWork>>["activities"][number]],
+    analyses: [], items: [],
+    research_path: {
+      research_id: "r", question: "语序与介词",
+      findings: [{ id: "judgment", title: "分组差异", summary: "观察值", question: "语序与介词",
+        qualification: "只限该样本", activity_ids: ["act"], limitations: [], evidence: [] }],
+      pending_judgments: { saved: "仍需确认" },
+    },
+  });
+  const working = { id: "late", research_id: "r", generation: 1, status: "running", references: [],
+    products: [], created_at: "2026-10-24T06:00:00Z", updated_at: "2026-10-24T06:00:00Z" } as unknown as Task;
+  state.tasks = [working];
+  state.navigationFixture = pathFixture();
+  const view = render(<View initialContext={{ center: "overview" }} />);
+  const findings = within(await screen.findByRole("region", { name: "当前判断" }));
+  expect(findings.getByText("只限该样本")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "待复核判断" })).getByText("仍需确认")).toBeTruthy();
+  const selection = () => JSON.parse(screen.getByLabelText("历程当前选择").textContent!);
+  fireEvent.click(findings.getByText("分组差异"));
+  expect(selection()).toEqual({ source: { kind: "record", id: "judgment" } });
+  closeHistory();
+  fireEvent.click(findings.getByText("核对抽样"));
+  expect(selection()).toEqual({ activity_id: "act" });
+  closeHistory();
+  fireEvent.click(screen.getByText("按时间查原话"));
+  expect(selection()).toEqual({ chronological: true });
+  fireEvent.click(await screen.findByRole("button", { name: "选择采用原方法" }));
+  state.tasks = [{ ...working, status: "succeeded", primary_activity_id: "later" }];
+  view.rerender(<View />);
+  expect(selection().source).toEqual({ kind: "message", id: "12" });
+  closeHistory();
+  expect(screen.getByRole("button", { name: "查看新回复" })).toBeTruthy();
+  openHistory();
+  expect(selection().source).toEqual({ kind: "message", id: "12" });
+});
 
 it("opens and reopens the history overview from one catalog read", async () => {
   const fullPath = vi.spyOn(workspaceApi, "path");
@@ -2314,8 +2353,8 @@ it("keeps following through work details, its assistant resize and the original 
   );
 });
 
-it("routes an expert question to its original discussion without losing the current figure or draft", async () => {
-  vi.mocked(researchActionsApi.questions).mockResolvedValueOnce([
+it("keeps a pending question, its original discussion, draft and figure when a new report arrives", async () => {
+  vi.mocked(researchActionsApi.questions).mockResolvedValue([
     {
       id: "original-question",
       research_id: "r",
@@ -2335,7 +2374,7 @@ it("routes an expert question to its original discussion without losing the curr
       created_at: "2026-10-24T07:00:00Z",
     } as unknown as Task,
   ];
-  render(
+  const view = render(
     <View
       analyses={[codeAnalysis]}
       initialContext={{ inspector_collapsed: false }}
@@ -2359,6 +2398,22 @@ it("routes an expert question to its original discussion without losing the curr
       .getAttribute("aria-pressed"),
   ).toBe("false");
   expect(state.resultRequests.get(codeAnalysis.id)).toEqual(before);
+  state.tasks = [{
+    ...state.tasks[0], status: "succeeded", updated_at: "2026-10-24T07:02:00Z",
+    products: [{ label: "报告", target: { kind: "report", id: "second-version" } }],
+  }];
+  view.rerender(<View analyses={[codeAnalysis]} />);
+  expect(await screen.findByRole("button", { name: "有 1 项待回答" })).toBeTruthy();
+  expect(screen.getByRole("tabpanel", { name: "开放代码分析" })).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({
+    id: "original-discussion", questionId: "original-question",
+  });
+  expect(composer.value).toBe("保留这段尚未发送的专业意见");
+  fireEvent.click(screen.getByRole("button", { name: "查看新结果" }));
+  const report = within(await screen.findByRole("dialog", { name: "研究报告" }));
+  expect((await report.findByLabelText("原报告引用")).textContent).toBe("second-version");
+  expect(composer.value).toBe("保留这段尚未发送的专业意见");
 });
 
 const deliveredMandate = {

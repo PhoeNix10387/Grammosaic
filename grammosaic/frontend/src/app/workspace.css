@@ -675,12 +675,6 @@
   min-height: 0;
   padding: 0;
 }
-.workspace-resume {
-  display: grid;
-  height: 100%;
-  place-items: center;
-}
-
 .research-path-window .history-progress-bar {
   display: flex;
   flex: none;

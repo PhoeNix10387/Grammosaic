@@ -11,7 +11,7 @@ import { bagMaterials, measurementExcluded } from "../shared/materials";
 import { Icon } from "../shared/Icon";
 import { useAnalysisSessions } from "./useAnalysisSessions";
 import { AnalysisWorkspace } from "./AnalysisWorkspace";
-import { ResearchDelivery } from "../features/report/ResearchDelivery";
+import { ResearchOverview } from "./ResearchOverview";
 import { ResearchHistoryWindow } from "../features/research-history/ResearchHistoryWindow";
 import { useHistoryWindow } from "../features/research-history/useHistoryWindow";
 import {
@@ -624,11 +624,16 @@ export function Workspace({
     study.server.id, assistance.tasks,
   );
   const [readReply, setReadReply] = useState<string>();
-  const manualReading = !following && (activeTab !== "overview" || focused);
-  const history = useHistoryWindow(study.server.id, arrival, reportOpen || manualReading);
+  const [reviewingOverview, setReviewingOverview] = useState(false);
+  const manualReading = reportOpen || (!following && (activeTab !== "overview" || focused ||
+    reviewingOverview || draftPausedFollow.current || !!requestedTask));
+  const history = useHistoryWindow(study.server.id, arrival, manualReading);
   useEffect(() => {
-    if (replyKey && !manualReading) setReadReply(replyKey);
+    if (replyKey && !manualReading && !history.isOpen && !history.canReturn) setReadReply(replyKey);
   }, [replyKey]);
+  const newProduct = arrival && !latestTurn?.result?.discussion_only
+    ? latestTurn?.products?.find(item => item.target.kind === "report") ?? latestTurn?.products?.[0]
+    : undefined;
 
   const discussionTask = currentConversationTask(
     assistance.tasks,
@@ -718,7 +723,7 @@ export function Workspace({
     preparations.map((prep) => [prep.id, prep.status]),
     codeRuns.runs.map((run) => [run.id, run.status, run.finished_at]),
   ]);
-  const catalog = useHistoryCatalog(study.server.id, pathVersion, history.isOpen);
+  const catalog = useHistoryCatalog(study.server.id, pathVersion, history.isOpen || activeTab === "overview");
   const [fullPathFor, setFullPathFor] = useState<string>();
   useEffect(() => {
     if (!history.isOpen) setFullPathFor(undefined);
@@ -1100,6 +1105,8 @@ export function Workspace({
     showTarget(latestTarget);
   }, [following, targetSignature, deliverySignature, arrivalKey]);
   const resumeFollowing = () => {
+    setReviewingOverview(false);
+    setReadReply(replyKey);
     followed.current = "";
     localStorage.removeItem(followPreference);
     setFollowing(true);
@@ -1155,6 +1162,7 @@ export function Workspace({
     setReferences([]);
     setAsking(undefined);
     setReadReply(undefined);
+    setReviewingOverview(false);
     setAttachmentRequest(undefined);
     setPrompt("");
     setRecommendationDraft(null);
@@ -1392,7 +1400,10 @@ export function Workspace({
   ];
   const selectWorkPage = (id: string) => {
     pauseFollowing();
-    if (id === "overview") navigateDisplay({ center: "overview" });
+    if (id === "overview") {
+      setReviewingOverview(true);
+      navigateDisplay({ center: "overview" });
+    }
     else if (id.startsWith("comparison:")) openGroupComparison(id.slice(11));
     else if (id.startsWith("coverage:")) openCoverage(id.slice(9));
     else if (processingPages.some((page) => page.id === id))
@@ -1695,7 +1706,11 @@ export function Workspace({
           materialsOpen={materialsOpen}
           onMaterials={setMaterialsOpen}
           assistantOpen={assistantOpen || !!asking}
-          onReply={manualReading && latestTurn && replyKey && readReply !== replyKey ? () => {
+          onResult={newProduct && replyKey && readReply !== replyKey ? () => {
+            setReadReply(replyKey);
+            openPathTarget(newProduct.target);
+          } : undefined}
+          onReply={!newProduct && latestTurn && replyKey && readReply !== replyKey ? () => {
             setReadReply(replyKey);
             setAttachmentRequest(undefined);
             setRequestedTask({ id: latestTurn.id });
@@ -1797,8 +1812,21 @@ export function Workspace({
               aria-label="研究工作页"
             >
               {activeTab === "overview" && (
-                delivery ? <ResearchDelivery value={delivery} onOpen={openPathTarget} /> :
-                latestTarget ? <div className="workspace-resume"><button className="text-button" onClick={() => showTarget(latestTarget)}>打开最近成果 <Icon name="arrow-right" /></button></div> :
+                delivery || latestTarget || catalog.value?.activities.length || catalog.value?.items.length ||
+                  catalog.value?.research_path?.findings.length || Object.keys(catalog.value?.research_path?.pending_judgments ?? {}).length ||
+                  (catalog.error && !history.isOpen) ?
+                <ResearchOverview
+                  question={study.server.question?.trim() || study.server.title}
+                  catalog={catalog.value}
+                  delivery={delivery}
+                  error={history.isOpen ? "" : catalog.error}
+                  retry={catalog.retry}
+                  onHistory={place => { pauseFollowing(); setReviewingOverview(true); history.openAt(place); }}
+                  onEvidence={openPathNode}
+                  onOpen={openPathTarget}
+                  onResume={latestTarget ? () => { pauseFollowing(); showTarget(latestTarget); } : undefined}
+                  onDiscussion={latestTurn ? () => openPathTarget({ kind: "task", id: latestTurn.id }) : undefined}
+                /> :
                 <section className="workspace-start" data-preserve-following>
                   <div className="workbench-frontispiece">
                     <div className="frontispiece-copy">

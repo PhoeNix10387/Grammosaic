@@ -5,7 +5,7 @@ type Catalog = Awaited<ReturnType<typeof workspaceApi.activityWork>>;
 type ResearchQuestion = NonNullable<Catalog["research_path"]>;
 type Evidence = ResearchQuestion["findings"][number]["evidence"][number];
 
-function EvidenceLinks({ evidence, onOpen }: { evidence: Evidence[]; onOpen: (node: PathNode) => void }) {
+export function EvidenceLinks({ evidence, onOpen }: { evidence: Evidence[]; onOpen: (node: PathNode) => void }) {
   if (!evidence.length) return null;
   const figures = evidence.filter(item => item.kind === "figure");
   const originals = figures.filter(({ target }) => !target.selection_ids?.length && !target.row_indices?.length);

@@ -28,6 +28,11 @@
   font-size: 13px;
   font-weight: 500;
 }
+.study-bar .study-reply {
+  background: #faebdc;
+  color: var(--color-primary);
+  font-weight: 600;
+}
 .study-bar .study-brand {
   padding: 0;
   gap: 10px;
