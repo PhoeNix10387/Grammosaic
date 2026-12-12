@@ -113,7 +113,9 @@ def delete_research(s, owner, record, body):
         return isinstance(value, list) and any(references(part) for part in value)
 
     for receipt in s.scalars(select(ReceiptRecord).where(ReceiptRecord.owner_id == owner)):
-        if references(receipt.result):
+        scope = receipt.result.get("research_id")
+        belongs = scope == record.id if scope else references(receipt.result)
+        if belongs:
             s.delete(receipt)
     identity = record.id
     s.delete(record)

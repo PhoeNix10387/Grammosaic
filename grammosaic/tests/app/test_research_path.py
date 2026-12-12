@@ -9,6 +9,7 @@ import pytest
 from grammosaic.app.storage import (
     ArtifactRow,
     CodeRunRow,
+    CommonSampleRow,
     MemoryRow,
     RelationshipJobRow,
     RelationshipPlanRow,
@@ -65,14 +66,15 @@ def path_lab(clients):
     )
 
 
-def model(o, suffix, *, input_id=None, status="succeeded", reason=None):
+def model(o, suffix, *, input_id=None, status="succeeded", reason=None, candidates=()):
     rid = o.research["id"]
     pid, iid, run, result = "p" + suffix, "i" + suffix, "run" + suffix, "r" + suffix
     content = input_id or "input" + suffix
     method = {
         "id": "method" + suffix,
         "title": "Saved model " + suffix,
-        "variables": [o.material],
+        "variables": [o.material, *candidates],
+        "definition": {"y_id": o.material["measurement"]["id"], "terms": []},
         "choice_reasons": [reason] if reason else [],
     }
     frozen = {"id": pid, "research_id": rid, "revision": 1, "workspace_plan": method}
@@ -218,6 +220,99 @@ def test_routine_checks_stay_with_judgment_without_extra_path_nodes(path_lab):
     assert {node.record_id for node in path.nodes} == {"observed"}
     assert path.nodes[0].judgment_checks[0].record_id == "reviewed"
     assert path.edges == []
+
+
+def test_input_uses_only_selected_roles_not_other_saved_candidates(path_lab):
+    o = path_lab
+    unused = {**o.material, "id": "unused", "name": "Candidate", "measurement": {"id": "db:two"}}
+    model(o, "1", candidates=[unused])
+    path = read(o.service, o.owner, o.research["id"])
+    nodes = {n.id: n for n in path.nodes}
+    assert [nodes[e.source].title for e in path.edges if e.target == "input:input1"] == [
+        o.material["name"]
+    ]
+
+
+def test_old_view_and_remounted_input_keep_their_adopted_version(path_lab):
+    o = path_lab
+    rid = o.research["id"]
+    old = {**o.material, "adoption": {"id": "m", "digest": "a" * 64}}
+    new = {**old, "adoption": {"id": "m", "digest": "b" * 64}, "included_codes": ["0"]}
+    with o.service.database.session() as s:
+        record = s.get(ResearchRecord, rid)
+        record.payload = {**record.payload, "materials": [{**new, "name": "Renamed"}]}
+        for name, value in (("before", old), ("after", new)):
+            s.add(VisualizationRow(id=name, research_id=rid, operation_id=name, payload={
+                "title": name, "materials": [value], "created_at": "2026-01-01",
+            }))
+        s.add(CodeRunRow(id="reuse", research_id=rid, operation_id="reuse", payload={
+            "title": "reuse", "status": "succeeded", "files": [{"kind": "run_input"}],
+            "resolved_files": [{"kind": "materials", "provenance": {"materials": [old]}}],
+        }))
+        s.commit()
+    path = read(o.service, o.owner, rid)
+    nodes = {n.id: n for n in path.nodes}
+    inputs = {e.target: nodes[e.source] for e in path.edges if e.kind == "uses"}
+    before, after = inputs["visualization:before"], inputs["visualization:after"]
+    assert before.id == inputs["code:reuse"].id != after.id
+    assert (before.target.kind, before.target.id) == ("visualization", "before")
+    assert (after.target.kind, after.target.id) == ("material", "m")
+
+
+def test_overview_preserves_cited_exact_sample_without_substituting_its_parent(path_lab):
+    from grammosaic.research.history_reading import _question_findings
+    from grammosaic.research.memory_contracts import MemoryEntry
+
+    o = path_lab
+    rid = o.research["id"]
+    ref = "sample:" + "a" * 64
+    exact = ref + "/exact_glottocode"
+    finding = MemoryEntry(
+        id="count", kind="evidence", record_type="finding", text="Observed counts",
+        title="Paired sample", summary="Compare full and exact matches",
+        evidence_objects=[
+            {"kind": "common_sample", "id": key}
+            for key in [exact, ref, ref + "/unknown", "absent"]
+        ],
+    )
+    with o.service.database.session() as s:
+        s.add(CommonSampleRow(research_id=rid, ref=ref, members=b"never read", basis={
+            "unit": "language_society_pair",
+            "counts": {"all": {"count": 110}, "exact_glottocode": {"count": 81}},
+        }))
+        s.flush()
+        study = s.get(ResearchRecord, rid)
+        overview, _ = _question_findings(s, study, {}, [], {}, [finding])
+        assert [(e.target.id, e.title) for e in overview.findings[0].evidence] == [
+            (exact, "精确匹配的共同样本"), (ref, "共同样本")
+        ]
+
+
+def test_remounted_common_sample_keeps_selection_and_input_weights(path_lab):
+    o = path_lab
+    rid = o.research["id"]
+    ref = "sample:" + "a" * 64
+    exact = ref + "/exact_glottocode"
+    with o.service.database.session() as s:
+        s.add(CommonSampleRow(research_id=rid, ref=ref, members=b"never read", basis={
+            "unit": "language_society_pair",
+            "counts": {"all": {"count": 110}, "exact_glottocode": {"count": 81}},
+        }))
+        for name, kind in (("first", "common_sample"), ("second", "run_input")):
+            s.add(CodeRunRow(id=name, research_id=rid, operation_id=name, payload={
+                "title": name, "status": "succeeded", "files": [{"kind": kind}],
+                "resolved_files": [{"kind": "common_sample", "provenance": {
+                    "sample_ref": sample, "weighting": weighting,
+                }} for sample, weighting in ((ref, "members"), (exact, "equal_language"))],
+            }))
+        s.commit()
+    path = read(o.service, o.owner, rid)
+    targets = {n.target.id: n for n in path.nodes if n.target and n.target.kind == "common_sample"}
+    for sample, count, detail in ((ref, 110, "每个样本成员"), (exact, 81, "每种语言")):
+        assert str(count) in targets[sample].summary
+        links = [e for e in path.edges if e.source == targets[sample].id]
+        assert {e.target for e in links} == {"code:first", "code:second"}
+        assert all(detail in e.reason for e in links)
 
 
 def test_shared_original_material_branches_to_distinct_inputs_and_explicit_reason(path_lab):
@@ -799,6 +894,9 @@ def test_selected_neighborhood_reads_only_its_nodes_and_original(path_lab, monke
         ]), ("unrelated", [])]:
             session.add(CodeRunRow(id=name, research_id=rid, operation_id=name, payload={
                 "title": name, "status": "succeeded", "files": sources,
+                "resolved_files": [{"kind": "artifact", "provenance": {
+                    "run_id": source["run_id"], "artifact": {"name": source["artifact_name"]},
+                }} for source in sources],
             }))
         session.commit()
     full = read(o.service, o.owner, rid)

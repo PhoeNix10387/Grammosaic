@@ -812,6 +812,8 @@ def resolve_files(service, owner, research_id, requests, directory):
                                       "glottocode_column": source.glottocode_column}
                         if source.member_unit:
                             membership["member_unit"] = source.member_unit
+                        if source.member_role:
+                            membership["member_role"] = source.member_role
                         if membership not in row["memberships"]:
                             row["memberships"].append(membership)
             for table in tables.values():

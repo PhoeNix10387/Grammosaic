@@ -11,7 +11,7 @@ from pydantic import Field, JsonValue, model_validator
 from grammosaic.platform.contracts import Model
 from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.claims import Claim
-from grammosaic.research.key_comparisons import ComparisonRef
+from grammosaic.research.key_comparisons import ComparisonRef, ResolvedKeyComparison
 from grammosaic.research.objects import RecordTarget, VisualizationReference, VisualizationView
 from grammosaic.research.quantity_readings import CitedQuantity, cited_quantities
 
@@ -48,7 +48,7 @@ class ComparisonSelection(Model):
     comparison_refs: list[ComparisonRef] = Field(
         default_factory=list,
         description="Render these exact saved comparisons here. Write the implication in prose; "
-        "the report supplies counts, denominator, reference group and direction from the record.",
+        "the report supplies the counts or weight sums, denominator and contrast from the record.",
     )
 
 
@@ -875,7 +875,11 @@ def report_source_issues(draft, evidence, *, annotate=False):
 def render_narrative(
     materials, results, created, technical, *, warnings=(), predictive_figures=None
 ):
-    from grammosaic.app.code_reports import FIGURE_MEDIA_TYPES, render_saved_artifact
+    from grammosaic.app.code_reports import (
+        FIGURE_MEDIA_TYPES,
+        render_saved_artifact,
+        render_weighted_sources,
+    )
     from grammosaic.app.report_figures import render_figure, render_predictive_figure
 
     draft = ReportDraft.model_validate(materials.narrative)
@@ -963,6 +967,8 @@ def render_narrative(
             "这是部分进度报告，记录已完成工作与尚未解决的问题。</p>"
         )
     frozen_records = {record.id: record for record in getattr(materials, "records", ())}
+    weighted_sources = {}
+    attachment_positions = {}
 
     def comparison_captions(item):
         captions = []
@@ -973,7 +979,10 @@ def render_narrative(
                     f"Comparison {ref.record_id}[{ref.comparison_index}] is unavailable in this study. "
                     "Read the saved record and use an index from its key_comparisons."
                 )
-            captions.append(record.key_comparisons[ref.comparison_index].caption)
+            comparison = record.key_comparisons[ref.comparison_index]
+            captions.append(comparison.caption)
+            if getattr(comparison, "weighting", None):
+                weighted_sources[comparison.model_dump_json()] = comparison
         return captions
 
     def judgment_marker(identity):
@@ -1110,6 +1119,9 @@ def render_narrative(
             )
             if saved is None:
                 raise ReportContentError("代码图表必须引用本研究已保存的真实产物。")
+            for value in saved.get("weighted_comparisons", []):
+                comparison = ResolvedKeyComparison.model_validate(value)
+                weighted_sources[comparison.model_dump_json()] = comparison
             render_artifact = partial(
                 render_saved_artifact,
                 saved,
@@ -1121,6 +1133,7 @@ def render_narrative(
             if saved["media_type"] in FIGURE_MEDIA_TYPES:
                 add_figure(("code", selected.model_dump_json()), render_artifact)
             else:
+                attachment_positions.setdefault((selected.run_id, selected.name), len(pieces))
                 pieces.append(render_artifact())
             pieces.append(workbench_link(
                 RecordTarget(kind="code", id=selected.run_id, artifact_name=selected.name),
@@ -1164,6 +1177,13 @@ def render_narrative(
     if results and not draft.limitations:
         pieces.append("<p>这些结果描述本次资料与所设条件下的关联，不能直接解释为因果关系。</p>")
     pieces.append("</section>")
+    if weighted_sources:
+        attachments = {}
+        for key, index in attachment_positions.items():
+            anchor = f"comparison-source-{len(attachments) + 1}"
+            pieces[index] = f'<div id="{anchor}">{pieces[index]}</div>'
+            attachments[key] = anchor
+        pieces.extend(render_weighted_sources(item, attachments) for item in weighted_sources.values())
     if comparisons:
         pieces.append("<section><h2>同样本模型比较</h2>")
         for index, (value, readings) in enumerate(comparisons, start=1):

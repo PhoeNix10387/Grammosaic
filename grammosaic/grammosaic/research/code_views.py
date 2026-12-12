@@ -100,6 +100,10 @@ class MemberBinding(Model):
     member_unit: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="What one original member row represents, when known. A mark's unit describes the plotted object separately.")
     glottocode_column: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="Optional CSV column containing member Glottocodes. A column named glottocode is recognized automatically when present.")
     member_group: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="Optional label for this subset of sample_members, e.g. the outcome category within a denominator.")
+    member_role: Literal["numerator", "denominator"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Omit for other groups.",
+    )
     sample_members: bool = Field(default_factory=bool, exclude_if=lambda value: not value, description="True when these exact CSV records identify the subjects represented by this mark. A language key enables geographic and family exploration.")
 
 
@@ -110,8 +114,8 @@ class ViewSource(MemberBinding):
 
     @model_validator(mode="after")
     def records(self):
-        if (self.member_unit or self.member_group or self.glottocode_column) and not self.sample_members:
-            raise ValueError("Member units, groups and language columns require sample_members=true")
+        if (self.member_unit or self.member_group or self.member_role or self.glottocode_column) and not self.sample_members:
+            raise ValueError("Member units, groups, proportion roles and language columns require sample_members=true")
         if not self.artifact_name.lower().endswith(".csv"):
             raise ValueError("View sources must name original CSV records")
         if len(set(self.row_indices)) != len(self.row_indices):
@@ -194,8 +198,8 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
 
     run = read_run(service, owner, research_id, run_id)
     view = CodeView.model_validate(command.model_dump(exclude={"operation_id"}))
-    resolved = _resolve_chart(service, owner, research_id, run, view)
-    _read_sources(service, owner, research_id, run, view.selections)
+    tables = _read_sources(service, owner, research_id, run, view.selections)
+    resolved = _resolve_chart(service, owner, research_id, run, view, source_tables=tables)
     # Persist explicit original identities, including default source run IDs.
     saved = resolved.original_manifest()
     view = CodeView.model_validate(saved)
@@ -531,10 +535,19 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False, 
             }:
                 raise InvalidInputError("Linked members must belong to the saved domain view")
         bindings = []
+        proportions = {}
         for binding in item.sources:
             key = binding.run_id or run.id, binding.artifact_name
             headers = source_tables[key][0] if source_tables is not None else ()
-            bindings.append(binding.resolved(run.id, headers))
+            original = binding.resolved(run.id, headers)
+            bindings.append(original)
+            if original.member_role:
+                population = (*key, original.member_unit, original.glottocode_column)
+                roles = proportions.setdefault(population, {})
+                roles.setdefault(original.member_role, set()).update(original.row_indices)
+        for roles in proportions.values():
+            if "denominator" in roles and not roles.get("numerator", set()) <= roles["denominator"]:
+                raise InvalidInputError("The complete denominator must include every numerator record in the same member table and unit.")
         selections.append(item.model_copy(update={"sources": bindings}))
     keys = [str(i) for i in range(len(rows))]
     if chart.point_key is not None:
@@ -678,8 +691,8 @@ def attach_views(service, owner, research_id, run):
                         for issue in error.errors(include_input=False, include_context=False)
                     )
                 ) from error
-            _resolve_chart(service, owner, research_id, run, view, collecting=True)
-            _read_sources(service, owner, research_id, run, view.selections, collecting=True)
+            tables = _read_sources(service, owner, research_id, run, view.selections, collecting=True)
+            _resolve_chart(service, owner, research_id, run, view, collecting=True, source_tables=tables)
             if view.replaces:
                 current = read_run(service, owner, research_id, run.id)
                 _check_replacement(service, owner, research_id, current.analysis_id, view.replaces)

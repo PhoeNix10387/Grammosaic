@@ -100,15 +100,19 @@ def exploration_query(payload, request):
     )
 
 
-def same_material(left, right):
+def material_identity(item):
     """Display names do not change the adopted scientific material."""
+    return (
+        item.get("id"), item.get("measurement"), item.get("scope"), item.get("adoption"),
+        code_key(item.get("included_codes")),
+    )
+
+
+def same_material(left, right):
     return (
         left is not None
         and right is not None
-        and code_key(left.get("included_codes")) == code_key(right.get("included_codes"))
-        and all(
-            left.get(key) == right.get(key) for key in ("id", "measurement", "scope", "adoption")
-        )
+        and material_identity(left) == material_identity(right)
     )
 
 
@@ -241,7 +245,7 @@ def scope_materials(service, owner, research_id, command, *, task_context=None):
     from grammosaic.app.storage import ReceiptRecord
     from grammosaic.research.material_scope import normalize_scope
     from grammosaic.research.operation_basis import record_operation, resolve_basis
-    from grammosaic.research.operation_receipts import read_receipt, request_digest
+    from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
     from grammosaic.research.workspace import now
 
     digest = request_digest("scope_materials", research_id, None, command.model_dump(mode="json"))
@@ -298,7 +302,7 @@ def scope_materials(service, owner, research_id, command, *, task_context=None):
                 owner_id=owner,
                 operation_id=command.operation_id,
                 request_hash=digest,
-                result=result,
+                result=scoped_result(research_id, result),
             )
         )
         session.commit()
@@ -313,7 +317,7 @@ def select_material_categories(service, owner, research_id, command, *, task_con
     from grammosaic.data.measurements.selection import validate_included_codes
     from grammosaic.research.measurement_interpretations import saved_reading, store_for
     from grammosaic.research.operation_basis import record_operation, resolve_basis
-    from grammosaic.research.operation_receipts import read_receipt, request_digest
+    from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
     from grammosaic.research.workspace import now
 
     digest = request_digest(
@@ -393,7 +397,7 @@ def select_material_categories(service, owner, research_id, command, *, task_con
                 owner_id=owner,
                 operation_id=command.operation_id,
                 request_hash=digest,
-                result=result,
+                result=scoped_result(research_id, result),
             )
         )
         session.commit()

@@ -108,7 +108,8 @@ class CodexSession:
                     raise _failure(msg.get("error"), resuming=method == "thread/resume")
                 return msg["result"]
             if early is not None and msg.get("method") in {
-                "error", "item/started", "item/completed", "thread/tokenUsage/updated", "turn/completed",
+                "error", "item/started", "item/completed", "thread/tokenUsage/updated",
+                "turn/completed", "thread/compacted",
                 *_RESPONSE_DELTAS,
             }:
                 early.append(msg)
@@ -210,6 +211,11 @@ class CodexSession:
                 break
             if p.get("turnId") != turn:
                 continue
+            if method == "thread/compacted" or (
+                method in {"item/started", "item/completed"}
+                and p.get("item", {}).get("type") == "contextCompaction"
+            ):
+                receipt["codex_context_compacted"] = True
             if method == "error":
                 if p.get("willRetry") is True:
                     code = codex_failure_code(p.get("error"))

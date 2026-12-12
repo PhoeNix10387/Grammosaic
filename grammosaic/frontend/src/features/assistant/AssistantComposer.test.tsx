@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -9,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useTurnDelivery } from "../../app/researchFollowing";
 import type { components } from "../../shared/api/generated";
 import type { Study } from "../../shared/study";
 import type { ResearchObjectReference as DiscussionRequest } from "../../shared/api/workspace";
@@ -138,6 +140,7 @@ function View({
   implicit,
   newDiscussion = false,
   requestedTask,
+  deliveredTaskId,
   acceptedMessage,
   replaceMessage,
 }: {
@@ -148,6 +151,7 @@ function View({
   implicit?: DiscussionRequest;
   newDiscussion?: boolean;
   requestedTask?: { id: string; questionId?: string };
+  deliveredTaskId?: string;
   acceptedMessage?: Assistance["acceptedMessage"];
   replaceMessage?: Assistance["replaceMessage"];
 }) {
@@ -157,6 +161,7 @@ function View({
     <ModalDiscussionContext.Provider value={implicit ?? null}>
       <Assistant
         requestedTask={requestedTask}
+        deliveredTaskId={deliveredTaskId}
         newDiscussion={newDiscussion}
         study={study}
         assistance={{ ...assistance, tasks, loadingTasks, acceptedMessage, replaceMessage }}
@@ -661,6 +666,64 @@ it("sends a follow-up from an early artifact and links back to the resumed work"
   view.rerender(<View tasks={[{ ...original, status: "succeeded" }, answer]} />);
   fireEvent.click(await screen.findByRole("button", { name: "原任务已完成" }));
   await screen.findByText(original.question, {selector: ".user-question"});
+});
+
+it("delivers the answering follow-up and parents the next message to the discussion being read", async () => {
+  questions = [];
+  const original = {
+    ...originalTask, id: "13c14", generation: 1, status: "running", result: null, origin: "initial_question",
+    created_at: "2026-12-11T09:23:59.063751Z", question: "比较宾动次序和两类修饰语",
+  } as Task;
+  const child = {
+    ...original, id: "e2143", origin: "user", created_at: "2026-12-11T09:26:49.234983Z",
+    question: "请在语系内比较", parent_id: original.id,
+    interrupted_work: { task_id: original.id, generation: original.generation },
+  } as Task;
+  const answer = {
+    ...child, status: "succeeded", updated_at: "2026-12-11T09:28:41.363534Z",
+    result: { text: "语系等权后，领属语前置差为 37.4 个百分点。", disposition: "answer" },
+  } as Task;
+  const closed = {
+    ...original, status: "succeeded", updated_at: "2026-12-11T09:28:41.369258Z",
+    work_resolution: { generation: original.generation, disposition: "fulfilled",
+      by: { task_id: child.id, generation: child.generation } },
+  } as Task;
+  function Workbench({tasks, requestedTask}: {tasks: Task[]; requestedTask?: {id: string}}) {
+    const {arrival} = useTurnDelivery("r", tasks);
+    return <><output aria-label="本轮交付">{arrival?.taskId}</output>
+      <View tasks={tasks} deliveredTaskId={arrival?.taskId} requestedTask={requestedTask} /></>;
+  }
+  const view = render(<Workbench tasks={[original, child]} />);
+  view.rerender(<Workbench tasks={[closed, child]} />);
+  expect(screen.getByLabelText("本轮交付").textContent).toBe("");
+  view.rerender(<Workbench tasks={[closed, answer]} />);
+  expect(screen.getByLabelText("本轮交付").textContent).toBe(child.id);
+  await screen.findByText(answer.result!.text!);
+  let acknowledge!: (task: Task) => void;
+  vi.mocked(assistance.send).mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
+  fireEvent.change(message(), {target: {value: "两边各至少两种语言呢？"}});
+  fireEvent.click(screen.getByRole("button", {name: "发送"}));
+  await waitFor(() => expect(assistance.send).toHaveBeenLastCalledWith(
+    "两边各至少两种语言呢？", expect.objectContaining({ parentTaskId: child.id }),
+  ));
+
+  const next = { ...child, id: "74005", parent_id: child.id, interrupted_work: null,
+    question: "两边各至少两种语言呢？", created_at: "2026-12-11T09:29:08.271607Z" } as Task;
+  view.rerender(<Workbench tasks={[closed, answer, next]} />);
+  await screen.findByText(next.question, {selector: ".user-question"});
+  const history = {id: original.id};
+  view.rerender(<Workbench tasks={[closed, answer, next]} requestedTask={history} />);
+  await act(async () => acknowledge(next));
+  const completed = {...next, status: "succeeded", result: {text: "门槛核查已完成。"},
+    updated_at: "2026-12-11T09:30:43.988918Z"} as Task;
+  view.rerender(<Workbench tasks={[closed, answer, completed]} requestedTask={history} />);
+  expect(screen.getByLabelText("本轮交付").textContent).toBe(next.id);
+  await screen.findByText(original.question, {selector: ".user-question"});
+  fireEvent.change(message(), {target: {value: "回到最初的样本定义"}});
+  fireEvent.click(screen.getByRole("button", {name: "发送"}));
+  await waitFor(() => expect(assistance.send).toHaveBeenLastCalledWith(
+    "回到最初的样本定义", expect.objectContaining({ parentTaskId: original.id }),
+  ));
 });
 
 it.each([

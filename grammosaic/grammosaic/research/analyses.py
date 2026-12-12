@@ -77,7 +77,7 @@ def register(record, kind, identity, analysis_id=None, *, title="新分析", que
 
 
 def save(service, owner, research_id, command, analysis_id=None, *, task_context=None):
-    from grammosaic.research.operation_receipts import read_receipt, request_digest
+    from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
     from grammosaic.research.workspace import now
 
     digest = request_digest("save_analysis", research_id, analysis_id, command.model_dump())
@@ -133,7 +133,7 @@ def save(service, owner, research_id, command, analysis_id=None, *, task_context
                 owner_id=owner,
                 operation_id=command.operation_id,
                 request_hash=digest,
-                result=result,
+                result=scoped_result(research_id, result),
             )
         )
         session.commit()

@@ -29,7 +29,7 @@ from grammosaic.research.measurement_interpretations import (
 )
 from grammosaic.research.objects import ReductionSummary, ResearchExplorationQuery, TransformSummary
 from grammosaic.research.operation_basis import record_operation, resolve_basis
-from grammosaic.research.operation_receipts import read_receipt, request_digest
+from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
 from grammosaic.research.workspace import now
 
 
@@ -325,7 +325,7 @@ def execute(service, owner, research_id, command, *, task_context=None):
                 owner_id=owner,
                 operation_id=command.operation_id,
                 request_hash=digest,
-                result=result,
+                result=scoped_result(research_id, result),
             )
         )
         session.commit()
@@ -458,7 +458,7 @@ def select_components(service, owner, research_id, calculation_id, command, *, t
                 owner_id=owner,
                 operation_id=command.operation_id,
                 request_hash=digest,
-                result=result,
+                result=scoped_result(research_id, result),
             )
         )
         session.commit()

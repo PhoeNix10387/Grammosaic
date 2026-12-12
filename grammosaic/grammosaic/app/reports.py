@@ -747,7 +747,7 @@ def generate_report(
                     owner_id=owner,
                     operation_id=operation_id,
                     request_hash=receipt_digest,
-                    result={"report_id": report.id},
+                    result={"research_id": research_id, "report_id": report.id},
                 )
             )
         if delegation_id is not None:

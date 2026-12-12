@@ -107,7 +107,7 @@
     },
     {
       "id": "workbench",
-      "version": "1.1.25",
+      "version": "1.1.26",
       "summary": "Make research visible, follow precise user selections and expert corrections, and share judgments and actual connections",
       "files": [
         "SKILL.md",
@@ -129,11 +129,11 @@
         "operations": "Explain current interface entry points and operation effects when directions are needed",
         "history": "Organize nested research questions, supported transitions, expert corrections and synthesis for readable retrospective and ongoing work"
       },
-      "sha256": "d665943646f0d2c4ab3b80dbd6ba73c9644ce52ecc962abb588a97846386878e"
+      "sha256": "12010bd54a63aa05db82e6424761f8bbca7760041a6cc8222f1d2cdc49bc5571"
     },
     {
       "id": "reporting",
-      "version": "1.2.3",
+      "version": "1.2.4",
       "summary": "Explain substantive findings and uncertainty, correct interpretations and deliver evidence-based research narratives",
       "files": [
         "SKILL.md",
@@ -146,7 +146,7 @@
         "entry": "General interpretation, uncertainty, shared findings and final numerical-result delivery",
         "report": "Write a standalone report for a typologist new to the study: read definitions and sample context, explain comparisons, and connect original figures to supported findings"
       },
-      "sha256": "d4b6e97db017d93678b0875458dc5c55f094e68d72224adbd4f8723198fb8884"
+      "sha256": "0d234beac63cdef171441b7799c18700d3d238c4c90b5f1ea2ea7ad09b521ef3"
     },
     {
       "id": "literature",

@@ -163,6 +163,7 @@ def withdraw(session, store, research, source, generation, sent_at):
             }
             dependent.add(str(event.id))
 
+    prior_materials = research.payload.get("materials", [])
     created, retired_artifacts = restore_changes(session, research, thresholds)
     dependent.update(created)
     dependent.update(delegations)
@@ -376,6 +377,9 @@ def withdraw(session, store, research, source, generation, sent_at):
                 for item in analyses
             ],
         }
+    from grammosaic.research.measurement_interpretations import restore_material_adoptions
+
+    restore_material_adoptions(session, research, prior_materials)
     return withdrawn, dependent, retired_artifacts
 
 

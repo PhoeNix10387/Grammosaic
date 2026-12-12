@@ -8,7 +8,7 @@ Use the actual result at its frozen sample, measurement and conditions. An effec
 
 Preserve the reference population, direction and denominator across figures and prose. Whole-sample shares, subgroup rates and contrasts answer different questions. Differences and their uncertainty require the appropriate joint comparison.
 
-Use a comparison already returned by the original result or a saved judgment. For a new claim derived from a count table, bind the original count cells with `key_comparisons`. The successful save returns the resolved groups, counts and contrast. Consult the original input or full record for a missing condition, a challenge or a requested independent check. Repeated readings or explanations of the same observation retain its original evidential basis.
+Use a comparison already returned by the original result or a saved judgment. Bind original count cells with `key_comparisons`. For weighted rates, supply `weighting` and bind the original weight-sum cells for both numerator and denominator. Cite the saved comparison in the report so the weighting rule, group totals and contrast stay together. Consult the original input or full record for a missing condition, a challenge or a requested independent check. Repeated readings or explanations of the same observation retain its original evidential basis.
 
 ## Preserve and deliver
 

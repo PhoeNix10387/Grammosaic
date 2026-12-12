@@ -59,7 +59,7 @@ _OPENING_INSTRUCTIONS = (
 _CATALOG_INSTRUCTIONS = (
     "The tools array initializes the allowed catalog for action steps. Later tools objects "
     "update it: install or replace each definition in upsert by function name, and remove "
-    "the names in remove. A null tools value leaves the catalog unchanged. "
+    "the names in remove. A null tools value leaves availability unchanged. "
     "Research state changes update the named paths in the current workbench view. Removing a path "
     "from the view does not revoke a scientific finding. Apply expert requirements at their stated scope. "
     "A tool receipt's call_position identifies its call in your immediately preceding batch."
@@ -128,6 +128,8 @@ class CodexSol:
         tool_step = schema is None
         opening = tool_step and name == "research_opening"
         instructions = self._instructions(schema)
+        if isinstance(request_tools, dict) and request_tools.get("restore"):
+            instructions += " Restore re-enables the named tools with their earlier definitions."
         if opening:
             instructions += " " + _OPENING_INSTRUCTIONS
         prompt = instructions + "\n\nGrammosaic request:\n" + json.dumps(
@@ -140,8 +142,9 @@ class CodexSol:
         body, transport = await self._run(prompt, output_schema, effort, timeout)
         metrics = {**dimensions, "model": MODEL, "provider_api": False,
                    **transport}
+        self._save_response(transport, tools, schema)
         try:
-            output = self._project_response(body, tool_step, tools, transport, schema)
+            output = self._project_response(body, tool_step, tools)
         except DeepSeekResponseError as exc:
             exc.metrics = metrics
             raise
@@ -150,7 +153,7 @@ class CodexSol:
             response["work_intent"] = intent.strip()
         return response, metrics
 
-    def _project_response(self, body, tool_step, tools, transport, schema):
+    def _project_response(self, body, tool_step, tools):
         output = []
         if tool_step:
             allowed = {tool["name"] for tool in (tools or ()) if tool.get("type") == "function"}
@@ -178,7 +181,6 @@ class CodexSol:
             })
         if not output:
             raise DeepSeekResponseError("Codex Sol returned an empty step", code="provider_error")
-        self._save_response(transport, tools, schema)
         return output
 
     async def _run(self, prompt, schema, effort, timeout):
@@ -277,17 +279,26 @@ class ContinuousCodexSol(CodexSol):
                 prompt, schema, effort, timeout, on_progress=self.on_progress,
             )
         except TimeoutError as exc:
-            await self.close()
+            await self._close_failed_step()
             raise DeepSeekResponseError("Codex Sol timed out", code="provider_timeout",
                                         metrics=self.failure_metrics()) from exc
         except (ValueError, KeyError, AttributeError, TypeError, OSError) as exc:
-            await self.close()
+            await self._close_failed_step()
             raise DeepSeekResponseError("Invalid Codex session response", code="provider_error",
                                         metrics=self.failure_metrics()) from exc
         except (DeepSeekResponseError, asyncio.CancelledError) as exc:
             exc.metrics = self.failure_metrics()
-            await self.close()
+            await self._close_failed_step()
             raise
+
+    async def _close_failed_step(self):
+        # Once sent, a failed turn may have changed the CLI context or its tool menu.
+        receipt = self.failure_metrics()
+        if receipt.get("codex_thread_id") and not receipt.get("codex_not_sent"):
+            self.binding.save(receipt["codex_thread_id"], tool_catalog={})
+            self.thread_id = receipt["codex_thread_id"]
+            self.tool_catalog = {}
+        await self.close()
 
     def failure_metrics(self):
         return dict(getattr(self.session, "receipt", {"codex_usage_incomplete": True}))
@@ -297,7 +308,7 @@ class ContinuousCodexSol(CodexSol):
         self.claimed = False
         self.thread_id = None
         self.prompt_state = {}
-        self.tool_fingerprints = None
+        self.tool_catalog = None
 
     def _get_thread(self):
         if not hasattr(self, "binding"):
@@ -305,7 +316,7 @@ class ContinuousCodexSol(CodexSol):
         if not self.claimed:
             self.thread_id = self.binding.claim()
             self.prompt_state = self.binding.prompt_state
-            self.tool_fingerprints = self.binding.tool_fingerprints
+            self.tool_catalog = self.binding.tool_catalog
             self.claimed = True
         return self.thread_id
 
@@ -324,7 +335,7 @@ class ContinuousCodexSol(CodexSol):
             return None
         self.thread_id = cursor.get("thread_id")
         self.prompt_state = cursor.get("prompt_state") or {}
-        self.tool_fingerprints = cursor.get("tool_fingerprints")
+        self.tool_catalog = cursor.get("tool_catalog")
         return dict(self.prompt_state)
 
     def restart_missing_thread(self):
@@ -332,7 +343,7 @@ class ContinuousCodexSol(CodexSol):
             return False
         self.thread_id = None
         self.prompt_state = {}
-        self.tool_fingerprints = None
+        self.tool_catalog = None
         return True
 
     def save_prompt_state(self, state: dict) -> None:
@@ -348,28 +359,41 @@ class ContinuousCodexSol(CodexSol):
         self._get_thread()
         if schema is not None:
             return None
-        if self.tool_fingerprints is None:
+        if not self.tool_catalog:
             return list(tools or ())
         current = _tool_fingerprints(tools)
+        known = self.tool_catalog["definitions"]
+        available = set(self.tool_catalog["available"])
         upsert = [
             tool for tool in tools or ()
-            if tool.get("type") == "function"
-            and current[tool["name"]] != self.tool_fingerprints.get(tool["name"])
+            if tool.get("type") == "function" and known.get(tool["name"]) != current[tool["name"]]
         ]
-        remove = sorted(self.tool_fingerprints.keys() - current.keys())
-        return {"upsert": upsert, "remove": remove} if upsert or remove else None
+        restore = sorted(
+            name for name in current.keys() - available if known.get(name) == current[name]
+        )
+        remove = sorted(available - current.keys())
+        if upsert or restore or remove:
+            return {"upsert": upsert, "remove": remove, **({"restore": restore} if restore else {})}
+        return None
 
     def _instructions(self, schema):
         if schema is None:
-            if self.tool_fingerprints is None:
+            if not self.tool_catalog:
                 return _ACTION_INSTRUCTIONS + " " + _CATALOG_INSTRUCTIONS
             return "Continue the Grammosaic action protocol with this request."
         return super()._instructions(schema)
 
     def _save_response(self, transport, tools, schema):
         thread_id = transport["codex_thread_id"]
-        fingerprints = self.tool_fingerprints if schema is not None else _tool_fingerprints(tools)
-        if thread_id != self.thread_id or fingerprints != self.tool_fingerprints:
-            self.binding.save(thread_id, tool_fingerprints=fingerprints)
+        catalog = self.tool_catalog
+        if transport.get("codex_context_compacted"):
+            # The CLI summary need not retain any previously supplied definition.
+            catalog = {}
+        elif schema is None:
+            active = _tool_fingerprints(tools)
+            known = (catalog or {}).get("definitions", {})
+            catalog = {"definitions": {**known, **active}, "available": sorted(active)}
+        if thread_id != self.thread_id or catalog != self.tool_catalog:
+            self.binding.save(thread_id, tool_catalog=catalog)
             self.thread_id = thread_id
-            self.tool_fingerprints = fingerprints
+            self.tool_catalog = catalog

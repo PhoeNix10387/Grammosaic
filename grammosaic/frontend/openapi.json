@@ -15996,7 +15996,7 @@
               }
             ],
             "title": "Numerator",
-            "description": "Saved count cells to sum, or matching rows to count."
+            "description": "Saved cells to sum, or matching rows to count for an unweighted rate."
           },
           "denominator": {
             "anyOf": [
@@ -16012,7 +16012,7 @@
               }
             ],
             "title": "Denominator",
-            "description": "Saved count cells to sum, or matching rows to count."
+            "description": "Saved cells to sum, or matching rows to count for an unweighted rate."
           }
         },
         "additionalProperties": false,
@@ -27117,6 +27117,19 @@
             "minLength": 1,
             "title": "Scope",
             "description": "Sample definition shared by the rates, including important restrictions."
+          },
+          "weighting": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weighting",
+            "description": "For a weighted rate, describe the weighting unit and allocation rule and bind numerator and denominator to exact CSV weight-sum cells. Null uses integer counts."
           },
           "reference": {
             "anyOf": [
@@ -39361,7 +39374,7 @@
               }
             ],
             "title": "Numerator",
-            "description": "Saved count cells to sum, or matching rows to count."
+            "description": "Saved cells to sum, or matching rows to count for an unweighted rate."
           },
           "denominator": {
             "anyOf": [
@@ -39377,7 +39390,7 @@
               }
             ],
             "title": "Denominator",
-            "description": "Saved count cells to sum, or matching rows to count."
+            "description": "Saved cells to sum, or matching rows to count for an unweighted rate."
           },
           "numerator_count": {
             "type": "integer",
@@ -39428,18 +39441,43 @@
             "title": "Scope",
             "description": "Sample definition shared by the rates, including important restrictions."
           },
+          "weighting": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weighting",
+            "description": "For a weighted rate, describe the weighting unit and allocation rule and bind numerator and denominator to exact CSV weight-sum cells. Null uses integer counts."
+          },
           "reference": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ResolvedComparisonGroup"
               },
               {
+                "$ref": "#/components/schemas/ResolvedWeightedComparisonGroup"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Reference"
           },
           "focal": {
-            "$ref": "#/components/schemas/ResolvedComparisonGroup"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResolvedComparisonGroup"
+              },
+              {
+                "$ref": "#/components/schemas/ResolvedWeightedComparisonGroup"
+              }
+            ],
+            "title": "Focal"
           },
           "difference": {
             "anyOf": [
@@ -39517,6 +39555,97 @@
           "transform"
         ],
         "title": "ResolvedScale"
+      },
+      "ResolvedWeightCell": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "(?i:\\.csv)$",
+            "title": "Artifact Name"
+          },
+          "row_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Row Index",
+            "description": "Zero-based data row, excluding the header."
+          },
+          "column": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Column",
+            "description": "Exact saved CSV header."
+          },
+          "value": {
+            "type": "string",
+            "title": "Value",
+            "description": "Original CSV text used in the weight sum."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "artifact_name",
+          "row_index",
+          "column",
+          "value"
+        ],
+        "title": "ResolvedWeightCell"
+      },
+      "ResolvedWeightedComparisonGroup": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Label",
+            "description": "Name the group or population covered by this denominator."
+          },
+          "numerator": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedWeightCell"
+            },
+            "type": "array",
+            "title": "Numerator"
+          },
+          "denominator": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedWeightCell"
+            },
+            "type": "array",
+            "title": "Denominator"
+          },
+          "numerator_weight": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Numerator Weight"
+          },
+          "denominator_weight": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Denominator Weight"
+          },
+          "rate": {
+            "type": "number",
+            "title": "Rate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "numerator",
+          "denominator",
+          "numerator_weight",
+          "denominator_weight",
+          "rate"
+        ],
+        "title": "ResolvedWeightedComparisonGroup"
       },
       "ResourceCapability": {
         "properties": {
@@ -48370,6 +48499,22 @@
             "title": "Member Group",
             "description": "Optional label for this subset of sample_members, e.g. the outcome category within a denominator."
           },
+          "member_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "numerator",
+                  "denominator"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Role",
+            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Omit for other groups."
+          },
           "sample_members": {
             "type": "boolean",
             "title": "Sample Members",
@@ -49197,6 +49342,22 @@
             ],
             "title": "Member Group",
             "description": "Optional label for this subset of sample_members, e.g. the outcome category within a denominator."
+          },
+          "member_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "numerator",
+                  "denominator"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Role",
+            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Omit for other groups."
           },
           "sample_members": {
             "type": "boolean",

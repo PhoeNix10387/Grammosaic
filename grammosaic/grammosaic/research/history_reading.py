@@ -21,6 +21,7 @@ from grammosaic.research.activities import (
     _source_title,
     judgment_activity_sources,
 )
+from grammosaic.research.common_samples import sample_summaries
 from grammosaic.research.memory_contracts import JudgmentKind, record_reading
 from grammosaic.research.path import PathTarget
 from grammosaic.research.records import read_record_relations
@@ -289,14 +290,10 @@ def _question_findings(session, record, sources, items, files, entries):
     cited_samples = {
         obj.id for entry in records for obj in entry.evidence_objects if obj.kind == "common_sample"
     }
-    if cited_samples:
-        sample = s.CommonSampleRow
-        for ref in session.scalars(
-            select(sample.ref).where(sample.research_id == record.id, sample.ref.in_(cited_samples))
-        ):
-            originals["common_sample", ref, None] = FindingEvidence(
-                title="共同样本", kind="work", target=PathTarget(kind="common_sample", id=ref)
-            )
+    for ref, info in sample_summaries(session, record.id, cited_samples).items():
+        originals["common_sample", ref, None] = FindingEvidence(
+            title=info["title"], kind="work", target=PathTarget(kind="common_sample", id=ref)
+        )
 
     by_id = {entry.id: entry for entry in entries}
 

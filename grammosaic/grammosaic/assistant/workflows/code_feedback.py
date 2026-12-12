@@ -378,7 +378,7 @@ def chart_selection_reading(selection, root=None, *, run_id=None, artifact_name=
                     out["distinct_identified_languages"] = len(codes)
                 out.update(
                     sample_members=True,
-                    **fields(source, "member_unit", "member_group", "glottocode_column"),
+                    **fields(source, "member_unit", "member_group", "member_role", "glottocode_column"),
                     **({"exact_reference": evidence_read(pointer + "/reference")} if root else {}),
                 )
                 key = (ref["run_id"], ref["artifact_name"], source.get("member_unit"), language_column)

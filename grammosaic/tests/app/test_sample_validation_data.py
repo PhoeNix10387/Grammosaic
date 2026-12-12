@@ -4,6 +4,7 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.errors import InvalidInputError, NotFoundError
+from grammosaic.research.common_samples import materialize
 from grammosaic.research.pairing_scenarios import evaluate_scenario
 from grammosaic.research.sample_validation import sensitivity
 from grammosaic.research.sample_validation_data import (
@@ -88,6 +89,70 @@ def test_masking_language_sample_has_frozen_original_area_and_lineage(foundation
     }
     (row,) = masking_rows(replace(data, rows=[unresolved]), target, [predictor])
     assert row["family"] is row["area"] is None
+
+
+def test_cross_source_members_keep_source_names_and_masking_groups(foundation_app):
+    target, predictor = "wals:22A", "grambank:GB089"
+    service, owner, study, ref = saved_sample(foundation_app, [target, predictor])
+    data = read_sample_validation_data(service, owner, study, sample_ref=ref)
+    members = materialize(service, owner, study, ref)["members"]
+    masked = masking_rows(data, target, [predictor])
+    assert len(members) == len(masked) > 0
+    assert any(row["family"] for row in masked)
+    assert any(row["area"] for row in data.rows)
+    assert any(row["area"] is None and row["areas"][target][0] for row in data.rows)
+
+    for member, row, check in zip(members, data.rows, masked, strict=True):
+        originals = list(row["lineage"].values())
+        assert {r["glottocode"] for r in originals} == {member["language_key"]}
+        assert member["language_name"] == min(originals, key=lambda r: r["object_key"])["label"]
+        assert check["area"] == row["lineage"][target]["society_area"]
+        assert check["family"] == row["family"]
+        for attr, field in (("family", "family_root"), ("area", "society_area")):
+            known = {r[field] for r in originals} - {None}
+            if len(known) == 1:
+                assert row[attr] == next(iter(known))
+                assert row[attr + "_source"]["object_key"] in member["object_keys"].values()
+            else:
+                assert row[attr] is row[attr + "_source"] is None
+
+
+def test_auxiliary_source_does_not_duplicate_target_bootstrap_units(foundation_app):
+    client, service = foundation_app
+    target, auxiliary = "wals:22A", "grambank:GB089"
+    study, root, owner, materials = setup_study(client, service, [target, auxiliary])
+
+    def sample(*measurements):
+        response = client.post(
+            root + "/exploration/read",
+            json={"variables": [materials[m]["id"] for m in measurements], "limit": 1},
+        )
+        response.raise_for_status()
+        ref = response.json()["descriptive"]["sample_ref"]
+        return ref, materialize(service, owner, study, ref)["members"]
+
+    original, all_rows = sample(target)
+    joined, subset = sample(auxiliary, target)
+    column = materials[target]["id"]
+    original_ids = {r["object_keys"][column] for r in all_rows}
+    shared_ids = {r["object_keys"][column] for r in subset}
+    assert shared_ids and shared_ids < original_ids
+    comparison = sensitivity(
+        service, owner, study,
+        dict(
+            question="Does restricting to the second source change the category share?",
+            target_column=column,
+            category="22A-4",
+            baseline=dict(label="all", sample_ref=original),
+            alternatives=[dict(label="joined", sample_ref=joined)],
+            bootstrap_replicates=10,
+        ),
+    )
+    changes = comparison["details"]["joined"]
+    assert set(changes["shared"]) == shared_ids
+    assert set(changes["baseline_only"]) == original_ids - shared_ids
+    assert changes["alternative_only"] == []
+    assert comparison["alternatives"]["joined"]["bootstrap"]["clusters"] == len(original_ids)
 
 
 def test_adopted_selection_retains_reading_across_independent_scope(foundation_app):

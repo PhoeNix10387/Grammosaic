@@ -72,6 +72,18 @@ it("plots actual table rows and selects only explicitly bound source rows", asyn
   expect(document.querySelector("iframe")).toBeNull();
 });
 
+it("keeps a zero-width bar mouse-selectable at the baseline without drawing a positive value", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue({...value, rows: [value.rows[0], ["A", "0", "two"]]});
+  render(<NativeCodeView run={run} artifact={artifact} />);
+  const mark = await screen.findByRole("button", {name:"A · two: 0"});
+  const hitArea = mark.querySelector('rect[fill="transparent"]')!;
+  expect(Number(hitArea.getAttribute("width"))).toBeGreaterThan(0);
+  const line = mark.querySelector("line")!;
+  expect(line.getAttribute("x1")).toBe(line.getAttribute("x2"));
+  fireEvent.click(hitArea);
+  expect(mark.getAttribute("aria-pressed")).toBe("true");
+});
+
 it("draws a finding outline without changing the expert's original selection", async () => {
   vi.mocked(codeApi.view).mockResolvedValue({
     ...value, selections: [...value.selections!, {

@@ -69,7 +69,8 @@ def test_surrogate_thread_follows_real_start_and_only_one_branch_claims_it(store
     set_status(store, parent, "running")
     root = binding(store, "alice", parent)
     assert root.claim() is None
-    root.save("parent-thread", prompt_state={"study": "fingerprint"}, tool_fingerprints={"read": "hash"})
+    catalog = {"definitions": {"read": "hash", "save": "other"}, "available": ["read"]}
+    root.save("parent-thread", prompt_state={"study": "fingerprint"}, tool_catalog=catalog)
     set_status(store, parent, "succeeded")
     siblings = [start(store, "alice", study, parent) for _ in range(2)]
     for sibling in siblings:
@@ -80,9 +81,9 @@ def test_surrogate_thread_follows_real_start_and_only_one_branch_claims_it(store
     assert claimed.count("parent-thread") == 1
     winner = claimed.index("parent-thread")
     assert branches[winner].prompt_state == {"study": "fingerprint"}
-    assert branches[winner].tool_fingerprints == {"read": "hash"}
+    assert branches[winner].tool_catalog == catalog
     assert branches[1 - winner].prompt_state == {}
-    assert branches[1 - winner].tool_fingerprints is None
+    assert branches[1 - winner].tool_catalog is None
     branches[winner].save("replacement-for-lost-thread")
     branches[1 - winner].save("independent-thread")
     duplicate = binding(store, "alice", siblings[winner])
@@ -152,11 +153,11 @@ def test_interjection_borrows_cursor_then_returns_updated_tools_and_addresses(st
         reader = binding(store, "alice", question)
         assert reader.claim() == "word-order"
         reader.save("word-order", prompt_state={"addresses": {"table": label}},
-                    tool_fingerprints={"tables": label})
+                    tool_catalog={"definitions": {"tables": label}, "available": []})
         set_status(store, question, "succeeded")
     restored = original.lending(False)
     assert restored["prompt_state"]["addresses"] == {"table": "third"}
-    assert restored["tool_fingerprints"] == {"tables": "third"}
+    assert restored["tool_catalog"] == {"definitions": {"tables": "third"}, "available": []}
     set_status(store, parent, "succeeded")
     separate_branch = start(store, "alice", study, question)
     set_status(store, separate_branch, "running")

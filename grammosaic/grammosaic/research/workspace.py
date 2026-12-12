@@ -24,7 +24,7 @@ from grammosaic.research.deletion import delete_research
 from grammosaic.research.materials import derive_scope
 from grammosaic.research.objects import ChoiceOrigin
 from grammosaic.research.operation_basis import record_operation, resolve_basis
-from grammosaic.research.operation_receipts import read_receipt, request_digest
+from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
 
 
 def now():
@@ -323,9 +323,13 @@ class ResearchService:
                         targets=targets,
                         outcome="succeeded",
                     )
+            receipt = scoped_result(identity, result) if identity and action != "delete" else result
             s.add(
                 ReceiptRecord(
-                    owner_id=owner, operation_id=operation, request_hash=digest, result=result
+                    owner_id=owner,
+                    operation_id=operation,
+                    request_hash=digest,
+                    result=receipt,
                 )
             )
             s.commit()

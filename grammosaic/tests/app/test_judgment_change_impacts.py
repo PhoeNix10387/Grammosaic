@@ -6,7 +6,11 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import MemoryRow, ReportRow, ResearchRecord
+from grammosaic.app.storage import MemoryRow, ReceiptRecord, ReportRow, ResearchRecord, TaskRow
+from grammosaic.assistant.tasks.replacement import replace_message
+from grammosaic.assistant.tasks.store import ReplaceUserMessage, StartTask
+from grammosaic.data.measurements.models import ContentReference
+from grammosaic.errors import NotFoundError
 from grammosaic.research.measurement_interpretations import store_for
 from grammosaic.research.preparation_adoptions import freeze_preparation
 from grammosaic.research.records import read, read_records
@@ -22,7 +26,77 @@ from tests.fixtures.judgment_impacts import (  # noqa: F401
     triggers,
 )
 from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import op
+from tests.fixtures.workspace import create, op, seed_trial, trial_item
+
+
+def test_record_can_address_only_the_current_trial(lab):
+    draft = seed_trial(lab.client, lab.root, variables=[trial_item(lab.material["measurement"])])
+    target = {"kind": "trial", "id": draft["id"]}
+    assert record(lab, targets=[target]).targets[0].id == draft["id"]
+    with pytest.raises(NotFoundError):
+        record(lab, targets=[{**target, "id": "other"}])
+
+
+def test_deletion_retires_child_operation_receipts_only_in_that_study(lab):
+    client = lab.client
+    other = create(client)
+    endpoint = lab.root + "/materials/categories"
+    change = op(material_id=lab.material["id"], included_codes=["a"])
+    saved = client.post(endpoint, json=change)
+    saved.raise_for_status()
+    assert client.post(endpoint, json=change).json() == saved.json()
+    delete = op(expected_version=client.get(lab.root).json()["version"])
+    removed = client.request("DELETE", lab.root, json=delete)
+    removed.raise_for_status()
+    assert client.request("DELETE", lab.root, json=delete).json() == removed.json()
+    assert client.post(endpoint, json=change).status_code == 404
+    with lab.service.database.session() as session:
+        assert session.get(ReceiptRecord, (lab.owner, change["operation_id"])) is None
+        deletion = session.get(ReceiptRecord, (lab.owner, delete["operation_id"]))
+        assert deletion.result == removed.json()
+        receipts = select(ReceiptRecord).where(ReceiptRecord.owner_id == lab.owner)
+        assert any(r.result.get("id") == other["id"] for r in session.scalars(receipts))
+
+
+@pytest.mark.parametrize("save_as_new", [False, True])
+def test_editing_question_restores_executable_adoption_and_keeps_frozen_content(lab, save_as_new):
+    from grammosaic.research.objects import SelectMaterialCategories
+
+    store = lab.client.app.state.assistant.store
+    rid, owner = lab.research_id, lab.owner
+    version = lab.service.get(owner, rid)["version"]
+    task = store.command(
+        owner, rid, "start", StartTask(**op(expected_version=version, question="收窄类别"))
+    )
+    with store.database.session() as session:
+        session.get(TaskRow, task["id"]).status = "running"
+        session.commit()
+    updated = lab.service.select_material_categories(
+        owner, rid,
+        SelectMaterialCategories(**op(
+            material_id=lab.material["id"], included_codes=["a"], save_as_new=save_as_new,
+        )),
+        task_context={"task_id": task["id"], "generation": task["generation"]},
+    )["materials"][0]
+    with store.database.session() as session:
+        research = session.get(ResearchRecord, rid)
+        freeze_preparation(session, research, "prior-run", [updated], {})
+        session.commit()
+    latest = store.summaries(owner, rid)[0].editable_message
+    command = ReplaceUserMessage(**op(event_id=latest.event_id, text="只查看"))
+    replace_message(store, owner, rid, command)
+    with store.database.session() as session:
+        research = session.get(ResearchRecord, rid)
+        assert research.payload["materials"] == [lab.material]
+        active, _, _ = freeze_preparation(session, research, "next-run", [lab.material], {})
+        assert active.materials[0].included_codes is None
+        readings = store_for(session)
+        assert readings.execution_input(rid, "prior-run").materials[0].included_codes == ["a"]
+        frozen = ContentReference.model_validate(updated["adoption"])
+        assert readings.adoption_content(rid, frozen).included_codes == ["a"]
+        if save_as_new:
+            with pytest.raises(KeyError):
+                readings.adoption(rid, updated["id"])
 
 
 def test_category_change_reaches_dependent_judgments_and_can_be_checked(lab):

@@ -1,5 +1,6 @@
 """Opt-in proportions and contrasts backed by exact saved CSV records."""
 
+from decimal import Decimal, DecimalException, Inexact, localcontext
 from typing import Annotated, Literal
 
 from pydantic import Field, StrictInt, StringConstraints, model_validator
@@ -18,6 +19,9 @@ class ComparisonCell(Model):
 
     def identity(self):
         return self.run_id, self.artifact_name, self.row_index, self.column
+
+    def location(self):
+        return f"{self.run_id}/{self.artifact_name}, row {self.row_index}, column {self.column!r}"
 
 
 class ComparisonCondition(Model):
@@ -46,17 +50,17 @@ ComparisonCount = Annotated[list[ComparisonCell], Field(min_length=1)] | Compari
 class ComparisonGroup(Model):
     label: Label = Field(description="Name the group or population covered by this denominator.")
     numerator: ComparisonCount = Field(
-        description="Saved count cells to sum, or matching rows to count."
+        description="Saved cells to sum, or matching rows to count for an unweighted rate."
     )
     denominator: ComparisonCount = Field(
-        description="Saved count cells to sum, or matching rows to count."
+        description="Saved cells to sum, or matching rows to count for an unweighted rate."
     )
 
     @model_validator(mode="after")
     def distinct_cells(self):
         for cells in (self.numerator, self.denominator):
             if isinstance(cells, list) and len({cell.identity() for cell in cells}) != len(cells):
-                raise ValueError("The same count cell cannot be added twice to a sum")
+                raise ValueError("The same cell cannot be added twice to a sum")
         return self
 
 
@@ -68,6 +72,12 @@ class KeyComparison(Model):
     outcome: Label = Field(description="Outcome counted in the numerator.")
     scope: Label = Field(
         description="Sample definition shared by the rates, including important restrictions."
+    )
+    weighting: Label | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="For a weighted rate, describe the weighting unit and allocation rule and "
+        "bind numerator and denominator to exact CSV weight-sum cells. Null uses integer counts.",
     )
     reference: ComparisonGroup | None = None
     focal: ComparisonGroup
@@ -81,6 +91,12 @@ class KeyComparison(Model):
             )
         if self.reference is not None and self.reference.label == self.focal.label:
             raise ValueError("Reference and focal groups must have distinct labels")
+        if self.weighting is not None:
+            for group in (self.focal, self.reference):
+                if group and any(
+                    isinstance(s, ComparisonRowCount) for s in (group.numerator, group.denominator)
+                ):
+                    raise ValueError("Weighted comparisons require cells for both weight sums")
         return self
 
 
@@ -89,10 +105,29 @@ class ResolvedComparisonGroup(ComparisonGroup):
     denominator_count: int
     rate: float
 
+    def rate_text(self):
+        return f"{self.label} {self.numerator_count}/{self.denominator_count} ({self.rate:.1%})"
+
+
+class ResolvedWeightCell(ComparisonCell):
+    value: str = Field(description="Original CSV text used in the weight sum.")
+
+
+class ResolvedWeightedComparisonGroup(ComparisonGroup):
+    numerator: list[ResolvedWeightCell]
+    denominator: list[ResolvedWeightCell]
+    numerator_weight: Decimal = Field(ge=0)
+    denominator_weight: Decimal = Field(gt=0)
+    rate: float
+
+    def rate_text(self):
+        sums = f"{self.numerator_weight}/{self.denominator_weight}"
+        return f"{self.label}的加权比例为 {self.rate:.1%}（权重和 {sums}）"
+
 
 class ResolvedKeyComparison(KeyComparison):
-    reference: ResolvedComparisonGroup | None = None
-    focal: ResolvedComparisonGroup
+    reference: ResolvedComparisonGroup | ResolvedWeightedComparisonGroup | None = None
+    focal: ResolvedComparisonGroup | ResolvedWeightedComparisonGroup
     difference: float | None = Field(default=None, description="Focal rate minus reference rate.")
     caption: str
 
@@ -138,23 +173,24 @@ def resolve_key_comparisons(comparisons, read_table):
             dict(zip(selection.row_indices, selection.rows, strict=True)),
         )
 
-    def cell_count(cell):
+    def cell_text(cell):
         columns, rows = tables[(cell.run_id, cell.artifact_name)]
         row = rows.get(cell.row_index, [])
-        location = (
-            f"{cell.run_id}/{cell.artifact_name}, row {cell.row_index}, column {cell.column!r}"
-        )
         if len(row) != len(columns) or cell.column not in columns:
-            raise InvalidInputError(f"Missing or malformed comparison count cell at {location}")
-        raw = row[columns[cell.column]].strip()
+            raise InvalidInputError(f"Missing or malformed comparison cell at {cell.location()}")
+        return row[columns[cell.column]]
+
+    def cell_value(cell, *, weighted):
+        raw = cell_text(cell).strip()
         try:
-            value = int(raw)
+            value = Decimal(raw) if weighted else int(raw)
+            if weighted and not value.is_finite():
+                raise ValueError
             if value < 0:
                 raise ValueError
-        except ValueError as error:
-            raise InvalidInputError(
-                f"Expected a nonnegative integer count at {location}"
-            ) from error
+        except (ValueError, DecimalException) as error:
+            quantity = "finite nonnegative weight" if weighted else "nonnegative integer count"
+            raise InvalidInputError(f"Expected a {quantity} at {cell.location()}") from error
         return value
 
     def matching_rows(query):
@@ -173,12 +209,29 @@ def resolve_key_comparisons(comparisons, read_table):
             if all(row[column] == value for column, value in equalities)
         }
 
-    def count(source):
-        return (
-            sum(map(cell_count, source)) if isinstance(source, list) else len(matching_rows(source))
-        )
+    def total(source, weighted):
+        if isinstance(source, ComparisonRowCount):
+            return len(matching_rows(source))
+        values = [cell_value(cell, weighted=weighted) for cell in source]
+        if len(values) == 1:
+            return values[0]
+        if not weighted:
+            return sum(values)
+        try:
+            with localcontext() as context:
+                lowest_place = min(v.as_tuple().exponent for v in values)
+                needed = (
+                    max(v.adjusted() for v in values) - lowest_place + 1 + len(str(len(values)))
+                )
+                context.prec = max(context.prec, min(context.Emax, needed))
+                context.traps[Inexact] = True
+                return sum(values)
+        except DecimalException as error:
+            raise InvalidInputError(
+                "Comparison weights exceed the supported exact decimal sum"
+            ) from error
 
-    def resolve(group):
+    def resolve(group, weighted):
         numerator_source, denominator_source = group.numerator, group.denominator
         if (
             isinstance(numerator_source, ComparisonRowCount)
@@ -194,11 +247,29 @@ def resolve_key_comparisons(comparisons, read_table):
                 )
             numerator, denominator = len(numerator_rows), len(denominator_rows)
         else:
-            numerator, denominator = count(numerator_source), count(denominator_source)
+            numerator, denominator = (
+                total(numerator_source, weighted),
+                total(denominator_source, weighted),
+            )
         if not 0 <= numerator <= denominator or denominator == 0:
             raise InvalidInputError(
                 f"Comparison group {group.label!r} requires "
                 "0 ≤ numerator ≤ denominator and denominator > 0"
+            )
+        if weighted:
+            return ResolvedWeightedComparisonGroup(
+                label=group.label,
+                numerator=[
+                    ResolvedWeightCell(**c.model_dump(), value=cell_text(c))
+                    for c in numerator_source
+                ],
+                denominator=[
+                    ResolvedWeightCell(**c.model_dump(), value=cell_text(c))
+                    for c in denominator_source
+                ],
+                numerator_weight=numerator,
+                denominator_weight=denominator,
+                rate=float(numerator / denominator),
             )
         return ResolvedComparisonGroup(
             **group.model_dump(),
@@ -207,23 +278,32 @@ def resolve_key_comparisons(comparisons, read_table):
             rate=numerator / denominator,
         )
 
-    def rate_text(group):
-        return f"{group.label} {group.numerator_count}/{group.denominator_count} ({group.rate:.1%})"
-
     resolved = []
     for comparison in comparisons:
-        focal = resolve(comparison.focal)
-        reference = resolve(comparison.reference) if comparison.reference is not None else None
+        weighted = comparison.weighting is not None
+        focal = resolve(comparison.focal, weighted)
+        reference = (
+            resolve(comparison.reference, weighted) if comparison.reference is not None else None
+        )
         difference = None
-        caption = f"{comparison.scope} · {comparison.outcome} · {rate_text(focal)}"
+        caption = f"{comparison.scope} · {comparison.outcome} · {focal.rate_text()}"
+        if weighted:
+            caption = (
+                f"{comparison.scope}。加权规则为“{comparison.weighting}”。"
+                f"{comparison.outcome}：{focal.rate_text()}"
+            )
         if reference is not None:
             difference = focal.rate - reference.rate
-            caption += f" − {rate_text(reference)} = {difference * 100:+.1f} pp"
+            if weighted:
+                caption += f"，{reference.rate_text()}，两者相差 {difference * 100:+.1f} 个百分点。"
+            else:
+                caption += f" − {reference.rate_text()} = {difference * 100:+.1f} pp"
         resolved.append(
             ResolvedKeyComparison(
                 kind=comparison.kind,
                 outcome=comparison.outcome,
                 scope=comparison.scope,
+                weighting=comparison.weighting,
                 reference=reference,
                 focal=focal,
                 difference=difference,

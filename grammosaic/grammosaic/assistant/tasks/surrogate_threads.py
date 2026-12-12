@@ -24,7 +24,7 @@ class ResearchThreadBinding:
         self.cwd = cwd
         self.token = uuid4().hex
         self.prompt_state = {}
-        self.tool_fingerprints = None
+        self.tool_catalog = None
 
     def _scoped(self, row):
         return (
@@ -132,6 +132,10 @@ class ResearchThreadBinding:
             source = self._loan_source(session, link)
             parent = source.payload[_BINDING] if source else self._take_parent(session, row) or {}
             thread_id = parent.get("thread_id")
+            catalog = parent.get("tool_catalog")
+            # A pre-upgrade cursor proves only the definitions available at its last step.
+            if catalog is None and (active := parent.get("tool_fingerprints")):
+                catalog = {"definitions": active, "available": sorted(active)}
             row.payload = {
                 **row.payload,
                 _BINDING: {
@@ -139,16 +143,16 @@ class ResearchThreadBinding:
                     "token": self.token,
                     "thread_id": thread_id,
                     "prompt_state": parent.get("prompt_state", {}),
-                    "tool_fingerprints": parent.get("tool_fingerprints"),
+                    "tool_catalog": catalog,
                     **({"borrowed_from": link} if source else {}),
                 },
             }
             session.commit()
             self.prompt_state = parent.get("prompt_state", {})
-            self.tool_fingerprints = parent.get("tool_fingerprints")
+            self.tool_catalog = catalog
             return thread_id
 
-    def save(self, thread_id: str, *, prompt_state=None, tool_fingerprints=None) -> None:
+    def save(self, thread_id: str, *, prompt_state=None, tool_catalog=None) -> None:
         with self.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             row = self._current(session)
@@ -160,13 +164,13 @@ class ResearchThreadBinding:
             updated = {**binding, "thread_id": thread_id}
             if prompt_state is not None:
                 updated["prompt_state"] = prompt_state
-            if tool_fingerprints is not None:
-                updated["tool_fingerprints"] = tool_fingerprints
+            if tool_catalog is not None:
+                updated["tool_catalog"] = tool_catalog
             row.payload = {**row.payload, _BINDING: updated}
             source = self._loan_source(session, binding.get("borrowed_from"))
             if source:
                 source.payload = {**source.payload, _BINDING: {
                     **source.payload[_BINDING],
-                    **{key: updated.get(key) for key in ("thread_id", "prompt_state", "tool_fingerprints")},
+                    **{key: updated.get(key) for key in ("thread_id", "prompt_state", "tool_catalog")},
                 }}
             session.commit()

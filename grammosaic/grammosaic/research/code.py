@@ -360,7 +360,7 @@ def artifact_replacements(service, owner, research_id, run_ids=None, *, session=
 
 
 def replace_artifact(service, owner, research_id, command, *, task_context=None):
-    from grammosaic.research.operation_receipts import read_receipt, request_digest
+    from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
 
     digest = request_digest(
         "code_artifact_replace",
@@ -439,7 +439,7 @@ def replace_artifact(service, owner, research_id, command, *, task_context=None)
                 owner_id=owner,
                 operation_id=command.operation_id,
                 request_hash=digest,
-                result=result,
+                result=scoped_result(research_id, result),
             )
         )
         research.updated_at = now()

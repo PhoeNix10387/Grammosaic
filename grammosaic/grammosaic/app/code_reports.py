@@ -125,6 +125,12 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
                     "source_sha256": artifact.sha256,
                     "chart_source_sha256": table.sha256,
                 }
+                weighted = [
+                    item.model_dump(mode="json") for item in resolved.resolved_key_comparisons
+                    if item.weighting is not None
+                ]
+                if weighted:
+                    source_metadata["weighted_comparisons"] = weighted
             saved.append(
                 {
                     "run_id": run.id,
@@ -292,4 +298,56 @@ def render_chart_data(data, anchor):
             for index, row in zip(data["row_indices"], data["rows"], strict=True)
         )
         + "</tbody></table></div></details>"
+    )
+
+
+def render_weighted_sources(comparison, attachments):
+    rows = []
+    files = {}
+    labels = {}
+    for group in (comparison.focal, comparison.reference):
+        if group is None:
+            continue
+        for role, cells in (("分子", group.numerator), ("分母", group.denominator)):
+            for cell in cells:
+                key = cell.run_id, cell.artifact_name
+                if key not in files:
+                    labels[key] = f"原表 {len(files) + 1}（{cell.artifact_name}）"
+                table = files.setdefault(key, {})
+                table[(cell.row_index, cell.column)] = cell.value
+                rows.append(
+                    (group.label, role, labels[key], str(cell.row_index), cell.column, cell.value)
+                )
+    links = []
+    for (run_id, name), values in files.items():
+        anchor = attachments.get((run_id, name))
+        label = escape(labels[(run_id, name)])
+        if anchor:
+            links.append(f'<a href="#{anchor}">转到{label}的下载位置</a>')
+            continue
+        stream = StringIO(newline="")
+        writer = csv.writer(stream)
+        writer.writerow(["run_id", "artifact_name", "row_index", "column", "value"])
+        writer.writerows(
+            (run_id, name, row, column, value) for (row, column), value in values.items()
+        )
+        encoded = base64.b64encode(stream.getvalue().encode()).decode()
+        links.append(
+            f'<a download="cited-{escape(name, quote=True)}" '
+            f'href="data:text/csv;charset=utf-8;base64,{encoded}">'
+            f"下载{label}中引用的单元格</a>"
+        )
+    return (
+        "<details><summary>加权比较的原表依据</summary><p>" + escape(comparison.caption) + "</p>"
+        "<p>数据行从 0 开始，不含表头。</p><table><thead><tr>"
+        + "".join(
+            "<th>" + field + "</th>" for field in ("组别", "用途", "原表", "数据行", "列名", "原值")
+        )
+        + "</tr></thead><tbody>"
+        + "".join(
+            "<tr>" + "".join("<td>" + escape(v) + "</td>" for v in row) + "</tr>" for row in rows
+        )
+        + "</tbody></table><p>"
+        + "，".join(links)
+        + "</p></details>"
     )

@@ -89,3 +89,34 @@ it("opens the selected members from their source table and preserves their origi
   await screen.findByRole("cell", {name:"Both"});
   expect(screen.getAllByRole("row")).toHaveLength(2);
 });
+
+it("shows a verified zero numerator without fetching, attaching or dragging any table records", () => {
+  const read = vi.spyOn(codeApi, "read");
+  render(<NativeSourceTable researchId="study" runId="figure" name="rates.csv" rowIndices={[4]}
+    member={{key:"empty",runId:"original",name:"people.csv",rows:[],scopeLabel:"分子"}} />);
+  const button = screen.getByRole("button", {name:"查看分子（0 条）"});
+  expect(button.draggable).toBe(false);
+  fireEvent.click(button);
+  expect(screen.getByText("该范围有 0 条成员记录。")).toBeTruthy();
+  expect(read).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", {name:"引用到对话"})).toBeNull();
+});
+
+it("keeps a scoped member reference identical for discussion clicks and drags across scope changes", async () => {
+  const props = {researchId:"study",runId:"chart",name:"rates.csv",rowIndices:[0]};
+  const member = {key:"numerator",runId:"subjects",name:"raw.csv",rows:[1],scopeLabel:"分子"};
+  const {rerender} = render(<NativeSourceTable {...props} member={member} />);
+  for (const scope of [member,{...member,key:"denominator",rows:[1,4],scopeLabel:"完整分母"}]) {
+    rerender(<NativeSourceTable {...props} member={scope} />);
+    const received = vi.fn();
+    window.addEventListener(RESEARCH_ATTACHMENT_EVENT,received,{once:true});
+    fireEvent.click(screen.getByRole("button",{name:"引用到对话"}));
+    const transfer = new Map<string,string>();
+    fireEvent.dragStart(screen.getByRole("button",{name:`查看${scope.scopeLabel}（${scope.rows.length} 条）`}), {
+      dataTransfer:{setData:(type:string, data:string)=>transfer.set(type,data)},
+    });
+    const expected = {researchId:"study",references:[{kind:"code",run_id:"subjects",artifact_name:"raw.csv",row_indices:scope.rows}]};
+    expect(received.mock.calls[0][0].detail).toEqual(expected);
+    expect(readResearchElementsDrop({types:[...transfer.keys()],getData:type=>transfer.get(type) ?? ""})).toEqual(expected);
+  }
+});

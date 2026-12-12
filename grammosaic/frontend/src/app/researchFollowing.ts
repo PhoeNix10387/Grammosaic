@@ -96,7 +96,9 @@ export function useTurnDelivery(
   for (const task of active) visit.current.active.add(turnKey(task));
   const finished = turns.filter(task =>
     task.status === "succeeded" && task.result?.disposition !== "wait_background" &&
-    task.result?.disposition !== "blocked" && !task.result?.report_review_wait
+    task.result?.disposition !== "blocked" && !task.result?.report_review_wait &&
+    // The follow-up delivered the answer. Closing its original is only an acknowledgement.
+    !(task.work_resolution?.disposition === "fulfilled" && task.work_resolution.generation === task.generation)
   ).sort((a, b) => time(b.updated_at) - time(a.updated_at));
 
   const turn = finished[0];

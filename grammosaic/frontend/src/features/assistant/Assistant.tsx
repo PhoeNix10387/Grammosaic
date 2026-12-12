@@ -150,6 +150,7 @@ export function Assistant({
 }) {
   const inModal = useContext(AssistantInModalContext);
   const [focused, setFocused] = useState<string>();
+  const [dismissedDelivery, setDismissedDelivery] = useState<string>();
   const [acceptedTaskId, setAcceptedTaskId] = useState<string>();
   const [quotation, setQuotation] = useState<{
     taskId: string; excerpt: string; references: ResearchObjectReference[];
@@ -158,6 +159,7 @@ export function Assistant({
   const [historyCount, setHistoryCount] = useState(0);
   useEffect(() => {
     setFocused(undefined);
+    setDismissedDelivery(undefined);
     setAcceptedTaskId(undefined);
     setQuotation(undefined);
   }, [study.server.id]);
@@ -176,12 +178,6 @@ export function Assistant({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const handledAttachment = useRef<ResearchAttachment>(undefined);
   useEffect(() => {
-    if (deliveredTaskId) {
-      setFocused(deliveredTaskId);
-      setReplyQuestionId(undefined);
-    }
-  }, [deliveredTaskId]);
-  useEffect(() => {
     if (requestedTask) {
       setFocused(requestedTask.id);
       setReplyQuestionId(undefined);
@@ -189,8 +185,13 @@ export function Assistant({
   }, [requestedTask]);
   const tasks = assistance.tasks;
   const focusedTask = tasks.find((item) => item.id === focused);
-  const task =
-    focusedTask ?? currentConversationTask(tasks, study.server.delegations);
+  const conversation = currentConversationTask(tasks, study.server.delegations);
+  // Tasks are in creation order. A newly delivered background turn may follow
+  // the conversation, but an old delivery cannot take over a newer question.
+  const delivery = conversation && deliveredTaskId && deliveredTaskId !== dismissedDelivery
+    ? tasks.slice(tasks.indexOf(conversation) + 1).find(item => item.id === deliveredTaskId)
+    : undefined;
+  const task = focusedTask ?? delivery ?? conversation;
   const previousRounds = discussionRoundsBefore(tasks, task, study.server.delegations);
   const history = previousRounds.slice(Math.max(0, previousRounds.length - historyCount));
   const showPreviousRound = (keepPosition: boolean) => {
@@ -506,7 +507,7 @@ export function Assistant({
           : {}),
       });
       if (result) {
-        setFocused(undefined);
+        setFocused(current => current === focused ? undefined : current);
         setAcceptedTaskId((result as Task).id);
       }
       if (
@@ -705,17 +706,18 @@ export function Assistant({
             )}
           </header>
         )}
-        {focused &&
-          task?.id !==
-            currentConversationTask(tasks, study.server.delegations)?.id && (
-            <button
-              type="button"
-              className="assistant-return-current"
-              onClick={() => setFocused(undefined)}
-            >
-              返回当前讨论
-            </button>
-          )}
+        {task?.id !== conversation?.id && (
+          <button
+            type="button"
+            className="assistant-return-current"
+            onClick={() => {
+              setDismissedDelivery(deliveredTaskId);
+              setFocused(undefined);
+            }}
+          >
+            返回当前讨论
+          </button>
+        )}
       </div>
       <div className="assistant-output" role="region" aria-label="讨论内容" ref={outputRef} onWheel={(event) => {
         if (editingMessage || event.deltaY >= 0 || event.ctrlKey || event.currentTarget.scrollTop > 1 ||
@@ -769,7 +771,7 @@ export function Assistant({
                       messageEdit.event_id, messageEdit.text, messageEdit.references,
                     );
                     setMessageEdit(undefined);
-                    setFocused(undefined);
+                    setFocused(current => current === focused ? undefined : current);
                     setAcceptedTaskId(replacement.id);
                   }}
                 />

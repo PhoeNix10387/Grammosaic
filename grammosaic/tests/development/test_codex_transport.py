@@ -135,7 +135,7 @@ def test_logged_transport_routes_tool_result_to_same_session_only_in_continuous_
     class Binding:
         cwd = tmp_path
         prompt_state = {}
-        tool_fingerprints = None
+        tool_catalog = None
 
         def claim(self):
             return None
@@ -191,7 +191,7 @@ def test_resumed_tool_catalog_uses_wire_size_but_validates_against_current_tools
     class Binding:
         cwd = tmp_path
         prompt_state = {}
-        tool_fingerprints = None
+        tool_catalog = None
 
         def claim(self):
             return None
@@ -216,6 +216,54 @@ def test_resumed_tool_catalog_uses_wire_size_but_validates_against_current_tools
     assert metrics["tools_characters"] == len("null")
     with pytest.raises(DeepSeekResponseError, match="selected an unavailable tool"):
         asyncio.run(logged.respond(owner_id="a", name="third", input=[], tools=[]))
+
+
+def test_catalog_restores_names_and_reissues_changed_or_compacted_definitions(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    thread = str(uuid4())
+    cursor = SimpleNamespace(claim=lambda: thread, prompt_state={}, tool_catalog=None, cwd=tmp_path)
+    cursor.save = lambda tid, **state: vars(cursor).update(state)
+    client = ContinuousCodexSol()
+    client.executable = "codex"
+    client.bind_research_thread(cursor)
+    compacted = False
+    wire_tools = []
+
+    async def run(prompt, schema, effort, timeout):
+        wire_tools.append(json.loads(prompt.split("Grammosaic request:\n")[1])["tools"])
+        return {"text": "done", "calls": []}, {"codex_thread_id": thread, "codex_context_compacted": compacted}
+    monkeypatch.setattr(client, "_run", run)
+
+    def send(tools, *, schema=None):
+        asyncio.run(client.respond(owner_id="r", input=[], tools=tools, schema=schema))
+        return wire_tools[-1]
+
+    base = {"type": "function", "name": "finish"}
+    read = {"type": "function", "name": "read", "parameters": {"type": "object"}}
+    fit = {"type": "function", "name": "fit"}
+    assert send([base, read, fit]) == [base, read, fit]
+    assert send([base])["remove"] == ["fit", "read"]
+    client.bind_research_thread(cursor)
+    changed = {**fit, "description": "Changed operation"}
+    assert send([base, read, changed]) == {"upsert": [changed], "restore": ["read"], "remove": []}
+    assert send([base])["remove"] == ["fit", "read"]
+    compacted = True
+    send([], schema={"type": "object"})
+    compacted = False
+    client.bind_research_thread(cursor)
+    assert send([base]) == [base]
+    assert send([base, read]) == {"upsert": [read], "remove": []}
+    assert send([base, read]) is None
+
+    # A transport error after dispatch can hide compaction or a menu change.
+    client.session.receipt = {"codex_thread_id": thread, "codex_not_sent": True}
+    asyncio.run(client._close_failed_step())
+    assert client.project_tools([base, read]) is None
+    client.session.receipt.pop("codex_not_sent")
+    asyncio.run(client._close_failed_step())
+    client.bind_research_thread(cursor)
+    assert client.project_tools([base, read]) == [base, read]
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -359,6 +407,7 @@ def test_resident_session_uses_only_the_current_turn_and_thread(tmp_path, monkey
         assert method == "turn/start" and params["threadId"] == session.thread
         early.extend([
             item(other, current, "commandExecution", ""),
+            item(session.thread, current, "contextCompaction", ""),
             item(session.thread, "previous", "agentMessage", "invalid"),
             {"method": "turn/completed", "params": {
                 "threadId": session.thread, "turn": {"id": "previous", "status": "failed"},
@@ -379,6 +428,7 @@ def test_resident_session_uses_only_the_current_turn_and_thread(tmp_path, monkey
     else:
         result, metrics = asyncio.run(step)
         assert result == {"n": 2} and metrics["codex_process_reused"]
+        assert metrics["codex_context_compacted"]
 
 
 def test_resident_session_retries_only_the_current_turn_and_keeps_terminal_usage(tmp_path, monkeypatch):

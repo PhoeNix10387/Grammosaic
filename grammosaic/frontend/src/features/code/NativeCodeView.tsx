@@ -1,7 +1,7 @@
 import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
-import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   codeApi,
   type CodeRunSummary,
@@ -11,7 +11,7 @@ import {
 } from "../../shared/api/code";
 import { dragSelectedMark, ResearchElement, requestResearchAttachment } from "../../shared/ResearchElement";
 import { NativeChartEditor } from "./NativeChartEditor";
-import { chartMemberTables } from "./chartMemberTables";
+import { chartMemberTables, memberScopes } from "./chartMemberTables";
 import { NativeSourceTable } from "./NativeSourceTable";
 import { FigureTools } from "./FigureTools";
 import { Icon } from "../../shared/Icon";
@@ -191,6 +191,7 @@ export function NativeCodeView({
     memberUnit?: string; groups?: {label: string; rows: number[]}[]; initialGroup?: string;
   }>();
   const [memberKey, setMemberKey] = useState<string>();
+  const [scopeChoice, setScopeChoice] = useState<{table: string; scope: string}>();
   const [editing, setEditing] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
   const restoreEditFocus = useRef(false);
@@ -206,6 +207,9 @@ export function NativeCodeView({
     origin: "original" | "linked" | "local";
   }>({ ids: selectionIds ?? [], origin: "original" });
   const selected = selection.ids;
+  const selectedMemberTables = useMemo(() => value
+    ? chartMemberTables((value.selections ?? []).filter(mark => selected.includes(mark.id)), run.id, value)
+    : [], [selected, value, run.id]);
   const svg = useRef<SVGSVGElement>(null);
   const gesture = useRef<BrushGesture | null>(null);
   const ignoreClick = useRef(false);
@@ -548,8 +552,10 @@ export function NativeCodeView({
       .flatMap((source) => source.row_indices),
   ))].sort((a, b) => a - b);
   const canExploreSelection = !invalid && (!selected.length || selection.origin !== "linked");
-  const memberTables = canExploreSelection ? chartMemberTables(selectedItems, run.id) : [];
+  const memberTables = canExploreSelection ? selectedMemberTables : [];
   const member = memberTables.find(table => table.key === memberKey) ?? memberTables[0];
+  const scopes = member ? memberScopes(member) : [];
+  const scope = scopes.find(s => scopeChoice?.table === member?.key && s.key === scopeChoice?.scope) ?? scopes[0];
   const canExplorePlot = canExploreSelection && !member && columns.includes("glottocode")
     && (!selected.length || selectedSourceRowIndices.length > 0);
   const plotGroupRows = new Map<string, number[]>();
@@ -681,11 +687,12 @@ export function NativeCodeView({
           <h3 className="scientific-reading-title">{value.title}</h3>
         </div>
         {!draft && <FigureTools slot={figureToolbar}>
-          {!editing && (member?.glottocodeColumn || canExplorePlot) && (
+          {!editing && ((member?.glottocodeColumn && scope?.rows.length > 0) || canExplorePlot) && (
             <button onClick={() => setDistribution(member ? {
               key: artifactKey, runId: member.runId, name: member.name,
-              glottocodeColumn: member.glottocodeColumn ?? undefined, memberUnit: member.memberUnit ?? undefined, rows: member.rows, label: member.label,
-              groups: member.groups.length ? member.groups : undefined,
+              glottocodeColumn: member.glottocodeColumn ?? undefined, memberUnit: member.memberUnit ?? undefined,
+              rows: scope.rows, label: scope.key === "all" ? member.label : `${member.label}（${scope.label}）`,
+              groups: scope.key === "all" && member.groups.length ? member.groups : undefined,
             } : {
               key: artifactKey, runId: sourceRunId, name: chart.source.artifact_name,
               rows: selected.length ? selectedSourceRowIndices : undefined, groups: spatialGroups,
@@ -755,6 +762,11 @@ export function NativeCodeView({
               </select>
             </label>
           ) : selectedItems.length > 1 ? <span>可查成员来自{member.label}</span> : null)}
+          {member && scopes.length > 1 && <label className="native-member-choice">成员范围
+            <select value={scope.key} onChange={event => setScopeChoice({table: member.key, scope: event.target.value})}>
+              {scopes.map(s => <option key={s.key} value={s.key}>{s.label}（{s.rows.length} 条）</option>)}
+            </select>
+          </label>}
           {selected.length > 0 && (
             <button
               className="icon-button"
@@ -991,14 +1003,10 @@ export function NativeCodeView({
                       pointerEvents="none" />
                   )}
                   {bar && p.y === 0 ? (
-                    <line
-                      x1={cx}
-                      x2={cx}
-                      y1={cy - 6}
-                      y2={cy + 6}
-                      stroke={fill}
-                      strokeWidth="2"
-                    />
+                    <>
+                      {ids.length > 0 && <rect x={cx - 6} y={cy - 8} width="12" height="16" fill="transparent" />}
+                      <line x1={cx} x2={cx} y1={cy - 6} y2={cy + 6} stroke={fill} strokeWidth="2" />
+                    </>
                   ) : bar ? (
                     <rect
                       x={Math.min(x(0), cx)}
@@ -1160,7 +1168,8 @@ export function NativeCodeView({
           runId={sourceRunId}
           name={chart.source.artifact_name}
           rowIndices={selectedSourceRowIndices}
-          member={member}
+          member={member && {...member, key: JSON.stringify([member.key, scope.key]),
+            rows: scope.rows, scopeLabel: scope.key === "all" ? undefined : scope.label}}
         />
       </footer>}
     </section>

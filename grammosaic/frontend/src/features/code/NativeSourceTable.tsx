@@ -17,13 +17,14 @@ export function NativeSourceTable({
   runId: string;
   name: string;
   rowIndices: number[];
-  member?: { key: string; runId: string; name: string; rows: number[]; glottocodeColumn?: string | null; label?: string; memberUnit?: string | null };
+  member?: { key: string; runId: string; name: string; rows: number[]; glottocodeColumn?: string | null; label?: string; scopeLabel?: string; memberUnit?: string | null };
 }) {
   const id = useId();
   const region = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [plotForMember, setPlotForMember] = useState<string>();
   const target = plotForMember === member?.key ? undefined : member;
+  const empty = target?.rows.length === 0;
   const runId = target?.runId ?? chartRun;
   const name = target?.name ?? chartName;
   const [source, setSource] = useState<{ runId: string; artifact: CodeArtifact; text: string }>();
@@ -32,7 +33,7 @@ export function NativeSourceTable({
     if (open) region.current?.focus({ preventScroll: true });
   }, [open]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || empty) return;
     const controller = new AbortController();
     const signal = controller.signal;
     setSource(undefined);
@@ -46,28 +47,29 @@ export function NativeSourceTable({
       if (!signal.aborted) setError(cause.message);
     });
     return () => controller.abort();
-  }, [open, researchId, runId, name]);
+  }, [open, empty, researchId, runId, name]);
   const reference = { kind: "code", run_id: runId, artifact_name: name, ...(target ? { row_indices: target.rows } : {}) } as const;
-  const caption = target ? `查看所选成员 · ${target.rows.length} 条` : "查看原始数表";
+  const caption = target?.scopeLabel ? `查看${target.scopeLabel}（${target.rows.length} 条）`
+    : target ? `查看所选成员 · ${target.rows.length} 条` : "查看原始数表";
   return (
     <>
       <div className="native-source-actions">
         <ResearchElement
           researchId={researchId}
-          reference={reference}
+          reference={empty ? null : reference}
           label={open ? "收起数表" : caption}
           controls={id}
           expanded={open}
           onOpen={() => setOpen((value) => !value)}
         />
         {target?.memberUnit && <span>记录单位为{target.memberUnit}</span>}
-        <button
+        {!empty && <button
           type="button"
           title={target ? "所选成员记录" : "整表"}
           onClick={() => requestResearchAttachment(researchId, reference)}
         >
           引用到对话
-        </button>
+        </button>}
       </div>
       <div
         id={id}
@@ -79,14 +81,15 @@ export function NativeSourceTable({
       >
         {open && member && (
           <select aria-label="核对的数表" value={target ? "member" : "plot"} onChange={event => setPlotForMember(event.target.value === "plot" ? member.key : undefined)}>
-            <option value="member">{member.label ?? "所选成员"}（{member.name}，{member.rows.length} 条记录）</option>
+            <option value="member">{member.scopeLabel ?? member.label ?? "所选成员"}（{member.name}，{member.rows.length} 条记录）</option>
             <option value="plot">绘图原表</option>
           </select>
         )}
-        {open && (error ? (
+        {open && (empty ? <p>该范围有 0 条成员记录。</p> : error ? (
           <p role="alert">{error}</p>
         ) : source?.runId === runId && source.artifact.name === name ? (
           <CodeArtifactPreview
+            key={JSON.stringify([runId, name, target?.key])}
             name={name}
             mediaType="text/csv"
             text={source.text}

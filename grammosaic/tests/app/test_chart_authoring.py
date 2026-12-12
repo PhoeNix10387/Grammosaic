@@ -17,12 +17,12 @@ from tests.fixtures.workspace import clients, create  # noqa: F401
 
 
 @pytest.fixture
-def saved_csv(clients):
+def saved_csv(clients, request):
     client, _, _ = clients
     research = create(client)
     service = client.app.state.relationships.research
     owner = client.get("/api/auth/me").json()["id"]
-    raw = b"category,value,group\nB,2,g1\nA,3,g2\n"
+    raw = getattr(request, "param", b"category,value,group\nB,2,g1\nA,3,g2\n")
     run = CodeRun(
         id="saved-synthetic",
         research_id=research["id"],
@@ -177,8 +177,29 @@ def test_invalid_chart_values_and_conflicting_operation(saved_csv):
     assert read_view(service, owner, research, run.id, corrected.name).chart.x == "value"
 
 
-def test_chart_reuses_finding_comparison_with_original_count_sources(saved_csv):
+@pytest.fixture
+def comparison_evidence(saved_csv):
     from grammosaic.app.storage import ArtifactRow, TaskRow
+
+    _, service, _, research, run, _ = saved_csv
+    with service.database.session() as session:
+        session.add(TaskRow(
+            id="comparison-task", research_id=research, kind="assistant",
+            status="succeeded", version=1, generation=1, payload={},
+        ))
+        session.flush()
+        session.add(ArtifactRow(
+            task_id="comparison-task", ref="result:comparison",
+            payload={
+                "research_id": research, "tool": "code.read", "status": "ok",
+                "data": {"value": {"id": run.id, "research_id": research}},
+            },
+        ))
+        session.commit()
+    return "result:comparison"
+
+
+def test_chart_reuses_finding_comparison_with_original_count_sources(saved_csv, comparison_evidence):
     from grammosaic.research.records import SaveResearchRecord, save
 
     client, service, owner, research, run, _ = saved_csv
@@ -217,20 +238,6 @@ def test_chart_reuses_finding_comparison_with_original_count_sources(saved_csv):
             "denominator": [cell(0), cell(1)],
         },
     }
-    with service.database.session() as session:
-        session.add(TaskRow(
-            id="comparison-task", research_id=research, kind="assistant",
-            status="succeeded", version=1, generation=1, payload={},
-        ))
-        session.flush()
-        session.add(ArtifactRow(
-            task_id="comparison-task", ref="result:comparison",
-            payload={
-                "research_id": research, "tool": "code.read", "status": "ok",
-                "data": {"value": {"id": run.id, "research_id": research}},
-            },
-        ))
-        session.commit()
     finding = save(service, owner, research, SaveResearchRecord(
         operation_id="save-key-comparison",
         record_type="finding",
@@ -239,7 +246,7 @@ def test_chart_reuses_finding_comparison_with_original_count_sources(saved_csv):
         content="The baseline comes from both groups.",
         basis="program_fact",
         targets=[{"kind": "code", "id": run.id, "artifact_name": "data.csv"}],
-        evidence_refs=["result:comparison"],
+        evidence_refs=[comparison_evidence],
         key_comparisons=[row_comparison, count_comparison],
     ))
     baseline, proportion = finding.key_comparisons
@@ -269,9 +276,168 @@ def test_chart_reuses_finding_comparison_with_original_count_sources(saved_csv):
     row_comparison["focal"]["numerator"] = rows(("category", "B"))
     with pytest.raises(InvalidInputError, match="outside the denominator"):
         save_chart(
-            service, owner, research, run.id,
+            service,
+            owner,
+            research,
+            run.id,
             command(operation_id="bad-comparison", key_comparisons=[row_comparison]),
         )
+
+
+@pytest.mark.parametrize(
+    "saved_csv",
+    [b"category,value,group,weight,total\nB,15.47,g1,7.0,45.25\nA,48.17,g2,23.0,47.75\n"],
+    indirect=True,
+)
+def test_weighted_finding_preserves_csv_cells_in_chart_and_report(saved_csv, comparison_evidence):
+    import base64
+    import csv
+    import re
+    from io import StringIO
+
+    from grammosaic.app.report_narrative import ReportDraft
+    from grammosaic.app.reports import generate_report
+    from grammosaic.research.records import SaveResearchRecord, save
+
+    client, service, owner, research, run, _ = saved_csv
+    source = {"artifact_name": "data.csv", "run_id": run.id}
+
+    def group(label, row):
+        cell = {**source, "row_index": row}
+        return dict(
+            label=label,
+            numerator=[{**cell, "column": "weight"}],
+            denominator=[{**cell, "column": "total"}],
+        )
+
+    comparison = dict(
+        kind="group_contrast",
+        outcome="Distinction",
+        scope="All matches",
+        focal=group("Stratified", 1),
+        reference=group("Other", 0),
+    )
+    with pytest.raises(InvalidInputError, match="nonnegative integer count"):
+        save_chart(service, owner, research, run.id, command(key_comparisons=[comparison]))
+    comparison["weighting"] = "One unit per language, divided across its matched societies"
+    record = save(
+        service,
+        owner,
+        research,
+        SaveResearchRecord(
+            operation_id="weighted-finding",
+            record_type="finding",
+            title="Weighted contrast",
+            evidence_refs=[comparison_evidence],
+            basis="inference",
+            summary="Compare politeness categories",
+            content="Paired languages",
+            targets=[{"kind": "code", "id": run.id, "artifact_name": "data.csv"}],
+            key_comparisons=[comparison],
+        ),
+    )
+    result = record.key_comparisons[0]
+    assert result.focal.rate == pytest.approx(23 / 47.75)
+    assert result.reference.rate == pytest.approx(7 / 45.25)
+    assert result.difference == pytest.approx(23 / 47.75 - 7 / 45.25)
+    stored = client.get(f"/api/researches/{research}/code-runs/{run.id}/findings").json()[0]
+    resolved = stored["key_comparisons"][0]
+    assert resolved["reference"]["denominator_weight"] == "45.25"
+    assert "denominator_count" not in resolved["reference"]
+    assert resolved["reference"]["denominator"] == [
+        {**comparison["reference"]["denominator"][0], "value": "45.25"}
+    ]
+    refs = [{"record_id": record.id, "comparison_index": 0}]
+    chart = save_chart(service, owner, research, run.id, command(comparison_refs=refs))
+    view = read_view(service, owner, research, run.id, chart.name)
+    assert view.resolved_key_comparisons == [result]
+    assert "7.0/45.25" in render_view_svg(view)
+    claim = dict(
+        text="The rates vary across groups.", basis="inference", qualification="", evidence_refs=[]
+    )
+    report = generate_report(
+        service,
+        client.app.state.relationships,
+        owner,
+        research,
+        narrative=ReportDraft(title="Weighted evidence", answer={**claim, "comparison_refs": refs}),
+    )
+    assert result.caption in report.html
+    assert "+32.7 个百分点" in result.caption and comparison["weighting"] in result.caption
+    data = re.search(r'download="cited-data.csv" href="[^"]*base64,([^"]+)', report.html)[1]
+    cells = list(csv.DictReader(StringIO(base64.b64decode(data).decode())))
+    assert {
+        "run_id": run.id,
+        "artifact_name": "data.csv",
+        "row_index": "0",
+        "column": "total",
+        "value": "45.25",
+    } in cells
+    chart_only = generate_report(
+        service,
+        client.app.state.relationships,
+        owner,
+        research,
+        narrative=ReportDraft(
+            title="Weighted figure",
+            answer=claim,
+            findings=[
+                dict(
+                    title="Compare groups",
+                    claim=claim,
+                    artifacts=[dict(run_id=run.id, name=name) for name in (chart.name, "data.csv")],
+                )
+            ],
+        ),
+    )
+    assert result.caption in chart_only.html
+    assert (
+        'href="#comparison-source-1"' in chart_only.html
+        and 'id="comparison-source-1"' in chart_only.html
+    )
+    assert chart_only.html.count('download="data.csv"') == 1
+    assert 'download="cited-data.csv"' not in chart_only.html
+
+
+@pytest.mark.parametrize(
+    ("numerator", "denominator", "expected"),
+    [
+        ("0.1", "0.3", 1 / 3),
+        ("0", "0.1", 0),
+        ("0.00000000000000000000000000001", "1", 1e-29),
+        ("-0.2", "1", None),
+        ("NaN", "1", None),
+        ("1", "Infinity", None),
+        ("0", "0", None),
+        ("0.4", "0.2", None),
+    ],
+)
+def test_weight_sum_validation(tmp_path, numerator, denominator, expected):
+    from grammosaic.research.code import read_table_selection
+    from grammosaic.research.key_comparisons import KeyComparison, resolve_key_comparisons
+
+    path = tmp_path / "weights.csv"
+    path.write_text(f"weight\n{numerator}\n0\n{denominator}\n")
+    cells = [
+        dict(run_id="run", artifact_name=path.name, row_index=i, column="weight") for i in range(3)
+    ]
+    comparison = KeyComparison(
+        kind="proportion",
+        scope="All",
+        outcome="Event",
+        weighting="Observation weight",
+        focal=dict(label="Sample", numerator=cells[:2], denominator=cells[2:]),
+    )
+
+    def read_table(run_id, name, indices):
+        return read_table_selection(path, indices)
+
+    if expected is None:
+        with pytest.raises(InvalidInputError):
+            resolve_key_comparisons([comparison], read_table)
+    else:
+        (resolved,) = resolve_key_comparisons([comparison], read_table)
+        assert resolved.focal.rate == expected
 
 
 def test_assistant_chart_save_preserves_original_category_identity(saved_csv):
@@ -843,9 +1009,9 @@ def test_marks_keep_separate_member_tables_and_overlapping_provenance(saved_csv,
         session.commit()
     spec = command()
     pairs = ViewSource(artifact_name="pairs.csv", row_indices=[0, 1], sample_members=True,
-                       member_unit="语言—社会配对记录", member_group="全部配对")
+                       member_unit="语言—社会配对记录", member_group="全部配对", member_role="denominator")
     spec.selections[0].sources.extend([
-        pairs, pairs.model_copy(update={"row_indices": [1], "member_group": "已核对"})
+        pairs, pairs.model_copy(update={"row_indices": [1], "member_group": "已核对", "member_role": "numerator"})
     ])
     spec.selections.append(ViewObject(
         id="row-1", label="A", unit="柱",
@@ -858,10 +1024,10 @@ def test_marks_keep_separate_member_tables_and_overlapping_provenance(saved_csv,
     selected = read_visual_selection(service, owner, rid, run.id, chart.name, ["row-0", "row-1"])
     for mark, frozen in zip(desktop.selections, selected.items, strict=True):
         assert [
-            (s.run_id, s.artifact_name, s.row_indices, s.member_unit, s.member_group)
+            (s.run_id, s.artifact_name, s.row_indices, s.member_unit, s.member_group, s.member_role)
             for s in mark.sources if s.sample_members
         ] == [
-            (s.reference.run_id, s.reference.artifact_name, s.selection.row_indices, s.member_unit, s.member_group)
+            (s.reference.run_id, s.reference.artifact_name, s.selection.row_indices, s.member_unit, s.member_group, s.member_role)
             for s in frozen.sources if s.sample_members
         ]
     brief = chart_selection_reading(selected.model_dump(), run_id=run.id, artifact_name=chart.name)
@@ -877,10 +1043,14 @@ def test_marks_keep_separate_member_tables_and_overlapping_provenance(saved_csv,
     assert [pairs["artifact_name"], languages["artifact_name"]] == ["pairs.csv", "languages.csv"]
     assert [r["row_index"] for r in pairs["rows"]] == [0, 1]
     assert [m["group"] for m in pairs["rows"][1]["memberships"]] == ["全部配对", "已核对"]
+    assert [m["member_role"] for m in pairs["rows"][1]["memberships"]] == ["denominator", "numerator"]
     assert pairs["rows"][0]["memberships"][0]["member_unit"] == "语言—社会配对记录"
     assert languages["rows"][0]["memberships"] == [
         {"mark_id": "row-1", "group": None, "member_unit": "语言", "glottocode_column": "glottocode"}
     ]
+    spec.selections[0].sources[1].row_indices = [0]
+    with pytest.raises(InvalidInputError, match="complete denominator"):
+        save_chart(service, owner, rid, run.id, spec)
 
 
 def test_member_records_without_language_key_can_be_opened_and_mounted(saved_csv, tmp_path):

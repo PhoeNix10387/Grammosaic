@@ -197,12 +197,29 @@ class MeasurementStore:
         if previous is not None:
             self._save_adoption_content(Adoption.model_validate_json(previous[0]))
         reference = self._save_adoption_content(adoption)
+        self._set_current(adoption)
+        return reference
+
+    def _set_current(self, adoption: Adoption) -> None:
         self.db.execute(
             """INSERT INTO measurement_adoptions VALUES (?, ?, ?)
                ON CONFLICT(research_id, material_id) DO UPDATE SET payload=excluded.payload""",
             (adoption.research_id, adoption.material_id, _encoded(adoption)),
         )
-        return reference
+
+    def restore_current(
+        self, research_id: str, material_id: str, reference: ContentReference | None
+    ) -> None:
+        """Restore the current selection without modifying any frozen versions."""
+        if reference is None:
+            self.db.execute(
+                "DELETE FROM measurement_adoptions WHERE research_id=? AND material_id=?",
+                (research_id, material_id),
+            )
+        else:
+            if reference.id != material_id:
+                raise ValueError("Adoption belongs to another material")
+            self._set_current(self.adoption_content(research_id, reference))
 
     def _save_adoption_content(self, adoption: Adoption) -> ContentReference:
         reference = adoption_reference(adoption)

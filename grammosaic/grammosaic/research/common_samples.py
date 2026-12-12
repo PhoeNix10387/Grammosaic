@@ -124,6 +124,18 @@ class CommonSampleView(Model):
     formation_rows: list[dict[str, JsonValue]] | None = None
 
 
+def language_source_keys(member):
+    """Return original language objects, keeping a paired sample's fixed anchor."""
+    language = member["language_key"]
+    if language is None:
+        return ()
+    if member["society_key"] is not None:
+        return (language,)
+    # For a cross-source join, language_key is a Glottocode, not an object key.
+    # Use the same stable source order as the exploration's site labels.
+    return tuple(sorted(set(member["object_keys"].values())))
+
+
 def freeze(service, owner, study, population, sample):
     """Freeze the selected members and the evidence explaining how they were selected."""
     from grammosaic.data.exploration.formation import build_sample_formation
@@ -169,7 +181,8 @@ def freeze(service, owner, study, population, sample):
     for row in sample["members"]:
         member = {k: v for k, v in row.items() if k != "weight"}
         member.update(
-            language_name=names.get(row["language_key"]), society_name=names.get(row["society_key"])
+            language_name=next((names[k] for k in language_source_keys(row) if k in names), None),
+            society_name=names.get(row["society_key"]),
         )
         if sample["matching"]:
             member["qualification"] = qualifications.get(row["society_key"])
@@ -282,6 +295,30 @@ def member_counts(rows):
         "language_count": len({r["language_key"] for r in rows if r["language_key"] is not None}),
         "society_count": len({r["society_key"] for r in rows if r["society_key"] is not None}),
     }
+
+
+def sample_summaries(session, research_id, refs):
+    """Project selected sample counts without loading members, codebooks or formation pages."""
+    selected = set(refs)
+    if not selected:
+        return {}
+    roots = {ref.partition("/")[0] for ref in selected}
+    summaries = {}
+    for root, counts, unit in session.execute(
+        select(
+            CommonSampleRow.ref,
+            CommonSampleRow.basis["counts"],
+            CommonSampleRow.basis["unit"].as_string(),
+        ).where(CommonSampleRow.research_id == research_id, CommonSampleRow.ref.in_(roots))
+    ):
+        for key, ref in (("all", root), ("exact_glottocode", root + "/exact_glottocode")):
+            if ref in selected and key in counts:
+                summaries[ref] = {
+                    **counts[key],
+                    "unit": unit,
+                    "title": "共同样本" if key == "all" else "精确匹配的共同样本",
+                }
+    return summaries
 
 
 def materialize(

@@ -4759,12 +4759,12 @@ export interface components {
             label: string;
             /**
              * Numerator
-             * @description Saved count cells to sum, or matching rows to count.
+             * @description Saved cells to sum, or matching rows to count for an unweighted rate.
              */
             numerator: components["schemas"]["ComparisonCell"][] | components["schemas"]["ComparisonRowCount"];
             /**
              * Denominator
-             * @description Saved count cells to sum, or matching rows to count.
+             * @description Saved cells to sum, or matching rows to count for an unweighted rate.
              */
             denominator: components["schemas"]["ComparisonCell"][] | components["schemas"]["ComparisonRowCount"];
         };
@@ -8332,6 +8332,11 @@ export interface components {
              * @description Sample definition shared by the rates, including important restrictions.
              */
             scope: string;
+            /**
+             * Weighting
+             * @description For a weighted rate, describe the weighting unit and allocation rule and bind numerator and denominator to exact CSV weight-sum cells. Null uses integer counts.
+             */
+            weighting?: string | null;
             reference?: components["schemas"]["ComparisonGroup"] | null;
             focal: components["schemas"]["ComparisonGroup"];
         };
@@ -12165,12 +12170,12 @@ export interface components {
             label: string;
             /**
              * Numerator
-             * @description Saved count cells to sum, or matching rows to count.
+             * @description Saved cells to sum, or matching rows to count for an unweighted rate.
              */
             numerator: components["schemas"]["ComparisonCell"][] | components["schemas"]["ComparisonRowCount"];
             /**
              * Denominator
-             * @description Saved count cells to sum, or matching rows to count.
+             * @description Saved cells to sum, or matching rows to count for an unweighted rate.
              */
             denominator: components["schemas"]["ComparisonCell"][] | components["schemas"]["ComparisonRowCount"];
             /** Numerator Count */
@@ -12198,8 +12203,15 @@ export interface components {
              * @description Sample definition shared by the rates, including important restrictions.
              */
             scope: string;
-            reference?: components["schemas"]["ResolvedComparisonGroup"] | null;
-            focal: components["schemas"]["ResolvedComparisonGroup"];
+            /**
+             * Weighting
+             * @description For a weighted rate, describe the weighting unit and allocation rule and bind numerator and denominator to exact CSV weight-sum cells. Null uses integer counts.
+             */
+            weighting?: string | null;
+            /** Reference */
+            reference?: components["schemas"]["ResolvedComparisonGroup"] | components["schemas"]["ResolvedWeightedComparisonGroup"] | null;
+            /** Focal */
+            focal: components["schemas"]["ResolvedComparisonGroup"] | components["schemas"]["ResolvedWeightedComparisonGroup"];
             /**
              * Difference
              * @description Focal rate minus reference rate.
@@ -12233,6 +12245,46 @@ export interface components {
              * @constant
              */
             transform: "identity";
+        };
+        /** ResolvedWeightCell */
+        ResolvedWeightCell: {
+            /** Run Id */
+            run_id: string;
+            /** Artifact Name */
+            artifact_name: string;
+            /**
+             * Row Index
+             * @description Zero-based data row, excluding the header.
+             */
+            row_index: number;
+            /**
+             * Column
+             * @description Exact saved CSV header.
+             */
+            column: string;
+            /**
+             * Value
+             * @description Original CSV text used in the weight sum.
+             */
+            value: string;
+        };
+        /** ResolvedWeightedComparisonGroup */
+        ResolvedWeightedComparisonGroup: {
+            /**
+             * Label
+             * @description Name the group or population covered by this denominator.
+             */
+            label: string;
+            /** Numerator */
+            numerator: components["schemas"]["ResolvedWeightCell"][];
+            /** Denominator */
+            denominator: components["schemas"]["ResolvedWeightCell"][];
+            /** Numerator Weight */
+            numerator_weight: string;
+            /** Denominator Weight */
+            denominator_weight: string;
+            /** Rate */
+            rate: number;
         };
         /** ResourceCapability */
         ResourceCapability: {
@@ -14778,6 +14830,11 @@ export interface components {
              */
             member_group?: string | null;
             /**
+             * Member Role
+             * @description For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Omit for other groups.
+             */
+            member_role?: ("numerator" | "denominator") | null;
+            /**
              * Sample Members
              * @description True when these exact CSV records identify the subjects represented by this mark. A language key enables geographic and family exploration.
              */
@@ -14963,6 +15020,11 @@ export interface components {
              * @description Optional label for this subset of sample_members, e.g. the outcome category within a denominator.
              */
             member_group?: string | null;
+            /**
+             * Member Role
+             * @description For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Omit for other groups.
+             */
+            member_role?: ("numerator" | "denominator") | null;
             /**
              * Sample Members
              * @description True when these exact CSV records identify the subjects represented by this mark. A language key enables geographic and family exploration.

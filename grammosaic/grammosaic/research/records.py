@@ -16,7 +16,6 @@ from sqlalchemy import JSON, func, select, text, tuple_
 from grammosaic.app.storage import (
     ArtifactRow,
     CodeRunRow,
-    CommonSampleRow,
     MemoryRow,
     PreparationRow,
     ReceiptRecord,
@@ -1067,23 +1066,21 @@ def read(service, owner, research_id, record_id):
 
 def _validate_targets(session, research, targets):
     for target in targets:
-        if target.kind in {"analysis", "material", "plan", "trial"}:
+        if target.kind == "trial":
+            if (research.payload.get("trial") or {}).get("id") != target.id:
+                raise NotFoundError("记录指向的试验区不存在。")
+        elif target.kind in {"analysis", "material", "plan"}:
             field = {
                 "analysis": "analyses",
                 "material": "materials",
                 "plan": "plans",
-                "trial": "trials",
             }[target.kind]
             if not any(item["id"] == target.id for item in research.payload.get(field, [])):
                 raise NotFoundError("记录指向的研究对象不存在。")
         elif target.kind == "common_sample":
-            root, separator, selection = target.id.partition("/")
-            basis = session.scalar(select(CommonSampleRow.basis).where(
-                CommonSampleRow.research_id == research.id, CommonSampleRow.ref == root
-            ))
-            if basis is None or (separator and (
-                selection != "exact_glottocode" or selection not in basis["counts"]
-            )):
+            from grammosaic.research.common_samples import sample_summaries
+
+            if not sample_summaries(session, research.id, [target.id]):
                 raise NotFoundError("这批共同样本不属于当前研究或范围不存在。")
         elif target.kind == "result":
             result = session.get(RelationshipResultRow, target.id)
@@ -1684,7 +1681,7 @@ def save(
                 owner_id=owner,
                 operation_id=command.operation_id,
                 request_hash=request_hash,
-                result=item.model_dump(mode="json"),
+                result={"research_id": research_id, "id": item.id},
             )
         )
         session.commit()

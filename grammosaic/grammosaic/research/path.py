@@ -24,6 +24,8 @@ from grammosaic.app.storage import (
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.activities import Activity, activity_readings
+from grammosaic.research.common_samples import sample_summaries
+from grammosaic.research.materials import material_identity, plan_input_materials, same_material
 from grammosaic.research.memory_contracts import JudgmentCheck, JudgmentImpact, JudgmentKind
 from grammosaic.research.objects import VisualizationReference
 
@@ -270,21 +272,19 @@ def _read(session, record, *, node_id=None, edge_id=None):
             reviews.append(task)
 
     current_materials = {m["id"]: m for m in record.payload.get("materials", [])}
-    materials = {}
 
     def material(value, original_target=None):
         identity = value["id"]
-        content = {key: value[key] for key in ("measurement", "scope")}
-        key = "material:" + _key([identity, content])
+        key = "material:" + _key(material_identity(value))
         if key not in nodes:
-            current = current_materials.get(identity)
+            current = same_material(current_materials.get(identity), value)
             target = (
                 PathTarget(kind="material", id=identity)
-                if current and all(current.get(k) == v for k, v in content.items())
+                if current
                 else original_target
             )
-            node(key, "material", value["name"], "原测量与保存范围", "saved", target=target)
-        materials[identity] = key
+            summary = "原测量与保存范围" if current else "该次分析保存的材料版本"
+            node(key, "material", value["name"], summary, "saved", target=target)
         return key
 
     job_fields = {
@@ -303,6 +303,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
         "title": "plan.workspace_plan.title",
         "method_id": "plan.workspace_plan.id",
         "variables": "plan.workspace_plan.variables",
+        "definition": "plan.workspace_plan.definition",
     }
     jobs = [
         _unpack(row)
@@ -354,7 +355,8 @@ def _read(session, record, *, node_id=None, edge_id=None):
                 target=PathTarget(kind="job", id=job["id"]),
                 created=job["created_at"],
             )
-            for value in job["variables"] or []:
+            inputs = plan_input_materials(job) if job["definition"] else ()
+            for value in inputs:
                 edge(
                     material(value, PathTarget(kind="job", id=job["id"])),
                     identity,
@@ -437,9 +439,11 @@ def _read(session, record, *, node_id=None, edge_id=None):
                     },
                 ),
                 _array_fields(CodeRunRow, "source_refs", {"reference": "reference"}),
-                _array_fields(CodeRunRow, "files", {
-                    "kind": "kind", "run_id": "run_id", "artifact_name": "artifact_name",
-                    "material_ids": "material_ids",
+                _array_fields(CodeRunRow, "resolved_files", {
+                    "kind": "kind", "run_id": "provenance.run_id",
+                    "artifact_name": "provenance.artifact.name",
+                    "materials": "provenance.materials", "sample_ref": "provenance.sample_ref",
+                    "weighting": "provenance.weighting",
                 }),
                 _array_fields(CodeRunRow, "artifacts", {
                     "name": "name", "sha256": "sha256",
@@ -504,7 +508,10 @@ def _read(session, record, *, node_id=None, edge_id=None):
             created=visual["created_at"],
         )
         for value in visual["materials"] or []:
-            edge(material(value), identity, "uses", "读取材料", "来自保存视图的原材料身份与范围")
+            original = PathTarget(kind="visualization", id=visual["id"])
+            edge(
+                material(value, original), identity, "uses", "读取材料", "保存视图的原材料版本"
+            )
 
     # Resolve reference roots using a narrow identity projection. In particular,
     # no result distributions, data rows, request code or input datasets are loaded.
@@ -610,6 +617,25 @@ def _read(session, record, *, node_id=None, edge_id=None):
         for reference in refs:
             edge(referenced(reference), identity, "basis", label, reference)
 
+    # A reused input retains its original resolved source, even after a shelf edit.
+    sample_refs = {
+        source["sample_ref"]
+        for run in code_rows
+        for source in run["resolved_files"]
+        if source["kind"] == "common_sample" and source["sample_ref"]
+    }
+    samples = sample_summaries(session, rid, sample_refs)
+    for ref, info in samples.items():
+        unit = {
+            "language_society_pair": "组语言与社会配对",
+            "original_language": "种语言",
+            "original_society": "个社会",
+        }[info["unit"]]
+        node(
+            ref, "material", info["title"],
+            f"{info['count']} {unit}", "saved", target=PathTarget(kind="common_sample", id=ref),
+        )
+
     for run in code_rows:
         identity = "code:" + run["id"]
         for source in run["source_refs"] or []:
@@ -618,25 +644,29 @@ def _read(session, record, *, node_id=None, edge_id=None):
             edge(
                 referenced(source["reference"]), identity, "uses", "读取原证据", source["reference"]
             )
-        for source in run["files"] or []:
+        for source in run["resolved_files"]:
             if source["kind"] == "artifact":
                 edge(
                     "code:" + source["run_id"],
                     identity,
                     "uses",
-                    "读取原产物",
+                    "脚本输入",
                     source["artifact_name"],
                 )
-            else:
-                for mid in source.get("material_ids") or []:
-                    if mid in current_materials:
-                        edge(
-                            material(current_materials[mid]),
-                            identity,
-                            "uses",
-                            "读取材料",
-                            "保存的代码输入材料身份",
-                        )
+            elif source["kind"] == "common_sample" and source["sample_ref"] in samples:
+                reason = (
+                    "输入表中每种语言的总权重相同"
+                    if source["weighting"] == "equal_language"
+                    else "输入表中每个样本成员的权重相同"
+                )
+                edge(source["sample_ref"], identity, "uses", "脚本输入", reason)
+            elif source["kind"] in {"materials", "context", "sample"}:
+                for value in source["materials"] or []:
+                    original = PathTarget(kind="code", id=run["id"])
+                    edge(
+                        material(value, original), identity, "uses", "脚本输入",
+                        "运行时保存的材料版本",
+                    )
 
     from grammosaic.research.records import read_records
 

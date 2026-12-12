@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from grammosaic.data.samples.readable_utils import key
 from grammosaic.errors import InvalidInputError
-from grammosaic.research.common_samples import materialize
+from grammosaic.research.common_samples import language_source_keys, materialize
 from grammosaic.research.pairing_scenarios import _selection_rows, read_scenario
 
 LANGUAGE = "original_language_record"
@@ -104,6 +104,7 @@ def _project_members(sample, members, weighting, observation_index):
             unit_key=society or language,
             language_id=language,
             society_id=society,
+            object_keys=member["object_keys"],
             values=member["values"],
             weight=1 / languages[language] if weighting == "equal_language" else 1,
         )
@@ -115,8 +116,10 @@ def _project_members(sample, members, weighting, observation_index):
             column: records[column].get((object_key, member["observation_ids"].get(column)))
             for column, object_key in member["object_keys"].items()
         }
+        language_keys = language_source_keys(member)
         family, family_source = _attribute(
-            by_object[LANGUAGE].get(language, []) if language else observations.values(),
+            [r for key in language_keys for r in by_object[LANGUAGE].get(key, ())]
+            if language else observations.values(),
             "family_root",
             sample["read_assets_id"],
         )
@@ -126,11 +129,12 @@ def _project_members(sample, members, weighting, observation_index):
             column: _attribute((record,), "society_area", sample["read_assets_id"])
             for column, record in observations.items()
         }
+        endpoint_keys = (society,) if society else language_keys
         endpoint_area, endpoint_area_source = _attribute(
             [
                 record
                 for record in observations.values()
-                if record and record["object_key"] == (society or language)
+                if record and record["object_key"] in endpoint_keys
             ],
             "society_area",
             sample["read_assets_id"],
@@ -236,17 +240,25 @@ def resolve_column(data, column_or_measurement_ref):
 def sensitivity_rows(data, target_column, group_column=None):
     target = resolve_column(data, target_column)
     group = resolve_column(data, group_column) if group_column else None
-    return [
-        dict(
-            unit_key=row["unit_key"],
-            language_id=row["language_id"],
-            assignment_key=row["language_id"] if row["society_id"] else None,
-            value=row["values"][target],
-            group=str(row["values"][group]) if group and row["values"][group] is not None else None,
-            weight=row["weight"],
+    rows = []
+    for row in data.rows:
+        unit, language = row["unit_key"], row["language_id"]
+        if data.unit == "original_language":
+            # Adding a second source changes the join key, not the target language.
+            # Its original object must share one draw across both samples.
+            unit = language = row["object_keys"][target]
+        level = row["values"][group] if group else None
+        rows.append(
+            dict(
+                unit_key=unit,
+                language_id=language,
+                assignment_key=language if row["society_id"] else None,
+                value=row["values"][target],
+                group=str(level) if level is not None else None,
+                weight=row["weight"],
+            )
         )
-        for row in data.rows
-    ]
+    return rows
 
 
 def _input_observations(record):
