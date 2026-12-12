@@ -34,9 +34,13 @@
 
 ## 材料、加工与样本形成
 
-[查找变量](../../../frontend/src/features/measurements/Candidates.tsx)保留两种输入。研究问题示例只填入草稿，提交后才请求助手。[按名称或编号查找](../../../frontend/src/features/measurements/VariableLookup.tsx)在当前目录中检索原名、来源与编号，勾选随筛选和翻页保留。读原定义和加入材料架是两个独立动作。已排除或已采用的条目不可重复勾选。加入后只选中新采用的材料，可直接进入探索或加工。
+[查找变量](../../../frontend/src/features/measurements/Candidates.tsx)保留两种输入。研究问题示例只填入草稿，提交后才请求助手。首次提交失败时，错误和原问题留在同一表单。[按名称或编号查找](../../../frontend/src/features/measurements/VariableLookup.tsx)在当前目录中检索原名、来源与编号，勾选随筛选和翻页保留。读原定义和加入材料架是两个独立动作。已排除或已采用的条目不可重复勾选。加入后只选中新采用的材料，可直接进入探索或加工。
 
-从材料架打开新观察页时，单项默认地图，多项默认联合分布。已保存的观察沿用原阅读方式。[加工工具](../../../frontend/src/features/analysis/TransformEditor.tsx)按当前类别给出可选操作，选择示例和下拉列表走同一套参数编辑流程。只有明确生成时才保存产物。
+[材料架](../../../frontend/src/features/measurements/VariableBag.tsx)按材料标识保留选择。筛选和翻页只改变当前可见列表。底部操作作用于全部已选项，未在当前页显示的名称可展开核对。「清除选择」取消勾选，「移除所选」从架上移出材料。从材料架打开新观察页时，单项默认地图，多项默认联合分布。已保存的观察沿用原阅读方式。
+
+[加工工具](../../../frontend/src/features/analysis/TransformEditor.tsx)按输入顺序分配代号。保存范围相同时在标题旁显示一次，不同时逐项列明。先从用途列表选择工具，选定后可用下拉框切换或返回列表。参数编辑、校验提示和提交按钮共用同一份草稿。只有通过校验的参数才可提交。降维先计算，选取成分后再保存为材料。
+
+[范围编辑](../../../frontend/src/features/analysis/MaterialScopeEditor.tsx)以原保存范围的共同样本为计数依据。更改纳入或排除项后，[加工页](../../../frontend/src/features/analysis/MaterialProcessingWorkspace.tsx)在保存操作之前列出受影响的材料。草稿不会提前改写样本计数。
 
 [样本形成](../../../frontend/src/features/samples/CommonSampleFormation.tsx)只比较单位相同的阶段。候选总体含未配对对象时，配对有效率以实际对应为分母。排除原因可能重叠。[原观察表](../../../frontend/src/features/samples/SourceExploration.tsx)在完整观察范围内检索和翻页。「核对所选原行」按对象并列其全部变量和重复记录，包含无原观察的状态行。检索只筛选当前表格，保持原样本和讨论选区。
 
