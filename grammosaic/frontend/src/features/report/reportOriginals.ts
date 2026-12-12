@@ -9,6 +9,7 @@ export function reportAddress() {
 }
 
 export function linkReportOriginals(document: Document, report: ProgressReport) {
+  const runs = new Map<string, { links: HTMLAnchorElement[]; files: Set<string> }>();
   document.querySelectorAll<HTMLElement>("[data-workbench-object]").forEach((element, index) => {
     const link = document.createElement("a");
     const url = new URL(window.location.pathname, window.location.origin);
@@ -18,6 +19,31 @@ export function linkReportOriginals(document: Document, report: ProgressReport) 
     link.href = url.href;
     link.textContent = element.textContent;
     element.replaceWith(link);
+    // Only decorate labels with information from the same saved run. A
+    // damaged marker still needs its link so the reader can explain the error.
+    let item;
+    try {
+      item = JSON.parse(element.dataset.workbenchObject ?? "null");
+    } catch { return; }
+    if (item?.kind !== "code" || typeof item.id !== "string" || !item.id) return;
+    const run = runs.get(item.id) ?? { links: [], files: new Set<string>() };
+    runs.set(item.id, run);
+    if (typeof item.artifact_name === "string" && item.artifact_name) {
+      run.files.add(item.artifact_name);
+      if (link.textContent === "打开工作台原件") link.textContent = "打开 " + item.artifact_name;
+    } else if (link.textContent === "查看代码运行") {
+      run.links.push(link);
+    }
+  });
+  const referenced = [...runs.values()].filter(run => run.links.length);
+  referenced.forEach(({ links, files }, index) => {
+    for (const link of links) {
+      if (referenced.length > 1) link.append(" " + (index + 1));
+      link.title = [
+        referenced.length > 1 && "按本报告首次引用顺序编号",
+        files.size && "关联文件 " + [...files].join("、"),
+      ].filter(Boolean).join(" · ");
+    }
   });
 }
 

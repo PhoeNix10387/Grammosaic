@@ -1,65 +1,76 @@
-/* The sandboxed report has its own document and reading width. */
-html {
-  scroll-padding-block-start: 4.1rem;
-}
+/* Screen styles belong to the preview. The delivered HTML keeps its own layout. */
+html { scroll-padding-block-start: 3.6rem; }
 body {
   box-sizing: border-box;
-  max-inline-size: 58rem;
-  padding: clamp(24px, 4vw, 54px) clamp(20px, 5vw, 64px);
+  max-inline-size: 54rem;
+  margin: 0 auto;
+  padding: clamp(20px, 3vw, 38px) clamp(24px, 4vw, 54px);
   color: #342f2a;
-  font-size: clamp(15px, 1.7vw, 17px);
+  font-size: clamp(16px, 1.4vw, 17px);
   line-height: 1.85;
+  overflow-wrap: anywhere;
 }
 header h1, section h2, .finding h3 {
   font-family: "Noto Serif CJK SC", "Songti SC", SimSun, Georgia, serif;
   text-wrap: balance;
 }
-header h1 { font-size: clamp(27px, 3.5vw, 42px); line-height: 1.4; margin-block: .3em; }
-.report-eyebrow, .report-meta { margin-block: .4em; color: #776b60; }
-nav {
+header h1 {
+  font-size: clamp(25px, 2.6vw, 32px);
+  line-height: 1.4;
+  margin-block: .25em .5em;
+}
+.report-eyebrow, .report-meta { margin-block: 0 .35em; color: #776b60; }
+body > nav[aria-label="报告目录"] {
   display: flex;
+  align-items: center;
   flex-wrap: nowrap;
+  gap: .5rem;
   overflow-x: auto;
   white-space: nowrap;
-  align-items: center;
-  gap: clamp(14px, 2.3vw, 26px);
-  margin: 1.5rem 0 .4rem;
-  padding: .7rem 0;
+  margin: .75rem 0 0;
+  padding: .4rem 0;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border: 0;
   background: white;
-  border-color: #ddd5ca;
 }
 nav a {
+  padding: .25rem .65rem;
+  border-radius: 6px;
   color: #614b36;
-  font-size: .9rem;
+  font-size: .875rem;
+  line-height: 1.6;
   text-decoration: none;
 }
-nav a:is(:hover, :focus-visible) { text-decoration: underline; }
-nav a:focus-visible { outline: 2px solid #ae6e35; outline-offset: 3px; }
-@media (min-width: 72rem) {
-  html:has(body > nav[aria-label="报告目录"]) { scroll-padding-block-start: 2rem; }
+nav a:is(:hover, :focus-visible) { background: #f6f2eb; }
+nav a[aria-current="location"] { color: #914521; background: #f8eadb; font-weight: 600; }
+nav a:focus-visible { outline: 2px solid #ae6e35; outline-offset: 2px; }
+
+/* Use the report frame's width, including after the assistant is moved. */
+@media (min-width: 56rem) {
+  html:has(body > nav[aria-label="报告目录"]) { scroll-padding-block-start: 1rem; }
   body:has(> nav[aria-label="报告目录"]) {
-    --report-gutter: clamp(2rem, 4.5vw, 4.5rem);
-    --report-index: 10rem;
-    --report-gap: clamp(2rem, 4vw, 4.5rem);
-    --report-width: 74rem;
+    --report-gutter: clamp(1.5rem, 3.2vw, 3.5rem);
+    --report-index: clamp(8.25rem, 14vw, 10rem);
+    --report-gap: clamp(1.5rem, 3vw, 3rem);
+    --report-width: 72rem;
     max-inline-size: var(--report-width);
     padding-inline: calc(var(--report-gutter) + var(--report-index) + var(--report-gap)) var(--report-gutter);
   }
   body > nav[aria-label="报告目录"] {
     position: fixed;
-    inset-block-start: clamp(24px, 4vw, 54px);
+    inset-block-start: clamp(20px, 3vw, 38px);
     inset-inline-start: calc(max(0px, (100% - var(--report-width)) / 2) + var(--report-gutter));
     inline-size: var(--report-index);
-    max-block-size: calc(100vh - 6rem);
+    max-block-size: calc(100vh - 5rem);
     box-sizing: border-box;
     overflow: auto;
     display: grid;
-    justify-items: start;
-    gap: .15rem;
+    grid-template-columns: minmax(0, 1fr);
+    gap: .25rem;
     margin: 0;
-    padding: .25rem .65rem .4rem 0;
-    border: 0;
-    border-inline-end: 1px solid #e1dacf;
+    padding: .15rem .3rem;
     white-space: normal;
     background: transparent;
   }
@@ -68,57 +79,59 @@ nav a:focus-visible { outline: 2px solid #ae6e35; outline-offset: 3px; }
     color: #74695e;
     font-size: .8rem;
     letter-spacing: .08em;
-    margin: 0 0 .65rem;
+    margin: 0 .65rem .45rem;
   }
-  body > nav[aria-label="报告目录"] a {
-    max-inline-size: 100%;
-    padding: .15rem .3rem;
-    margin-inline-start: -.3rem;
-    border-radius: 3px;
-  }
-  body > nav[aria-label="报告目录"] a:is(:hover, :focus-visible) {
-    background: #f6f2eb;
-  }
+  body > nav[aria-label="报告目录"] a { padding-block: .35rem; }
 }
 
 body [id], body section[id] { scroll-margin-block-start: 0; }
-section[id] { padding-block: 1.35rem; }
-section h2 { margin-bottom: .65rem; font-size: clamp(21px, 2.2vw, 28px); }
-section p { margin-block: .65em; }
-figure { background: white; }
-body > section[id]:target {
-  outline: none;
-  background: transparent;
+section[id] { padding-block: 1.1rem .5rem; border: 0; }
+section h2 { margin: 0 0 .7rem; font-size: clamp(21px, 1.9vw, 25px); line-height: 1.55; }
+section p { margin-block: .7em; }
+.finding { margin: 1.25rem 0 1.75rem; }
+.finding h3 { font-size: 1.125rem; margin-block: 0 .5rem; }
+body > section[id]:target { outline: none; background: transparent; }
+body > section:target > h2 { color: #914521; }
+.report-figure { margin-block: 1.25rem .5rem; }
+.report-figure .figure-number { margin-bottom: .35rem; color: #635749; font-size: .9rem; }
+.report-figure figure {
+  background: white;
+  margin: 0;
+  padding: .85rem 1rem;
 }
-body > section:target > h2 {
-  text-decoration: underline;
-  text-decoration-color: #be965d;
-  text-underline-offset: .22em;
+.report-figure figure > img { display: block; margin-inline: auto; }
+.report-figure :is(figcaption, figure p, summary) { font-size: .875rem; line-height: 1.75; }
+.report-figure figure details { margin: .6rem 0 0; overflow-x: auto; }
+.report-figure summary { cursor: pointer; color: #614b36; }
+.qualification, .research-record, dl { border: 0; }
+.qualification { padding: .5rem .85rem; background: #f8f6f2; border-radius: 6px; }
+.evidence-links {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .2rem .65rem;
+  margin-top: .3rem;
+  font-size: .8125rem;
+  line-height: 1.75;
 }
-
 .workbench-evidence-link {
   display: inline-block;
   max-width: 100%;
-  margin-inline: .12em;
-  padding-inline: .32em;
+  box-sizing: border-box;
+  padding: .1rem .4rem;
   background: #fbf5ee;
-  border-radius: 3px;
+  border-radius: 4px;
   overflow-wrap: anywhere;
   color: #914521;
-  font-size: .86em;
+  font-size: .8125rem;
   line-height: 1.7;
-  text-underline-offset: .2em;
+  text-decoration: none;
 }
 .workbench-evidence-link:is(:hover, :focus) {
   background: #faebd8;
   color: #723514;
+  text-decoration: underline;
+  text-underline-offset: .2em;
 }
-.workbench-evidence-link:focus {
-  outline: 2px solid #ae6e35;
-  outline-offset: 3px;
-}
-[data-cited-judgment]:not(:empty) {
-  display: block;
-  margin-block: .35em;
-  color: #634c3a;
-}
+.workbench-evidence-link:focus { outline: 2px solid #ae6e35; outline-offset: 3px; }
+[data-cited-judgment]:not(:empty) { display: block; margin-block: .5em; color: #634c3a; }

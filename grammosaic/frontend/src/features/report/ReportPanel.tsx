@@ -11,6 +11,11 @@ import {
   type ReportSummary,
 } from "../../shared/api/report";
 
+function publicationLabel(item: Pick<ReportSummary, "publication" | "final_for_delegation_id">) {
+  if (item.publication === "published" || item.final_for_delegation_id) return "正式报告";
+  return item.publication === "draft" ? "草稿" : "已保存报告";
+}
+
 export function ReportPanel({
   study,
   active = true,
@@ -222,6 +227,10 @@ export function ReportPanel({
           hour12: false,
         }).format(date);
   };
+  // A directly opened edition can be outside the latest list. Keep the
+  // selector tied to the visible document while another request is pending.
+  const choices = current && latest && !reports.some(item => item.id === current.id)
+    ? [...reports, current] : reports;
   const generationFailed = error && failedStep === "generate";
   const listProgress = listBusy && !busy && (
     <p role="status" className={current ? "sr-only" : "report-progress"}>
@@ -288,11 +297,11 @@ export function ReportPanel({
   return (
     <section aria-label="研究报告" className="report-panel">
       <div className="report-toolbar">
-        {reports.length > 1 && (
+        {choices.length > 1 && (
           <select
             className="report-picker"
             aria-label="已保存报告"
-            title="切换已保存报告"
+            title={current?.title || "切换已保存报告"}
             value={current?.id ?? ""}
             disabled={busy || listBusy || !reports.length}
             onChange={(event) => {
@@ -306,19 +315,27 @@ export function ReportPanel({
             <option value="" disabled>
               {reports.length ? "选择报告" : "暂无报告"}
             </option>
-            {reports.map((item) => (
+            {choices.map((item) => (
               <option
                 key={item.id}
                 value={item.id}
                 title={`${item.title} · ${item.created_at}`}
               >
-                {item.title || "研究报告"} · {item.publication === "published" || item.final_for_delegation_id
-                  ? "正式报告"
-                  : "已保存报告"}{" "}
-                · {shortDate(item.created_at)}
+                {item.id === latest?.id ? "最新" : "历史版本"} · {shortDate(item.created_at)} · {publicationLabel(item)} · {item.title || "研究报告"}
               </option>
             ))}
           </select>
+        )}
+        {current && choices.length <= 1 && (
+          <time className="report-saved-time" dateTime={current.created_at} title={current.created_at}>
+            {publicationLabel(current)} · {shortDate(current.created_at)}
+          </time>
+        )}
+        {keepReading && current && latest && latest.id !== current.id && (
+          <button className="text-button" type="button" disabled={busy || listBusy}
+            onClick={() => setPinned({ research, request: reportId, id: latest.id })}>
+            查看最新报告
+          </button>
         )}
         {current && (
           <div className="report-current">
@@ -327,25 +344,7 @@ export function ReportPanel({
               reference={{ kind: "report", report_id: current.id }}
               label="引用报告"
             />
-            {reports.length <= 1 && (
-              <time
-                className="report-saved-time"
-                dateTime={current.created_at}
-                title={current.created_at}
-              >
-                {current.publication === "published" || current.final_for_delegation_id
-                  ? "正式报告"
-                  : "已保存报告"}{" "}
-                · {shortDate(current.created_at)}
-              </time>
-            )}
           </div>
-        )}
-        {keepReading && current && latest && latest.id !== current.id && (
-          <button className="text-button" type="button" disabled={busy || listBusy}
-            onClick={() => setPinned({ research, request: reportId, id: latest.id })}>
-            查看最新报告
-          </button>
         )}
         {current && (
           <button

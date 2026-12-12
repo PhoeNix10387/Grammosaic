@@ -126,6 +126,45 @@ function reportPreviewHtml(html: string, report: ProgressReport) {
 }
 
 const evidenceSelector = "a.workbench-evidence-link[data-basis]";
+const contentsSelector = 'body > nav[aria-label="报告目录"]';
+
+function readingInset(content: Document) {
+  const nav = content.querySelector(contentsSelector);
+  return nav && content.defaultView?.getComputedStyle(nav).position === "sticky"
+    ? nav.getBoundingClientRect().height + 8 : 8;
+}
+
+function followContents(content: Document) {
+  const view = content.defaultView;
+  const nav = content.querySelector(contentsSelector);
+  if (!nav || !view) return;
+  const entries = Array.from(nav.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')).flatMap(link => {
+    const section = content.getElementById(link.hash.slice(1));
+    return section ? [{ link, section }] : [];
+  });
+  if (!entries.length) return;
+  let current: HTMLAnchorElement | undefined;
+  const update = () => {
+    const atEnd = view.scrollY > 0 && view.scrollY + view.innerHeight >= content.documentElement.scrollHeight - 2;
+    const edge = readingInset(content) + 24;
+    let next = entries[0].link;
+    for (const { section, link } of entries) {
+      if (atEnd || section.getBoundingClientRect().top <= edge) next = link;
+    }
+    if (current === next) return;
+    current?.removeAttribute("aria-current");
+    next.setAttribute("aria-current", "location");
+    current = next;
+  };
+  update();
+  view.addEventListener("scroll", update, { passive: true });
+  view.addEventListener("resize", update);
+  return () => {
+    current?.removeAttribute("aria-current");
+    view.removeEventListener("scroll", update);
+    view.removeEventListener("resize", update);
+  };
+}
 
 export function SavedReportPreview({ report, active = true, onOriginal }: {
   report: ProgressReport;
@@ -142,6 +181,21 @@ export function SavedReportPreview({ report, active = true, onOriginal }: {
   const content = loaded?.reportId === report.id ? loaded.document : null;
   const [error, setError] = useState("");
   const bookmark = useRef<{ index: number; top: number } | null>(null);
+  const offsets = useRef(new Map<string, number>());
+  useEffect(() => {
+    const view = content?.defaultView;
+    if (!view) return;
+    const key = JSON.stringify([report.research_id, report.id]);
+    const offset = offsets.current.get(key);
+    if (offset) view.scrollTo({ top: offset, behavior: "instant" });
+    const remember = () => offsets.current.set(key, view.scrollY);
+    view.addEventListener("scroll", remember, { passive: true });
+    return () => view.removeEventListener("scroll", remember);
+  }, [content, report.research_id, report.id]);
+  useEffect(() => {
+    if (!active || !content) return;
+    return followContents(content);
+  }, [active, content]);
   useEffect(() => {
     setError("");
     bookmark.current = null;
@@ -179,7 +233,7 @@ export function SavedReportPreview({ report, active = true, onOriginal }: {
       const view = content.defaultView;
       if (!view) return;
       const top = Math.min(place.top, view.innerHeight - 48);
-      view.scrollBy({ top: link.getBoundingClientRect().top - Math.max(0, top), behavior: "instant" });
+      view.scrollBy({ top: link.getBoundingClientRect().top - Math.max(readingInset(content), top), behavior: "instant" });
       link.focus({ preventScroll: true });
       bookmark.current = null;
     });
