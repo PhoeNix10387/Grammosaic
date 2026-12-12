@@ -5,6 +5,7 @@ import { geoGraticule10, geoNaturalEarth1, geoPath } from "d3-geo";
 import { select } from "d3-selection";
 import { availabilityColors } from "../../shared/scientificVisuals";
 import { sectorPath } from "./languageMap";
+import { SampleMapMarks, sampleLocations } from "./SampleMapMarks";
 import {
   areaDetailZoom,
   areaPortraits,
@@ -30,6 +31,7 @@ import {
 /** Drawing data only: the caller supplies original object identities and domain states. */
 export type RecordMapPoint = {
   key: string;
+  language_id?: string;
   name: string;
   role: string;
   longitude: number;
@@ -74,11 +76,14 @@ export function FrozenRecordMap({
   onViewport,
   onChoose,
   onSelection,
+  groupNearby = false,
   dockWidth = 0,
   areaUnitLabel = "记录",
   areaWeightLabel = "按提供的贡献权重",
 }: {
   points: RecordMapPoint[];
+  /** For saved point inventories only. Area glyphs and weighted sectors have their own semantics. */
+  groupNearby?: boolean;
   selectionMode?: "dim" | "isolate";
   label: string;
   viewport: RecordMapViewport;
@@ -158,6 +163,9 @@ export function FrozenRecordMap({
     [canSelect, points, projection, size, dockWidth],
   );
   const areaOverview = portraits.length > 0 && !detailZoom;
+  const locations = useMemo(() => groupNearby && !areaOverview
+    ? sampleLocations(points, projection, viewport.k) : undefined,
+    [groupNearby, areaOverview, points, projection, viewport.k]);
   const representedPoints = useMemo(
     () =>
       new Set(
@@ -209,7 +217,7 @@ export function FrozenRecordMap({
       setDetailZoom(event.transform.k >= areaDetailZoom);
       select(content.current!).attr("transform", event.transform.toString());
       select(areas.current!)
-        .selectAll(".member-area-icon")
+        .selectAll(".member-area-icon, .sample-map-mark")
         .attr("transform", `scale(${1 / event.transform.k})`);
       const visible = currentBasemap.current
         ? visibleBasemapLabels(
@@ -272,7 +280,7 @@ export function FrozenRecordMap({
       point: RecordMapPoint,
     ) => {
       const origin = projection([point.longitude, point.latitude])!;
-      const coincident = points.filter((p) => {
+      const coincident = locations ? [point] : points.filter((p) => {
         const position = projection([p.longitude, p.latitude])!;
         return (
           Math.hypot(position[0] - origin[0], position[1] - origin[1]) *
@@ -288,6 +296,10 @@ export function FrozenRecordMap({
             : "replace",
         );
       }
+      if (locations && callbacks.current.onSelection) {
+        setOverlap([]);
+        return;
+      }
       if (coincident.length > 1 || callbacks.current.onSelection) {
         overlapTrigger.current = event.currentTarget as SVGElement;
         setSearch("");
@@ -302,7 +314,7 @@ export function FrozenRecordMap({
     // An Area glyph already represents its members. Mount their individual marks at detail zoom.
     const visiblePoints = areaOverview
       ? points.filter((point) => point.selected && !representedPoints.has(point.key))
-      : points;
+      : locations ? locations.flatMap(s => s.points.length === 1 ? s.points : []) : points;
     const previousFocus = document.activeElement;
     const markerHadFocus = markers.current?.contains(previousFocus);
     const joined = select(markers.current!)
@@ -322,6 +334,7 @@ export function FrozenRecordMap({
       });
     joined
       .attr("data-object-key", (d) => d.key)
+      .attr("data-language-id", (d) => d.language_id ?? null)
       .attr("data-role", (d) => d.role)
       .attr("role", "button")
       .attr("tabindex", -1)
@@ -406,7 +419,7 @@ export function FrozenRecordMap({
     return () => {
       joined.on(".records", null);
     };
-  }, [points, projection, areaOverview, hasSelection, representedPoints]);
+  }, [points, projection, areaOverview, hasSelection, representedPoints, locations]);
 
   useEffect(() => {
     if (!behavior.current) return;
@@ -469,6 +482,23 @@ export function FrozenRecordMap({
     if (behavior.current)
       select(svg.current!).call(behavior.current.transform, zoomIdentity);
   };
+  const locatePoints = (items: RecordMapPoint[]) => {
+    if (!behavior.current || !items.length) return;
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (const point of items) {
+      const [x, y] = projection([point.longitude, point.latitude])!;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+    const width = size.width - dockWidth;
+    const k = Math.max(1, Math.min(12, (width - 112) / (right - left || 1), (size.height - 136) / (bottom - top || 1)));
+    setOverlap([]);
+    svg.current!.focus({preventScroll:true});
+    select(svg.current!).call(behavior.current.transform, zoomIdentity
+      .translate((width - (left + right) * k) / 2, (size.height - (top + bottom) * k) / 2 + 10).scale(k));
+  };
   const zoomToArea = ([x, y]: [number, number]) => {
     if (!behavior.current) return;
     const k = 3;
@@ -487,7 +517,8 @@ export function FrozenRecordMap({
     ? areaWeightLabel
     : "按不同原始记录计数";
   return (
-    <div className="member-map" data-selection-mode={selectionMode} ref={frame}>
+    <div className="member-map" data-selection-mode={selectionMode} data-group-nearby={groupNearby || undefined}
+      data-detail={detailZoom || undefined} ref={frame}>
       <svg
         ref={svg}
         viewBox={`0 0 ${size.width} ${size.height}`}
@@ -548,6 +579,13 @@ export function FrozenRecordMap({
           <g ref={placeLabels} aria-hidden="true" />
           <g ref={markers} className="member-map-markers" />
           <g ref={areas}>
+            {locations && <SampleMapMarks locations={locations} viewport={viewport}
+              width={size.width - dockWidth} height={size.height} onOpen={(keys, trigger) => {
+                overlapTrigger.current = trigger;
+                setSearch("");
+                setPage(0);
+                setOverlap(keys);
+              }} />}
             {areaOverview &&
               portraits.map((area) => {
                 const [x, y] = area.position;
@@ -708,7 +746,13 @@ export function FrozenRecordMap({
         <button type="button" onClick={reset}>
           全球
         </button>
+        {groupNearby && hasSelection && <button type="button"
+          onClick={() => locatePoints(points.filter(p => p.selected))}>定位选区</button>}
       </div>
+      {groupNearby && <span className="map-inventory">
+        {selectionMode === "isolate" ? "分支内 " : ""}{points.length} 个地图点
+        {locations && locations.length < points.length && " · 数字表示附近点数"}
+      </span>}
       <span className="member-map-credit">
         <a href="/map-source.txt" target="_blank" rel="noreferrer">
           Natural Earth
@@ -733,7 +777,8 @@ export function FrozenRecordMap({
           }}
         >
           <header>
-            <strong>此处 {overlaps.length} 个对象</strong>
+            <strong>{groupNearby ? `核对 ${overlaps.length} 个地图点` : `此处 ${overlaps.length} 个对象`}</strong>
+            {groupNearby && <button onClick={() => locatePoints(overlaps)}>放大位置</button>}
             <button
               ref={overlapClose}
               onClick={closeOverlap}
@@ -742,13 +787,13 @@ export function FrozenRecordMap({
               ×
             </button>
           </header>
-          <small className="member-map-overlap-types">
+          {!groupNearby && <small className="member-map-overlap-types">
             {overlaps.filter((p) => p.role === "language").length} 语言 ·{" "}
             {overlaps.filter((p) => p.role === "society").length} 社会
             {overlaps.some((p) => p.role !== "language" && p.role !== "society")
               ? ` · ${overlaps.filter((p) => p.role !== "language" && p.role !== "society").length} 其他对象`
               : ""}
-          </small>
+          </small>}
           {overlaps.length > 8 && (
             <input
               aria-label="查找附近对象"
@@ -764,6 +809,7 @@ export function FrozenRecordMap({
             {rows.map((p) => (
               <div
                 className="member-map-overlap-row"
+                data-language-id={p.language_id}
                 key={p.key}
                 data-role={p.role}
                 data-state={p.state}
@@ -802,7 +848,7 @@ export function FrozenRecordMap({
                     setOverlap([]);
                   }}
                 >
-                  {onSelection ? "查看" : `${p.name} · ${p.stateLabel}`}
+                  {groupNearby ? "单选" : onSelection ? "查看" : `${p.name} · ${p.stateLabel}`}
                 </button>
               </div>
             ))}

@@ -412,6 +412,7 @@ function Distribution({
             map={
               points.length > 0 && (
                 <FrozenRecordMap
+                  groupNearby
                   label="样本地理分布"
                   points={points}
                   selectionMode={hasSelection ? mode : "dim"}
