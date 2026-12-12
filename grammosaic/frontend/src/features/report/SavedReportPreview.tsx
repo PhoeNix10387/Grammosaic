@@ -1,6 +1,7 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProgressReport } from "../../shared/api/report";
-import { linkReportOriginals } from "./reportOriginals";
+import { linkReportOriginals, reportOriginal } from "./reportOriginals";
+import type { FindingOriginal } from "../research-history/ResearchHistoryView";
 import { formatNumberText } from "../../shared/formatNumberText";
 import readingStyle from "./report-reading.css?raw";
 import "./report.css";
@@ -117,20 +118,86 @@ function reportPreviewHtml(html: string, report: ProgressReport) {
         : "") + document.documentElement.outerHTML
     : html;
   const screenHead = `<base href="about:srcdoc"><style media="screen">${readingStyle}</style></head>`;
-  return { html: preview.replace(/<\/head>/i, () => screenHead), hasOriginalLinks };
+  return {
+    html: preview.replace(/<\/head>/i, () => screenHead),
+    hasOriginalLinks,
+    hasEvidence: !!document.querySelector(evidenceSelector),
+  };
 }
 
-export function SavedReportPreview({ report }: { report: ProgressReport }) {
+const evidenceSelector = "a.workbench-evidence-link[data-basis]";
+
+export function SavedReportPreview({ report, active = true, onOriginal }: {
+  report: ProgressReport;
+  active?: boolean;
+  onOriginal?: (target: FindingOriginal, report: ProgressReport) => void;
+}) {
   const preview = useMemo(
     () => reportPreviewHtml(reportDeliveryHtml(report), report),
     [report],
   );
-  return (
+  // Only the parent handles navigation. The embedded document never runs scripts.
+  const interactive = !!onOriginal && preview.hasEvidence;
+  const [loaded, setLoaded] = useState<{ reportId: string; document: Document }>();
+  const content = loaded?.reportId === report.id ? loaded.document : null;
+  const [error, setError] = useState("");
+  const bookmark = useRef<{ index: number; top: number } | null>(null);
+  useEffect(() => {
+    setError("");
+    bookmark.current = null;
+  }, [report.id]);
+  useEffect(() => {
+    if (!content || !active || !onOriginal) return;
+    const open = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>(evidenceSelector);
+      if (!link) return;
+      event.preventDefault();
+      const index = Number(link.dataset.basis);
+      let target;
+      try {
+        target = reportOriginal(report, index);
+      } catch {
+        setError("这份报告中的原件位置已无法打开。可继续阅读已保存的报告。");
+        return;
+      }
+      setError("");
+      bookmark.current = { index, top: link.getBoundingClientRect().top };
+      onOriginal(target, report);
+    };
+    content.addEventListener("click", open);
+    return () => content.removeEventListener("click", open);
+  }, [active, content, report, onOriginal]);
+
+  useEffect(() => {
+    const place = bookmark.current;
+    if (!active || !content || !place) return;
+    const frame = requestAnimationFrame(() => {
+      const link = content.querySelector<HTMLAnchorElement>('a.workbench-evidence-link[data-basis="' + place.index + '"]');
+      if (!link) return;
+      // The assistant may have moved or resized while checking the original.
+      const view = content.defaultView;
+      if (!view) return;
+      const top = Math.min(place.top, view.innerHeight - 48);
+      view.scrollBy({ top: link.getBoundingClientRect().top - Math.max(0, top), behavior: "instant" });
+      link.focus({ preventScroll: true });
+      bookmark.current = null;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, content]);
+
+  const sandbox = preview.hasOriginalLinks ? "allow-downloads allow-popups allow-popups-to-escape-sandbox" : "allow-downloads";
+  return <>
+    {error && <p role="alert" className="report-progress">{error}</p>}
     <iframe
       title="研究报告预览"
-      sandbox={preview.hasOriginalLinks ? "allow-downloads allow-popups allow-popups-to-escape-sandbox" : "allow-downloads"}
+      sandbox={interactive ? sandbox + " allow-same-origin" : sandbox}
+      onLoad={event => {
+        const document = event.currentTarget.contentDocument;
+        setLoaded(interactive && document ? { reportId: report.id, document } : undefined);
+      }}
       srcDoc={preview.html}
       className="report-document"
     />
-  );
+  </>;
 }

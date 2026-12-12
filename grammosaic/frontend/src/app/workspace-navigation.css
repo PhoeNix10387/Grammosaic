@@ -191,6 +191,9 @@
   .study-bar .study-heading { margin-inline: 6px; padding-inline-start: 8px; }
   .study-bar .study-tool { padding-inline: 8px; }
 }
+@media (min-width: 520px) {
+  .study-bar .study-tool.study-reply > span { display: inline; }
+}
 @media (max-width: 680px) {
   .research-shell > .study-bar { gap: 2px; padding-inline: 8px; }
   .study-bar .study-assistant > span, .study-divider { display: none; }

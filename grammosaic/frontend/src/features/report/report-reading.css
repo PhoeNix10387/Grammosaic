@@ -97,9 +97,25 @@ body > section:target > h2 {
 }
 
 .workbench-evidence-link {
-  color: #69513f;
+  display: inline-block;
+  max-width: 100%;
+  margin-inline: .12em;
+  padding-inline: .32em;
+  background: #fbf5ee;
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+  color: #914521;
   font-size: .86em;
+  line-height: 1.7;
   text-underline-offset: .2em;
+}
+.workbench-evidence-link:is(:hover, :focus) {
+  background: #faebd8;
+  color: #723514;
+}
+.workbench-evidence-link:focus {
+  outline: 2px solid #ae6e35;
+  outline-offset: 3px;
 }
 [data-cited-judgment]:not(:empty) {
   display: block;

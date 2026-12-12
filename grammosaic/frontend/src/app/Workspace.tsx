@@ -199,6 +199,12 @@ export function Workspace({
     if (reportOpen) setReportVisited(true);
   }, [reportOpen]);
   const [requestedReportId, setRequestedReportId] = useState<string>();
+  const [reportReturn, setReportReturn] = useState<{ id: string; title: string }>();
+  const openReport = (id?: string) => {
+    setReportReturn(undefined);
+    setRequestedReportId(id);
+    setReportOpen(true);
+  };
   const [displayedReport, setDisplayedReport] = useState<ProgressReport | null>(
     null,
   );
@@ -813,8 +819,7 @@ export function Workspace({
         setCommonSample(id);
         break;
       case "report":
-        setRequestedReportId(id);
-        setReportOpen(true);
+        openReport(id);
         break;
       case "task":
         openDiscussion(id, destination.questionId);
@@ -1112,7 +1117,7 @@ export function Workspace({
     setFollowing(true);
     if (followDelivery) {
       followed.current = deliverySignature;
-      if (delivery) { setRequestedReportId(delivery.report_id); setReportOpen(true); }
+      if (delivery) openReport(delivery.report_id);
     } else if (latestTarget) {
       followed.current = targetSignature;
       showTarget(latestTarget);
@@ -1162,6 +1167,7 @@ export function Workspace({
     setReferences([]);
     setAsking(undefined);
     setReadReply(undefined);
+    setReportReturn(undefined);
     setReviewingOverview(false);
     setAttachmentRequest(undefined);
     setPrompt("");
@@ -1698,10 +1704,13 @@ export function Workspace({
           historyOpen={history.isOpen}
           onHistory={history.open}
           reportOpen={reportOpen}
+          returnReport={reportReturn && {
+            title: reportReturn.title,
+            open: () => { pauseFollowing(); openReport(reportReturn.id); },
+          }}
           onReport={() => {
             pauseFollowing();
-            setRequestedReportId(undefined);
-            setReportOpen(true);
+            openReport();
           }}
           materialsOpen={materialsOpen}
           onMaterials={setMaterialsOpen}
@@ -2234,6 +2243,13 @@ export function Workspace({
                 active={reportOpen}
                 savedEvent={JSON.stringify([workVersion, currentTask?.id, reportSaved?.id])}
                 reportId={requestedReportId}
+                keepReading={!following}
+                onOriginal={(target, report) => {
+                  pauseFollowing();
+                  setReportReturn({ id: report.id, title: report.title });
+                  setReportOpen(false);
+                  openWorkspaceDestination(originalDestination(target), "keep");
+                }}
                 planId={context.active_plan_id ?? undefined}
                 work={currentReportWork(study.server.id, assistance.tasks, reportTaskId)}
                 onGenerate={(planId) => assistance.send(

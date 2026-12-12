@@ -4,6 +4,7 @@ import { ResearchElement } from "../../shared/ResearchElement";
 import "./report.css";
 import { SavedReportPreview, reportDeliveryHtml } from "./SavedReportPreview";
 import type { Study } from "../../shared/study";
+import type { FindingOriginal } from "../research-history/ResearchHistoryView";
 import {
   reportApi,
   type ProgressReport,
@@ -18,6 +19,8 @@ export function ReportPanel({
   work,
   reportId,
   onReportChange,
+  onOriginal,
+  keepReading = false,
   savedEvent,
 }: {
   study: Study;
@@ -26,6 +29,8 @@ export function ReportPanel({
   planId?: string;
   reportId?: string;
   onReportChange?: (report: ProgressReport | null) => void;
+  onOriginal?: (target: FindingOriginal, report: ProgressReport) => void;
+  keepReading?: boolean;
   onGenerate?: (planId?: string) => Promise<unknown>;
   work?: { pending: boolean; text: string };
 }) {
@@ -112,10 +117,13 @@ export function ReportPanel({
   }, [active, research, needsList, retry, deliveredReports, savedEvent]);
 
   const latest = listedResearch.current === research ? reports[0] : undefined;
+  useEffect(() => {
+    setPinned(null);
+  }, [research, reportId]);
   const automaticReportId =
     pinned && pinned.research === research && pinned.request === reportId
       ? pinned.id
-      : (reportId ?? latest?.id);
+      : (reportId ?? (keepReading && current ? current.id : latest?.id));
   const selectedSummary = reports.find((item) => item.id === automaticReportId);
   const selectionVersion =
     selectedSummary?.publication ?? selectedSummary?.final_for_delegation_id;
@@ -333,6 +341,12 @@ export function ReportPanel({
             )}
           </div>
         )}
+        {keepReading && current && latest && latest.id !== current.id && (
+          <button className="text-button" type="button" disabled={busy || listBusy}
+            onClick={() => setPinned({ research, request: reportId, id: latest.id })}>
+            查看最新报告
+          </button>
+        )}
         {current && (
           <button
             className="report-download text-button"
@@ -375,7 +389,7 @@ export function ReportPanel({
       )}
       {feedback}
       {current ? (
-        <SavedReportPreview report={current} />
+        <SavedReportPreview report={current} active={active} onOriginal={onOriginal} />
       ) : (
         !busy &&
         !listBusy &&

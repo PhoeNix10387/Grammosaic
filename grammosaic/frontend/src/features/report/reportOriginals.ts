@@ -14,6 +14,7 @@ export function linkReportOriginals(document: Document, report: ProgressReport) 
     const url = new URL(window.location.pathname, window.location.origin);
     url.hash = new URLSearchParams({study: report.research_id, report: report.id, basis: String(index)}).toString();
     link.className = "workbench-evidence-link";
+    link.dataset.basis = String(index);
     link.href = url.href;
     link.textContent = element.textContent;
     element.replaceWith(link);
@@ -23,7 +24,12 @@ export function linkReportOriginals(document: Document, report: ProgressReport) 
 export function reportOriginal(report: ProgressReport, index: number): FindingOriginal {
   const document = new DOMParser().parseFromString(report.html, "text/html");
   const data = document.querySelectorAll("[data-workbench-object]")[index]?.getAttribute("data-workbench-object");
-  const item = JSON.parse(data ?? "null");
+  let item;
+  try {
+    item = JSON.parse(data ?? "null");
+  } catch {
+    throw new Error("这份报告中的原件位置已无法打开。");
+  }
   if (isResearchReference(item) && item.kind === "visualization")
     return {kind: "visualization", id: item.visualization_id, reading: item};
   if (item && typeof item.id === "string") {

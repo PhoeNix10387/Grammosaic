@@ -25,6 +25,7 @@ type Props = {
   onAssistant: (open: boolean) => void;
   onReply?: () => void;
   onResult?: () => void;
+  returnReport?: { title: string; open: () => void };
   onDragOver: DragEventHandler<HTMLButtonElement>;
   onDrop: DragEventHandler<HTMLButtonElement>;
   following: boolean;
@@ -58,6 +59,10 @@ export function WorkspaceNavigation(props: Props) {
         <span aria-label={heading}>{heading.length > 40 && firstSentence ? firstSentence : heading}</span>
       </div>
       <div className="study-work-status" ref={props.statusRef} />
+      {props.returnReport && <button type="button" className="study-tool study-reply"
+        aria-label="返回报告" title={"返回报告 · " + props.returnReport.title} onClick={props.returnReport.open}>
+        <Icon name="arrow-left" size={16}/><span>返回报告</span>
+      </button>}
       <button className="study-tool workspace-follow" hidden={focused}
         aria-pressed={props.following} aria-label="跟随助手"
         title={props.following ? "正在跟随已保存的研究成果，点击暂停" : "返回最新成果并继续跟随"}

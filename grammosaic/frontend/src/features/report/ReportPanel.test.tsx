@@ -99,6 +99,34 @@ it("reopens cited selections and shows later corrections without changing the sa
   expect(originalDestination(reportOriginal(report, 2))).toEqual({kind: "result", original: result});
   expect(reportDeliveryHtml(report)).toBe(html);
 });
+it("opens only unmodified evidence clicks in the workbench and keeps unreadable references in the saved report", () => {
+  const table = { kind: "code", id: "run", artifact_name: "listed.csv", row_indices: [0, 6] };
+  const report = {
+    ...saved("read"), html: "<html><head></head><body>" +
+      "<span hidden data-workbench-object='" + JSON.stringify(table) + "'>原表</span>" +
+      "<span hidden data-workbench-object='bad'>已失效</span></body></html>",
+  };
+  const onOriginal = vi.fn();
+  render(<SavedReportPreview report={report} onOriginal={onOriginal} />);
+  const frame = screen.getByTitle("研究报告预览") as HTMLIFrameElement;
+  expect(frame.getAttribute("sandbox")).not.toContain("allow-scripts");
+  // jsdom does not load srcdoc automatically.
+  const doc = frame.contentDocument!;
+  doc.body.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").body.innerHTML;
+  fireEvent.load(frame);
+  const [first, broken] = doc.querySelectorAll("a");
+  expect(first.href).toContain("#study=r&report=read&basis=0");
+  expect(first.target).toBe("_blank");
+  expect(fireEvent.click(first, { ctrlKey: true })).toBe(true);
+  expect(onOriginal).not.toHaveBeenCalled();
+  expect(fireEvent.click(first)).toBe(false);
+  expect(onOriginal).toHaveBeenCalledWith(table, report);
+  expect(fireEvent.click(broken)).toBe(false);
+  expect(onOriginal).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("alert").textContent).toContain("原件位置已无法打开");
+  expect(reportDeliveryHtml(report)).toBe(report.html);
+});
+
 it("opens public source pages separately and keeps in-report citations in place", () => {
   const html = '<html><head></head><body><a href="#source">文献 1</a>' +
     '<a id="source" href="https://example.org/reading">原文</a></body></html>';
@@ -618,6 +646,24 @@ it("keeps unresolved review qualifications in preview and export without alterin
   render(<ReportPanel study={{ server: { id: "r" } } as unknown as Study} />);
   const preview = await screen.findByTitle("研究报告预览");
   expect(preview.getAttribute("srcdoc")).toContain("独立审阅尚未完成。");
+});
+
+it("keeps a manually read edition when a newer report arrives during a visit to the original", async () => {
+  const study = { server: { id: "r" } } as unknown as Study;
+  const before = saved("archived");
+  const after = saved("later");
+  vi.mocked(reportApi.list).mockResolvedValueOnce([before]).mockResolvedValue([after, before]);
+  vi.mocked(reportApi.read).mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+  const view = render(<ReportPanel study={study} keepReading />);
+  const frame = await screen.findByTitle("研究报告预览");
+  view.rerender(<ReportPanel study={study} keepReading active={false} />);
+  view.rerender(<ReportPanel study={study} keepReading active savedEvent="delivered" />);
+  const next = await screen.findByRole("button", { name: "查看最新报告" });
+  expect(frame.getAttribute("srcdoc")).toBe(before.html);
+  expect(reportApi.read).toHaveBeenCalledTimes(1);
+  fireEvent.click(next);
+  await waitFor(() => expect(frame.getAttribute("srcdoc")).toBe(after.html));
+  expect(screen.queryByRole("button", { name: "查看最新报告" })).toBeNull();
 });
 
 it("keeps displaying the formal report while drafts are saved and switches on publication", async () => {
