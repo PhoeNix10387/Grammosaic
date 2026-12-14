@@ -8,6 +8,11 @@ export const reportApi = {
       `/researches/${encodeURIComponent(research)}/reports`,
       { signal },
     ),
+  updates: (research: string, id: string, signal?: AbortSignal) =>
+    request<NonNullable<ProgressReport["judgment_updates"]>>(
+      `/researches/${encodeURIComponent(research)}/reports/${encodeURIComponent(id)}/judgments`,
+      { signal },
+    ),
   read: (research: string, id: string, signal?: AbortSignal) =>
     request<ProgressReport>(
       `/researches/${encodeURIComponent(research)}/reports/${encodeURIComponent(id)}`,

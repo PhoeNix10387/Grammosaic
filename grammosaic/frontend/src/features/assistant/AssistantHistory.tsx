@@ -1,7 +1,8 @@
+import { WebReadings } from "../evidence/WebReadings";
 import type { Study } from "../../shared/study";
 import type { ComponentProps } from "react";
 import type { PathTarget, ResearchObjectReference } from "../../shared/api/workspace";
-import { AssistantMessages, AssistantOperationHistory, interimActivityEvents, useAssistantEvents } from "./AssistantActivity";
+import { AssistantWebSources, AssistantMessages, AssistantOperationHistory, interimActivityEvents, useAssistantEvents } from "./AssistantActivity";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 import { AssistantPageLinks } from "./AssistantPageLinks";
 import { DiscussionContext } from "./DiscussionContext";
@@ -77,6 +78,11 @@ export function AssistantHistoryRound({
       {answerText && (
         <div className="assistant-answer assistant-message">
           <ResearchMarkdown text={answerText} task={answer} onOpenDelivery={onOpenDelivery} />
+                {(/https?:\/\//i.test(answerText) || result?.claims?.some(c => c.basis === "source")) && <WebReadings
+                  research={context.study.server.id} literature={context.study.server.literature}
+                  task={answer.id} text={answerText}
+                  citations={result?.claims?.flatMap(c => c.evidence_refs)}
+                />}
           <AssistantMessageActions
             text={answerText}
             onDiscuss={(excerpt) => onDiscuss(answer, excerpt, assistantDiscussionReferences(answer))}
@@ -100,6 +106,7 @@ export function AssistantHistoryRound({
       )}
       <AssistantSources study={context.study} task={answer.id} sources={result?.sources ?? answer.partial_sources ?? []}
         openSource={context.openSource} onNavigate={onNavigate} />
+      <AssistantWebSources completed events={activity.events} />
       <AssistantOperationHistory task={answer} events={activity.events} />
       <DiscussionContext {...context} task={answer} />
       <AssistantPageLinks task={answer} onOpenDelivery={onOpenDelivery} onOpenCandidates={onOpenCandidates} onOpenCoverage={onOpenCoverage} historical />

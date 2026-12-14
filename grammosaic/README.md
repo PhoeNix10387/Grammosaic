@@ -2,7 +2,7 @@
 
 语言类型学专家和研究助手在这里共同选择材料、检查样本、运行分析和讨论结果。当前目录包含应用的 Python 服务和浏览器前端。
 
-内部发布和本地开发均默认使用服务端 Codex CLI 的 GPT-6.2 Sol 持续会话。服务账户、模型授权与用量见[模型连接说明](docs/operations/operations.md#模型连接)。
+内部发布和本地开发均使用服务端 Codex CLI 的 GPT-6.3 Astra（高推理强度） 持续会话。服务账户、模型授权与用量见[模型连接说明](docs/operations/operations.md#模型连接)。
 
 - 研究助手的委托范围、证据读取与成果交付见[研究助手的任务执行与接续](docs/system-design/shared-workbench.md#请求的执行范围与等待状态)。
 - 了解研究问题、设计取舍和实际实现，从[系统设计说明（五章）](docs/system-design/README.md)开始。

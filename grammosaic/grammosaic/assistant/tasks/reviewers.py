@@ -179,7 +179,7 @@ def source_evidence_directory(service, ctx, references, *, review_stage="indepen
                         "Exact saved execution output; the directory does not repeat the "
                         "script. Read its supplied stdout/artifact location as needed."
                     )
-                if tool.startswith("literature.") or tool in {"research.files", "web.search", "web.fetch"}:
+                if tool.startswith("literature.") or tool in {"research.files", "web.fetch"}:
                     reading = evidence_reading(
                         {
                             "tool": "evidence.result",

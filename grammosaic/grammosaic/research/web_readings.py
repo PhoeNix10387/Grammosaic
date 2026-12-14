@@ -1,0 +1,141 @@
+"""Reader index of actual web passages, independent of search leads and attribution."""
+
+import json
+
+from sqlalchemy import func, select
+
+from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
+from grammosaic.platform.contracts import Model
+from grammosaic.research.bibliography import web_source
+
+
+class WebPosition(Model):
+    reference: str
+    page: int | None = None
+    line: int | None = None
+    section: str | None = None
+    hit: bool = False
+
+
+class WebDocument(Model):
+    title: str
+    url: str
+    positions: list[WebPosition]
+
+
+def web_documents(service, owner, research_id, task_id=None):
+    """Only project locations. A separate owned trace retrieves the selected text."""
+    from grammosaic.assistant.tasks.session import parent_links
+
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        event = EventRow.payload["data"]
+        value = ArtifactRow.payload["data"]["value"]
+        receipts = (
+            select(ArtifactRow.ref)
+            .select_from(TaskRow)
+            .join(EventRow, TaskRow.id == EventRow.task_id)
+            .join(
+                ArtifactRow,
+                (ArtifactRow.task_id == TaskRow.id)
+                & (ArtifactRow.ref == event["result_ref"].as_string()),
+            )
+            .where(
+                TaskRow.research_id == research_id,
+                EventRow.generation == TaskRow.generation,
+                EventRow.payload["kind"].as_string().in_(("tool_completed", "evidence_reused")),
+                event["status"].as_string() == "ok",
+            )
+            .order_by(EventRow.id)
+        )
+        if task_id:
+            branch = parent_links(session, research_id, task_id, task_id)
+            receipts = receipts.where(TaskRow.id.in_(branch))
+        pages = {}
+        for ref, url, title in session.execute(
+            receipts.with_only_columns(
+                ArtifactRow.ref, value["url"].as_string(), value["title"].as_string()
+            ).where(event["tool"].as_string() == "web.fetch")
+        ):
+            if address := web_source(url, title):
+                pages[ref] = WebDocument(url=url, title=address["title"], positions=[])
+        if not pages:
+            return []
+        positions = {}
+        # Project the keys only. Search outlines and matches without returned text
+        # are not reads. A second lookup of a block may add a direct search hit.
+        texts = func.json_each(ArtifactRow.payload, "$.data.value.original_text").table_valued(
+            "key", "value"
+        )
+        keys = (
+            select(func.json_group_array(texts.c.key))
+            .where(func.length(texts.c.value) > 0)
+            .scalar_subquery()
+        )
+        for refs, places, returned in session.execute(
+            receipts.with_only_columns(value["matched_passages"], value["locations"], keys).where(
+                event["tool"].as_string() == "evidence.find_passages"
+            )
+        ):
+            present = set(json.loads(returned))
+            for ref, place in zip(refs or (), places or (), strict=True):
+                root, _, path = ref.partition("#")
+                if (
+                    root not in pages
+                    or ref not in present
+                    or not path.startswith("/data/value/passages/")
+                ):
+                    continue
+                if ref in positions:
+                    positions[ref].hit |= bool(place.get("hit_lines"))
+                    continue
+                section = place.get("section_path") or []
+                position = WebPosition(
+                    reference=ref,
+                    page=place.get("page"),
+                    line=place.get("start_line"),
+                    section=section[-1] if section else None,
+                    hit=bool(place.get("hit_lines")),
+                )
+                positions[ref] = position
+                pages[root].positions.append(position)
+        return [doc for doc in pages.values() if doc.positions]
+
+
+def web_excerpt(saved, pointer):
+    """Project the exact selection with its immediate reading context, never a fresh download."""
+    from grammosaic.app.evidence.references import public_document_reading
+    from grammosaic.research.passages import split_span
+
+    if saved.get("tool") != "web.fetch":
+        return None
+    reading = public_document_reading(saved, pointer)
+    if not reading or reading["reading"]["scope"] != "page_read":
+        return None
+    location = reading["reading"].get("location") or {}
+    index = location.get("passage_index")
+    if index is None:
+        return None
+    page = saved["data"]["value"]
+    units = page["passages"]
+    _, span = split_span(pointer)
+    start, end = span or (0, len(units[index]))
+    # Keep the surrounding lines of a selected span in the same text block.
+    # Adjacent blocks only supply context, never part of the marked quotation.
+    before = units[index][:start].splitlines(keepends=True)
+    after = units[index][end:].splitlines(keepends=True)
+    places = page.get("locations") or []
+
+    def adjacent(i, previous):
+        if i < 0 or i >= len(units) or (places and places[i].get("page") != location.get("page")):
+            return ""
+        lines = units[i].splitlines(keepends=True)
+        return "".join(lines[-2:] if previous else lines[:2])
+
+    return {
+        "url": reading["source"]["url"],
+        "title": reading["source"]["title"],
+        "location": location,
+        "before": "".join(before[-2:]) if before else adjacent(index - 1, True),
+        "after": "".join(after[:2]) if after else adjacent(index + 1, False),
+    }

@@ -3,14 +3,12 @@ import json
 import threading
 import zlib
 
-import httpx
 import pytest
-from openai import AsyncOpenAI
 from sqlalchemy import select
 
 from grammosaic.app.storage import EventRow, ModelResponseRow, TaskRow
 from grammosaic.assistant.tasks.execution import LoggedClient
-from grammosaic.platform.deepseek import DeepSeekClient, DeepSeekResponseError
+from grammosaic.platform.model_requests import ModelResponseError
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -37,12 +35,15 @@ def test_limit_keeps_exact_body_outside_workbench_events(clients, monkeypatch, l
     }
     original = json.dumps(packet, ensure_ascii=False, indent=2).encode() + b"\n"
 
-    def transport(_):
-        if late:
-            with store.database.session() as s:
-                s.get(TaskRow, tid).status = "interrupted"
-                s.commit()
-        return httpx.Response(200, content=original, headers={"Content-Type": "application/json"})
+    class LimitedClient:
+        async def respond(self, **kwargs):
+            if late:
+                with store.database.session() as s:
+                    s.get(TaskRow, tid).status = "interrupted"
+                    s.commit()
+            raise ModelResponseError(
+                code="output_limit", response_body=original, metrics={"reasoning_tokens": 5}
+            )
 
     def emit(kind, data):
         accepted = store.write(tid, gen, kind, data)
@@ -51,19 +52,10 @@ def test_limit_keeps_exact_body_outside_workbench_events(clients, monkeypatch, l
         return accepted
 
     async def run():
-        client = DeepSeekClient(api_key="test", base_url="https://example.test", model="test")
-        await client.close()
-        client.client = AsyncOpenAI(
-            base_url="https://example.test", api_key="test",
-            http_client=httpx.AsyncClient(transport=httpx.MockTransport(transport)),
-        )
-        try:
-            logged = LoggedClient(client, emit, threading.Event())
-            with pytest.raises(DeepSeekResponseError) as caught:
-                await logged.respond(owner_id="test", name="research_step", input=[])
-            assert caught.value.code == "output_limit"
-        finally:
-            await client.close()
+        logged = LoggedClient(LimitedClient(), emit, threading.Event())
+        with pytest.raises(ModelResponseError) as caught:
+            await logged.respond(owner_id="test", name="research_step", input=[])
+        assert caught.value.code == "output_limit"
 
     asyncio.run(run())
     with store.database.session() as s:

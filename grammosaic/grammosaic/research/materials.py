@@ -295,7 +295,7 @@ def scope_materials(service, owner, research_id, command, *, task_context=None):
             inputs=inputs,
             outputs=values,
             targets=[{"kind": "material", "id": value["id"]} for value in values],
-            origin=service.choice_origin(task),
+            origin=service.choice_origin(session, task),
         )
         session.add(
             ReceiptRecord(
@@ -390,7 +390,7 @@ def select_material_categories(service, owner, research_id, command, *, task_con
             inputs=inputs,
             outputs=values,
             targets=[{"kind": "material", "id": value["id"]}],
-            origin=service.choice_origin(task),
+            origin=service.choice_origin(session, task),
         )
         session.add(
             ReceiptRecord(

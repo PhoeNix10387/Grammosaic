@@ -299,3 +299,108 @@ def test_analysis_naming_requires_exact_target_and_respects_task_stop(work):
     assert stopped.status == "error"
     state = tools.service.get(ctx.owner, ctx.research_id)
     assert next(a for a in state["analyses"] if a["id"] == analysis["id"]) == analysis
+
+
+def test_assistant_and_workbench_share_question_versions_and_actual_origin(work):
+    tools, ctx = work
+    analysis = save_method(tools, ctx, "Explore").data["analysis"]
+    path = checked(tools, ctx, "workspace.read", part="inquiry").data["inquiry"]
+    assert path["analyses"] == [{"id": analysis["id"], "title": "Explore", "tables": []}]
+    body = dict(operation_id=str(uuid4()), content={
+        "kind": "question", "text": "What changed?",
+        "uses": [{"analysis_id": analysis["id"], "purpose": "Measure the difference"}],
+    })
+    result = checked(tools, ctx, "workspace.inquiry.save", **body)
+    item = result.data["value"]
+    assert item["origin"]["actor"] == "assistant"
+    assert item["origin"]["task_id"] == ctx.task_id
+    assert item["origin"]["message_event_id"]
+    assert checked(tools, ctx, "workspace.inquiry.save", **body).data == result.data
+    view = checked(tools, ctx, "workspace.read", part="inquiry")
+    assert compact(view.model_dump(mode="json"))["data"]["inquiry"]["items"] == [item]
+    from grammosaic.research.inquiry import versions
+
+    saved, = versions(tools.service, ctx.owner, ctx.research_id, item["id"])
+    assert saved.model_dump(mode="json") == item
+
+
+def test_scoped_findings_tool_reads_and_revises_without_overriding_the_researcher(work):
+    from grammosaic.research.judgment_decisions import save as decide
+    from grammosaic.research.judgment_state import DecideJudgment
+    from grammosaic.research.records import SaveResearchRecord, save
+
+    tools, ctx = work
+    args = tools.service, ctx.owner, ctx.research_id
+    question = checked(
+        tools,
+        ctx,
+        "workspace.inquiry.save",
+        operation_id=str(uuid4()),
+        content=dict(kind="question", text="Which interpretation holds?"),
+    ).data["value"]
+    qid = question["id"]
+    claim = save(
+        *args,
+        SaveResearchRecord(
+            operation_id=str(uuid4()),
+            record_type="finding",
+            judgment_kind="hypothesis",
+            basis="inference",
+            title="Contact",
+            summary="Contact may contribute.",
+            content="Contact may contribute.",
+        ),
+    )
+    action = "workspace.judgment.save"
+    base = dict(question_id=qid, record_id=claim.id)
+    applied = checked(
+        tools,
+        ctx,
+        action,
+        operation_id=str(uuid4()),
+        reason="Check later.",
+        decision=dict(kind="apply", **base),
+    ).data["value"]
+    assert applied["origin"]["task_id"] == ctx.task_id
+    assert applied["origin"]["message_event_id"]
+    adopted = decide(
+        *args,
+        DecideJudgment(
+            operation_id=str(uuid4()),
+            reason="Still plausible.",
+            decision=dict(kind="retain", previous_id=applied["id"], **base),
+        ),
+    )
+    challenge = checked(
+        tools,
+        ctx,
+        action,
+        operation_id=str(uuid4()),
+        reason="Contrary evidence.",
+        decision=dict(kind="challenge", previous_id=adopted.id, **base),
+    ).data["value"]
+    denied = tools.call(
+        ctx,
+        action,
+        dict(
+            operation_id=str(uuid4()),
+            reason="Remove.",
+            decision=dict(kind="withdraw", previous_id=challenge["id"], **base),
+        ),
+    )
+    assert denied.status == "error"
+    result = checked(tools, ctx, "workspace.read", part="judgments", question_id=qid)
+    value = compact(result.model_dump(mode="json"))["data"]["judgments"]
+    (answer,) = value["answers"]
+    assert answer["status"] == "pending"
+    assert answer["causes"][0]["id"] == challenge["id"]
+    assert answer["statement"] == claim.summary
+    assert "changes" not in value
+    history = checked(
+        tools, ctx, "workspace.read", part="judgments", question_id=qid, mode="history"
+    )
+    assert [c["origin"]["actor"] for c in history.data["judgments"]["changes"]] == [
+        "assistant",
+        "user",
+        "assistant",
+    ]

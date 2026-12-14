@@ -163,21 +163,23 @@ def research_overview(service, owner, research_id, research):
     }
     result["analyses"] = research.get("analyses", [])
     result["requirements"] = current_requirements(research.get("requirements", []))
+    from grammosaic.research.bibliography import work_summary
+
     result["literature"] = [
         {
-            **item,
+            **work_summary(item),
             "body_read": False,
             "reading_note": (
                 "Source metadata with its saved reading scope; use read to recover the "
                 "actual observation. This directory does not read page text or adopt its claims."
-                if item.get("origin") == "web"
+                if item.get("origin") in {"web", "upload"}
                 else "Bibliography only; full text has not been read by this directory."
             ),
             "read": {
                 "tool": "literature.read",
                 "arguments": {"source_ref": item["source_ref"]},
             }
-            if item.get("origin") == "web" and item.get("source_ref")
+            if item.get("source_ref")
             else {
                 "tool": "literature.contents",
                 "arguments": {"document_id": item["document_id"]},

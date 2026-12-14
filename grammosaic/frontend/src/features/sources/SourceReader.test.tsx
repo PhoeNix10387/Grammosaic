@@ -507,3 +507,20 @@ it("closes the old document directory and aborts its request when switching docu
       .getAttribute("aria-expanded"),
   ).toBe("false");
 });
+
+it("restores the entry paragraph on return from the HTML original without requesting the source again", async () => {
+  vi.mocked(request).mockResolvedValue({
+    ...source,
+    source: { ...source.source, source_format: "html" },
+  });
+  const study = makeStudy();
+  const view = render(<SourceReader study={study} />);
+  await screen.findByText("Original passage");
+  const original = { ...study, context: { ...study.context, reader: { ...reader, mode: "pdf" } } } as unknown as Study;
+  view.rerender(<SourceReader study={original} />);
+  expect(screen.getByTitle("Source title HTML 原文")).toBeTruthy();
+  view.rerender(<SourceReader study={study} />);
+  expect(document.querySelector(".reader-text")?.scrollTop).toBe(28);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(study.updateContext).not.toHaveBeenCalled();
+});

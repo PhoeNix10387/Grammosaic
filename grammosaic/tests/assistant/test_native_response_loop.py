@@ -405,7 +405,7 @@ def test_output_limit_resumes_from_completed_read_without_reexecution(tools, exh
     from threading import Event
 
     from grammosaic.assistant.tasks.execution import LoggedClient
-    from grammosaic.platform.deepseek import DeepSeekResponseError
+    from grammosaic.platform.model_requests import ModelResponseError
 
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     agent = ResearchAgent(
@@ -422,7 +422,7 @@ def test_output_limit_resumes_from_completed_read_without_reexecution(tools, exh
                 "arguments": "{}", "call_id": "read-once",
             }]}, {}
         if len(calls) == 2 or exhaust_recovery:
-            raise DeepSeekResponseError(
+            raise ModelResponseError(
                 code="output_limit", metrics={"output_tokens": request["max_output_tokens"]}
             )
         return {"output": [message({"kind": "answer", "text": "Ready."})]}, {}
@@ -433,7 +433,7 @@ def test_output_limit_resumes_from_completed_read_without_reexecution(tools, exh
 
     client = LoggedClient(SimpleNamespace(respond=respond), emit, Event())
     if exhaust_recovery:
-        with pytest.raises(DeepSeekResponseError, match="DeepSeek request failed"):
+        with pytest.raises(ModelResponseError, match="Model request failed"):
             asyncio.run(agent.run(client, {}, thinking="high"))
     else:
         assert asyncio.run(agent.run(client, {}, thinking="high"))["text"] == "Ready."
@@ -1311,16 +1311,13 @@ def test_unknown_native_tool_exposes_only_a_permitted_reader(
                 return {"output": [message({"text": reply})]}, {}
             else:
                 pytest.fail("Recovering a reader should not require a discovery-only round")
-            return {
-                "output": [
-                    {
-                        "type": "function_call",
-                        "name": name,
-                        "arguments": json.dumps(arguments),
-                        "call_id": str(turn),
-                    }
-                ]
-            }, {}
+            from grammosaic.platform.codex_cli import ContinuousCodexClient
+
+            output = ContinuousCodexClient()._project_response(
+                {"text": "", "calls": [{"name": name, "arguments": json.dumps(arguments)}]},
+                True,
+            )
+            return {"output": output}, {}
 
     result = asyncio.run(agent.run(Client(), {"current_request": {"text": "Read saved result"}}))
     assert result["text"] == ("Reader discovered." if can_open else "Unavailable reader.")
@@ -1338,7 +1335,7 @@ def test_provider_web_items_and_annotations_survive_local_function_roundtrip(too
     web = {
         "type": "web_search_call",
         "id": "web-1",
-        "kind": "deepseek_read_url",
+        "kind": "open_page",
         "page": {"url": "https://example.org", "text": "opaque source"},
         "signature": "opaque-signature",
         "action": {"url": "https://example.org"},
@@ -1394,7 +1391,7 @@ def test_web_only_response_requires_repair_and_repeated_empty_response_is_bounde
     web = {
         "type": "web_search_call",
         "id": "web-only",
-        "kind": "deepseek_read_url",
+        "kind": "open_page",
         "signature": "unchanged",
         "status": "completed",
         "page": {"text": "source"},
@@ -1431,7 +1428,7 @@ def test_web_only_response_requires_repair_and_repeated_empty_response_is_bounde
 
 @pytest.mark.parametrize("source", ["actual_user_message", "host_continuation"])
 def test_empty_response_after_successful_read_on_later_turn(tools, source):
-    from grammosaic.platform.deepseek import DeepSeekResponseError
+    from grammosaic.platform.model_requests import ModelResponseError
 
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     agent = ResearchAgent(tools, tools.begin("alice", study["id"]),
@@ -1443,7 +1440,7 @@ def test_empty_response_after_successful_read_on_later_turn(tools, source):
                      "content": [{"type": "output_text", "text": ""}]}]},
     ]
     frame = {"current_request": {"source": source, "text": "Continue from the earlier reply."}}
-    with pytest.raises(DeepSeekResponseError) as error:
+    with pytest.raises(ModelResponseError) as error:
         asyncio.run(agent.run(None, frame, saved=saved))
     assert error.value.code == "provider_empty_response"
     assert any(r.get("tool") == "research.context" and r.get("status") == "ok"
@@ -1684,7 +1681,7 @@ def test_turn_opens_one_conversation_and_releases_it_after_replay(tools, end_in_
     from contextlib import asynccontextmanager
 
     from grammosaic.assistant.workflows.conversation import open_local_conversation
-    from grammosaic.platform.deepseek import DeepSeekResponseError
+    from grammosaic.platform.model_requests import ModelResponseError
 
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     ctx = tools.begin("alice", study["id"])
@@ -1713,7 +1710,7 @@ def test_turn_opens_one_conversation_and_releases_it_after_replay(tools, end_in_
     # Saved decisions must never dispatch or close a provider client.
     task = agent.run(None, {}, history=history, saved=saved)
     if end_in_error:
-        with pytest.raises(DeepSeekResponseError):
+        with pytest.raises(ModelResponseError):
             asyncio.run(task)
     else:
         assert asyncio.run(task)["text"] == "Done."

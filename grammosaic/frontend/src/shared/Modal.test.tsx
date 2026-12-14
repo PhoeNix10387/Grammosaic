@@ -702,3 +702,25 @@ it.each([undefined, null, "inherit"] as const)(
     expect(screen.getByText("outer-material")).toBeTruthy();
   },
 );
+
+it("returns from a source to the same reading width without changing other windows", () => {
+  const place = {};
+  const view = (key: string, dockPlace?: typeof place) => (
+    <ModalAssistantProvider assistant={<p>Assistant</p>}>
+      <AssistantHome />
+      <Modal key={key} title={key} layout="reading" dockPlace={dockPlace}>
+        Reading
+      </Modal>
+    </ModalAssistantProvider>
+  );
+  const ui = render(view("history", place));
+  fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowLeft" });
+  const width = screen.getByRole("separator").getAttribute("aria-valuenow");
+  expect(width).toBe("404");
+  fireEvent.click(screen.getByRole("button", { name: "收起助手" }));
+  ui.rerender(view("source"));
+  expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("380");
+  ui.rerender(view("history again", place));
+  fireEvent.click(screen.getByRole("button", { name: "展开助手" }));
+  expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe(width);
+});

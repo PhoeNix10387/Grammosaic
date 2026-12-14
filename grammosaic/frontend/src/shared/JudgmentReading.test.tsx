@@ -40,6 +40,7 @@ it("reads the same current judgment and check reasons in the shared record detai
   const entry: MemoryEntry = {
     id: "current",
     kind: "evidence",
+    scope_basis: "unspecified",
     text: "总体关联仍成立。",
     status: "active",
     applicability: "matches",
@@ -78,6 +79,7 @@ it("shows a revised finding's own review only once", () => {
       entry={{
         id: "current",
         kind: "evidence",
+        scope_basis: "unspecified",
         text: "总体关联仍成立。",
         status: "active",
         applicability: "matches",

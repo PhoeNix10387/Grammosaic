@@ -297,7 +297,7 @@ export function RelationshipReading({
           ? "冻结来源定义与原代码"
           : target.kind === "location"
             ? "冻结产物定位"
-            : "原语言与社会贡献"
+            : "纳入分析的样本记录"
       }
       close={() => (study && continuity ? setReturnRequested(true) : close())}
       layout="reading"
@@ -320,7 +320,11 @@ export function RelationshipReading({
           )}
           {target.kind === "contributions" && (
             <>
-              <span>只读 · 共 {page?.total ?? "—"} 项 · 不改变模型范围</span>
+              <span role="status">
+                {!page ? null : page.rows.length
+                  ? `第 ${offset + 1}–${offset + page.rows.length} 条，共 ${page.total} 条`
+                  : `共 ${page.total} 条`}
+              </span>
               <button
                 disabled={read.pending || !page || offset === 0}
                 onClick={() => setOffset(Math.max(0, offset - limit))}
@@ -339,9 +343,11 @@ export function RelationshipReading({
       }
     >
       <div ref={body}>
-        {target.kind === "contributions" && (
+        {page && (
           <p>
-            仅筛选原贡献供查看，保留原权重；不改变研究范围，也不生成子组 OR。
+            {page.coverage?.totals && page.total > page.coverage.totals.languages &&
+              `这 ${page.total} 条记录来自 ${page.coverage.totals.languages} 种语言。同一种语言可能对应多个社会。`}
+            展开记录可查看取值和原权重。筛选只改变这里显示的记录，不会重算结果。
           </p>
         )}
         <ReadFeedback label="冻结来源" {...read} />
@@ -363,7 +369,7 @@ export function RelationshipReading({
         {page && (
           <>
             {page.rows.length === 0 && (
-              <p>没有匹配的贡献。冻结模型保持不变。</p>
+              <p>没有符合条件的样本记录。</p>
             )}
             {page.rows.map((row, index) => (
               <details key={`${identity}/${index}`}>
@@ -371,17 +377,14 @@ export function RelationshipReading({
                   {String(
                     row.language_name ??
                       row.language_object_key ??
-                      `贡献 ${offset + index + 1}`,
-                  )}{" "}
-                  ·{" "}
-                  {String(
-                    row.society_name ?? row.society_object_key ?? "社会贡献",
+                      `记录 ${offset + index + 1}`,
                   )}
+                  {(row.society_name || row.society_object_key) &&
+                    ` · ${row.society_name || row.society_object_key}`}
                 </summary>
                 <p>
-                  本条原贡献权重：
+                  本条记录的权重：
                   {row.weight == null ? "未提供" : formatNumber(row.weight)}
-                  。查看不改变冻结权重。
                 </p>
                 <ScientificFields
                   rows={[

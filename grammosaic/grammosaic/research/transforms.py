@@ -313,7 +313,7 @@ def execute(service, owner, research_id, command, *, task_context=None):
             operation_id=command.operation_id,
             operation="transform_materials",
             basis=basis,
-            origin=service.choice_origin(source_task),
+            origin=service.choice_origin(session, source_task),
             inputs=inputs,
             outputs=[summary] if request.method.kind == "reduction" else [material],
             targets=[{"kind": "reduction", "id": calculation.id}]
@@ -445,7 +445,7 @@ def select_components(service, owner, research_id, calculation_id, command, *, t
             operation_id=command.operation_id,
             operation="select_material_reduction_components",
             basis=basis,
-            origin=service.choice_origin(source_task),
+            origin=service.choice_origin(session, source_task),
             inputs=input_materials,
             outputs=materials,
             targets=[

@@ -1,10 +1,16 @@
 # Organize a readable research trajectory
 
-Grow this organization as actual research unfolds. Use this guidance when starting or reorganizing substantive work, handling a consequential turn, or recovering a trajectory. The researcher should be able to see what was investigated, what changed the next action, what their guidance affected, and how the current answer was reached. You maintain semantic activities, hierarchy and supported relations; the renderer chooses positions and routes. Never alter a scientific relationship to obtain a tidier picture.
+## Keep the question and the evidence aligned
 
-## Choose the unit of work
+Preserve the initial interest. Use an existing question for the same inquiry across turns and a related question for another independently answerable line actually being pursued. Reuse the same analysis for several questions with their distinct purposes. A suggestion alone creates no question, assignment or permission.
 
-Keep reading, discussion, calculation, technical retries and background continuations together while they answer the same substantive question. Separate work when it investigates a distinct uncertainty, revises an interpretation, or combines several lines of evidence into an answer. A different message, tool, model or file alone does not require a node. Group work at a level that keeps consequential questions distinguishable.
+Use finish.direction for a turning point in the answer. Clarify when the researcher corrects the intended phenomenon, even in a request to stop. Explain which prior observation remains useful, which inference no longer follows and why. Use focus for an existing question, branch for another linked one or open for an independent question. Use workspace.inquiry.save for a distinct concept or a fuller revision. A measurement can proxy a concept under stated conditions.
+
+For a consequential interpretation, cite a saved finding ID or link a new report.claims entry as claim:1, claim:2, etc. through direction.judgments. Keep descriptions of work performed in the reply text. Reserve program_fact for observations about the subject of the study. Frozen refers only to the cited sample or version. Current follows adopted conditions. Preserve disagreements. Revise your own interpretation as warranted and explain what changed. Use workspace.judgment.save for explicit adoption or a correction to shared evidence. A disputed reading does not establish a factual error.
+
+## Organize work when useful
+
+Activities organize the work behind these questions. Keep links to actual sources. The workbench positions nodes and routes connections. Keep reading, discussion, calculation, technical retries and background continuations together while they answer the same substantive question. Separate work when it investigates a distinct uncertainty, revises an interpretation, or combines several lines of evidence into an answer. A different message, tool, model or file alone does not require a node. Group work at a level that keeps consequential questions distinguishable.
 
 Use parent-child membership for genuine topic containment. When an activity holds several substantive subquestions, create or regroup the relevant subactivities and link their actual sources. Choose the depth needed to make that work understandable; there is no required number of levels or fixed research-phase sequence. Distinguish the principal analysis from an umbrella topic. Not every subsequent activity belongs beneath the principal analysis or should connect to it.
 

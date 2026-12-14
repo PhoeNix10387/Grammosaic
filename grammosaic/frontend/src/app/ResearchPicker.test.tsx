@@ -106,6 +106,7 @@ it("starts from one question, focuses it after native dialog opening and submits
   await waitFor(() =>
     expect(props.create).toHaveBeenCalledWith(
       "How does possession relate to hierarchy?",
+      true,
     ),
   );
 });
@@ -244,6 +245,7 @@ it("reopens an uncertain creation with the original question and allows only tha
     <ResearchPicker
       {...props}
       pendingQuestion="Original uncertain question"
+      pendingWebSearch={false}
       error="创建连接中断"
     />,
   );
@@ -252,11 +254,13 @@ it("reopens an uncertain creation with the original question and allows only tha
   ) as HTMLTextAreaElement;
   expect(input.value).toBe("Original uncertain question");
   expect(input.readOnly).toBe(true);
+  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch").hasAttribute("disabled")).toBe(true);
   fireEvent.change(input, { target: { value: "Different question" } });
   expect(input.value).toBe("Original uncertain question");
   fireEvent.click(screen.getByRole("button", { name: "重试创建" }));
   await waitFor(() =>
-    expect(props.create).toHaveBeenCalledWith("Original uncertain question"),
+    expect(props.create).toHaveBeenCalledWith("Original uncertain question", false),
   );
   fireEvent.click(screen.getByRole("button", { name: "返回已有研究" }));
   fireEvent.click(screen.getByRole("button", { name: "新建研究" }));
@@ -274,6 +278,8 @@ it("requires a second delete action, focuses cancel and returns focus to its tri
   trigger.focus();
   fireEvent.click(trigger);
   expect(remove).not.toHaveBeenCalled();
+  expect(screen.getByText(/无法在工作台中恢复/)).toBeTruthy();
+  expect(screen.getByText(/计算文件和备份中可能仍有副本/)).toBeTruthy();
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "取消" }),
   );
@@ -295,7 +301,7 @@ it("locks deletion, retains failed confirmation and retries the same versioned r
   });
   trigger.focus();
   fireEvent.click(trigger);
-  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   fireEvent.click(screen.getByRole("button", { name: "正在删除…" }));
   expect(remove).toHaveBeenCalledTimes(1);
   expect(
@@ -313,7 +319,7 @@ it("locks deletion, retains failed confirmation and retries the same versioned r
       "alert",
     ),
   ).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "删除研究" })).toBeNull(),
   );
@@ -345,7 +351,7 @@ it("shows a version-conflict error and restores cancellation focus without delet
   });
   trigger.focus();
   fireEvent.click(trigger);
-  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   expect((await screen.findByRole("alert")).textContent).toContain(
     "检查刷新后的研究",
   );
@@ -377,7 +383,7 @@ it("focuses a remaining research after successful deletion removes the original 
   fireEvent.click(
     screen.getByRole("button", { name: "删除研究：Relationship question 0" }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "删除研究" })).toBeNull(),
   );
@@ -411,7 +417,7 @@ it("keeps an active search editable after deletion reduces the list to four stud
   fireEvent.click(
     screen.getByRole("button", { name: "删除研究：Relationship question 0" }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "删除研究" })).toBeNull(),
   );
@@ -463,10 +469,10 @@ it("shows unavailable research without opening it and preserves delete and creat
   fireEvent.click(
     screen.getByRole("button", { name: "删除研究：Relationship question 0" }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await waitFor(() => expect(remove).toHaveBeenCalledWith(unavailable));
   await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "永久删除" })).toBeNull(),
+    expect(screen.queryByRole("button", { name: "确认删除" })).toBeNull(),
   );
   fireEvent.click(screen.getByRole("button", { name: "新建研究" }));
   expect(screen.getByLabelText("你想研究什么问题？")).toBeTruthy();
@@ -491,6 +497,7 @@ it("only fills the draft when choosing an example and protects a custom question
   expect(props.create).not.toHaveBeenCalled();
   fireEvent.change(input, { target: { value: "我的问题" } });
   expect(screen.queryByRole("group", { name: "填入研究问题示例" })).toBeNull();
+  fireEvent.click(screen.getByRole("switch", { name: "允许本研究搜索公开网页" }));
   fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
-  await waitFor(() => expect(props.create).toHaveBeenCalledWith("我的问题"));
+  await waitFor(() => expect(props.create).toHaveBeenCalledWith("我的问题", false));
 });

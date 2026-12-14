@@ -253,7 +253,7 @@ it("locks inputs, password visibility and mode changes while rejecting duplicate
 });
 
 it("reauthenticates only the original account over a retained research draft, without a close or registration action", async () => {
-  const expected = { id: "original", username: "researcher" };
+  const expected = { id: "original", username: "researcher", web_search_available: true };
   const complete = vi.fn();
   call
     .mockResolvedValueOnce({ id: "other", username: "another-user" })

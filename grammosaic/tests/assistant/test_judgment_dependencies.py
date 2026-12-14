@@ -227,8 +227,10 @@ def test_shared_code_reads_only_reuse_finished_successes(saved, status, expected
             operation_id="create",
             payload={
                 "status": status,
+                "science_choices": {"calculation_inputs": [{"name": "read", "output": "stdout"}]},
                 "resolved_files": [
                     {
+                        "name": "read",
                         "kind": "observations",
                         "provenance": {"materials": [{"adoption": ref.model_dump()}]},
                     }
@@ -244,7 +246,7 @@ def test_shared_code_reads_only_reuse_finished_successes(saved, status, expected
             code_queries.append(statement)
 
     entries = [
-        {"record_type": "finding", "targets": [{"kind": "code", "id": "c"}]} for _ in range(2)
+        {"record_type": "finding", "evidence_objects": [{"kind": "code", "id": "c"}]} for _ in range(2)
     ]
     engine = session.get_bind()
     event.listen(engine, "before_cursor_execute", count)
@@ -254,7 +256,10 @@ def test_shared_code_reads_only_reuse_finished_successes(saved, status, expected
         event.remove(engine, "before_cursor_execute", count)
     assert len(code_queries) == expected_reads
     assert entries[0]["material_dependencies"] == entries[1]["material_dependencies"]
-    assert entries[0]["material_dependencies"][0]["aspects"] == ["measurement", "interpretations"]
+    if status == "succeeded":
+        assert entries[0]["material_dependencies"][0]["aspects"] == ["measurement", "interpretations"]
+    else:
+        assert entries[0]["material_dependencies"] == []
 
 
 def test_finding_projection_batches_only_cited_successful_runs_in_this_research(saved):
@@ -266,7 +271,9 @@ def test_finding_projection_batches_only_cited_successful_runs_in_this_research(
             operation_id=f"create-{identity}",
             payload={
                 "status": "running" if identity == "pending" else "succeeded",
+                "science_choices": {"calculation_inputs": [{"name": "read", "output": "stdout"}]},
                 "resolved_files": [{
+                    "name": "read",
                     "kind": "observations" if identity == "a" else "materials",
                     "provenance": {"materials": [{"adoption": ref.model_dump()}]},
                 }],
@@ -275,7 +282,7 @@ def test_finding_projection_batches_only_cited_successful_runs_in_this_research(
     session.flush()
 
     def finding(identity):
-        return {"record_type": "finding", "targets": [{"kind": "code", "id": identity}]}
+        return {"record_type": "finding", "evidence_objects": [{"kind": "code", "id": identity}]}
 
     queries = []
 
@@ -304,3 +311,27 @@ def test_finding_projection_batches_only_cited_successful_runs_in_this_research(
         assert len([args for args in queries if "pending" in args and "a" not in args]) == 2
     finally:
         event.remove(engine, "before_cursor_execute", count)
+
+
+def test_exact_output_use_does_not_spread_to_other_products_or_unread_mounts(saved):
+    session, research, ref = saved
+    session.add(CodeRunRow(id="c", research_id=research.id, operation_id="declare", payload={
+        "status": "succeeded",
+        "resolved_files": [
+            {"kind": "materials", "name": "chosen", "provenance": {"materials": [{"adoption": ref.model_dump()}]}},
+            {"kind": "materials", "name": "unused", "provenance": {"materials": [{"adoption": {"id":"unrelated"}}]}},
+        ],
+        "artifacts": [{"name":"first.csv"}, {"name":"second.csv"}],
+        "science_choices": {"calculation_inputs":[{"name":"chosen","output":"first.csv"}]},
+    }))
+    session.flush()
+    def finding(file):
+        source = {"kind":"code", "id":"c", "artifact_name":file}
+        return {"record_type":"finding","targets":[{"kind":"code", "id":"c"}],"evidence_objects":[source]}
+
+    first, other, discussion = finding("first.csv"), finding("second.csv"), finding("first.csv")
+    discussion["evidence_objects"] = []
+    dependencies.enrich_dependencies(session, research, [first, other, discussion])
+    assert [item["adoption"] for item in first["material_dependencies"]] == [ref.model_dump()]
+    assert not first.get("review_reasons")
+    assert other["material_dependencies"] == discussion["material_dependencies"] == []

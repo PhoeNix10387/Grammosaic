@@ -84,32 +84,49 @@ export function productMatchesPresentation(
 const activeStatuses = new Set<Task["status"]>(["queued", "running", "stopping"]);
 const turnKey = (task: Task) => task.id + ":" + task.generation;
 
-export function useTurnDelivery(
-  research: string, tasks: readonly Task[],
-) {
+export function useTurnDelivery(research: string, tasks: readonly Task[]) {
   const visit = useRef({ research, opened: Date.now(), active: new Set<string>() });
   if (visit.current.research !== research)
     visit.current = { research, opened: Date.now(), active: new Set() };
 
-  const turns = tasks.filter(task => task.research_id === research && !task.worker);
-  const active = turns.filter(task => activeStatuses.has(task.status));
+  const turns = tasks.filter((task) => task.research_id === research && !task.worker);
+  const active = turns.filter((task) => activeStatuses.has(task.status));
   for (const task of active) visit.current.active.add(turnKey(task));
-  const finished = turns.filter(task =>
-    task.status === "succeeded" && task.result?.disposition !== "wait_background" &&
-    task.result?.disposition !== "blocked" && !task.result?.report_review_wait &&
-    // The follow-up delivered the answer. Closing its original is only an acknowledgement.
-    !(task.work_resolution?.disposition === "fulfilled" && task.work_resolution.generation === task.generation)
-  ).sort((a, b) => time(b.updated_at) - time(a.updated_at));
+  const finished = turns
+    .filter(
+      (task) =>
+        task.status === "succeeded" &&
+        task.result?.disposition !== "wait_background" &&
+        task.result?.disposition !== "blocked" &&
+        !task.result?.report_review_wait &&
+        // The follow-up delivered the answer. Closing its original is only an acknowledgement.
+        !(
+          task.work_resolution?.disposition === "fulfilled" &&
+          task.work_resolution.generation === task.generation
+        ),
+    )
+    .sort((a, b) => time(b.updated_at) - time(a.updated_at));
 
   const turn = finished[0];
-  const current = turn && (visit.current.active.has(turnKey(turn)) || time(turn.created_at) >= visit.current.opened);
+  const current =
+    turn && (visit.current.active.has(turnKey(turn)) || time(turn.created_at) >= visit.current.opened);
   // Inherited activities and older products do not turn a read-only answer into new progress.
   const progress = turn && !turn.result?.discussion_only;
-  const arrival = current && progress ? {
-    key: turnKey(turn), activity: turn.primary_activity_id ?? undefined,
-    related: turn.activity_ids ?? [], taskId: turn.id, generation: turn.generation,
-  } : undefined;
-  return { arrival, latestTurn: finished[0], replyKey: current ? turnKey(turn) : undefined };
+  const arrival =
+    current && progress
+      ? {
+          taskId: turn.id,
+        }
+      : undefined;
+  const working = active.at(-1);
+  return {
+    arrival,
+    latestTurn: turn,
+    working,
+    opened: visit.current.opened,
+    replyKey: current ? turnKey(turn) : undefined,
+    turnKey: working ? turnKey(working) : turn && turnKey(turn),
+  };
 }
 
 type SavedTarget = {

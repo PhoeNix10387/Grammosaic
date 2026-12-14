@@ -4,6 +4,7 @@ from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
 from grammosaic.assistant.workflows.literature_feedback import (
     literature_catalogue_view,
+    document_directory,
     literature_reading,
     literature_search_view,
     search_passage,
@@ -339,6 +340,11 @@ def _saved_passage_index(original):
     """Locate text in the saved edition. Indices are local to this receipt."""
     page = (original.get("data") or {}).get("value") or {}
     name = original["tool"]
+    if name == "web.fetch" and (page.get("locations") or any(
+        len(s) > 3000 and "\n" in s.strip() for s in page.get("passages", [])
+    )):
+        return {**compact(original)["data"]["value"],
+                "full_read_ref": original["result_ref"] + "#/data/value/passages"}
     if name == "literature.contents" and isinstance(page.get("units"), list):
         field = "units"
         source = literature_reading(page, original["result_ref"])["source"]
@@ -383,6 +389,7 @@ def _saved_passage_index(original):
     selector = "/INDEX/text" if field == "units" else "/INDEX"
     return {
         "source": source, "sections": sections, "count": len(page[field]),
+        "locate_text": {"tool": "evidence.find_passages", "result_ref": original["result_ref"]},
         **{k: page[k] for k in ("offset", "total", "reading_scope") if k in page},
         "full_read_ref": base,
         "reading_note": (
@@ -454,6 +461,10 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
             return view, context
         projected = {**attachment, "value": view}
         return ({"value": projected} if pointer == "/data" else projected), context
+    if name in {"literature.read", "literature.web", "research.files"} and pointer in {"/data", "/data/value"}:
+        if document_directory(original):
+            view = compact(original)["data"]
+            return (view if pointer == "/data" else view["value"]), {}
     if name in {"literature.contents", "web.fetch"} and pointer in {"/data", "/data/value"}:
         index = _saved_passage_index(original)
         if index is not None:
@@ -709,6 +720,20 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 "with code.read(run_id=..., matching_file=...)."
             ),
         }
+    if name == "evidence.sources" and data.get("items"):
+        from grammosaic.assistant.workflows.literature_feedback import source_directory_view
+
+        return {**result, "data": {"items": source_directory_view(data["items"])}}
+    if name == "evidence.find_passages" and "matched_passages" in data["value"]:
+        # Keep text next to its address. Handles are encoded in values, never in JSON keys.
+        page = data["value"]
+        hits = [
+            {"source_ref": ref, "location": where,
+             **({"text": page["original_text"][ref]} if "original_text" in page else {})}
+            for ref, where in zip(page["matched_passages"], page["locations"], strict=True)
+        ]
+        info = {k: v for k, v in page.items() if k not in {"matched_passages", "locations", "original_text"}}
+        return {**result, "data": {"value": {**info, "passages": hits}}}
     if name in sample_validation_feedback.READERS:
         view = sample_validation_feedback.overview(data["value"], result["result_ref"] + "#/data/value")
         return {**result, "data": {"value": view}}
@@ -726,6 +751,29 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             chart_selection_reading(value["visual_selection"], result["result_ref"] + "#/data/value/visual_selection",
                                     run_id=value.get("run_id"), artifact_name=value.get("name"))
         }}}
+    if name in {"literature.contents", "literature.read", "research.files", "literature.web"}:
+        directory = document_directory(result)
+        if directory:
+            page = data["value"]
+            origin = (result.get("input") or {}).get("source_ref")
+            if name == "literature.read" and origin and result_lookup:
+                root, _, path = origin.partition("#")
+                if path in {"", "/data/value", "/data/value/passages"} and page.get("source", {}).get("kind") == "web":
+                    saved = result_lookup(root)
+                    if saved and saved.get("tool") == "web.fetch":
+                        view = compact(saved)["data"]["value"]
+                        return {**result, "data": {"value": {**view, "source": page["source"], "reading": page.get("reading")}}}
+            metadata = {k: page[k] for k in ("source", "reading", "total", "offset", "next_offset", "view",
+                                              "file", "missing_page_count") if k in page}
+            suffix = "/units" if name == "literature.contents" else ""
+            if name in {"literature.read", "literature.web"}:
+                content = page["content"]
+                field = next(k for k in ("hit", "passages", "text", "content") if content.get(k))
+                suffix = "/content/" + field
+            if name == "research.files":
+                suffix = "/items" if page.get("view") == "search" else "/text"
+            return {**result, "data": {"value": {**metadata, **directory,
+                    "full_read_ref": result["result_ref"] + "#/data/value" + suffix}}}
     if name in {"research.files", "code.artifact"}:
         table = tabular_overview(result)
         if table is not None:
@@ -735,38 +783,27 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             {**item, "source_ref": f"{result['result_ref']}#/data/items/{index}"}
             for index, item in enumerate(data["items"])
         ]}}
-    if name == "web.search":
-        return {**result, "data": {"items": [
-            {**{k: v for k, v in item.items() if k != "summary"},
-             "source_ref": f"{result['result_ref']}#/data/items/{index}",
-             **({"summary_ref": f"{result['result_ref']}#/data/items/{index}/summary"}
-                if item.get("summary") else {})}
-            for index, item in enumerate(data["items"])
-        ], "reading_note": "Search excerpts and optional retrieval-service summaries locate sources. "
-                          "Use the returned page or document passage for original wording."}}
     if name == "web.fetch":
         page = data["value"]
         base = result["result_ref"] + "#/data/value"
         passages = page["passages"]
-        from grammosaic.app.evidence.references import standalone_web_reading
+        from grammosaic.app.evidence.references import public_document_reading
 
         scope = page.get("reading_scope")
         if not scope:
-            reading = standalone_web_reading(result, "")
+            reading = public_document_reading(result, "")
             scope = "title_only" if reading and reading["reading"]["scope"] == "title_only" else "returned_page_text"
         overview = {"title": page["title"], "url": page["url"], "returned_text_ref": base + "/passages",
                     "reading_scope": scope, "passage_count": len(passages)}
+        overview.update({k: page[k] for k in ("format", "page_count", "missing_text_pages", "sha256", "final_url") if k in page})
         if sum(map(len, passages)) <= 3000:
             overview["passages"] = [
-                {"text": block, "passage_ref": f"{base}/passages/{index}"}
+                {"text": block, "passage_ref": f"{base}/passages/{index}",
+                 **(page["locations"][index] if page.get("locations") else {})}
                 for index, block in enumerate(passages)
             ]
         else:
-            overview["locate_text"] = {"tool": "evidence.find_passages", "result_ref": result["result_ref"]}
-            overview["headings"] = [
-                {"title": block.splitlines()[0], "read": f"{base}/passages/{i}"}
-                for i, block in enumerate(passages) if block.startswith("#")
-            ]
+            overview.update(document_directory(result) or {})
         return {**result, "data": {"value": overview}}
     if name == "analysis.measurement":
         return {
@@ -937,6 +974,8 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             result = {**result, "input": {"result_ref": reference}, "data": {**data, "value": value}}
             data = result["data"]
         whole = not reference.partition("#")[2] and isinstance(value, dict) and value.get("result_ref") == reference
+        if whole and value.get("tool") in {"literature.read", "literature.web", "research.files"} and document_directory(value):
+            return {**result, "data": {**data, "value": compact(value)["data"]["value"]}}
         if whole and value.get("tool") in {"literature.contents", "web.fetch"}:
             index = _saved_passage_index(value)
             if index is not None:
@@ -1061,6 +1100,11 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         from .object_facts import common_sample_locator
 
         located = common_sample_locator("exploration.sample", value["value"])
+        focus = (value.get("request") or {}).get("sample_reading")
+        if located and focus:
+            located["sample_reading"] = focus
+            if focus.get("member_index") is not None:
+                located["members"] = value["value"].get("members")
         return {**result, "data": {"kind": "common_sample", "value": located},
                 "original_read": evidence_read(result["result_ref"] + "#/data/value")}
     if name in {"workspace.reference", "workspace.visualization.read"} and value.get("kind") in {"exploration", "visualization"}:
@@ -1440,7 +1484,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     elif name == "analysis.predictive":
         return {**result, "data": predictive_overview(value, result["result_ref"] + "#/data/value")}
     elif name == "literature.read":
-        if value["source"].get("kind") == "web":
+        if value["source"].get("kind") in {"web", "upload"}:
             return result
         content = value["content"]
         out = {

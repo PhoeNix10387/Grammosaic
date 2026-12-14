@@ -1,5 +1,6 @@
 import type { components } from "./generated";
 import { request } from "./client";
+import { readQuery } from "./readQuery";
 
 export type RelationshipPlan = components["schemas"]["RelationshipPlanOut"];
 export type RelationshipJob = components["schemas"]["JobOut"];
@@ -32,7 +33,7 @@ export const relationshipApi = {
     body: components["schemas"]["ModelComparisonRequest"],
     signal?: AbortSignal,
   ) =>
-    post<components["schemas"]["ModelComparisonRead"]>(
+    readQuery<components["schemas"]["ModelComparisonRead"]>(
       `${root(research)}/comparison`,
       body,
       signal,
@@ -188,7 +189,7 @@ export const relationshipApi = {
     command: components["schemas"]["ContributionRequest"],
     signal?: AbortSignal,
   ) =>
-    post<RelationshipContributions>(
+    readQuery<RelationshipContributions>(
       `${root(research)}/inputs/${encodeURIComponent(job)}/contributions`,
       command,
       signal,
@@ -211,7 +212,7 @@ export const relationshipApi = {
     resultHandle?: string,
     signal?: AbortSignal,
   ) =>
-    post<RelationshipLocatedValue>(
+    readQuery<RelationshipLocatedValue>(
       `${root(research)}/inputs/${encodeURIComponent(job)}/location${resultHandle === undefined ? "" : `?${new URLSearchParams({ result_handle: resultHandle })}`}`,
       { location },
       signal,

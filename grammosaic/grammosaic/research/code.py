@@ -25,6 +25,7 @@ from sqlalchemy import JSON, func, select, text
 from grammosaic.app.storage import CodeRunRow, EventRow, ReceiptRecord, TaskRow
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError, StaleVersionError
 from grammosaic.platform.contracts import Model
+from grammosaic.research import code_basis
 from grammosaic.research.code_inputs import (
     CodeFileInput,
     CodeValueInput,
@@ -45,6 +46,10 @@ ChoiceText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=
 class CodeScienceChoices(Model):
     """Author-declared choices for inspecting the actual calculation."""
 
+    calculation_inputs: list[code_basis.CalculationInput] | None = Field(
+        default=None, exclude_if=lambda v: not v,
+        description="Only known input-to-output uses. Available files alone do not establish use."
+    )
     estimand: ChoiceText = Field(description="Actual quantity, comparison, and observation unit.")
     sample_selection: ChoiceText = Field(
         description="Actual population, inclusion and exclusion rules, and analytical thresholds."
@@ -690,13 +695,14 @@ def execute(service, owner, research_id, command, task_context=None):
         basis = resolve_basis(session, record, command.operation_basis)
         run = CodeRun(
             resolved_operation_basis=basis,
-            execution_origin=service.choice_origin(source),
+            execution_origin=service.choice_origin(session, source),
             **fields,
             id=uuid4().hex,
             research_id=research_id,
             status="queued" if command.background else "running",
             created_at=now(),
         )
+        code_basis.validate_inputs(run.science_choices, run.files)
         from grammosaic.research.analyses import register
 
         # A run title names an operation. An implicit analysis starts under
@@ -720,6 +726,7 @@ def execute(service, owner, research_id, command, task_context=None):
         run.resolved_files = resolve_files(
             service, owner, research_id, run.files, root / "files"
         )
+        code_basis.validate_rows(run.science_choices, run.resolved_files, root / "files")
         (root / "files.json").write_text(
             json.dumps([f.model_dump(mode="json") for f in run.resolved_files], ensure_ascii=False),
             encoding="utf-8",
@@ -755,7 +762,7 @@ def execute(service, owner, research_id, command, task_context=None):
             service.require_owner(session, owner, research_id)
             _check_execution_task(service, session, research_id, task_context, run.background)
             row = _row(session, research_id, run.id)
-            if row.payload["status"] == "stopped":
+            if not _accepts_result(row, run, task_context):
                 return _output(service.owned(session, owner, research_id), row.payload)
             row.payload = {**run.model_dump(mode="json"), "task_context": task_context}
             session.commit()
@@ -821,6 +828,15 @@ def _check_execution_task(service, session, research_id, context, background):
     return task
 
 
+def _accepts_result(row, run, task_context):
+    return (
+        row.operation_id == run.operation_id
+        and row.research_id == run.research_id
+        and row.payload.get("task_context") == task_context
+        and row.payload["status"] in {"queued", "running"}
+    )
+
+
 def _work(service, owner, research_id, run, args, task_context):
     root = _root(service, run.id)
     process = None
@@ -829,7 +845,7 @@ def _work(service, owner, research_id, run, args, task_context):
             session.execute(text("BEGIN IMMEDIATE"))
             service.require_owner(session, owner, research_id)
             row = _row(session, research_id, run.id)
-            if row.payload["status"] == "stopped":
+            if not _accepts_result(row, run, task_context):
                 return _output(service.owned(session, owner, research_id), row.payload)
             _check_execution_task(service, session, research_id, task_context, run.background)
             previous = row.payload["status"]
@@ -901,9 +917,10 @@ def _finish(service, owner, research_id, run, task_context):
             return run
         if row.research_id != research_id:
             raise NotFoundError("本研究中没有该代码运行")
+        record = service.owned(session, owner, research_id)
+        if not _accepts_result(row, run, task_context):
+            return _output(record, row.payload)
         previous = row.payload["status"]
-        if row.payload["status"] == "stopped":
-            run.status, run.error = "stopped", row.payload["error"]
         try:
             _check_execution_task(service, session, research_id, task_context, run.background)
         except ConflictError as error:
@@ -915,8 +932,7 @@ def _finish(service, owner, research_id, run, task_context):
             from grammosaic.research.background_work import mark
 
             mark(row, task_context.get("delegation_id"))
-        record = service.owned(session, owner, research_id)
-        if run.status == "succeeded" and row.payload.get("status") == "succeeded":
+        if run.status == "succeeded":
             record_operation(
                 session,
                 record,
@@ -970,8 +986,19 @@ def recover(service):
                 **row.payload,
                 "status": "stopped",
                 "finished_at": now(),
-                "error": "服务中断；不会自动重新执行，需要新的明确请求。",
+                "error": "服务中断，计算已停止。重新执行需要你的确认。",
             }
+            if row.payload.get("background") and (context := row.payload.get("task_context")):
+                from grammosaic.research.background_work import mark
+
+                mark(row, context.get("delegation_id"))
+                row.payload = {
+                    **row.payload,
+                    "background_notice": {
+                        **(row.payload.get("background_notice") or {}),
+                        "service_interrupted": True,
+                    },
+                }
         session.commit()
 
 
@@ -1028,10 +1055,12 @@ def _artifacts(root, research_id, run_id):
 
 
 def read_artifact(service, owner, research_id, run_id, name):
-    run = read_run(service, owner, research_id, run_id)
-    artifact = next((item for item in run.artifacts if item.name == name), None)
-    if artifact is None:
+    # File identity does not depend on the run's input data, script or execution log.
+    catalog = read_run_fields(service, owner, research_id, run_id, "artifacts")
+    item = next((a for a in catalog["artifacts"] or [] if a["name"] == name), None)
+    if item is None:
         raise NotFoundError("Artifact unavailable")
+    artifact = CodeArtifact.model_validate(item)
     root = _root(service, run_id)
     directory = root / "views" if artifact.origin == "authored_view" else root / "work" / "outputs"
     path = _safe_file(directory, name)
@@ -1240,9 +1269,9 @@ def read_bound_assignment(service, run, name, society_id=None):
 
 
 @contextmanager
-def open_table_records(path):
+def open_table_records(path, *, mounted_csv=False):
     """Number CSV records after the header, including blanks and quoted multiline fields."""
-    if path.suffix.lower() != ".csv":
+    if not mounted_csv and path.suffix.lower() != ".csv":
         raise InvalidInputError("只能在保存的 CSV 数表中选择记录。")
     try:
         with path.open(encoding="utf-8-sig", newline="") as source:
@@ -1253,12 +1282,12 @@ def open_table_records(path):
         raise InvalidInputError(f"无法读取原 CSV 数表：{error}") from error
 
 
-def read_table_selection(path, row_indices):
+def read_table_selection(path, row_indices, *, mounted_csv=False):
     """Read exact original CSV records, or all records if row_indices is None."""
     from grammosaic.research.objects import CodeTableSelection
 
     selected = set(row_indices) if row_indices is not None else None
-    with open_table_records(path) as (columns, records):
+    with open_table_records(path, mounted_csv=mounted_csv) as (columns, records):
         rows = {index: row for index, row in records if selected is None or index in selected}
     if selected is not None and set(rows) != selected:
         raise ConflictError("所选记录不属于这份原数表，请重新选择。")

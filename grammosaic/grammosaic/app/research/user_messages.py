@@ -96,6 +96,10 @@ def read_delegated_user_message(session, task):
     if (
         source is None
         or source.research_id != task.research_id
+        or source.payload.get("withdrawn")
+        or (source.payload.get("work_resolution") or {}).get("disposition") in {
+            "stopped", "superseded",
+        }
         or original.generation > source.generation
         or event is None
         or event.task_id != source.id
@@ -116,6 +120,14 @@ def bound_user_message(session, task):
     if task.payload.get("delegated_request") is not None:
         return read_delegated_user_message(session, task)
     return None
+
+
+def request_event_id():
+    """SQL projection of the bound input for bulk readers, never execution authority."""
+    return func.coalesce(
+        TaskRow.payload["user_message_event_id"].as_integer(),
+        TaskRow.payload["delegated_request"]["event_id"].as_integer(),
+    )
 
 
 def _user_message(event):

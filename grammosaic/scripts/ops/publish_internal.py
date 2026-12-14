@@ -242,7 +242,7 @@ def publish(config, args, scratch, destination):
         "fi\n"
         "source scripts/dev/env.sh\n"
         'export GRAMMOSAIC_DEPLOYMENT_FILE="$PWD/deployment.json"\n'
-        "export GRAMMOSAIC_CODEX_SOL=continuous\n"
+        "export GRAMMOSAIC_CODEX_MODE=continuous\n"
         f'export CODEX_HOME={shlex.quote(assistant_runtime["codex_home"])}\n'
         "exec python -m uvicorn scripts.ops.serve_workspace:create_published_app "
         f"--factory --host 127.0.0.1 --port {args.backend_port} --workers {API_WORKERS}\n"

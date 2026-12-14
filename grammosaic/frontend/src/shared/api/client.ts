@@ -18,10 +18,10 @@ export class ApiError extends Error {
 }
 export async function request<T>(
   path: string,
-  init: RequestInit = {},
+  { readOnly, ...init }: RequestInit & { readOnly?: true } = {},
   decode?: (response: Response) => Promise<T>,
 ): Promise<T> {
-  const readsOnly = ["GET", "HEAD"].includes((init.method ?? "GET").toUpperCase());
+  const readsOnly = readOnly || ["GET", "HEAD"].includes((init.method ?? "GET").toUpperCase());
   const response = await fetch("/api" + path, {
     ...init,
     signal: init.signal ?? AbortSignal.timeout(30000),
@@ -41,17 +41,21 @@ export async function request<T>(
   if (response.status === 304 && decode && new Headers(init.headers).has("If-None-Match"))
     return decode(response);
   if (!response.ok) {
-    const body = await response
-      .json()
-      .catch(() => ({ detail: response.statusText }));
+    const body = await response.json().catch(() => null);
     if (response.status === 401)
       window.dispatchEvent(new Event("session-expired"));
+    const gatewayError = [502, 503, 504].includes(response.status);
+    const fallback = gatewayError
+      ? readsOnly
+        ? "暂时无法连接服务，请稍后重试。"
+        : "与服务的连接中断，操作结果尚未确认，请先检查当前进度。"
+      : "服务器未能完成请求。";
     throw new ApiError(
       response.status,
-      typeof body.detail === "string" ? body.detail : "服务器未能完成请求。",
-      typeof body.code === "string" ? body.code : undefined,
-      Array.isArray(body.issues) ? body.issues : undefined,
-      Array.isArray(body.collections) ? body.collections : undefined,
+      typeof body?.detail === "string" ? body.detail : fallback,
+      typeof body?.code === "string" ? body.code : undefined,
+      Array.isArray(body?.issues) ? body.issues : undefined,
+      Array.isArray(body?.collections) ? body.collections : undefined,
     );
   }
   return response.status === 204

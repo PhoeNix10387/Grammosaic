@@ -748,16 +748,17 @@ def test_correction_keeps_the_subject_but_replaces_the_evidentiary_binding(tools
 def test_source_acquisition_survives_writing_a_judgment_and_receipt_rereads(tools, active):
     ctx, store = active
     root = "result:search-edition"
-    selected = root + "#/data/items/0/summary"
+    from tests.app.test_report_web_sources import web_receipt
+
+    selected = root + "#/data/value/content/summary"
     wrapper = "result:reread-edition"
-    original = {"tool": "web.search", "status": "ok", "result_ref": root,
-                "research_id": ctx.research_id, "data": {"items": [{
-                    "url": "https://example.org/grammar", "title": "Grammar",
-                    "summary": "The search service describes a construction.",
-                    "snippet": "A fragment returned with the hit."}]}}
+    original = web_receipt("https://example.org/grammar")
+    original.update(status="ok", result_ref=root, research_id=ctx.research_id)
+    original["data"]["value"]["content"]["summary"] = "A service summary"
+    original["data"]["value"]["reading"]["text_origins"] = {"summary": "search_service_summary"}
     reread = {"tool": "evidence.result", "status": "ok", "result_ref": wrapper,
               "input": {"result_ref": selected}, "research_id": ctx.research_id,
-              "data": {"value": original["data"]["items"][0]["summary"]}}
+              "data": {"value": original["data"]["value"]["content"]["summary"]}}
     for receipt in (original, reread):
         ctx.results[receipt["result_ref"]] = receipt
         assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=receipt)

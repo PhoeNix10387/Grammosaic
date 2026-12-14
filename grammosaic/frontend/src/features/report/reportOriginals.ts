@@ -59,6 +59,9 @@ export function reportOriginal(report: ProgressReport, index: number): FindingOr
   if (isResearchReference(item) && item.kind === "visualization")
     return {kind: "visualization", id: item.visualization_id, reading: item};
   if (item && typeof item.id === "string") {
+    if (["record", "passage", "measurement", "observation", "message", "inquiry", "job", "input"].includes(item.kind) ||
+      (item.kind === "result" && item.pointer) || (item.kind === "code" && (item.column || item.pointer)))
+      return {kind: "evidence", target:item};
     if (item.kind === "code" && isResearchReference({...item, run_id: item.id})) return item;
     if (item.kind === "common_sample" && isResearchReference({...item, sample_ref: item.id})) return item;
     if (item.kind === "result" && item.id) return {kind: "result", id: item.id};

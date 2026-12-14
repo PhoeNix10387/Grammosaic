@@ -51,7 +51,11 @@ class Delivery(Model):
 
 class NextStepText(Model):
     title: str = Field(min_length=1, description="Short name of the research choice")
-    reason: str = Field(min_length=1, description="Why this choice is useful now and how its outcome could change the interpretation or subsequent research decision")
+    reason: str = Field(min_length=1, description="What uncertainty in the current evidence motivates this choice, in plain language.")
+    consequence: str | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="When consequential, say how possible outcomes would affect the explanation or where this route stops. Make a change of phenomenon visible here. Avoid repeating the reason.",
+    )
     message: str = Field(
         min_length=1,
         max_length=20000,

@@ -187,6 +187,36 @@ h2 > span {
   align-items: center;
   margin-top: 8px;
 }
+button.web-permission {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: auto;
+  padding: 4px 6px;
+  background: transparent;
+  border: 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+}
+button.web-permission > span {
+  display: inline-flex;
+  width: 25px;
+  padding: 3px;
+  border-radius: 99px;
+  background: var(--color-text-secondary);
+}
+button.web-permission > span::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-surface);
+}
+button.web-permission[aria-checked="true"] > span {
+  background: var(--color-primary);
+  justify-content: flex-end;
+}
 .inline-error {
   color: #a74a3c;
   display: block;

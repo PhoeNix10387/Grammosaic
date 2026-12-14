@@ -257,21 +257,6 @@ def test_stopped_task_exposes_committed_web_receipts_without_raw_content(clients
         {"tool": "web.fetch", "status": "ok", "result_ref": artifact["result_ref"]},
         artifact=artifact,
     )
-    search = {
-        **artifact,
-        "tool": "web.search",
-        "result_ref": "result:web-search",
-        "data": {"items": [{
-            "title": "Glottolog",
-            "url": "https://glottolog.org/",
-            "snippet": "PRIVATE_SEARCH",
-        }]},
-    }
-    assert runtime.store.write(
-        task["id"], task["generation"], "tool_completed",
-        {"tool": "web.search", "status": "ok", "result_ref": search["result_ref"]},
-        artifact=search,
-    )
     stopped = client.post(task_url + "/stop", json=op(expected_version=task["version"]))
     assert stopped.status_code == 200, stopped.text
     assert not runtime.store.write(
@@ -281,14 +266,12 @@ def test_stopped_task_exposes_committed_web_receipts_without_raw_content(clients
     assert response.status_code == 200, response.text
     assert "PRIVATE_SNIPPET" not in response.text
     assert "PRIVATE_PASSAGE" not in response.text
-    assert "PRIVATE_SEARCH" not in response.text
     assert [
         event["data"]["web_sources"] for event in response.json()
         if "web_sources" in event["data"]
     ] == [
         [{"title": "WALS Online", "url": "https://wals.info/", "scope": "search_snippet"}],
         [{"title": "Example Domain", "url": "https://example.com/", "scope": "title_only"}],
-        [{"title": "Glottolog", "url": "https://glottolog.org/", "scope": "search_snippet"}],
     ]
     assert other.get(task_url + "/events").status_code == 404
 

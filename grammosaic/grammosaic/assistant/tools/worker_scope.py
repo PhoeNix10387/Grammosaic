@@ -33,7 +33,6 @@ REVIEW_READS = {
 REVIEW_SAVED_SOURCE_READS = {
     "research.files",
     "literature.web",
-    "web.search",
     "web.fetch",
     "literature.contents",
     "literature.read",

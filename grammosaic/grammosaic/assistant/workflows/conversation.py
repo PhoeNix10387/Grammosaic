@@ -3,7 +3,7 @@
 from contextlib import asynccontextmanager
 
 from grammosaic.assistant.tasks.session import SessionPrompt
-from grammosaic.platform.deepseek import DeepSeekResponseError
+from grammosaic.platform.model_requests import ModelResponseError
 
 
 class ModelExchange:
@@ -47,7 +47,7 @@ class LocalConversation(ModelExchange):
     async def respond(self, messages, tools, schema):
         try:
             return await super().respond(messages, tools, schema)
-        except DeepSeekResponseError as error:
+        except ModelResponseError as error:
             if error.code != "output_limit" or self.recovered_output_limit:
                 raise
             # LoggedClient accounts for each attempt. Reuse the completed reads,

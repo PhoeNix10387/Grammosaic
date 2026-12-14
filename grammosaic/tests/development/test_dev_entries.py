@@ -139,7 +139,7 @@ def test_development_api_starts_without_a_frontend_build_or_prewarm(tmp_path, mo
     from scripts.ops import serve_workspace
 
     monkeypatch.setattr(serve_workspace, "cli_runtime_info", lambda **_: {
-        "model": "test", "cli_version": "test", "service_user": "test",
+        "model": "test", "reasoning_effort": "high", "cli_version": "test", "service_user": "test",
     })
     monkeypatch.setattr(serve_workspace, "PROJECT_ROOT", tmp_path)
     root = tmp_path / "runtime/development/isolated-runtime"

@@ -99,6 +99,8 @@ def test_delegation_after_failed_attempts_keeps_actual_original_request(continue
     with f.store.database.session() as session:
         row = session.get(TaskRow, f.task["id"])
         assert row.payload["user_message_event_id"] is None
+        origin = f.store.service.choice_origin(session, row)
+        assert origin.message_event_id == f.original.event_id and origin.task_id == row.id
         with pytest.raises(ConflictError, match="真实用户消息"):
             read_user_message(session, row)
     result = start_delegation(f)
@@ -142,6 +144,11 @@ def test_preserved_request_requires_matching_real_event(continued, invalid):
             **row.payload,
             "delegated_request": None if invalid == "missing" else original,
         }
+        if invalid == "missing":
+            assert f.store.service.choice_origin(session, row).message_event_id is None
+        else:
+            with pytest.raises(ConflictError):
+                f.store.service.choice_origin(session, row)
         session.commit()
     result = start_delegation(f)
     assert result.status == "error", result

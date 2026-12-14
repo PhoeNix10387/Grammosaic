@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from math import fsum
 import zlib
 from collections import Counter, defaultdict
 from typing import Literal
@@ -37,6 +38,9 @@ class CommonSampleRead(Model):
         max_length=2,
         description="Row and column for a categorical table. Optional for a two-column sample.",
     )
+    cell: tuple[str, str] | None = Field(
+        default=None, description="Row and column codes. Read the cell or its members with original weights."
+    )
     exact_only: bool = Field(
         default=False,
         description="Restrict a paired sample to its already assigned exact Glottocode matches.",
@@ -47,6 +51,8 @@ class CommonSampleRead(Model):
 
     @model_validator(mode="after")
     def formation_selection(self):
+        if self.cell and self.view not in {"members", "table"}:
+            raise ValueError("Read a table cell or its members.")
         if self.view == "levels" and self.column_id and not self.stage:
             return self
         if self.view == "levels":
@@ -77,6 +83,12 @@ class SampleColumn(Model):
 
 class SampleCell(DescriptiveCell):
     members: int
+
+
+class SelectedCell(SampleCell):
+    row_total: float
+    column_total: float
+    total: float
 
 
 class SampleTable(Model):
@@ -116,6 +128,10 @@ class CommonSampleView(Model):
     society_count: int
     weighting: Literal["members", "equal_language"]
     columns: dict[str, SampleColumn]
+    total_weight: float
+    selected_cell: SelectedCell | None = None
+    member_indices: list[int] | None = Field(default=None, exclude_if=lambda v: v is None)
+    selected_axes: tuple[str, str] | None = Field(default=None, exclude_if=lambda v: v is None)
     levels: dict[str, str] | None = None
     members: list[dict[str, JsonValue]] | None = None
     offset: int | None = None
@@ -255,6 +271,12 @@ def freeze(service, owner, study, population, sample):
             )
             is None
         ):
+            from grammosaic.research.measurement_interpretations import store_for
+
+            store = store_for(session)
+            for variable in population.variables:
+                if variable.column_id in columns and variable.measurement and not variable.measurement.derivation:
+                    store.save_definition(variable.measurement)
             counts = {"all": member_counts(members)}
             if body["matching"] and all(row.get("qualification") is not None for row in members):
                 counts["exact_glottocode"] = member_counts(
@@ -412,6 +434,7 @@ def read_sample(service, owner, study, query):
         weighting=query.weighting,
         include_members=query.view in {"members", "table", "levels"},
     )
+    value["total_weight"] = value["language_count"] if value["weighting"] == "equal_language" else value["count"]
     members = value.pop("members", [])
     columns = value.pop("columns")
     value["columns"] = {
@@ -432,11 +455,7 @@ def read_sample(service, owner, study, query):
             for row in members if row["values"][query.column_id] is not None
         }
         value["levels"] = {**{code: code for code in sorted(observed)}, **column["categories"]}
-    elif query.view == "members":
-        value.update(
-            members=members[query.offset : query.offset + query.limit], offset=query.offset
-        )
-    elif query.view == "table":
+    elif query.view == "table" or query.cell:
         axes = query.column_ids or list(columns)
         if len(axes) != 2 or len(set(axes)) != 2 or any(axis not in columns for axis in axes):
             raise InvalidInputError(
@@ -461,10 +480,46 @@ def read_sample(service, owner, study, query):
         row_labels = labels(row_key, {x for x, _, _ in observations})
         column_labels = labels(col_key, {y for _, y, _ in observations})
         cells = weighted_contingency(observations, row_order=row_labels, column_order=column_labels)
-        value["table"] = {
+        table = {
             "axes": list(axes),
             "row_labels": row_labels,
             "column_labels": column_labels,
             "cells": [{**c, "members": counts[c["row"], c["column"]]} for c in cells],
         }
+        if query.view == "table":
+            value["table"] = table
+        if query.cell:
+            x, y = query.cell
+            selected = next((c for c in table["cells"] if (c["row"], c["column"]) == (x, y)), None)
+            if selected is None:
+                raise InvalidInputError("The selected categories are outside this frozen table.")
+            value["selected_cell"] = {
+                **selected,
+                "row_total": fsum(w for a, _, w in observations if a == x),
+                "column_total": fsum(w for _, b, w in observations if b == y),
+                "total": fsum(w for _, _, w in observations),
+            }
+            # Subset after weighting. A language shared by two cells must not regain unit weight.
+            if query.view == "members":
+                indices = [i for i, (a, b, _) in enumerate(observations) if (a, b) == (x, y)]
+                page = indices[query.offset : query.offset + query.limit]
+                value.update(selected_axes=list(axes), member_indices=page,
+                             members=[members[i] for i in page], offset=query.offset)
+                return value
+    if query.view == "members":
+        value.update(members=members[query.offset : query.offset + query.limit], offset=query.offset)
+    return value
+
+
+def read_sample_location(service, owner, study, ref, reading):
+    if not reading:
+        return read_sample(service, owner, study, CommonSampleRead(sample_ref=ref))
+    member = reading.member_index
+    value = read_sample(service, owner, study, CommonSampleRead(
+        sample_ref=ref, weighting=reading.weighting, column_ids=reading.axes, cell=reading.cell,
+        view="table" if reading.axes else "members" if member is not None else "overview",
+        offset=member or 0, limit=1,
+    ))
+    if member is not None and not value["members"]:
+        raise InvalidInputError("The member is outside the frozen population.")
     return value

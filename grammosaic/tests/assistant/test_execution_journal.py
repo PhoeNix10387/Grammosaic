@@ -147,7 +147,7 @@ def test_native_provider_is_cancelled_without_dispatching_late_work():
 def test_model_started_records_provider_declared_native_web_tools():
     events = []
     local = [{"type": "function", "name": "read_state"}]
-    web = {"type": "web_search", "name": "deepseek_web_search"}
+    web = {"type": "web_search", "name": "search"}
 
     class Client:
         def declared_tools(self, tools, *, schema=None):

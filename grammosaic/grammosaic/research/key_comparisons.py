@@ -286,7 +286,7 @@ def resolve_key_comparisons(comparisons, read_table):
             resolve(comparison.reference, weighted) if comparison.reference is not None else None
         )
         difference = None
-        caption = f"{comparison.scope} · {comparison.outcome} · {focal.rate_text()}"
+        caption = f"{comparison.scope}，{comparison.outcome}。{focal.rate_text()}"
         if weighted:
             caption = (
                 f"{comparison.scope}。加权规则为“{comparison.weighting}”。"
@@ -297,7 +297,7 @@ def resolve_key_comparisons(comparisons, read_table):
             if weighted:
                 caption += f"，{reference.rate_text()}，两者相差 {difference * 100:+.1f} 个百分点。"
             else:
-                caption += f" − {reference.rate_text()} = {difference * 100:+.1f} pp"
+                caption += f" − {reference.rate_text()} = {difference * 100:+.1f} 个百分点"
         resolved.append(
             ResolvedKeyComparison(
                 kind=comparison.kind,

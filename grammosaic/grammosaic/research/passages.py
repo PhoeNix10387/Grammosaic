@@ -1,0 +1,346 @@
+"""Locate saved wording without replacing its source or changing its spelling."""
+
+import re
+from bisect import bisect_right
+from dataclasses import dataclass
+
+# A range is a final selection on one immutable text field. Offsets are Python
+# Unicode character offsets, half-open. Never use normalized text as the source.
+SLICE = re.compile(r"/@([0-9]{1,18}):([0-9]{1,18})\Z")
+HEADING = re.compile(
+    r"^(?:#{1,6}\s+|(?:chapter|chapitre|capítulo|section|part)\s+\w+|"
+    r"第[一二三四五六七八九十百0-9]+[章节]|\d+(?:\.\d+)+\.?\s+\D)",
+    re.I,
+)
+
+
+def split_span(path):
+    match = SLICE.search(path)
+    if match:
+        return path[: match.start()], (int(match[1]), int(match[2]))
+    return path, None
+
+
+def selected_text(text, span):
+    if not span:
+        return text
+    start, end = span
+    if not isinstance(text, str) or not 0 <= start < end <= len(text):
+        raise ValueError("Invalid source character range")
+    return text[start:end]
+
+
+@dataclass(frozen=True)
+class Unit:
+    path: str
+    text: str
+    location: dict
+
+
+SEARCHES = {"literature.keyword", "literature.hybrid"}
+
+
+def search_unit(hit, path):
+    field = "source_text" if hit.get("source_text") else "text"
+    return Unit(
+        path + "/" + field,
+        hit.get(field) or "",
+        {
+            k: hit[k]
+            for k in ("section_path", "page", "pages", "anchor", "quote_mode", "precision")
+            if hit.get(k) is not None
+        },
+    )
+
+
+def source_units(artifact):
+    name = artifact.get("tool")
+    v = (artifact.get("data") or {}).get("value") or {}
+    if not isinstance(v, dict):
+        return None
+    if name in SEARCHES:
+        return [
+            search_unit(item["context"]["hit"], f"/data/items/{i}/context/hit")
+            for i, item in enumerate(artifact["data"]["items"])
+        ]
+    if name == "web.fetch" and isinstance(v.get("passages"), list):
+        if v.get("reading_scope") == "title_only":
+            return None
+        places = v.get("locations") or []
+        return [
+            Unit(f"/data/value/passages/{i}", t, places[i] if places else {})
+            for i, t in enumerate(v["passages"])
+        ]
+    if name == "literature.contents" and isinstance(v.get("units"), list):
+        return [
+            Unit(
+                f"/data/value/units/{i}/text",
+                u.get("text") or "",
+                {k: u[k] for k in ("page", "section_path", "anchor", "id") if u.get(k) is not None},
+            )
+            for i, u in enumerate(v["units"])
+        ]
+    if name == "research.files" and (v.get("file") or {}).get("purpose") == "literature":
+        if v.get("view") == "search":
+            return [
+                Unit(
+                    f"/data/value/items/{i}/text",
+                    u["text"],
+                    {"page": u["page"], "passage_id": u["passage_id"]},
+                )
+                for i, u in enumerate(v["items"])
+            ]
+        if v.get("text"):
+            return [
+                Unit(
+                    "/data/value/text",
+                    v["text"],
+                    {
+                        k: x
+                        for k, x in (v.get("source") or {}).items()
+                        if k in ("page_start", "passage_id")
+                    },
+                )
+            ]
+    if name in {"literature.web", "literature.read"}:
+        content = v.get("content") or {}
+        if isinstance(content, dict):
+            if v.get("reading", {}).get("scope") in {
+                "citation_only",
+                "title_only",
+                "search_snippet",
+            }:
+                return None
+            if isinstance(content.get("hit"), dict):
+                return [search_unit(content["hit"], "/data/value/content/hit")]
+            if isinstance(content.get("passages"), list):
+                return [
+                    Unit(f"/data/value/content/passages/{i}", t, {})
+                    for i, t in enumerate(content["passages"])
+                ]
+            for field in ("text", "content"):
+                if isinstance(content.get(field), str) and content[field]:
+                    return [
+                        Unit(
+                            "/data/value/content/" + field,
+                            content[field],
+                            v.get("reading", {}).get("location", {}),
+                        )
+                    ]
+    return None
+
+
+def document_outline(artifact, units):
+    """Navigation labels only. Reading the outline does not acquire the section body."""
+    root = artifact["result_ref"]
+    headings, tables, seen = [], [], set()
+    for unit in units:
+        where = unit.location
+        ref = root + "#" + unit.path
+        titles = where.get("section_path") or []
+        if where.get("table"):
+            tables.append({"label": where["table"], "read": ref})
+        for title in titles:
+            if title not in seen:
+                seen.add(title)
+                headings.append(
+                    {
+                        "title": title,
+                        "read": ref,
+                        **({"page": where["page"]} if where.get("page") else {}),
+                    }
+                )
+        if not titles:
+            for line in re.finditer(r"[^\n]+", unit.text):
+                if len(line[0]) <= 180 and HEADING.match(line[0]):
+                    title = line[0].strip()
+                    if title not in seen:
+                        seen.add(title)
+                        heading = ref
+                        if len(unit.text) > len(line[0]) + 8 or unit.text.strip() != title:
+                            heading += f"/@{line.start()}:{line.end()}"
+                        headings.append({"title": title, "read": heading})
+    return headings, tables
+
+
+def reading_lines(text):
+    """Keep line breaks, examples and indentation. Reflow only oversized single lines."""
+    for line in re.finditer(r"[^\n]+(?:\n|\Z)|\n", text):
+        start, end = line.span()
+        # A line with no structural breaks still needs reversible positions.
+        while end - start > 1200:
+            window = text[start : start + 1200]
+            stops = [m.end() for m in re.finditer(r"(?<=[.!?])\s+|[。！？]\s*", window)]
+            words = [m.end() for m in re.finditer(r"\s+", window)]
+            size = next((n for n in stops if n >= 600), None)
+            if not size:
+                size = next((n for n in words if n >= 600), len(window))
+            yield start, start + size
+            start += size
+        if start < end:
+            yield start, end
+
+
+def _find(text, term):
+    """Match across line wrapping. Map folded positions back to literal characters."""
+    folded = text.casefold()
+    pattern = r"\s+".join(map(re.escape, term.casefold().split()))
+    if len(folded) == len(text):
+        for hit in re.finditer(pattern, folded):
+            yield hit.start(), hit.end() - 1
+        return
+    positions = [i for i, ch in enumerate(text) for _ in ch.casefold()]
+    for hit in re.finditer(pattern, folded):
+        yield positions[hit.start()], positions[hit.end() - 1]
+
+
+def locate(artifact, args, within=""):
+    """One coordinate space per saved reading, including discontiguous PDF blocks."""
+    units = source_units(artifact)
+    if units is None:
+        raise ValueError(
+            "Use a saved web.fetch page, literature.contents units, uploaded PDF "
+            "passages or a saved original reading. evidence.result opens other receipts."
+        )
+    root = artifact["result_ref"]
+    base, span = split_span(within)
+    if base:
+        units = [u for u in units if u.path == base or u.path.startswith(base + "/")]
+        if not units:
+            raise ValueError("Select a saved source text field to locate its wording.")
+    if args.outline:
+        if span:
+            raise ValueError("Open the original document for its outline.")
+        headings, tables = document_outline(artifact, units)
+        entries = [*headings, *tables]
+        stop = args.offset + args.limit
+        return {
+            "outline": entries[args.offset : stop],
+            "heading_count": len(headings),
+            "table_count": len(tables),
+            "offset": args.offset,
+            "next_offset": stop if stop < len(entries) else None,
+        }
+    rows, matches, section = [], [], ""
+    isolated = artifact["tool"] in SEARCHES or (
+        artifact["tool"] == "research.files" and artifact["data"]["value"].get("view") == "search"
+    )
+    bounds = {}
+    term = " ".join((args.text or "").split())
+    for u in units:
+        first = len(rows)
+        if isolated or "page" in u.location or "section_path" in u.location:
+            section = ""
+        if u.location.get("section_path"):
+            section = " / ".join(u.location["section_path"])
+        if u.location.get("section"):
+            section = u.location["section"]
+        starts = []
+        text = selected_text(u.text, span)
+        shift = span[0] if span else 0
+        for a, b in reading_lines(text):
+            line = text[a:b].strip()
+            if not u.location.get("section_path") and len(line) <= 180 and HEADING.match(line):
+                section = line
+            starts.append(a)
+            rows.append((u, a + shift, b + shift, section))
+        bounds[u.path] = (first, len(rows) - 1)
+        if not starts:
+            continue
+        if term:
+            for left, right in _find(text, term):
+                matches.append(
+                    (
+                        first + bisect_right(starts, left) - 1,
+                        first + bisect_right(starts, right) - 1,
+                    )
+                )
+        else:
+            matches.extend((i, i) for i in range(first, len(rows)))
+
+    def contains(i):
+        u, _, _, heading = rows[i]
+        page = u.location.get("page", u.location.get("page_start"))
+        return (
+            (not args.page or args.page == page)
+            and (not args.table or args.table.casefold() == u.location.get("table", "").casefold())
+            and (not args.section or args.section.strip().casefold() in heading.casefold())
+            and (not args.start_line or args.start_line <= i + 1)
+            and (not args.end_line or i + 1 <= args.end_line)
+        )
+
+    hits = list(dict.fromkeys((a, b) for a, b in matches if contains(a) and contains(b)))
+    stop = args.offset + args.limit
+    selected = hits[args.offset : stop]
+    hit_rows = {i for a, b in selected for i in range(a, b + 1)} if term else set()
+    # Merge intersecting context windows, never cross the original text field.
+    windows = []
+    for a, b in selected:
+        low, high = bounds[rows[a][0].path] if isolated else (0, len(rows) - 1)
+        left, right = max(low, a - args.before), min(high, b + args.after)
+        if windows and left <= windows[-1][1] + (0 if term else 1):
+            windows[-1] = windows[-1][0], max(windows[-1][1], right)
+        else:
+            windows.append((left, right))
+    locations, originals, refs = [], {}, []
+    for left, right in windows:
+        while left <= right:
+            unit, a, _, heading = rows[left]
+            last = left
+            while last < right and rows[last + 1][0] is unit and rows[last + 1][3] == heading:
+                last += 1
+            b = rows[last][2]
+            ref = root + "#" + unit.path
+            if (a, b) != (0, len(unit.text)):
+                ref += f"/@{a}:{b}"
+            refs.append(ref)
+            locations.append(
+                {
+                    **unit.location,
+                    **({"section": heading} if heading else {}),
+                    "start_line": left + 1,
+                    "end_line": last + 1,
+                }
+            )
+            if term and (args.before or args.after):
+                locations[-1]["hit_lines"] = [i + 1 for i in range(left, last + 1) if i in hit_rows]
+            if args.include_text:
+                originals[ref] = unit.text[a:b]
+            left = last + 1
+    return {
+        "matched_passages": refs,
+        "locations": locations,
+        **({"original_text": originals} if args.include_text else {}),
+        "searched_units": len(units),
+        "line_count": len(rows),
+        "matching_ranges": len(hits),
+        "offset": args.offset,
+        "next_offset": stop if stop < len(hits) else None,
+        "scope": (
+            "Only these search hits. Context stops at each separate hit."
+            if isolated
+            else "This saved reading only. Matching ignores case and whitespace runs "
+            "within each text block."
+        ),
+        "reading_note": "Use source references for citations or script inputs. "
+        "Line numbers are local to this reading. Use start_line and end_line to expand; "
+        "follow next_offset for further hits. No match does not establish absence from the work.",
+    }
+
+
+def span_location(artifact, path, span):
+    line = 1
+    for unit in source_units(artifact) or ():
+        if unit.path == path:
+            selected_text(unit.text, span)
+            rows = list(reading_lines(unit.text))
+            starts = [a for a, _ in rows]
+            return {
+                **unit.location,
+                "character_start": span[0],
+                "character_end": span[1],
+                "line_start": line - 1 + bisect_right(starts, span[0]),
+                "line_end": line - 1 + bisect_right(starts, span[1] - 1),
+            }
+        line += sum(1 for _ in reading_lines(unit.text))
+    return None

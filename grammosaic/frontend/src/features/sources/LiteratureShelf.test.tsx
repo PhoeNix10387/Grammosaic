@@ -219,3 +219,80 @@ it("keeps an adopted web receipt linked and drags its exact saved reference", as
     ),
   );
 });
+
+it("shows the article's distinct reading positions and drags the chosen upload block", () => {
+  const upload = "result:upload#/data/value/items/3";
+  const url = "/api/researches/r/files/abstracts/original";
+  const study = {
+    server: {
+      id: "r",
+      literature: [
+        {
+          ...material(),
+          title: "文集中所选的一篇",
+          origin: "upload",
+          document_id: null,
+          readable: false,
+          source_ref: upload,
+          url,
+          readings: [
+            {
+              source_id: "file",
+              source_ref: upload,
+              origin: "upload",
+              scope: "uploaded_passage",
+              location: { page_start: 18 },
+              locator: { page_label: "324", table: "3" },
+              url,
+            },
+            {
+              source_id: "public",
+              source_ref: "web-result:other",
+              origin: "web",
+              url: "https://example.org/paper",
+              scope: "search_snippet",
+            },
+          ],
+        },
+      ],
+    },
+  } as unknown as Study;
+  render(<LiteratureShelf study={study} />);
+  expect(
+    screen
+      .getByRole("link", { name: "阅读 文集中所选的一篇" })
+      .getAttribute("href"),
+  ).toBe(url + "#page=18");
+  fireEvent.click(screen.getByText("文集中所选的一篇"));
+  const selected = screen
+    .getByText("上传文献，文件第 18 页，印刷页 324，表 3")
+    .closest("li")!;
+  expect(screen.queryByText(/仅书目/)).toBeNull();
+  expect(
+    screen.getByRole("link", { name: "打开原件" }).getAttribute("href"),
+  ).toBe(url + "#page=18");
+  expect(screen.getByText("已读取搜索摘要")).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "打开网页" }).getAttribute("href"),
+  ).toBe("https://example.org/paper");
+  const values: Record<string, string> = {};
+  const dataTransfer = {
+    setData: (type: string, value: string) => {
+      values[type] = value;
+    },
+    getData: (type: string) => values[type],
+    get types() {
+      return Object.keys(values);
+    },
+  };
+  fireEvent.dragStart(selected, { dataTransfer });
+  expect(readResearchElementsDrop(dataTransfer)?.references).toEqual([
+    { kind: "literature", source_ref: upload },
+  ]);
+  fireEvent.dragStart(screen.getByText("已读取搜索摘要").closest("li")!, {
+    dataTransfer,
+  });
+  expect(readResearchElementsDrop(dataTransfer)?.references).toEqual([
+    { kind: "literature", source_ref: "web-result:other" },
+  ]);
+});

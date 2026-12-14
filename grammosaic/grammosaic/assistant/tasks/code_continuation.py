@@ -13,7 +13,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import aliased
 
 from grammosaic import assistant
-from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, read_user_message
+from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, bound_user_message
 from grammosaic.app.storage import CodeRunRow, EventRow, TaskRow
 from grammosaic.assistant.tasks.interjections import work_ended
 from grammosaic.errors import ConflictError, NotFoundError
@@ -84,33 +84,55 @@ def after_turn(runtime, owner, research_id, task_id, generation):
 
     dispatch(runtime.store.service, owner, research_id, task_id=task_id)
     deliver(runtime.store.service, owner, research_id, task_id=task_id)
+    for _, _, context in _pending_contexts(runtime, research_id):
+        _enqueue(runtime, owner, research_id, context)
+
+
+def _ready():
+    payload = CodeRunRow.payload
+    return payload["status"].as_string().in_(("succeeded", "failed", "timed_out")) | (
+        payload["background_notice"]["service_interrupted"].as_boolean().is_(True)
+    )
+
+
+def _pending_contexts(runtime, research_id=None):
+    """Look up undelivered runs only for their exact originating attempt."""
     with runtime.store.service.database.session() as session:
         notice = CodeRunRow.payload["continuation_task_id"].as_string()
         origin = aliased(TaskRow)
         context = CodeRunRow.payload["task_context"]
         rows = session.execute(
-            select(context, notice)
+            select(origin.payload["owner"].as_string(), CodeRunRow.research_id, context, notice)
             .join(origin, (origin.id == context["task_id"].as_string())
                   & (origin.generation == context["generation"].as_integer())
                   & (origin.research_id == CodeRunRow.research_id))
             .outerjoin(TaskRow, TaskRow.id == notice)
             .where(
-                CodeRunRow.research_id == research_id,
+                CodeRunRow.research_id == research_id if research_id else True,
                 CodeRunRow.payload["background"].as_boolean().is_(True),
-                CodeRunRow.payload["status"].as_string().in_(["succeeded", "failed", "timed_out"]),
+                _ready(),
                 origin.status == "succeeded",
                 func.coalesce(origin.payload["work_resolution"]["generation"].as_integer(), 0) != origin.generation,
                 notice.is_(None) | (TaskRow.status == "stopped"),
             ).distinct()
         )
-        contexts = {
-            tuple(sorted((context or {}).items()))
-            for context, notice_id in rows
+        return [
+            (owner, rid, context) for owner, rid, context, notice_id in rows
             if not notice_id or _was_superseded(session, session.get(TaskRow, notice_id))
-        }
-    for context in contexts:
-        if context:
-            _enqueue(runtime, owner, research_id, dict(context))
+        ]
+
+
+def recover_notices(runtime):
+    """Reconcile the commit/notify gap before queued turns are marked interrupted.
+
+    Creating the receipt and acknowledging its runs are one transaction. This path
+    never starts a worker or repeats a calculation, even after another restart.
+    """
+    for owner, research_id, context in _pending_contexts(runtime):
+        try:
+            _deliver(runtime, owner, research_id, context, recovering=True)
+        except (ConflictError, NotFoundError):
+            log.warning("Could not restore saved delivery for research %s", research_id, exc_info=True)
 
 
 def _enqueue(runtime, owner, research_id, context, run_id=None):
@@ -134,7 +156,7 @@ def _enqueue(runtime, owner, research_id, context, run_id=None):
     future.add_done_callback(finished)
 
 
-def _deliver(runtime, owner, research_id, context, run_id=None):
+def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=False):
     service = runtime.store.service
     from grammosaic.research.background_work import (
         deliver,
@@ -174,12 +196,12 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
                         saved["task_id"].as_string() == source.id,
                         saved["generation"].as_integer() == source.generation,
                         CodeRunRow.payload["background"].as_boolean().is_(True),
-                        CodeRunRow.payload["status"].as_string().in_(("succeeded", "failed", "timed_out")),
+                        _ready(),
                     )
                 ):
                     mark(row, delegation_id)
                 session.commit()
-        deliver(service, owner, research_id)
+        deliver(service, owner, research_id, recovery_id=delegation_id if recovering else None)
         return
     with runtime.lock:
         serial = runtime.research_locks.setdefault(research_id, threading.Lock())
@@ -207,6 +229,7 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
                             CodeRunRow.research_id == research_id,
                             CodeRunRow.payload["background"].as_boolean().is_(True),
                             CodeRunRow.payload["task_context"]["task_id"].as_string() == source.id,
+                            _ready(),
                         )
                     )
                 )
@@ -217,7 +240,6 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
                     row
                     for row in rows
                     if _undelivered(session, row)
-                    and row.payload["status"] in {"succeeded", "failed", "timed_out"}
                 ]
                 if not rows:
                     return
@@ -277,15 +299,11 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
                     )
                     if newer is not None:
                         return
-                    if not source.payload.get("delegated_request"):
-                        try:
-                            original = read_user_message(session, source)
-                        except ConflictError:
+                    try:
+                        if bound_user_message(session, source) is None:
                             return
-                        source.payload = {
-                            **source.payload,
-                            "delegated_request": original.model_dump(mode="json"),
-                        }
+                    except ConflictError:
+                        return
                 summaries = []
                 for row in sorted(rows, key=lambda item: item.payload["created_at"]):
                     failed = row.payload.get("error") or row.payload["status"] in {
@@ -324,6 +342,8 @@ def _deliver(runtime, owner, research_id, context, run_id=None):
                 for row in rows:
                     row.payload = {**row.payload, "continuation_task_id": identity}
                 session.commit()
+            if recovering:
+                return
             queued = runtime.store.get(owner, research_id, identity)
         except NotFoundError:
             # Replacement or research removal can withdraw the queued turn at commit.

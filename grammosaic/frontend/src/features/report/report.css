@@ -55,6 +55,24 @@
   margin: 8px 12px;
 }
 
+.report-change-notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background: var(--color-surface);
+  border-block-start: 1px solid var(--color-border);
+  color: var(--color-text);
+  font-size: var(--text-control);
+  padding: 4px var(--workbench-gutter);
+}
+.report-change-notice .text-button {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
 .report-document {
   flex: 1;
   min-height: 0;

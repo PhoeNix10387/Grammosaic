@@ -1,0 +1,180 @@
+.evidence-button {
+  white-space: nowrap;
+  font-size: var(--text-control);
+  color: var(--color-primary);
+}
+.assistant-answer > .evidence-button {
+  margin-block-start: 0.45rem;
+  border: 0;
+  background: transparent;
+  padding: 3px 0;
+}
+.evidence-button:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.24em;
+}
+.modal.evidence-reader .evidence-sheet {
+  margin: 0 auto;
+  width: min(100%, 856px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 14px;
+  padding: 12px 14px 22px;
+  overflow-wrap: anywhere;
+}
+.evidence-sheet > button {
+  justify-self: start;
+}
+.evidence-sheet header {
+  display: flex;
+  justify-content: space-between;
+  gap: 15px;
+  align-items: center;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+.evidence-sheet header small {
+  color: var(--color-primary);
+}
+.evidence-sheet header button {
+  flex-shrink: 0;
+}
+.evidence-sheet summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.evidence-sheet p {
+  margin: 0;
+  line-height: 1.7;
+}
+.evidence-sheet .evidence-text,
+.evidence-sheet pre {
+  white-space: pre-wrap;
+  max-height: 36vh;
+  overflow: auto;
+  line-height: 1.7;
+}
+.evidence-sheet pre {
+  background: var(--color-surface-soft);
+  font-size: var(--text-small);
+  padding: 14px;
+}
+.evidence-relations :is(button, p) {
+  color: inherit;
+  border: 0;
+  background: transparent;
+  border-bottom: 1px solid var(--color-border);
+  border-radius: 0;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr) 18px;
+  gap: 12px;
+  align-items: baseline;
+  text-align: left;
+  padding: 11px 4px;
+  line-height: 1.5;
+}
+.evidence-relations button:hover {
+  background: var(--color-surface-soft);
+}
+.evidence-role,
+.evidence-sheet summary,
+.evidence-sheet small,
+.evidence-weight,
+.evidence-empty {
+  font-size: var(--text-small);
+  color: var(--color-text-secondary);
+}
+.evidence-role:is([data-role="bound"], [data-role="cited"]) {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+.evidence-sheet small {
+  display: block;
+}
+.evidence-table {
+  overflow: auto;
+  max-height: 32vh;
+}
+.evidence-table table {
+  border-collapse: collapse;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+.evidence-table :is(td, th) {
+  border-bottom: 1px solid var(--color-border);
+  padding: 7px 13px;
+  text-align: start;
+  white-space: nowrap;
+}
+.evidence-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface-soft);
+}
+.evidence-table [data-focus="true"] {
+  background: #fff0cf;
+  font-weight: 600;
+}
+
+dialog.modal.evidence-reader {
+  width: min(932px, 88vw);
+}
+.modal.evidence-reader .evidence-sheet h2 {
+  color: var(--color-text);
+  margin: 0.28rem 0 0;
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+.modal.evidence-reader .evidence-sheet h3 {
+  font-size: 16px;
+  margin: 0.4rem 0 0.1rem;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.modal.evidence-reader .evidence-sheet :is(button, td, th, summary, p) {
+  font-size: 14px;
+}
+.modal.evidence-reader .evidence-sheet :is(small, .evidence-role) {
+  font-size: 13px;
+}
+.modal.evidence-reader .evidence-relations button {
+  font-size: 15px;
+  align-items: center;
+  padding-block: 12px;
+}
+.evidence-relations small {
+  margin-top: 3px;
+}
+.evidence-cell,
+.evidence-sheet .evidence-note {
+  border-inline-start: 3px solid var(--color-border);
+  padding: 0.5rem 1rem;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-soft);
+}
+.evidence-cell {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5em;
+  font-variant-numeric: tabular-nums;
+}
+.evidence-cell [data-focus="true"] {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+.evidence-table tbody th {
+  position: sticky;
+  left: 0;
+  background: var(--color-surface-soft);
+}
+.evidence-table thead th:first-child {
+  left: 0;
+  z-index: 1;
+}
+.evidence-sheet .evidence-table tr:hover td:not([data-focus="true"]) {
+  background: var(--color-surface-soft);
+}

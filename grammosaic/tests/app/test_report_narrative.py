@@ -953,10 +953,96 @@ def test_frozen_comparisons_resolve_by_record_and_index_at_the_point_of_use():
     materials = SimpleNamespace(
         narrative=draft, evidence=[], analyses=[], code_artifacts=[], records=[record]
     )
-    assert draft.comparison_record_ids() == {"finding"}
+    assert draft.judgment_record_ids() == {"finding"}
     html = render_narrative(materials, {}, "today", "")
     assert "另一组 &lt;后置&gt; · 0/14 − 4/47" in html
     assert "4/61" not in html
     record.key_comparisons.pop()
     with pytest.raises(ReportContentError, match=r"finding\[1\]"):
         render_narrative(materials, {}, "today", "")
+
+
+def test_shared_comparison_used_as_history_in_a_caption_and_current_in_the_answer():
+    from types import SimpleNamespace
+
+    from grammosaic.app.report_judgments import bind_citations, check_current, judgment_updates
+    from grammosaic.app.report_narrative import render_narrative
+    from grammosaic.errors import InvalidInputError
+
+    def position(key, state):
+        return SimpleNamespace(
+            question_id=key,
+            question=key,
+            status=state,
+            scope_limit=None,
+            decision_id="event-" + key,
+            reason="撤回的是组内解释。",
+            successor=None,
+            causes=[],
+        )
+
+    finding = SimpleNamespace(
+        id="finding",
+        title="组间差异",
+        record_type="finding",
+        status="active",
+        summary="两组的总体差异",
+        action="note",
+        concern=None,
+        superseded_by=None,
+        closure_review=None,
+        question_uses=[position("pooled", "current"), position("within", "history")],
+        key_comparisons=[SimpleNamespace(caption="母系组 19/21，父系组 29/63。", scope="全部配对")],
+    )
+    original = dict(record_id="finding", comparison_index=0)
+    draft = ReportDraft(
+        title="两种比较",
+        answer={
+            **claim("总体有差异。").model_dump(),
+            "comparison_refs": [original],
+            "judgment_uses": [dict(record_id="finding", question_id="pooled")],
+        },
+        findings=[
+            dict(
+                title="组内解释",
+                claim=claim("组内资料有限。").model_dump(),
+                artifacts=[
+                    dict(
+                        run_id="run",
+                        name="display.svg",
+                        caption="早期的解释",
+                        comparison_refs=[original],
+                        judgment_uses=[dict(record_id="finding", question_id="within")],
+                    )
+                ],
+            )
+        ],
+    )
+    materials = SimpleNamespace(
+        narrative=draft,
+        evidence=[],
+        analyses=[],
+        records=[finding],
+        code_artifacts=[
+            dict(
+                run_id="run",
+                name="display.svg",
+                media_type="image/svg+xml",
+                content_base64="PHN2Zy8+",
+            )
+        ],
+    )
+    with pytest.raises(InvalidInputError, match=r"findings\[0\]\.artifacts\[0\].*withdrawn"):
+        check_current(bind_citations(draft, materials), [finding])
+    draft.findings[0].artifacts[0].judgment_uses[0].use = "historical"
+    materials.judgment_citations = bind_citations(draft, materials)
+    check_current(materials.judgment_citations, [finding])
+    (note,) = judgment_updates(materials.judgment_citations, [finding]).values()
+    assert note.retired and note.historical and note.claim_path == "findings[0].artifacts[0]"
+    html = render_narrative(materials, {}, "today", "")
+    assert html.count("回顾当时的判断") == 1
+    assert html.count("查看比较依据（全部配对）") == 2
+    assert 'data-citation-key="findings[0].artifacts[0]:finding"' in html
+    assert 'data-citation-key="answer:finding"' in html
+    assert "research-limitations" not in html and "research-process" not in html
+    assert html.index("回顾当时的判断") < html.index("早期的解释")

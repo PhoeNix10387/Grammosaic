@@ -49,6 +49,7 @@ from grammosaic.errors import (
 # These tools read pinned sources without depending on the submitted research selection.
 REUSABLE_READS = frozenset(
     {
+        "web.fetch",
         "variables.keyword",
         "variables.semantic",
         "variables.source.search",
@@ -103,7 +104,7 @@ class ResearchTools(
     WideInclusionTools,
     ActionTools,
 ):
-    def __init__(self, service, config, retrieval=None, *, preparations=None):
+    def __init__(self, service, config, retrieval=None, *, preparations=None, allow_web=True):
         self.service, self.evidence, self.config = service, service.evidence, config
         self._library = None
         literature = config.literature_root / "current.json"
@@ -117,7 +118,8 @@ class ResearchTools(
         self.retrieval = retrieval
         self.preparations = preparations
         self.tools = {}
-        register_tools(self, standalone_web=bool(config.standalone_web_enabled and config.deepseek_api_key))
+        self.web_provider = config.web_provider if allow_web and config.web_available else "disabled"
+        register_tools(self)
 
     def descriptors(self):
         return [t.descriptor() for t in self.tools.values()]
@@ -193,13 +195,26 @@ class ResearchTools(
 
     def saved_read(self, ctx, name, arguments):
         """Find a compatible artifact; source checks follow before it is delivered."""
-        if name not in REUSABLE_READS:
+        if name not in REUSABLE_READS or name not in self.tools:
             return None
         tool = self.tools[name]
         parsed = tool.input.model_validate(arguments, strict=True).model_dump()
+        if name == "web.fetch" and parsed["refresh"]:
+            return None
         saved_source = name == "literature.read" and parsed.get("source_ref")
         versions = self.resource_versions()
-        for value in reversed(ctx.results.values()):
+
+        def candidates():
+            for ref, row in reversed(ctx.results.items()):
+                if name != "web.fetch" or ref not in ctx.loaded_evidence_refs:
+                    yield row
+            if name == "web.fetch" and ctx.task_id and not ctx.worker_scope:
+                from grammosaic.assistant.tasks.source_history import previous_page
+
+                if ref := previous_page(self.service, ctx, parsed["url"]):
+                    yield self.saved_result(ctx, ref)
+
+        for value in candidates():
             if (
                 value.get("tool") != name
                 or value.get("status") != "ok"
@@ -218,7 +233,10 @@ class ResearchTools(
                 if name in LITERATURE_SEARCHES and not tool.input.model_fields.keys() <= previous_input.keys():
                     # Search observations must explicitly identify the scope and ranking policy.
                     continue
-                if tool.input.model_validate(previous_input, strict=True).model_dump() != parsed:
+                saved_args = tool.input.model_validate(previous_input, strict=True).model_dump()
+                if name == "web.fetch":
+                    saved_args["refresh"] = False
+                if saved_args != parsed:
                     continue
                 result = c.ToolResult.model_validate(value, strict=True)
                 tool.output.model_validate(result.data, strict=True)
@@ -250,6 +268,8 @@ class ResearchTools(
 
     def check_saved_source(self, ctx, name, arguments, result):
         """Verify the actual source of a reused observation within the current reading scope."""
+        if name == "web.fetch":
+            return
         if name == "literature.read" and arguments.get("source_ref"):
             self._resolve_reference(ctx, arguments["source_ref"])
             return

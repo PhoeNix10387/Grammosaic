@@ -312,9 +312,13 @@ def _bounded_pause(seconds):
     time.sleep(min(seconds, 1))
 
 
-def lookup_pdf_metadata(pdf_path: str | Path, cache_dir: str | Path) -> dict:
+def lookup_pdf_metadata(
+    pdf_path: str | Path, cache_dir: str | Path, *, allow_registry: bool = True
+) -> dict:
     """Return local evidence and bibliographic fields from a confirmed registry match."""
     local, byline = _evidence(pdf_path)
+    if not allow_registry:
+        return {**local, "metadata_status": "local"}
     identifier = local.get("doi")
     title = local.get("title")
     if not identifier and (not _long_enough(title, 3) or not (local.get("authors") or byline)):

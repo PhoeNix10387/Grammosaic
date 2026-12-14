@@ -34,12 +34,13 @@ class DurableTools(ResearchTools):
     report_review_resume = False
     workspace_reads_only = False
 
-    def __init__(self, runtime, row, generation, emit):
+    def __init__(self, runtime, row, generation, emit, *, allow_web=True):
         super().__init__(
             runtime.store.service,
             runtime.config,
             runtime.retrieval,
             preparations=getattr(runtime, "preparations", None),
+            allow_web=allow_web and not row.get("worker"),
         )
         self.runtime, self.row, self.generation, self.emit = runtime, row, generation, emit
         self.allowed_proposal_kinds = None
@@ -291,11 +292,14 @@ class LoggedClient:
             return result
 
     async def _respond(self, **kwargs):
+        # Log the effective CLI policy even for callers requesting a different effort.
+        if getattr(self.client, "reasoning_effort", None):
+            kwargs["thinking"] = self.client.reasoning_effort
         kwargs.setdefault("max_output_tokens", 8192)
         call_id = str(uuid4())
         declared_tools = getattr(self.client, "declared_tools", None)
         project_tools = getattr(self.client, "project_tools", None)
-        from grammosaic.platform.deepseek import DeepSeekResponseError, check_model_input
+        from grammosaic.platform.model_requests import ModelResponseError, check_model_input
 
         try:
             if self.usage is not None:
@@ -306,7 +310,7 @@ class LoggedClient:
             elif callable(declared_tools):
                 tools = declared_tools(tools, schema=kwargs.get("schema"))
             input_metrics = check_model_input(kwargs["input"], tools, kwargs.get("schema"))
-        except DeepSeekResponseError as exc:
+        except ModelResponseError as exc:
             self.emit(
                 "model_failed",
                 {
@@ -327,6 +331,7 @@ class LoggedClient:
                 "tools": tools,
                 "input_metrics": input_metrics,
                 "thinking": kwargs.get("thinking", "disabled"),
+                **({"model": self.client.model} if getattr(self.client, "model", None) else {}),
                 **(
                     {"source": "surrogate"}
                     if getattr(self.client, "activity_source", None) == "surrogate"
@@ -382,7 +387,7 @@ class LoggedClient:
                 "metrics": metrics,
                 "outcome": "unknown",
             }
-            if isinstance(exc, DeepSeekResponseError) and exc.response_body is not None:
+            if isinstance(exc, ModelResponseError) and exc.response_body is not None:
                 failure["response_body"] = exc.response_body
             self.emit("model_failed", failure)
             raise

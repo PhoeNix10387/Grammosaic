@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, field_validator
 
 from grammosaic.app.relationships.contracts import JobOut, PlanOut
+from grammosaic.app.report_judgments import ReportCitation, ReportJudgmentUpdate
 from grammosaic.app.report_narrative import (
     ReportDraft,
     ReportEvidence,
@@ -80,6 +81,7 @@ class ReportMaterials(BaseModel):
     # original content readable independently of the current authoring schema.
     narrative: dict[str, JsonValue] | None = None
     evidence: list[ReportEvidence] = Field(default_factory=list)
+    judgment_citations: list[ReportCitation] = Field(default_factory=list)
     closure_record_id: str | None = None
     fulfilled_result_ids: list[str] = Field(default_factory=list)
 
@@ -95,20 +97,20 @@ class ProgressReport(ReportSummary):
     _checked_caption_changes: dict | None = PrivateAttr(default=None)
 
 
-class ReportJudgmentUpdate(BaseModel):
-    needs_review: bool = False
-    current_id: str
-    retired: bool
-    summary: str
-
-
 class ReportPreview(ReportSummary):
     html: str
-    judgment_updates: dict[str, ReportJudgmentUpdate] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    judgment_updates: dict[str, ReportJudgmentUpdate] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
 
 
 class ReportDiscussion(ReportSummary):
-    judgment_updates: dict[str, ReportJudgmentUpdate] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    judgment_citations: list[ReportCitation] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
+    judgment_updates: dict[str, ReportJudgmentUpdate] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
     narrative: dict[str, JsonValue] | None = None
     results: list[ResultDiscussion] = Field(default_factory=list)
     records: list[MemoryEntry] = Field(default_factory=list)

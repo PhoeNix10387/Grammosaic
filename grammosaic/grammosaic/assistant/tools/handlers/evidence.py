@@ -8,14 +8,19 @@ from grammosaic.errors import NotFoundError
 class EvidenceTools:
     service = None  # Inline invocation receipts require no storage service.
 
-    def source_directory(self, ctx, _):
+    def source_directory(self, ctx, args):
         from grammosaic.assistant.tasks.writing_sources import (
-            distinct_passages, mark_retained_sources, saved_source_entries, source_entries,
+            mark_retained_sources,
+            saved_source_entries,
         )
 
-        entries = saved_source_entries(self.service, ctx.owner, ctx.research_id)
-        entries.update(source_entries(ctx.results))
-        entries = distinct_passages(entries)
+        entries = saved_source_entries(
+            self.service,
+            ctx.owner,
+            ctx.research_id,
+            current=ctx.results,
+            include_leads=args.include_leads,
+        )
         mark_retained_sources(entries.values(), ctx.research.get("literature", []))
         return {"items": list(entries.values())}
 
@@ -149,43 +154,23 @@ class EvidenceTools:
             ) from error
 
     def find_passages(self, ctx, a):
-        term = a.text.strip().casefold()
-        if not term or "#" in a.result_ref:
-            raise ToolFailure("invalid_input", "Use the original receipt root and nonblank text.")
+        from grammosaic.research.passages import locate
+
+        scoped = any((a.text, a.section, a.page, a.table, a.start_line, a.end_line))
+        if ("#" in a.result_ref or scoped == a.outline
+                or any(x is not None and not x.strip() for x in (a.text, a.section, a.table))
+                or (a.start_line and a.end_line and a.end_line < a.start_line)):
+            raise ToolFailure("invalid_input", "Supply the receipt root and either outline=true or a phrase, page, table, section or line range.")
         original = self._resolve_reference(ctx, a.result_ref)
-        page = original.get("data", {}).get("value") or {}
-        tool = original.get("tool")
-        field = {"web.fetch": "passages", "literature.contents": "units"}.get(tool)
-        if not field or not isinstance(page.get(field), list):
-            raise ToolFailure(
-                "invalid_input",
-                "Use a web.fetch receipt with passages or literature.contents(view=units). "
-                "For other receipt types, evidence.result opens their saved contents. "
-                "To locate wording beyond a saved excerpt, read units from the original document.",
-            )
-        matches = []
-        originals = {}
-        for index, unit in enumerate(page[field]):
-            text = unit if field == "passages" else unit.get("text")
-            if isinstance(text, str) and term in text.casefold():
-                pointer = f"{a.result_ref}#/data/value/{field}/{index}"
-                reference = pointer if field == "passages" else pointer + "/text"
-                matches.append(reference)
-                if a.include_text:
-                    originals[reference] = text
-        return {
-            "value": {
-                "matched_passages": matches,
-                **({"original_text": originals} if a.include_text else {}),
-                "searched_units": len(page[field]),
-                "scope": "literal matches within this saved receipt only",
-                "reading_note": (
-                    "Use a matched_passages reference for the wording actually returned. "
-                    "A match in an abstract supports only that abstract's wording. "
-                    "An empty match list does not establish absence from the publication."
-                ),
-            }
-        }
+        try:
+            origin = (original.get("input") or {}).get("source_ref") if original["tool"] == "literature.read" else None
+            if original["tool"] == "evidence.result" or origin:
+                address = original.get("object_ref") or origin or original["input"]["result_ref"]
+                root, _, path = address.partition("#")
+                return {"value": locate(self.saved_result(ctx, root), a, within=path)}
+            return {"value": locate(original, a)}
+        except ValueError as exc:
+            raise ToolFailure("invalid_input", str(exc)) from exc
 
     def result(self, ctx, a):
         try:

@@ -1,7 +1,7 @@
 import { Icon } from "../../shared/Icon";
 import { useState, type Ref } from "react";
 
-async function copyMessage(text: string, button: HTMLButtonElement) {
+export async function copyMessage(text: string, button: HTMLButtonElement) {
   const document = button.ownerDocument;
   const navigator = document.defaultView?.navigator;
   if (navigator?.clipboard?.writeText) {

@@ -27,10 +27,12 @@ export function ReportPanel({
   onOriginal,
   keepReading = false,
   savedEvent,
+  findingVersion,
 }: {
   study: Study;
   active?: boolean;
   savedEvent?: string;
+  findingVersion?: string;
   planId?: string;
   reportId?: string;
   onReportChange?: (report: ProgressReport | null) => void;
@@ -72,6 +74,35 @@ export function ReportPanel({
       .filter(Boolean),
   );
   const current = report?.research_id === research ? report : null;
+  // A cached edition stays intact. Only the annotations belong to today's study.
+  const checked = useRef("");
+  const [refreshFailed, setRefreshFailed] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const revisionKey = (id: string) => JSON.stringify([research, id, findingVersion, savedEvent, refresh]);
+  const checkKey = current && revisionKey(current.id);
+  useEffect(() => {
+    if (!active) {
+      checked.current = "";
+      return;
+    }
+    if (!current || !checkKey || checked.current === checkKey ||
+        !current.html.includes("data-citation-key=")) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    reportApi.updates(research, current.id, signal).then(
+      updates => {
+        if (signal.aborted) return;
+        checked.current = checkKey;
+        setRefreshFailed("");
+        setReport(previous => previous === current &&
+          JSON.stringify(previous.judgment_updates ?? {}) !== JSON.stringify(updates)
+          ? { ...previous, judgment_updates: updates }
+          : previous);
+      },
+      () => { if (!signal.aborted) setRefreshFailed(checkKey); },
+    );
+    return () => controller.abort();
+  }, [active, research, current, checkKey]);
   const needsList = !reportId || Boolean(current);
   useEffect(() => {
     if (listedResearch.current !== research) {
@@ -164,8 +195,11 @@ export function ReportPanel({
         !signal?.aborted &&
         identity.current === research &&
         seq === sequence.current
-      )
+      ) {
+        checked.current = revisionKey(saved.id);
+        setRefreshFailed("");
         setReport(saved);
+      }
     } catch (cause) {
       if (
         !signal?.aborted &&
@@ -251,6 +285,12 @@ export function ReportPanel({
   );
   const feedback = (
     <>
+      {checkKey && refreshFailed === checkKey && (
+        <div role="alert" className="report-progress">
+          暂时无法核对后续修订。可继续阅读存档正文。
+          <button type="button" onClick={() => setRefresh(n => n + 1)}>重新核对</button>
+        </div>
+      )}
       {listError && (
         <div className="report-feedback">
           <p role="alert">报告列表暂未更新。</p>

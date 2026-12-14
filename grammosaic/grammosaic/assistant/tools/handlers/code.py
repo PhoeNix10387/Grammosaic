@@ -6,7 +6,8 @@ from uuid import uuid4
 
 from pydantic import AliasChoices, Field, StrictInt, ValidationError
 
-from grammosaic.app.evidence.references import resolve
+from grammosaic.app.evidence.references import original_evidence_location, resolve
+from grammosaic.research.cited_objects import cited_objects
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.data.sources.domain_files import PublicSource
 from grammosaic.errors import GrammosaicError, InvalidInputError
@@ -350,6 +351,15 @@ class CodeTools:
                 }
             )
             original = ctx.results[ref.partition("#")[0]]
+            upstream, location = original_evidence_location(
+                original, lambda root: self.saved_result(ctx, root), ref
+            )
+            if upstream:
+                addresses = cited_objects(upstream, location.partition("#")[2])
+                if addresses:
+                    sources[-1]["locations"] = [
+                        obj.model_dump(mode="json", exclude_none=True) for obj in addresses
+                    ]
             guidance = None
             if original["tool"] == "workspace.requirement.save":
                 for index, item in enumerate(original["data"]["value"].get("requirements", [])):

@@ -1,11 +1,10 @@
 """Common-sample delivery continues to require every original branch and pair."""
 
-from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import ArtifactRow, EventRow, ResearchRecord, TaskRow
+from grammosaic.app.storage import ArtifactRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tools.handlers.evidence import EvidenceTools
 from grammosaic.assistant.workflows.delivery import Report, ResearchDelivery, TaskRequirements
 from tests.fixtures.workspace import clients as clients  # noqa: F401
@@ -72,6 +71,34 @@ def comparison():
     return group, artifacts, claim
 
 
+def finish_comparison(group, artifacts, claim, cited, inherited):
+    class DeliveryUnderTest(ResearchDelivery):
+        def current_delegation(self):
+            return None
+
+    delivery = DeliveryUnderTest()
+    delivery.ctx = SimpleNamespace(
+        worker_scope=None,
+        results=artifacts,
+        loaded_evidence_refs=inherited,
+        owner="researcher",
+        research_id="research",
+        task_id=None,
+        task_generation=None,
+    )
+    delivery.tools = EvidenceTools()
+    delivery.tools.service = SimpleNamespace()
+    delivery.requirements = TaskRequirements(
+        background_delivery=True,
+        result_ids=["baseline", "alternative"],
+        comparison_group=group,
+    )
+    return delivery.finish_turn(
+        Report(text="The comparison is available.", claims=[{**claim, "evidence_refs": cited}]),
+        "deliver",
+    )["delivery"]
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -107,31 +134,7 @@ def test_final_synthesis_requires_exact_cited_reads(comparison, fault):
     if fault == "incomparable":
         artifacts["result:pair"]["data"]["value"]["value"]["comparable"] = False
 
-    class DeliveryUnderTest(ResearchDelivery):
-        def current_delegation(self):
-            return None
-
-    delivery = DeliveryUnderTest()
-    delivery.ctx = SimpleNamespace(
-        worker_scope=None,
-        results=artifacts,
-        loaded_evidence_refs=inherited,
-        owner="researcher",
-        research_id="research",
-        task_id=None,
-        task_generation=None,
-    )
-    delivery.tools = EvidenceTools()
-    delivery.tools.service = SimpleNamespace()
-    delivery.requirements = TaskRequirements(
-        background_delivery=True,
-        result_ids=["baseline", "alternative"],
-        comparison_group=group,
-    )
-    accepted = delivery.finish_turn(
-        Report(text="The comparison is available.", claims=[{**claim, "evidence_refs": cited}]),
-        "deliver",
-    )["delivery"]
+    accepted = finish_comparison(group, artifacts, claim, cited, inherited)
     assert accepted["status"] == ("complete" if fault is None else "partial")
     assert [item["id"] for item in accepted["items"][:3]] == [
         "comparison:branch:0",
@@ -140,10 +143,8 @@ def test_final_synthesis_requires_exact_cited_reads(comparison, fault):
     ]
 
 
-@pytest.mark.parametrize("read_fault", [None, "previous_generation", "different_tool", "failed"])
-def test_legacy_projection_preserves_generation_and_original_record(
-    clients, monkeypatch, comparison, read_fault
-):
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_comparison_uses_committed_delivery_on_all_read_paths(clients, monkeypatch, comparison, incomplete):
     group, artifacts, claim = comparison
     client, _, _ = clients
     research = create(client)
@@ -157,12 +158,9 @@ def test_legacy_projection_preserves_generation_and_original_record(
         "disposition": "deliver",
         "text": claim["text"],
         "claims": [claim],
-        "delivery": {
-            "status": "partial",
-            "items": [
-                {"id": "artifact:0", "description": "result_interpretations", "state": "missing"}
-            ],
-        },
+        "delivery": finish_comparison(
+            group, artifacts, claim, list(artifacts), {"result:alternative"} if incomplete else set()
+        ),
     }
     delegation = {
         "id": "comparison-delegation",
@@ -170,7 +168,7 @@ def test_legacy_projection_preserves_generation_and_original_record(
         "origin": "user_action",
         "task_id": task["id"],
         "deliverable": "model_comparison",
-        "status": "needs_input",
+        "status": "delivering",
         "created_at": "2026-11-30T00:00:00Z",
         "updated_at": "2026-11-30T00:00:00Z",
     }
@@ -179,46 +177,21 @@ def test_legacy_projection_preserves_generation_and_original_record(
         owner = research_record.owner_id
         research_record.payload = {**research_record.payload, "delegations": [delegation]}
         row = session.get(TaskRow, task["id"])
-        row.status = "succeeded"
+        row.status = "running"
         row.payload = {
             **row.payload,
             "delegation_id": delegation["id"],
             "comparison_delivery": group,
-            "result": report,
         }
         for ref, artifact in artifacts.items():
             session.add(ArtifactRow(task_id=row.id, ref=ref, payload=artifact))
-            fault = read_fault if ref == "result:alternative" else None
-            tool = "analysis.model_comparison" if fault == "different_tool" else artifact["tool"]
-            session.add(
-                EventRow(
-                    task_id=row.id,
-                    generation=row.generation - (fault == "previous_generation"),
-                    payload={
-                        "at": "2026-11-30T00:00:00Z",
-                        "kind": "tool_completed",
-                        "data": {
-                            "tool": tool,
-                            "result_ref": ref,
-                            "status": "error" if fault == "failed" else "ok",
-                        },
-                    },
-                )
-            )
-        session.add(
-            EventRow(
-                task_id=row.id,
-                generation=row.generation,
-                payload={
-                    "at": "2026-11-30T00:00:00Z",
-                    "kind": "result",
-                    "data": deepcopy(report),
-                },
-            )
-        )
+            store.event(session, row, "tool_completed", {
+                "tool": artifact["tool"], "result_ref": ref, "status": "ok",
+            })
         session.commit()
 
-    status = "partial" if read_fault else "complete"
+    assert store.write(task["id"], task["generation"], "result", report, status="succeeded")
+    status = "partial" if incomplete else "complete"
     assert client.get(root).json()[0]["result"]["delivery"]["status"] == status
     assert client.get(f"{root}/{task['id']}").json()["result"]["delivery"]["status"] == status
     events = client.get(f"{root}/{task['id']}/events").json()
@@ -228,10 +201,10 @@ def test_legacy_projection_preserves_generation_and_original_record(
     )
     study_url = f"/api/researches/{research['id']}"
     projected = client.get(study_url).json()["delegations"][0]
-    assert projected["status"] == ("needs_input" if read_fault else "completed")
+    assert projected["status"] == ("needs_input" if incomplete else "completed")
     assistant_state = store.service.assistant_state(owner, research["id"], normalized=True)
     assert assistant_state["delegations"][0] == projected
-    if not read_fault:
+    if not incomplete:
         for operation in ("resume", "stop"):
             response = client.post(
                 f"{study_url}/delegations/{delegation['id']}/{operation}",
@@ -239,8 +212,9 @@ def test_legacy_projection_preserves_generation_and_original_record(
             )
             assert response.status_code == 409
     with store.database.session() as session:
-        assert session.get(TaskRow, task["id"]).payload["result"] == report
-        assert session.get(ResearchRecord, research["id"]).payload["delegations"] == [delegation]
+        assert session.get(TaskRow, task["id"]).payload["result"]["delivery"] == report["delivery"]
+        stored = session.get(ResearchRecord, research["id"]).payload["delegations"][0]
+        assert stored["status"] == projected["status"]
 
 
 def test_synthesis_keeps_signed_original_estimates_and_exact_detail_reads():

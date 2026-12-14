@@ -317,14 +317,15 @@ def save_upload(service, owner, research_id, staged, filename, purpose, operatio
         (target / "original").write_bytes(data)
         (target / "original").chmod(0o444)
         prepare = item.purpose == "literature" and item.media_type == "application/pdf"
-        if prepare:
-            (target / "prepare").touch()
         with service.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             record = service.owned(session, owner, research_id)
             previous = read_receipt(session, owner, operation_id, request_hash)
             if previous is not None:
                 return previous["file"]
+            if prepare:
+                allowed = service.config.web_available and record.payload.get("web_search_enabled")
+                (target / "prepare").write_text("registry" if allowed else "local")
             value = item.model_dump(mode="json")
             record.payload = {**record.payload, "files": [*record.payload.get("files", []), value]}
             record.version += 1

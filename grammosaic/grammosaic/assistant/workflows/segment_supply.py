@@ -200,10 +200,7 @@ def retained_navigation(receipt):
             "reading_note": "Discovery matches in original order. For a passage and its context, "
             "use literature.read with its source_ref. For the exact saved hit use evidence.result.",
         }}
-    if name == "web.search":
-        retained = {"items": [{key: row[key] for key in ("title", "url") if key in row}
-                              for row in rows]}
-    elif name == "code.list" and all("artifacts" in row for row in rows):
+    if name == "code.list" and all("artifacts" in row for row in rows):
         items = []
         for row in rows:
             run = {key: row[key] for key in ("id", "title", "status", "error") if row.get(key)}
@@ -222,8 +219,7 @@ def retained_navigation(receipt):
         **{key: receipt[key] for key in header if key in receipt},
         "data": retained,
         "reading": "Previously displayed discovery list in original order. Use evidence.result "
-        "on result_ref plus #/data/items or #/data/items/N for exact details."
-        + (" Search results are leads only." if name == "web.search" else ""),
+        "on result_ref plus #/data/items or #/data/items/N for exact details.",
     }
 
 

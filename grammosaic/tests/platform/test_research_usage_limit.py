@@ -8,7 +8,7 @@ from sqlalchemy import text
 from grammosaic.assistant.tasks import usage as accounting
 from grammosaic.assistant.tasks.execution import LoggedClient
 from grammosaic.platform.database import Database
-from grammosaic.platform.deepseek import DeepSeekResponseError
+from grammosaic.platform.model_requests import ModelResponseError
 
 
 def test_receipt_uses_actual_split_and_counts_output_once():
@@ -95,7 +95,7 @@ def test_same_research_stops_concurrent_reader_after_crossing_even_after_restart
         )
 
     monkeypatch.setattr(accounting, "RESEARCH_TOKEN_LIMIT", 8)
-    with pytest.raises(DeepSeekResponseError, match="limit"):
+    with pytest.raises(ModelResponseError, match="limit"):
         asyncio.run(caller("main", "a").respond(name="already-at-limit", input=[]))
     assert calls == []
     monkeypatch.setattr(accounting, "RESEARCH_TOKEN_LIMIT", 10)
@@ -107,18 +107,18 @@ def test_same_research_stops_concurrent_reader_after_crossing_even_after_restart
             return_exceptions=True,
         )
         assert all(
-            isinstance(r, DeepSeekResponseError) and r.code == "research_token_limit"
+            isinstance(r, ModelResponseError) and r.code == "research_token_limit"
             for r in results
         )
 
     asyncio.run(simultaneous())
     assert len(calls) == 1 and accounting.ResearchUsage(db).total("a") == (13, False)
-    with pytest.raises(DeepSeekResponseError, match="limit"):
+    with pytest.raises(ModelResponseError, match="limit"):
         asyncio.run(caller("review", "a").respond(name="retry", input=[]))
     asyncio.run(caller("other", "b").respond(name="other", input=[]))
     assert len(calls) == 2
     journal("other", "model_completed", {"metrics": {"response_id": "usage-missing"}})
-    with pytest.raises(DeepSeekResponseError, match="Incomplete provider usage"):
+    with pytest.raises(ModelResponseError, match="Incomplete provider usage"):
         asyncio.run(caller("other", "b").respond(name="unmetered", input=[]))
     assert len(calls) == 2
 
@@ -186,7 +186,7 @@ def test_codex_differences_cross_tasks_and_exclude_legacy_usage(tmp_path, monkey
         )
 
     monkeypatch.setattr(accounting, "RESEARCH_TOKEN_LIMIT", 30480)
-    assert all(isinstance(result, DeepSeekResponseError) and result.code == "research_token_limit"
+    assert all(isinstance(result, ModelResponseError) and result.code == "research_token_limit"
                for result in asyncio.run(concurrently()))
     assert sent == ["research_step"] and ledger.total("r") == read().total("r") == (30482, False)
     monkeypatch.setattr(accounting, "RESEARCH_TOKEN_LIMIT", 10_000_000)

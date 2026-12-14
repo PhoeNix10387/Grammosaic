@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { request } from "../../shared/api/client";
@@ -135,9 +135,11 @@ export function SourceReader({
       controller.abort();
     };
   }, [key, study.server.id, attempt]);
-  useEffect(() => {
+  // Restore before the first visible frame, including a retry or a return
+  // from the original document. Do not replay the offset while scrolling.
+  useLayoutEffect(() => {
     if (value && scroll.current) scroll.current.scrollTop = reader.scroll;
-  }, [value]);
+  }, [value, reader.mode]);
   const patch = (p: Partial<typeof reader>) =>
     study.updateContext({ reader: { ...reader, ...p } });
   const content = value?.content as

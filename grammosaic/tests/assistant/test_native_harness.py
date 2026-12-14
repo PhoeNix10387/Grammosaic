@@ -57,7 +57,7 @@ def test_native_functions_are_strict_and_ordinary_reply_is_plain_text():
         walk(function["parameters"])
     assert "finish" in dispatch and "clarify" not in dispatch
     assert "answer" not in dispatch
-    # DeepSeek reserves `search` when native web tools are enabled.
+    # Variable lookup is distinct from the CLI’s native web search.
     assert "search" not in dispatch
     assert dispatch["search_variables"] == {"kind": "search"}
     assert any(function["name"] == "search_variables" for function in functions)
@@ -352,7 +352,7 @@ def test_composite_tool_service_failure_is_original_error_feedback(monkeypatch):
 
 @pytest.mark.parametrize("identities", [[None], ["same", "same"]])
 def test_unpairable_native_calls_remain_fatal(identities):
-    from grammosaic.platform.deepseek import DeepSeekResponseError
+    from grammosaic.platform.model_requests import ModelResponseError
 
     d = driver()
     d.ctx.results.clear()
@@ -367,7 +367,7 @@ def test_unpairable_native_calls_remain_fatal(identities):
             for identity in identities
         ]
     }
-    with pytest.raises(DeepSeekResponseError) as error:
+    with pytest.raises(ModelResponseError) as error:
         asyncio.run(d.run(SimpleNamespace(), {}, saved=[response]))
     assert error.value.code == "provider_schema_violation"
 
@@ -485,13 +485,13 @@ def test_write_index_keeps_readback_and_failed_arguments():
 
 
 def test_reasoning_with_blank_public_message_is_retryable():
-    from grammosaic.platform.deepseek import DeepSeekResponseError
+    from grammosaic.platform.model_requests import ModelResponseError
 
     response = {"output": [
         {"type": "reasoning", "content": [{"type": "output_text", "text": "internal"}]},
         {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " "}]},
     ]}
-    with pytest.raises(DeepSeekResponseError) as error:
+    with pytest.raises(ModelResponseError) as error:
         asyncio.run(driver().run(SimpleNamespace(), {}, saved=[response]))
     assert error.value.code == "provider_empty_response"
 

@@ -5,10 +5,11 @@ from sqlalchemy import delete, select
 from grammosaic.app import storage as rows
 from grammosaic.assistant.tasks.turn_changes import restore_changes
 from grammosaic.research import background_work
+from grammosaic.research.claims import reply_findings
 from grammosaic.research.workspace import now
 
 
-def _descendants(session, research, source, generation, sent_at):
+def _descendants(session, research, source, generation):
     tasks = {
         row.id: row
         for row in session.scalars(
@@ -24,6 +25,7 @@ def _descendants(session, research, source, generation, sent_at):
             links = [
                 (row.payload.get("session_context") or {}).get("continuation_from") or {},
                 row.payload.get("background_from") or {},
+                row.payload.get("resumed_from") or {},
                 row.payload.get("delegated_request") or {},
             ]
             worker = row.payload.get("worker") or {}
@@ -38,9 +40,6 @@ def _descendants(session, research, source, generation, sent_at):
                 and (
                     link["task_id"] != source.id
                     or (link.get("generation") or 0) >= generation
-                    or link.get("generation") is None
-                    and row.payload.get("origin") == "host_continuation"
-                    and row.payload["created_at"] >= sent_at
                 )
                 for link in links
             ):
@@ -50,8 +49,69 @@ def _descendants(session, research, source, generation, sent_at):
         affected.update(additions)
 
 
-def withdraw(session, store, research, source, generation, sent_at):
-    affected = _descendants(session, research, source, generation, sent_at)
+def _consumed_reply(session, source, generation):
+    link = source.payload.get("interrupted_work")
+    if not link:
+        return None
+    parent = session.get(rows.TaskRow, link["task_id"])
+    if not parent or parent.research_id != source.research_id:
+        return None
+    marker = parent.payload.get("resumed_after") or {}
+    if (
+        marker.get("task_id") == source.id
+        and marker["generation"] >= generation
+        and marker["parent_generation"] == link["generation"]
+    ):
+        return {**marker, "parent_id": parent.id}
+    return None
+
+
+def _retire_events(session, task_id, condition, dependent, *, remove_reads):
+    event = rows.EventRow
+    retired = list(session.scalars(select(event).where(
+        event.task_id == task_id, condition, event.payload["kind"].as_string() != "withdrawn",
+    )))
+    refs = set()
+    for item in retired:
+        data = item.payload["data"]
+        if ref := data.get("result_ref"):
+            refs.add(ref)
+        if item.payload["kind"] == "model_completed":
+            refs.update(entry["result_ref"] for entry in data.get("saved_web_sources", []))
+        if item.payload["kind"] == "result":
+            dependent.update(
+                f"task:{task_id}:claim:{i}" for i, _ in reply_findings(data)
+            )
+        kind = item.payload["kind"]
+        call = kind.startswith(("model_", "late_model_")) or kind == "external_call_unknown"
+        item.payload = {
+            **item.payload, "kind": "withdrawn", **({"call_kind": kind} if call else {}),
+        }
+        dependent.add(str(item.id))
+    if remove_reads and refs:
+        # A later call can return the same immutable receipt an earlier attempt used.
+        still_used = select(event.payload["data"]["result_ref"].as_string()).where(
+            event.task_id == task_id,
+            event.payload["kind"].as_string() != "withdrawn",
+            event.payload["data"]["result_ref"].as_string().in_(refs),
+        )
+        refs.difference_update(session.scalars(still_used))
+        if any(ref.startswith("web-result:") for ref in refs):
+            # A model completion can issue several source receipts without a tool event.
+            for entries in session.scalars(select(event.payload["data"]["saved_web_sources"]).where(
+                event.task_id == task_id, event.payload["kind"].as_string() == "model_completed"
+            )):
+                refs.difference_update(entry["result_ref"] for entry in entries or [])
+        if refs:
+            session.execute(delete(rows.ArtifactRow).where(
+                rows.ArtifactRow.task_id == task_id, rows.ArtifactRow.ref.in_(refs)
+            ))
+    return refs
+
+
+def withdraw(session, store, research, source, generation):
+    resumed = _consumed_reply(session, source, generation)
+    affected = _descendants(session, research, source, generation)
     thresholds = {row.id: generation if row.id == source.id else 1 for row in affected}
 
     def belongs(context):
@@ -61,6 +121,10 @@ def withdraw(session, store, research, source, generation, sent_at):
             return False
         if "generation" in context:
             return context["generation"] is not None and context["generation"] >= threshold
+        # A child can cite the original message of another task. Retiring the
+        # entire child still retires all work it authored.
+        if threshold == 1:
+            return True
         if event_id := context.get("message_event_id"):
             event = session.get(rows.EventRow, event_id)
             return (
@@ -68,13 +132,14 @@ def withdraw(session, store, research, source, generation, sent_at):
                 and event.task_id == context["task_id"]
                 and event.generation >= threshold
             )
-        return threshold == 1
+        return False
 
     def owned(model):
         return session.scalars(select(model).where(model.research_id == research.id))
 
     withdrawn = set(thresholds)
     dependent = set()
+    retired_reads = set()
     reports = list(owned(rows.ReportRow))
     visualizations = list(owned(rows.VisualizationRow))
     memory = list(owned(rows.MemoryRow))
@@ -105,6 +170,9 @@ def withdraw(session, store, research, source, generation, sent_at):
             **row.payload,
             "updated_at": now(),
             "result": None,
+            "citation_locations": {},
+            "citation_quantities": {},
+            "user_message_event_id": None,
             "delegated_request": None,
             "withdrawn_from_generation": threshold,
             "partial_data_overview": None,
@@ -118,15 +186,24 @@ def withdraw(session, store, research, source, generation, sent_at):
             row.payload = {**row.payload, "withdrawn": True}
             session.execute(delete(rows.ArtifactRow).where(rows.ArtifactRow.task_id == row.id))
         else:
-            previous_attempt = session.get(rows.AttemptRow, (row.id, threshold - 1))
+            previous_attempt = session.scalar(
+                select(rows.AttemptRow).where(
+                    rows.AttemptRow.task_id == row.id, rows.AttemptRow.generation < threshold
+                ).order_by(rows.AttemptRow.generation.desc()).limit(1)
+            )
             if previous_attempt:
-                message_id = previous_attempt.payload.get("user_message_event_id")
+                message_id = session.scalar(
+                    select(rows.AttemptRow.payload["user_message_event_id"].as_integer()).where(
+                        rows.AttemptRow.task_id == row.id, rows.AttemptRow.generation < threshold,
+                        rows.AttemptRow.payload["user_message_event_id"].as_integer().is_not(None),
+                    ).order_by(rows.AttemptRow.generation.desc()).limit(1)
+                )
                 previous_message = session.get(rows.EventRow, message_id) if message_id else None
                 previous_result = session.scalar(
                     select(rows.EventRow)
                     .where(
                         rows.EventRow.task_id == row.id,
-                        rows.EventRow.generation == threshold - 1,
+                        rows.EventRow.generation == previous_attempt.generation,
                         rows.EventRow.payload["kind"].as_string() == "result",
                     )
                     .order_by(rows.EventRow.id.desc())
@@ -135,6 +212,8 @@ def withdraw(session, store, research, source, generation, sent_at):
                 row.payload = {
                     **row.payload,
                     "question": previous_attempt.payload["question"],
+                    "input": previous_attempt.payload["input"],
+                    "user_message_event_id": message_id,
                     "result": previous_result.payload["data"] if previous_result else None,
                     "references": (
                         previous_message.payload["data"].get("references", [])
@@ -142,29 +221,36 @@ def withdraw(session, store, research, source, generation, sent_at):
                         else []
                     ),
                 }
-        for event in session.scalars(
-            select(rows.EventRow).where(
-                rows.EventRow.task_id == row.id,
-                rows.EventRow.generation >= threshold,
-            )
-        ):
-            data = event.payload.get("data", {})
-            if threshold > 1 and data.get("result_ref"):
-                session.execute(
-                    delete(rows.ArtifactRow).where(
-                        rows.ArtifactRow.task_id == row.id,
-                        rows.ArtifactRow.ref == data["result_ref"],
-                    )
-                )
-            event.payload = {
-                **event.payload,
-                "kind": "withdrawn",
-                "original_kind": event.payload["kind"],
-            }
-            dependent.add(str(event.id))
+        retired_reads.update(_retire_events(
+            session, row.id, rows.EventRow.generation >= threshold,
+            dependent, remove_reads=threshold > 1,
+        ))
 
+    if resumed:
+        retired_reads.update(_retire_events(
+            session, resumed["parent_id"],
+            (rows.EventRow.generation >= resumed["parent_generation"])
+            & (rows.EventRow.id > resumed["through_event"])
+            & rows.EventRow.payload["kind"].as_string().not_in(("interrupted", "stopped")),
+            dependent, remove_reads=True,
+        ))
     prior_materials = research.payload.get("materials", [])
-    created, retired_artifacts = restore_changes(session, research, thresholds)
+    created, retired_artifacts = restore_changes(session, research, thresholds, resumed)
+    if retired_reads:
+        # A later task can independently have acquired the same immutable observation.
+        retired_reads.difference_update(session.scalars(
+            select(rows.ArtifactRow.ref).join(rows.TaskRow).where(
+                rows.TaskRow.research_id == research.id, rows.ArtifactRow.ref.in_(retired_reads)
+            )
+        ))
+        dependent.update(retired_reads)
+        if retired_reads and research.payload.get("literature"):
+            from grammosaic.research.bibliography import withdraw_readings
+
+            research.payload = {
+                **research.payload,
+                "literature": withdraw_readings(research.payload["literature"], retired_reads),
+            }
     dependent.update(created)
     dependent.update(delegations)
     preparations = [
@@ -330,10 +416,22 @@ def withdraw(session, store, research, source, generation, sent_at):
             **{key: value for key, value in updates.items() if key in payload},
         }
 
+    from grammosaic.research.inquiry_withdrawal import restore_links
+
+    fully_withdrawn = {tid for tid, n in thresholds.items() if n == 1}
+    dependent.update(fully_withdrawn)
+    restore_links(session, research.id, dependent, retired_artifacts)
+    for row in reports:
+        citations = (row.payload.get("materials") or {}).get("judgment_citations", [])
+        if any(
+            c.get(key) in dependent
+            for c in citations
+            for key in ("decision_id", "record_id", "question_id")
+        ):
+            dependent.add(row.id)
     for row in removals:
         if getattr(row, "id", getattr(row, "variable_id", None)) in dependent:
             session.delete(row)
-    fully_withdrawn = {task.id for task in affected if thresholds[task.id] == 1}
     for row in operations:
         if (
             row.source_id in dependent
@@ -383,7 +481,7 @@ def withdraw(session, store, research, source, generation, sent_at):
     return withdrawn, dependent, retired_artifacts
 
 
-def _replace_interruption(session, research, source, generation, link):
+def _replace_interruption(session, research, source, generation, link, cancelled):
     """Withdraw only the original disposition that depended on the edited reply."""
     from grammosaic.assistant.tasks.session import initialize_turn, preserve_user_request
 
@@ -393,22 +491,48 @@ def _replace_interruption(session, research, source, generation, link):
     if not parent or parent.research_id != research.id:
         return link
     resolution = parent.payload.get("work_resolution") or {}
-    if (
-        resolution.get("by") != {"task_id": source.id, "generation": generation}
-        or resolution.get("generation") != link["generation"]
-    ):
+    resolved = (
+        resolution.get("by") == {"task_id": source.id, "generation": generation}
+        and resolution.get("generation") == link["generation"]
+        and parent.generation == link["generation"] + int(parent.status == "stopped")
+    )
+    resumed = _consumed_reply(session, source, generation)
+    borrowed = (source.payload.get("_surrogate_thread") or {}).get("borrowed_from") == link
+    if not resolved and not (resumed or borrowed):
         return link
+    # Only the explicit receipt of this answer survives a parent restart. A loan
+    # alone applies to its original execution, never to a later attempt.
+    if not resolved and not resumed and parent.generation != link["generation"]:
+        return link
+    if not resolved and parent.status not in {"queued", "running", "succeeded", "waiting_for_input"}:
+        if resumed:
+            parent.payload = {**parent.payload, "resumed_after": None, "_surrogate_thread": None}
+        return link
+    predecessor = {"task_id": parent.id, "generation": parent.generation}
     preserve_user_request(session, parent)
-    parent.payload = {**parent.payload, "work_resolution": None, "updated_at": now()}
+    parent.payload = {
+        **parent.payload,
+        "work_resolution": None,
+        "updated_at": now(),
+        "_surrogate_thread": None,
+        "resumed_after": None,
+    }
+    if resumed:
+        parent.payload = {
+            **parent.payload, "result": None, "citation_locations": {}, "citation_quantities": {},
+            "error": None, "partial_delivery": None,
+        }
     parent.version += 1
     # A completed wait already has its pending results bound to this generation.
     if (parent.payload.get("result") or {}).get("disposition") != "wait_background":
+        if parent.status == "running":
+            cancelled.add(parent.id)
         parent.generation += 1
         parent.status = "queued"
         initialize_turn(
             session, research, parent, source="host_continuation",
             message=parent.payload["question"], new_references=False,
-            continuation_from={**link, "reason": "replace_user_message"},
+            continuation_from={**predecessor, "reason": "replace_user_message"},
         )
     return {"task_id": parent.id, "generation": parent.generation}
 
@@ -436,7 +560,12 @@ def replace_message(store, owner, research_id, command):
         receipt = session.get(rows.ReceiptRecord, (owner, command.operation_id))
         if receipt and receipt.request_hash != digest:
             raise ConflictError("Operation ID reused")
-        return receipt.result if receipt else None
+        if receipt is None:
+            return None
+        task = session.get(rows.TaskRow, receipt.result["id"])
+        if not task or task.research_id != research_id or task.payload.get("withdrawn"):
+            raise ConflictError("这条消息已再次修改，请查看最新讨论。")
+        return receipt.result
 
     with store.database.session() as session:
         store.service.require_owner(session, owner, research_id)
@@ -473,19 +602,7 @@ def replace_message(store, owner, research_id, command):
         source = store.owned(session, owner, research_id, message.task_id)
         input_source = event.payload["data"]["source"]
         old_payload = source.payload
-        previous_choice = session.scalar(
-            select(rows.ResearchActionRow)
-            .where(
-                rows.ResearchActionRow.research_id == research_id,
-                rows.ResearchActionRow.kind == "choice",
-                rows.ResearchActionRow.payload["continuation_task_id"].as_string() == source.id,
-                rows.ResearchActionRow.payload["outcome"].as_string() == "free_text",
-                rows.ResearchActionRow.payload["text"].as_string() == message.text,
-            )
-                .order_by(rows.ResearchActionRow.payload["created_at"].as_string().desc())
-            .limit(1)
-        )
-        answered_question_id = previous_choice.payload["question_id"] if previous_choice else None
+        answered_question_id = event.payload.get("answered_question_id")
         old_question = research.payload.get("question")
         old_title = research.payload.get("title")
         cancelled, dependent, retired_artifacts = withdraw(
@@ -494,10 +611,20 @@ def replace_message(store, owner, research_id, command):
             research,
             source,
             message.generation,
-            event.payload["at"],
         )
         for reference in references:
             request = reference["request"]
+            if request["kind"] == "literature" and request.get("source_ref"):
+                root = request["source_ref"].partition("#")[0]
+                if root in dependent:
+                    raise ConflictError("这处文献阅读将随原消息撤回，请改用仍保留的来源。")
+                # A freshly attached position can survive while this turn's
+                # correction of its author is itself withdrawn.
+                from grammosaic.research.bibliography import selected_work
+
+                works = research.payload.get("literature", [])
+                if match := selected_work(works, request["source_ref"]):
+                    reference["value"] = match[0]
             if any(isinstance(value, str) and value in dependent for value in request.values()):
                 raise ConflictError("修改后的消息不能引用即将撤回的对象。")
             if request["kind"] == "code":
@@ -517,8 +644,7 @@ def replace_message(store, owner, research_id, command):
         research.version += 1
         research.updated_at = now()
         store.service.revision(session, research, "replace_user_message")
-        previous_attempt = session.get(rows.AttemptRow, (source.id, message.generation - 1))
-        parent_id = source.id if previous_attempt else old_payload.get("parent_id")
+        parent_id = source.id if message.generation > 1 else old_payload.get("parent_id")
         request = {
             **old_payload.get("request", {}),
             "question": command.text,
@@ -528,8 +654,9 @@ def replace_message(store, owner, research_id, command):
             "parent_id": parent_id,
         }
         interrupted = _replace_interruption(
-            session, research, source, message.generation, old_payload.get("interrupted_work")
+            session, research, source, message.generation, old_payload.get("interrupted_work"), cancelled
         )
+        predecessor = session.get(rows.TaskRow, parent_id) if parent_id else None
         row = new_turn(
             session,
             research,
@@ -540,7 +667,10 @@ def replace_message(store, owner, research_id, command):
             origin="initial_question" if input_source == "initial_question" else "user",
             request=request,
             references=references,
-            extra={"interrupted_work": interrupted} if interrupted else None,
+            extra={
+                **({"interrupted_work": interrupted} if interrupted else {}),
+                **({"inquiry_id": old_payload["inquiry_id"]} if old_payload.get("inquiry_id") else {}),
+            },
         )
         initialize_turn(
             session,
@@ -550,10 +680,11 @@ def replace_message(store, owner, research_id, command):
             message=command.text,
             operation_id=command.operation_id,
             continuation_from={
-                "task_id": parent_id,
+                "task_id": predecessor.id,
+                "generation": predecessor.generation,
                 "reason": "research_action" if answered_question_id else "replace_user_message",
             }
-            if parent_id
+            if predecessor
             else None,
         )
         if answered_question_id:

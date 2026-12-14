@@ -26,6 +26,7 @@ from grammosaic.research.objects import (
 
 
 class CreateResearch(Operation):
+    web_search_enabled: bool = True
     template: Literal["blank"] = "blank"
     title: str = Field(default="未命名研究", min_length=1, max_length=200)
     question: str | None = Field(default=None, max_length=20000)
@@ -33,6 +34,7 @@ class CreateResearch(Operation):
 
 
 class EditResearch(Operation):
+    web_search_enabled: bool | None = None
     expected_version: int = Field(ge=1)
     title: str = Field(min_length=1, max_length=200)
     question: str = Field(max_length=20000)
@@ -58,6 +60,7 @@ class ResearchSummary(Model):
 
 
 class ResearchOut(Model):
+    web_search_enabled: bool = False
     id: str
     title: str
     question: str

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from grammosaic.app.http import create_app
 from grammosaic.research.upload_jobs import UploadPreparation
-from tests.fixtures.workspace import ORIGIN, create
+from tests.fixtures.workspace import ORIGIN, create, op
 from tests.fixtures.workspace import clients as clients
 
 
@@ -130,3 +130,25 @@ def test_no_text_pdf_retains_original_and_reports_missing_coverage(clients):
     result = client.get(root + "/prepared", params={"view": "search", "query": "text"}).json()
     assert result["total"] == 0 and result["items"] == []
     assert client.get(root + "/original").content == data
+
+
+def test_registry_requires_permission_both_at_upload_and_at_worker_start(clients, monkeypatch):
+    from grammosaic.app.storage import ResearchRecord
+
+    client, _, config = clients
+    service = client.app.state.assistant.store.service
+    worker = service.upload_preparation
+    monkeypatch.setattr(worker, "schedule", lambda directory: None)
+    for enabled in (False, True):
+        study = client.post(
+            "/api/researches", json=op(template="blank", web_search_enabled=enabled)
+        ).json()
+        rid = study["id"]
+        _, item = _upload(client, rid, _pdf(), uuid4().hex)
+        directory = config.runtime_root / "uploads" / rid / item["id"]
+        assert worker.registry_allowed(directory) is enabled
+        with service.database.session() as session:
+            row = session.get(ResearchRecord, rid)
+            row.payload = {**row.payload, "web_search_enabled": not enabled}
+            session.commit()
+        assert not worker.registry_allowed(directory)

@@ -271,7 +271,7 @@ class NavigationService:
             task = self.tasks.owned(session, owner, research_id, position.task_id)
             if task.payload.get("input", {}).get("id") != research_id:
                 raise ConflictError("Interpretation task belongs to another research snapshot")
-            from grammosaic.assistant.tasks.interpretation_memory import interpretation_provenance
+            from grammosaic.research.interpretation_memory import interpretation_provenance
 
             descriptor = next(
                 (

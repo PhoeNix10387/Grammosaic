@@ -321,6 +321,14 @@ it("only saves declared bindings when revising a chart with automatic rows", asy
   );
 });
 
+it("opens a mark from the research graph with selection actions only", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue(value);
+  render(<NativeCodeView run={run} artifact={artifact} showSelectionHint selectionIds={["original"]} />);
+  await screen.findByRole("button", { name: "清除选择" });
+  expect(screen.queryByRole("button", { name: "关闭图形操作提示" })).toBeNull();
+  expect(localStorage.getItem("grammosaic.native-chart-selection-hint")).toBeNull();
+});
+
 it("shows the native selection tip once when the figure becomes active", async () => {
   vi.mocked(codeApi.view).mockResolvedValue(value);
   const view = render(<NativeCodeView run={run} artifact={artifact} showSelectionHint={false} />);
@@ -584,13 +592,15 @@ it("reapplies a repeated explicit original reference while background renders pr
   fireEvent.click(screen.getByRole("button", { name: "清除选择" }));
   rerender(<NativeCodeView {...props} />);
   expect(mark.getAttribute("aria-pressed")).toBe("false");
+  rerender(<NativeCodeView {...props} selectionRequest={undefined} />);
+  expect(mark.getAttribute("aria-pressed")).toBe("false");
   rerender(<NativeCodeView {...props} selectionRequest={{ ...request }} />);
   await waitFor(() => expect(mark.getAttribute("aria-pressed")).toBe("true"));
 });
 
 it("keeps the local selection when the persisted reading returns null for an omitted selection", async () => {
   vi.mocked(codeApi.view).mockResolvedValue(value);
-  const {rerender} = render(<NativeCodeView run={run} artifact={artifact}/>);
+  const {rerender} = render(<NativeCodeView run={run} artifact={artifact} selectionRequest={{kind:"code"}}/>);
   const mark = await screen.findByRole("button", {name: "A · two: 0.75"});
   fireEvent.click(mark);
   rerender(<NativeCodeView run={run} artifact={artifact} selectionIds={null}/>);

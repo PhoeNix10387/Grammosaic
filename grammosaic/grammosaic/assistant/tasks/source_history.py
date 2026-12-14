@@ -7,6 +7,34 @@ from sqlalchemy import func, select
 from grammosaic.app.storage import ArtifactRow
 
 
+def previous_page(service, ctx, url):
+    """Only completed fetches in this turn's ancestry can satisfy a new URL read."""
+    from grammosaic.app.storage import EventRow, TaskRow
+    from grammosaic.assistant.tasks.session import parent_links
+
+    with service.database.session() as session:
+        service.require_owner(session, ctx.owner, ctx.research_id)
+        ancestry = parent_links(session, ctx.research_id, ctx.task_id, ctx.task_id)
+        data = EventRow.payload["data"]
+        return session.scalar(
+            select(ArtifactRow.ref)
+            .select_from(EventRow)
+            .join(TaskRow, TaskRow.id == EventRow.task_id)
+            .join(ArtifactRow, (ArtifactRow.task_id == EventRow.task_id)
+                  & (ArtifactRow.ref == data["result_ref"].as_string()))
+            .where(
+                EventRow.task_id.in_(ancestry),
+                EventRow.generation == TaskRow.generation,
+                EventRow.payload["kind"].as_string() == "tool_completed",
+                data["tool"].as_string() == "web.fetch",
+                data["status"].as_string() == "ok",
+                ArtifactRow.payload["data"]["value"]["url"].as_string() == url,
+            )
+            .order_by(EventRow.id.desc())
+            .limit(1)
+        )
+
+
 def _saved_readings(session, events):
     """Read only the original identity, reading scope and location from successful receipts."""
     refs_by_task = defaultdict(set)
@@ -55,6 +83,21 @@ def project_access(session, events):
     pages, documents, covered = {}, {}, set()
     for event in events:
         kind, data = event.payload["kind"], event.payload["data"]
+        if kind == "model_completed":
+            for item in data.get("saved_web_sources", []):
+                source = item["source"]
+                reading = item["reading"]
+                # The search hit directory already holds discovery results.
+                # Only pages actually opened belong in the access history.
+                if reading.get("action") not in {"open_page", "find_in_page", "open", "read"}:
+                    continue
+                url = source["url"]
+                page = pages.setdefault(url, {"url": url})
+                if source.get("title") and source["title"] != url:
+                    page["title"] = source["title"]
+                page["last_access"] = reading["scope"]
+                page.setdefault("reads", {})[reading["scope"]] = item["result_ref"]
+            continue
         tool = data.get("tool")
         if tool not in {"web.fetch", "literature.read", "literature.contents", "literature.quote"}:
             continue
@@ -97,6 +140,8 @@ def project_access(session, events):
         row = saved.get((event.task_id, data.get("result_ref")))
         if row is None:
             continue
+        if row["source_url"] and row["source_url"].startswith("/api/"):
+            continue  # A private upload is not a public web access.
         url = row["url"] or row["source_url"]
         if url:
             entry = pages.setdefault(url, {"url": url})

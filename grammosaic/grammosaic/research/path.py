@@ -24,10 +24,12 @@ from grammosaic.app.storage import (
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.activities import Activity, activity_readings
+from grammosaic.research.evidence_parts import EvidencePart, SampleReading
+from grammosaic.research.code_basis import array_fields, declarations, mount_fields
 from grammosaic.research.common_samples import sample_summaries
 from grammosaic.research.materials import material_identity, plan_input_materials, same_material
 from grammosaic.research.memory_contracts import JudgmentCheck, JudgmentImpact, JudgmentKind
-from grammosaic.research.objects import VisualizationReference
+from grammosaic.research.objects import RecordTarget, VisualizationReference
 
 # Force the compact covering index: otherwise SQLite may choose the primary key
 # and parse every large receipt even though only identity fields are projected.
@@ -40,11 +42,12 @@ PATH_ARTIFACT_QUERY = text(f"""
 """).columns(projection=JSON)
 
 
-class PathTarget(Model):
+class PathTarget(EvidencePart):
     kind: Literal[
         "analysis", "plan", "code", "visualization", "material", "report", "task", "job",
-        "preparation", "comparison_group", "common_sample",
+        "preparation", "comparison_group", "common_sample", "evidence",
     ]
+    location: RecordTarget | None = Field(default=None, exclude_if=lambda v: v is None)
     id: str
     artifact_name: str | None = None
     selection_ids: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -81,7 +84,7 @@ class PathEdge(Model):
     id: str
     source: str
     target: str
-    kind: Literal["uses", "basis", "motivates", "revises", "challenges"]
+    kind: Literal["uses", "basis", "motivates", "revises", "challenges", "available", "declared", "discusses"]
     label: str
     reason: str
 
@@ -126,15 +129,6 @@ def _fields(model, paths, *, payload=None):
             "projection:" + json.dumps(list(paths))
         )
     ]
-
-
-def _array_fields(model, path, fields):
-    """Project each persisted object's relation fields without loading its source data."""
-    entries = func.json_each(model.payload, "$." + path).table_valued("value")
-    pairs = [part for name, field in fields.items()
-             for part in (name, func.json_extract(entries.c.value, "$." + field))]
-    return (select(func.json_group_array(func.json_object(*pairs), type_=JSON))
-            .select_from(entries).correlate(model).scalar_subquery().label(path))
 
 
 def _unpack(row):
@@ -436,16 +430,12 @@ def _read(session, record, *, node_id=None, edge_id=None):
                         "status": "status",
                         "created_at": "created_at",
                         "error": "error",
+                        "science_choices": "science_choices",
                     },
                 ),
-                _array_fields(CodeRunRow, "source_refs", {"reference": "reference"}),
-                _array_fields(CodeRunRow, "resolved_files", {
-                    "kind": "kind", "run_id": "provenance.run_id",
-                    "artifact_name": "provenance.artifact.name",
-                    "materials": "provenance.materials", "sample_ref": "provenance.sample_ref",
-                    "weighting": "provenance.weighting",
-                }),
-                _array_fields(CodeRunRow, "artifacts", {
+                array_fields(CodeRunRow, "source_refs", {"reference": "reference"}),
+                mount_fields(CodeRunRow, include_materials=True),
+                array_fields(CodeRunRow, "artifacts", {
                     "name": "name", "sha256": "sha256",
                     "source_run": "view.chart.source.run_id", "source_name": "view.chart.source.artifact_name",
                 }),
@@ -617,6 +607,9 @@ def _read(session, record, *, node_id=None, edge_id=None):
         for reference in refs:
             edge(referenced(reference), identity, "basis", label, reference)
 
+    from grammosaic.research.records import read_records
+
+    entries = read_records(session, record)
     # A reused input retains its original resolved source, even after a shelf edit.
     sample_refs = {
         source["sample_ref"]
@@ -624,6 +617,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
         for source in run["resolved_files"]
         if source["kind"] == "common_sample" and source["sample_ref"]
     }
+    sample_refs.update(t.id for e in entries for t in [*e.targets, *e.evidence_objects] if t.kind == "common_sample")
     samples = sample_summaries(session, rid, sample_refs)
     for ref, info in samples.items():
         unit = {
@@ -641,16 +635,17 @@ def _read(session, record, *, node_id=None, edge_id=None):
         for source in run["source_refs"] or []:
             if not isinstance(source.get("reference"), str):
                 continue  # Descriptive supplied-material metadata is not a canonical reference.
-            edge(
-                referenced(source["reference"]), identity, "uses", "读取原证据", source["reference"]
-            )
+            edge(referenced(source["reference"]), identity, "available", "提供给脚本", source["reference"])
+        declared = {d["name"] for d in declarations(run)}
         for source in run["resolved_files"]:
+            role, label = (("declared", "作者注明使用") if source["name"] in declared
+                           else ("available", "可供脚本读取"))
             if source["kind"] == "artifact":
                 edge(
                     "code:" + source["run_id"],
                     identity,
-                    "uses",
-                    "脚本输入",
+                    role,
+                    label,
                     source["artifact_name"],
                 )
             elif source["kind"] == "common_sample" and source["sample_ref"] in samples:
@@ -659,18 +654,24 @@ def _read(session, record, *, node_id=None, edge_id=None):
                     if source["weighting"] == "equal_language"
                     else "输入表中每个样本成员的权重相同"
                 )
-                edge(source["sample_ref"], identity, "uses", "脚本输入", reason)
+                ref = source["sample_ref"]
+                if source["weighting"] == "equal_language":
+                    weighted_ref = ref + ":equal_language"
+                    node(weighted_ref, "material", samples[ref]["title"] + "（每种语言等权）",
+                         f"{samples[ref]['count']} 组记录，{reason}", "saved", target=PathTarget(kind="common_sample", id=ref,
+                         sample_reading=SampleReading(weighting="equal_language")))
+                    ref = weighted_ref
+                edge(ref, identity, role, label, reason)
             elif source["kind"] in {"materials", "context", "sample"}:
                 for value in source["materials"] or []:
                     original = PathTarget(kind="code", id=run["id"])
                     edge(
-                        material(value, original), identity, "uses", "脚本输入",
+                        material(value, original), identity, role, label,
                         "运行时保存的材料版本",
                     )
 
-    from grammosaic.research.records import read_records
+    from grammosaic.research.memory_contracts import reading_status
 
-    entries = read_records(session, record)
     # Routine adoption changes and check receipts belong to judgment details.
     # Keep scientific revisions and checks that explicitly motivate further work.
     entries = [
@@ -686,12 +687,13 @@ def _read(session, record, *, node_id=None, edge_id=None):
         # Closure records explain a delivery; they do not supply another finding,
         # including older records stored under record_type=finding.
         role = "reason" if entry.record_type == "reason" or entry.closure_review else "finding"
+        status = "retired" if entry.action == "retire" else reading_status(entry)
         node(
             record_nodes[entry.id],
             "finding",
             entry.title or ("不再采用的判断" if entry.action == "retire" else "研究判断"),
             summary,
-            "retired" if entry.action == "retire" else entry.status,
+            status,
             role=role,
             created=entry.created_at,
             record_id=entry.id,
@@ -787,6 +789,15 @@ def _read(session, record, *, node_id=None, edge_id=None):
     def target_nodes(target):
         if target.kind == "code":
             ids = ["code:" + target.id]
+        elif target.kind == "common_sample":
+            ref = target.id
+            if target.sample_reading and target.sample_reading.weighting == "equal_language" and ref in samples:
+                ref += ":equal_language"
+                if ref not in nodes:
+                    node(ref, "material", "共同样本（每种语言等权）", "每种语言的总权重相同", "saved",
+                         target=PathTarget(kind="common_sample", id=target.id,
+                                           sample_reading=SampleReading(weighting="equal_language")))
+            ids = [ref]
         elif target.kind == "visualization":
             ids = ["visualization:" + target.id]
         elif target.kind == "result":
@@ -815,7 +826,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
         explicit = next(
             (
                 target
-                for target in [*entry.targets, *entry.evidence_objects]
+                for target in [*entry.evidence_objects, *entry.targets]
                 if target.kind == "common_sample" or (
                     target.kind in {"code", "visualization", "report", "job"} and target_nodes(target)
                 )
@@ -832,7 +843,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
                 explicit = selections[0]
         primary = (
             PathTarget(kind=explicit.kind, id=explicit.id, artifact_name=explicit.artifact_name,
-                       selection_ids=explicit.selection_ids, row_indices=explicit.row_indices)
+                       selection_ids=explicit.selection_ids, row_indices=explicit.row_indices, **explicit.part())
             if explicit
             else next((nodes[target]["target"] for target in targets if nodes[target]["target"]), None)
         )
@@ -846,15 +857,20 @@ def _read(session, record, *, node_id=None, edge_id=None):
                 primary = PathTarget(kind="task", id=entry.source_task)
         nodes[identity]["target"] = primary
         basis(identity, entry.evidence_refs)
+        cited = {work for obj in entry.evidence_objects for work in target_nodes(obj)}
+        by_receipt = set(filter(None, (referenced(ref) for ref in entry.evidence_refs)))
+        for work in sorted(cited - by_receipt):
+            edge(work, identity, "basis", "引用依据", "判断引用的原件")
+        cited.update(by_receipt)
         motivated = {work for target in entry.motivates for work in target_nodes(target)}
         for target in targets:
-            if target in motivated:
+            if target in motivated or target in cited:
                 continue  # The subject of a reason is not evidence for its own motivation.
             edge(
                 target,
                 identity,
-                "basis",
-                "关联原工作",
+                "discusses",
+                "讨论对象",
                 entry.summary or entry.title or "研究记录明确关联的对象",
             )
         for related in entry.related_record_ids:

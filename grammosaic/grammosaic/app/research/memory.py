@@ -221,6 +221,8 @@ class HostMemoryService:
                     raise ConflictError(
                         "Memory entry was already superseded; correct the latest entry"
                     )
+                if prior.question_uses:
+                    raise ConflictError("请在相应研究问题中修订判断，其他问题可以保留各自的解释。")
                 self._source(session, research_id, prior)
             if not body.text.strip():
                 raise ConflictError("A correction or reason is required")
@@ -284,6 +286,8 @@ class HostMemoryService:
                 content=body.text.strip(),
                 bindings=prior.bindings if prior else [],
                 basis=prior.basis if prior else "researcher_decision",
+                scope_basis=prior.scope_basis if prior else "unspecified",
+                evidence_scope=prior.evidence_scope if prior else None,
                 qualification=prior.qualification if prior else None,
                 limitations=prior.limitations if prior else [],
                 title=prior.title if prior else "专业指导",

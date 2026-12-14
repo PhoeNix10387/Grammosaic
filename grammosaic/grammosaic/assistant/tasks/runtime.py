@@ -41,9 +41,8 @@ from grammosaic.assistant.tools.types import supports_read
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from grammosaic.config import ResourceConfig
 from grammosaic.errors import ConflictError
-from grammosaic.platform.codex_cli import CodexSol, ContinuousCodexSol
-from grammosaic.platform.deepseek import MODEL_INPUT_LIMIT_MESSAGE, DeepSeekClient
-
+from grammosaic.platform.codex_cli import REASONING_EFFORT, CodexClient, ContinuousCodexClient
+from grammosaic.platform.model_requests import MODEL_INPUT_LIMIT_MESSAGE
 
 RESEARCH_TASK_WORKERS = 4
 
@@ -53,8 +52,8 @@ class AssistantRuntime:
         self.store = TaskStore(service, config)
         self.usage = self.store.usage
         self.config = config
-        self.client_factory = client_factory if client_factory is not None else ContinuousCodexSol
-        if isinstance(self.client_factory, type) and issubclass(self.client_factory, CodexSol):
+        self.client_factory = client_factory if client_factory is not None else ContinuousCodexClient
+        if isinstance(self.client_factory, type) and issubclass(self.client_factory, CodexClient):
             self.usage.provider = "codex"
         self.pool = ThreadPoolExecutor(max_workers=RESEARCH_TASK_WORKERS, thread_name_prefix="research-task")
         self.gpu = threading.Lock()
@@ -171,6 +170,8 @@ class AssistantRuntime:
             return task_output(question) if question is not None else None
 
     def _serve_waiting_questions(self, owner, research_id, tools, ctx, question, *, fit_reader):
+        from grammosaic.assistant.tasks.interjections import take_reply
+
         exchanges = []
         link = {"task_id": ctx.task_id, "generation": ctx.task_generation}
         while question:
@@ -179,14 +180,30 @@ class AssistantRuntime:
                     break
             self._execute(owner, research_id, question, owns_slot=True)
             tools.check(ctx)
-            saved = self.store.get(owner, research_id, question["id"])
-            result = saved.get("result") or {}
-            exchanges.append({
-                "task_id": saved["id"], "question": question["question"],
-                "status": saved["status"], "reply": result.get("text") or result.get("question"),
-            })
+            exchange = take_reply(self.store, research_id, link, question)
+            if exchange:
+                exchanges.append(exchange)
+            tools.check(ctx)
             question = self._next_question(owner, research_id, link, fit_reader=fit_reader)
         return exchanges
+
+    def _save_result(self, tools, ctx, output, *, offer_repair=False):
+        tools.check(ctx)
+        return self.store.write(
+            ctx.task_id,
+            ctx.task_generation,
+            "result",
+            TaskResult.model_validate(output).model_dump(),
+            status=(
+                "waiting_for_input"
+                if output.get("status") == "needs_clarification"
+                else "succeeded"
+            ),
+            explained_fit=ctx.explained_fit,
+            reply_direction=ctx.reply_direction,
+            issued=ctx.results,
+            offer_repair=offer_repair,
+        )
 
     def _work(self, owner, research_id, row):
         generation = row["generation"]
@@ -203,7 +220,12 @@ class AssistantRuntime:
         ):
             return
         try:
-            tools = DurableTools(self, row, generation, emit)
+            # Retry and recovery can reuse an old scientific input. The permission
+            # for a new execution always comes from the current research instead.
+            current = self.store.service.get(owner, research_id)
+            tools = DurableTools(
+                self, row, generation, emit, allow_web=current.get("web_search_enabled") is True
+            )
         except Exception as exc:
             self.store.write(
                 row["id"],
@@ -301,7 +323,7 @@ class AssistantRuntime:
                 return
         from sqlalchemy import select, text
 
-        from grammosaic.app.storage import EventRow, ReceiptRecord, PROPOSAL_START_FILTER
+        from grammosaic.app.storage import PROPOSAL_START_FILTER, EventRow, ReceiptRecord
 
         with self.store.database.session() as session:
             for event in session.scalars(
@@ -367,7 +389,6 @@ class AssistantRuntime:
                     )
             # Direction and guidance are live shared content, alongside delegations.
             # Keep actual task inputs frozen; never rebind scientific results here.
-            current = tools.service.get(owner, research_id)
             for field in ("question", "goal_origin", "requirements", "delegations", "version"):
                 ctx.research[field] = current.get(field)
             if overview_target:
@@ -377,22 +398,8 @@ class AssistantRuntime:
             if comparison_group:
                 row = {**row, "comparison_delivery": comparison_group}
             output = asyncio.run(self._assist(tools, ctx, row, emit))
-            status = (
-                "waiting_for_input"
-                if output.get("status") == "needs_clarification"
-                else "succeeded"
-            )
-            tools.check(ctx)
-            output = TaskResult.model_validate(output).model_dump()
-            self.store.write(
-                row["id"],
-                generation,
-                "result",
-                output,
-                status=status,
-                explained_fit=ctx.explained_fit,
-                issued=ctx.results,
-            )
+            if output is not None:  # A direction may already have been delivered in the live thread.
+                self._save_result(tools, ctx, output)
         except ResearchThreadClaimRejected:
             # An invalid or duplicate executor cannot end another executor's attempt.
             return
@@ -469,19 +476,20 @@ class AssistantRuntime:
 
             after_turn(self, owner, research_id, row["id"], generation)
             if assistant.MULTI_AGENT_ENABLED and not row.get("worker"):
-                from grammosaic.assistant.tasks.worker_continuation import after_turn as worker_after_turn
+                from grammosaic.assistant.tasks.worker_continuation import (
+                    after_turn as worker_after_turn,
+                )
 
                 worker_after_turn(self, owner, research_id, row["id"], generation)
 
     async def _assist(self, tools, ctx, row, emit):
         client = self.client_factory()
-        if isinstance(client, CodexSol):
+        if isinstance(client, CodexClient):
             client.codex_home = self.config.codex_home
-        if getattr(client, "client", None):
-            client.client = client.client.with_options(max_retries=0)
+            client.native_web = tools.web_provider == "codex"
         logged = LoggedClient(
             client, emit, ctx.cancelled,
-            usage=self.usage if isinstance(client, (CodexSol, DeepSeekClient)) else None,
+            usage=self.usage if getattr(client, "metered", False) is True else None,
             research_id=ctx.research_id,
         )
         try:
@@ -939,11 +947,9 @@ class AssistantRuntime:
             if not row.get("worker") and not comparison_group:
                 frame["source_access"] = {
                     "provider_web_tools": bool(getattr(client, "native_web", False)),
-                    "standalone_web_tools": sorted({"web.search", "web.fetch"} & allowed),
+                    **({"save_public_text": "web.fetch"} if "web.fetch" in allowed else {}),
                     "code_network": False,
-                    "reading": "Use the declared source capabilities directly. When external access is unavailable, "
-                    "use saved readings rather than probing domains from code. Request an upload only when the missing source is necessary and the researcher can provide it.",
-                    "local_sources": "Uploaded files and installed literature. Use known source identifiers before broader searches.",
+                    "local_sources": "Library, uploads and saved readings (evidence.sources).",
                 }
             if requirements.requested_output == "report":
                 frame["requested_output"] = "Publish a research report in the workbench and hand it over in chat."
@@ -1103,6 +1109,25 @@ class AssistantRuntime:
             )
             driver.handles.register_history(history)
             frame = driver.handles.encode(frame)
+
+            def reply(result):
+                return {
+                    **{key: value for key, value in result.items() if key in TaskResult.model_fields},
+                    "sources": [
+                        source for value in ctx.results.values() if (source := located_source(value))
+                    ],
+                    "proposals": [
+                        value["data"]["value"]
+                        for value in ctx.results.values()
+                        if value["tool"] == "workspace.proposal.create" and value.get("status") == "ok"
+                    ],
+                    "fit_executed": False,
+                }
+
+            if not overview:
+                driver.save_direction = lambda result: self._save_result(
+                    tools, ctx, reply(result), offer_repair=True
+                )
             result = await driver.run(
                 logged,
                 frame,
@@ -1125,8 +1150,10 @@ class AssistantRuntime:
                     }
                     for item in history
                 ],
-                thinking=self.config.assistant_reasoning_effort,
+                thinking=REASONING_EFFORT,
             )
+            if result is None:
+                return None
             if overview:
                 from grammosaic.assistant.tasks.preparation_overview import refresh_overview
 
@@ -1158,18 +1185,7 @@ class AssistantRuntime:
                     "delivery": delivery,
                     "fit_executed": False,
                 }
-            return {
-                **{key: value for key, value in result.items() if key in TaskResult.model_fields},
-                "sources": [
-                    source for value in ctx.results.values() if (source := located_source(value))
-                ],
-                "proposals": [
-                    value["data"]["value"]
-                    for value in ctx.results.values()
-                    if value["tool"] == "workspace.proposal.create" and value.get("status") == "ok"
-                ],
-                "fit_executed": False,
-            }
+            return reply(result)
         finally:
             await client.close()
 
@@ -1216,7 +1232,7 @@ class AssistantRuntime:
             logged,
             driver.handles.encode(frame),
             history=[],
-            thinking=self.config.assistant_reasoning_effort,
+            thinking=REASONING_EFFORT,
         )
         if scope.get("review") and result.get("disposition") != "blocked":
             initial = result["worker_output"]
@@ -1278,7 +1294,7 @@ class AssistantRuntime:
                 logged,
                 driver.handles.encode(frame),
                 history=[],
-                thinking=self.config.assistant_reasoning_effort,
+                thinking=REASONING_EFFORT,
             )
             documents = {item["report_id"] for item in current_author["documents"]}
             read_documents = {

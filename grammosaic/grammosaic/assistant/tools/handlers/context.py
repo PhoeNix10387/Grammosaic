@@ -7,7 +7,7 @@ from grammosaic.assistant.tasks.context import model_research_state, research_co
 
 def memory_discussion_target(references):
     """Use only a unique captured numerical target, never the current browser view."""
-    from grammosaic.assistant.tasks.interpretation_memory import BINDING_FIELDS, binding_issues
+    from grammosaic.research.interpretation_memory import BINDING_FIELDS, binding_issues
 
     targets = []
     for reference in references:

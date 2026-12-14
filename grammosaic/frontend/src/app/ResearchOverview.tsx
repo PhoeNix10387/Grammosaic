@@ -1,19 +1,63 @@
-import { useState } from "react";
-import type { PathNode, PathTarget, ReportDelivery, workspaceApi } from "../shared/api/workspace";
+import { WebReadings } from "../features/evidence/WebReadings";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import type {
+  LiteratureMaterial,
+  PathNode,
+  PathTarget,
+  ReportDelivery,
+  ResearchAnalysis,
+  workspaceApi,
+} from "../shared/api/workspace";
+import type { CodeRunSummary } from "../shared/api/code";
 import { Icon } from "../shared/Icon";
-import { ResearchDelivery } from "../features/report/ResearchDelivery";
-import { EvidenceLinks } from "../features/research-history/ResearchQuestionPath";
+import {
+  GraphDirectory,
+  graphDirectory,
+  type DirectoryPlace,
+  type Section,
+} from "../features/research-history/GraphDirectory";
+import { InquiryMap, type InquiryFocus } from "../features/research-history/InquiryMap";
+import type { GraphChange } from "../features/research-history/graphChanges";
+import type { GraphReader } from "../features/research-history/useResearchGraph";
+import { capturePosition, restorePosition } from "../features/research-history/readingPosition";
 import type { HistorySelection } from "../features/research-history/researchHistoryProjection";
 import "./research-overview.css";
 
 type Catalog = Awaited<ReturnType<typeof workspaceApi.activityWork>>;
 
+export function graphOverview(catalog?: Catalog) {
+  const inquiry = catalog?.inquiry;
+  return inquiry &&
+    (inquiry.items.length ||
+      inquiry.analyses.length ||
+      inquiry.reports?.length ||
+      inquiry.interest ||
+      inquiry.findings?.length ||
+      catalog.activities.length)
+    ? inquiry
+    : undefined;
+}
+
 type Props = {
   question: string;
+  literature?: LiteratureMaterial[];
+  workPages?: React.ReactNode;
+  toolbarHome?: HTMLDivElement | null;
+  research?: string;
+  runs?: CodeRunSummary[];
+  version?: string;
+  onJudgmentSaved?: () => void;
   catalog?: Catalog;
+  inquiryFocus: InquiryFocus;
+  reader: GraphReader;
+  changes?: GraphChange[];
+  onEdit: (id: string) => void;
   delivery?: ReportDelivery | null;
   error: string;
   retry: () => void;
+  analyses?: ResearchAnalysis[];
+  drafts?: { count: number; content: React.ReactNode };
+  onDirectoryChange?: (open: boolean) => void;
   onHistory: (place: HistorySelection) => void;
   onEvidence: (node: PathNode) => void;
   onOpen: (target: PathTarget) => void;
@@ -21,95 +65,174 @@ type Props = {
   onDiscussion?: () => void;
 };
 
-export function ResearchOverview({ question, catalog, delivery, error, retry, onHistory, onEvidence, onOpen, onResume, onDiscussion }: Props) {
-  const [expanded, setExpanded] = useState(false);
-  const path = catalog?.research_path;
-  const prompt = path?.question?.trim() || question;
-  const findings = path?.findings ?? [];
-  const pending = Object.entries(path?.pending_judgments ?? {});
-  const activities = [...(catalog?.activities ?? [])].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
-  const reports = catalog?.items.filter(item => item.target.kind === "report") ?? [];
-  const analyses = catalog?.items.filter(item => item.target.kind === "analysis") ?? [];
-  const read = (id: string) => onHistory({ source: { kind: "record", id } });
-  const hasJudgment = !!(findings.length || pending.length);
-  const recent = <section aria-label="近期研究活动">
-    {activities.length > 0 && <>
-      <h2>近期活动</h2>
-      {activities.slice(0, 4).map(item => <button key={item.id} className="overview-link"
-        onClick={() => onHistory({ activity_id: item.id })}>
-        <span>{item.title || item.question}</span><Icon name="arrow-right" size={15} />
-      </button>)}
-    </>}
-    <button className="overview-link" onClick={() => onHistory({})}>
-      <Icon name="history" size={16} />查看研究历程
-    </button>
-    <button className="overview-link" onClick={() => onHistory({ chronological: true })}>
-      <Icon name="chat" size={16} />按时间查原话
-    </button>
-  </section>;
-  return <section className="research-overview" aria-label="研究概况">
-    <div className="overview-sheet">
-      <header>
-        <div className="frontispiece-label">研究问题</div>
-        <h1>{prompt.length > 160 && !expanded ? prompt.slice(0, 160) + "…" : prompt}</h1>
-        {prompt.length > 160 && <button className="text-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? "收起问题" : "展开完整问题"}
-        </button>}
-      </header>
-      {delivery && <ResearchDelivery value={delivery} onOpen={onOpen} />}
-      {error && <p role="alert">未能更新研究概况。{error} <button className="text-button" onClick={retry}>重试</button></p>}
-      <div className="overview-columns">
-        <div className="overview-main">
-          {findings.length > 0 && <section aria-label="当前判断">
-            <h2>当前判断</h2>
-            {findings.map((finding, index) => <article key={finding.id}>
-              <h3><button onClick={() => read(finding.id)}>
-                <span className="overview-number" aria-hidden>{String(index + 1).padStart(2, "0")}</span>
-                <span>{finding.judgment_kind === "hypothesis" && <small>待检验的假设</small>}{finding.title}</span>
-              </button></h3>
-              {finding.summary && finding.summary !== finding.title && <p>{finding.summary}</p>}
-              {finding.qualification && <p className="overview-qualification">{finding.qualification}</p>}
-              <div className="overview-foot">
-                <EvidenceLinks evidence={finding.evidence} onOpen={onEvidence} />
-                <button className="text-button" onClick={() => read(finding.id)}>阅读判断与限定 <Icon name="arrow-right" size={14} /></button>
-                {activities.filter(item => finding.activity_ids.includes(item.id)).map(item =>
-                  <button key={item.id} className="text-button" onClick={() => onHistory({ activity_id: item.id })}>
-                    <Icon name="history" size={14} />{item.title}
-                  </button>)}
-              </div>
-            </article>)}
-          </section>}
-          {pending.length > 0 && <section aria-label="待复核判断">
-            <h2>待复核判断</h2>
-            {pending.map(([id, title]) => <button key={id} className="overview-link" onClick={() => read(id)}>
-              <span>{title}</span><Icon name="arrow-right" size={15} />
-            </button>)}
-          </section>}
-          {!hasJudgment && analyses.length > 0 && <section aria-label="已有分析">
-            <h2>已有分析</h2>
-            {analyses.slice(0, 4).map(item => <button className="overview-link" key={item.target.id}
-              onClick={() => onOpen(item.target)}>
-              <span>{item.title}</span><Icon name="arrow-right" size={15} />
-            </button>)}
-          </section>}
-          {!hasJudgment && recent}
-        </div>
-        <aside aria-label="继续研究">
-          {(onResume || onDiscussion || (!delivery && reports.length > 0)) && <section>
-            <h2>继续研究</h2>
-            {onResume && <button className="overview-link" onClick={onResume}>
-              <Icon name="chart" size={16} />打开最近成果
-            </button>}
-            {onDiscussion && <button className="overview-link" onClick={onDiscussion}>
-              <Icon name="reply" size={16} />阅读助手回复
-            </button>}
-            {!delivery && reports.slice(0, 2).map(report => <button className="overview-link" key={report.target.id} onClick={() => onOpen(report.target)}>
-              <Icon name="book" size={16} /><span><small>已保存的报告</small>{report.title}</span>
-            </button>)}
-          </section>}
-          {hasJudgment && recent}
-        </aside>
-      </div>
-    </div>
-  </section>;
+export function ResearchOverview({
+  question,
+  literature,
+  workPages,
+  toolbarHome,
+  research,
+  runs,
+  version,
+  onJudgmentSaved,
+  catalog,
+  inquiryFocus,
+  reader,
+  changes,
+  onEdit,
+  delivery,
+  error,
+  retry,
+  onHistory,
+  analyses,
+  drafts,
+  onDirectoryChange,
+  onEvidence,
+  onOpen,
+  onResume,
+  onDiscussion,
+}: Props) {
+  const directory = useMemo(
+    () => graphDirectory(catalog, delivery, analyses, drafts?.count),
+    [catalog, delivery, analyses, drafts?.count],
+  );
+  const [place, setPlace] = useState(reader.directory);
+  const inquiry = graphOverview(catalog);
+  const initialSection = directory.available[0];
+  const section = place && directory.available.includes(place.section) ? place.section : initialSection;
+  // Saved pages can arrive before the graph. A partial catalogue must not
+  // select the directory on behalf of someone opening a question.
+  const showingDirectory = !!section && (!!place || (!inquiry && !!(catalog || error)));
+  useLayoutEffect(() => {
+    onDirectoryChange?.(showingDirectory);
+    return () => onDirectoryChange?.(false);
+  }, [showingDirectory, onDirectoryChange]);
+  const current = showingDirectory ? (place?.section === section ? place : { section }) : undefined;
+  const read = (section: Section) => setPlace({ section });
+  const totals = directory.counts;
+  const shortcut = (key: Section, label: string) =>
+    totals[key] ? (
+      <button type="button" data-evidence={key} onClick={() => read(key)}>
+        <Icon
+          name={key === "activities" ? "history" : key === "unassigned" ? "chart" : "overview"}
+          size={15}
+        />
+        {label}
+        <span className="graph-count">{totals[key]}</span>
+      </button>
+    ) : null;
+  const resume =
+    onResume && !initialSection ? (
+      <button type="button" onClick={onResume}>
+        <Icon name="undock" size={15} />
+        打开最近成果
+      </button>
+    ) : null;
+  return (
+    <ReadingSurface key={current?.section ?? "map"} reader={reader} directory={current}>
+      {error && (
+        <p role="alert">
+          未能更新研究图。{error}{" "}
+          <button className="text-button" onClick={retry}>
+            重试
+          </button>
+        </p>
+      )}
+      {current && workPages}
+      {current ? (
+        <GraphDirectory
+          directory={directory}
+          drafts={drafts?.content}
+          place={current}
+          runs={runs}
+          research={research}
+          catalog={catalog}
+          delivery={delivery}
+          onEvidence={onEvidence}
+          onOpen={onOpen}
+          onHistory={onHistory}
+          onResume={onResume}
+          onDiscussion={onDiscussion}
+          back={inquiry ? () => setPlace(undefined) : undefined}
+          navigate={setPlace}
+        />
+      ) : inquiry ? (
+        <InquiryMap
+          toolbarHome={toolbarHome}
+          changes={changes}
+          workPages={workPages}
+          reader={reader}
+          onEdit={onEdit}
+          overview={inquiry}
+          research={research}
+          version={version}
+          onJudgmentSaved={onJudgmentSaved}
+          selected={inquiryFocus.questionId}
+          explicit={inquiryFocus.explicit}
+          reset={inquiryFocus.reset}
+          onSelect={inquiryFocus.select}
+          onOpen={onEvidence}
+          directory={
+            initialSection && (
+              <button
+                type="button"
+                className="graph-contents"
+                data-evidence="directory"
+                onClick={() => read(initialSection)}
+              >
+                <Icon name="folder" size={16} />
+                成果目录
+              </button>
+            )
+          }
+          shortcuts={
+            <>
+              {shortcut("unassigned", "未关联问题的分析")}
+              {shortcut("findings", "其他判断")}
+              {shortcut("activities", "研究活动")}
+              {research && <WebReadings research={research} literature={literature} version={version} />}
+              {resume}
+            </>
+          }
+        />
+      ) : (
+        <section className="graph-waiting">
+          <h1>{catalog?.research_path?.question || question}</h1>
+          {resume}
+        </section>
+      )}
+    </ReadingSurface>
+  );
+}
+
+// Capture the outgoing surface before its DOM, focus and expanded entries disappear.
+// Filtering the current section does not remount the reader.
+function ReadingSurface({
+  reader,
+  directory,
+  children,
+}: {
+  reader: GraphReader;
+  directory?: DirectoryPlace;
+  children: React.ReactNode;
+}) {
+  const page = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    reader.directory = directory;
+  }, [reader, directory]);
+  useLayoutEffect(() => {
+    const view = page.current!;
+    const saved = reader.directory ? reader.directory.position : reader.position;
+    const cancel = saved && restorePosition(view, saved);
+    return () => {
+      cancel?.();
+      const position = capturePosition(view);
+      if (reader.directory) reader.directory.position = position;
+      else reader.position = position;
+    };
+  }, [reader]);
+  return (
+    <section ref={page} className="research-overview" aria-label="研究概况">
+      {children}
+    </section>
+  );
 }

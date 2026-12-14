@@ -43,7 +43,7 @@ import type { ResearchAnalysis } from "../shared/api/workspace";
 import type { ReadingPosition } from "../features/sources/evidenceNavigation";
 
 function selectWorkPage(title: string) {
-  if (title === "研究历程") {
+  if (title === "研究记录") {
     openHistory();
     return;
   }
@@ -67,17 +67,17 @@ function selectWorkPage(title: string) {
 }
 
 function historyToggle() {
-  return screen.getByRole("button", { name: "研究历程" });
+  return screen.getByRole("button", { name: "研究记录" });
 }
 
 function openHistory() {
   const trigger = historyToggle();
   if (trigger.getAttribute("aria-expanded") === "false") fireEvent.click(trigger);
-  return within(screen.getByRole("dialog", { name: "研究历程" }));
+  return within(screen.getByRole("dialog", { name: "研究记录" }));
 }
 
 function closeHistory() {
-  const dialog = screen.queryByRole("dialog", { name: "研究历程" });
+  const dialog = screen.queryByRole("dialog", { name: /^研究(记录|判断|活动)$/ });
   if (dialog) fireEvent.click(within(dialog).getByRole("button", { name: "关闭窗口" }));
 }
 
@@ -91,8 +91,10 @@ it("keeps view save conflicts compact while retaining the content editing decisi
     />,
   );
   expect(
-    screen.getByText("浏览位置暂未保存；当前图形与选择已保留。"),
+    screen.getByText(/浏览位置有冲突。当前图形与选择已保留/),
   ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "使用当前浏览位置" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
   expect(screen.queryByRole("button", { name: "查看服务器版本" })).toBeNull();
   expect(
     screen.queryByRole("button", { name: "使用当前编辑重新提交" }),
@@ -106,6 +108,7 @@ it("keeps view save conflicts compact while retaining the content editing decisi
     />,
   );
   expect(screen.getByRole("button", { name: "查看服务器版本" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "重试保存" })).toBeNull();
   expect(
     screen.getByRole("button", { name: "使用当前编辑重新提交" }),
   ).toBeTruthy();
@@ -168,17 +171,13 @@ vi.mock("../features/research-history/ResearchHistoryView", () => ({
   ResearchHistoryView: ({
     catalog,
     selection,
-    arrival,
-    directory,
-    onOpenLatest,
+    replyKey,
     onSelect,
     onOpen,
     onOpenFinding,
   }: {
     catalog?: Awaited<ReturnType<typeof workspaceApi.activityWork>>;
-    directory?: React.ReactNode;
-    onOpenLatest?: () => void;
-    arrival?: { key: string; activity: string };
+    replyKey?: string;
     selection?: { activity_id?: string | null; source?: {kind: "message"; id: string} | null };
     onSelect: (selection: {
       activity_id?: string | null;
@@ -190,10 +189,8 @@ vi.mock("../features/research-history/ResearchHistoryView", () => ({
     const path = catalog && state.navigationFixture;
     state.openFinding = onOpenFinding;
     return (
-    <div aria-label="研究历程路由">
-      {directory}
-      {onOpenLatest && <button onClick={onOpenLatest}>前往最新进展页面</button>}
-      <output aria-label="本轮推进">{arrival?.activity}</output>
+    <div aria-label="研究记录路由">
+      <output aria-label="记录的回复版本">{replyKey}</output>
       <output aria-label="历程当前选择">
         {JSON.stringify(selection ?? {})}
       </output>
@@ -480,6 +477,8 @@ vi.mock("../features/analysis/Relationships", () => ({
 vi.mock("../features/assistant/Assistant", async (original) => ({
   ...(await original<typeof import("../features/assistant/Assistant")>()),
   Assistant: ({
+    inquiryAtSend,
+    onOpenDirection,
     references,
     addReference,
     onResumePosition,
@@ -488,6 +487,8 @@ vi.mock("../features/assistant/Assistant", async (original) => ({
     onComposeEdit,
     attachmentRequest,
   }: {
+    inquiryAtSend?: string;
+    onOpenDirection: (id: string) => void;
     requestedTask?: { id: string; questionId?: string };
     attachmentRequest?: ResearchAttachment;
     onComposeEdit?: () => void;
@@ -507,6 +508,8 @@ vi.mock("../features/assistant/Assistant", async (original) => ({
           if (value?.researchId === "r") value.references.forEach(addReference);
         }}
       >
+        <output aria-label="提问所属问题">{inquiryAtSend}</output>
+        <button onClick={() => onOpenDirection("question-a")}>从回复定位第一个问题</button>
         <button
           onClick={() =>
             onResumePosition({
@@ -649,14 +652,14 @@ it("opens research history independently of the active tab and retains its discu
   state.navigationFixture = pathFixture();
   render(<View initialContext={{ center: "analysis", active_analysis_id: "a" }} />);
   expect(historyToggle().getAttribute("aria-expanded")).toBe("false");
-  expect(screen.queryByRole("region", { name: "研究历程" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "研究记录" })).toBeNull();
   openHistory();
   expect(historyToggle().getAttribute("aria-expanded")).toBe("true");
   await screen.findByRole("button", { name: "选择原方法" });
   expect(screen.queryByRole("button", { name: "收起研究路径" })).toBeNull();
   expect(
     JSON.parse(screen.getByLabelText("窗口讨论对象").textContent!),
-  ).toEqual({ kind: "research_path" });
+  ).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "选择原方法" }));
   expect(
     JSON.parse(screen.getByLabelText("窗口讨论对象").textContent!),
@@ -668,12 +671,78 @@ it("opens research history independently of the active tab and retains its discu
   closeHistory();
   expect(historyToggle().getAttribute("aria-expanded")).toBe("false");
   expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "研究历程" })).toBeTruthy();
-  selectWorkPage("研究历程");
+  expect(screen.getByRole("button", { name: "研究记录" })).toBeTruthy();
+  selectWorkPage("研究记录");
   expect(
     JSON.parse(screen.getByLabelText("历程当前选择").textContent!),
   ).toEqual({ activity_id: "saved-activity", source: {kind: "message", id: "12"} });
   expect(state.stop).not.toHaveBeenCalled();
+});
+
+it("retains the explicit graph question through records, evidence and back, and locates reply links on the home page", async () => {
+  state.navigationFixture = pathFixture();
+  state.catalog.mockResolvedValue({
+    activities: [], analyses: [], items: [],
+    inquiry: {
+      title: "名词的性", interest: { text: "原始问题" }, measurements: [],
+      items: ["question-a", "question-b"].map((id, i) => ({
+        id, version: 1, updated_at: "2026-12-13T00:00:00Z", origin: { actor: "user" as const },
+        content: { kind: "question" as const, text: i ? "语系收录是否不均？" : "哪些语言区分性别？",
+          uses: [{ analysis_id: "a", purpose: i ? "语系内比较" : "逐语言对照" }] },
+      })),
+      analyses: [{ id: "a", title: "同一批语言", tables: [] }],
+    },
+  });
+  render(<View />);
+  const question = () => screen.getByLabelText("提问所属问题").textContent;
+  const home = await screen.findByRole("region", { name: "研究概况" });
+  expect(question()).toBe("");
+  fireEvent.click(within(home).getByText("语系收录是否不均？"));
+  fireEvent.click(within(home).getByText("原始提问"));
+  fireEvent.click(within(home).getByText("收起发现"));
+  fireEvent.click(screen.getByRole("button", {name:"专注画布"}));
+  const toolbar = screen.getByRole("group", {name:"研究图工具"});
+  expect(toolbar.closest(".study-bar")).toBeTruthy();
+  expect(within(toolbar).getByText("展开发现")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:"退出沉浸"}));
+  expect(within(home).getByText("展开发现")).toBeTruthy();
+  home.scrollTop = 138;
+  const records = openHistory();
+  expect(JSON.parse(records.getByLabelText("历程当前选择").textContent!)).toEqual({});
+  closeHistory();
+  expect(home.scrollTop).toBe(138);
+  expect(question()).toBe("question-b");
+  selectWorkPage("保存分析");
+  expect(question()).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "研究图" }));
+  const back = screen.getByRole("region", { name: "研究概况" });
+  expect(back.scrollTop).toBe(138);
+  expect(within(back).getByText("收起原话")).toBeTruthy();
+  expect(within(back).getByText("展开发现")).toBeTruthy();
+  expect(question()).toBe("question-b");
+  fireEvent.click(within(back).getByText("同一批语言"));
+  fireEvent.click(screen.getByText("打开完整分析"));
+  expect(question()).toBe("");
+  expect(screen.getByRole("button", { name: "返回研究图" })).toBeTruthy();
+  const index = openHistory();
+  fireEvent.click(index.getByRole("button", { name: "选择采用原方法" }));
+  fireEvent.click(index.getByRole("button", { name: "打开原方法" }));
+  expect(screen.queryByRole("button", { name: "返回研究图" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "返回研究记录" }));
+  expect(JSON.parse(screen.getByLabelText("历程当前选择").textContent!).source.id).toBe("12");
+  closeHistory();
+  fireEvent.click(screen.getByRole("button", { name: "研究图" }));
+  expect(screen.getByText("打开完整分析")).toBeTruthy();
+  expect(question()).toBe("question-b");
+  openHistory();
+  fireEvent.click(screen.getByText("从回复定位第一个问题"));
+  expect(screen.queryByRole("dialog", { name: "研究记录" })).toBeNull();
+  expect(screen.queryByText("打开完整分析")).toBeNull();
+  expect(question()).toBe("question-a");
+  expect(screen.getByText("逐语言对照")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "回到全图" }));
+  expect(question()).toBe("");
+  expect(state.catalog).toHaveBeenCalledTimes(1);
 });
 
 it("keeps explicit discussion attachments while a graph selection changes", async () => {
@@ -753,7 +822,7 @@ it.each(["原方法", "原运行", "原代码图", "原报告"])(
       ).toBe("path-report-id");
       fireEvent.click(within(report).getByRole("button", { name: "关闭窗口" }));
     }
-    selectWorkPage("研究历程");
+    selectWorkPage("研究记录");
     expect(
       JSON.parse(screen.getByLabelText("历程当前选择").textContent!),
     ).toEqual({ activity_id: "saved-activity", source: {kind: "message", id: "12"} });
@@ -767,6 +836,7 @@ it("reads a judgment, a linked activity and original messages from the overview 
   state.catalog.mockResolvedValue({
     activities: [{ id: "act", title: "核对抽样" } as Awaited<ReturnType<typeof workspaceApi.activityWork>>["activities"][number]],
     analyses: [], items: [],
+    inquiry: { title: "语序与介词", interest: { text: "原始问题" }, items: [], measurements: [], analyses: [] },
     research_path: {
       research_id: "r", question: "语序与介词",
       findings: [{ id: "judgment", title: "分组差异", summary: "观察值", question: "语序与介词",
@@ -779,7 +849,8 @@ it("reads a judgment, a linked activity and original messages from the overview 
   state.tasks = [working];
   state.navigationFixture = pathFixture();
   const view = render(<View initialContext={{ center: "overview" }} />);
-  const findings = within(await screen.findByRole("region", { name: "当前判断" }));
+  fireEvent.click(await screen.findByRole("button", { name: /其他判断/ }));
+  const findings = within(screen.getByRole("region", { name: "当前研究判断" }));
   expect(findings.getByText("只限该样本")).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "待复核判断" })).getByText("仍需确认")).toBeTruthy();
   const selection = () => JSON.parse(screen.getByLabelText("历程当前选择").textContent!);
@@ -788,9 +859,11 @@ it("reads a judgment, a linked activity and original messages from the overview 
   closeHistory();
   fireEvent.click(findings.getByText("核对抽样"));
   expect(selection()).toEqual({ activity_id: "act" });
+  expect(screen.getByRole("dialog", { name: "研究活动" })).toBeTruthy();
   closeHistory();
-  fireEvent.click(screen.getByText("按时间查原话"));
-  expect(selection()).toEqual({ chronological: true });
+  expect(screen.queryByText("查看研究记录")).toBeNull();
+  openHistory();
+  expect(selection()).toEqual({});
   fireEvent.click(await screen.findByRole("button", { name: "选择采用原方法" }));
   state.tasks = [{ ...working, status: "succeeded", primary_activity_id: "later" }];
   view.rerender(<View />);
@@ -814,15 +887,13 @@ it("lets someone read an existing analysis list before any judgment, even as the
   fireEvent.wheel(entry);
   state.tasks = [{ ...task, status: "succeeded" }];
   view.rerender(<View />);
-  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "研究记录" })).toBeNull();
   expect(screen.getByRole("button", { name: "查看新回复" })).toBeTruthy();
   fireEvent.click(entry);
   expect(await screen.findByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
 });
 
-it("opens and reopens the history overview from one catalog read", async () => {
-  const fullPath = vi.spyOn(workspaceApi, "path");
-  try {
+it("opens and reopens records from one catalog read", async () => {
     state.navigationFixture = pathFixture();
     render(<View initialContext={{ center: "overview" }} />);
     openHistory();
@@ -831,8 +902,6 @@ it("opens and reopens the history overview from one catalog read", async () => {
     openHistory();
     await screen.findByRole("button", { name: "选择原方法" });
     expect(state.catalog).toHaveBeenCalledTimes(1);
-    expect(fullPath).not.toHaveBeenCalled();
-  } finally { fullPath.mockRestore(); }
 });
 
 it("retries a failed research overview read without starting work", async () => {
@@ -1041,8 +1110,8 @@ it("opens exact scoped materials without a plan, restores reading, and ignores a
     object_keys: ["language:abcd1234"],
     reading: { view: "missing" },
   });
-  selectWorkPage("研究历程");
-  expect(discussion()).toMatchObject({ kind: "research_path" });
+  selectWorkPage("研究记录");
+  expect(discussion()).toBeNull();
   closeHistory();
   expect(discussion()).toMatchObject({
     kind: "exploration",
@@ -1264,17 +1333,51 @@ it("marks adopted bag objects without changing the edit target", () => {
   expect(screen.getByLabelText("编辑目标").textContent).toBe("p");
   expect(screen.queryByText("清除标记")).toBeNull();
 });
-it("does not pause following when opening the directory without choosing work", () => {
+it("keeps the visible question separate from the directory and records", async () => {
+  state.catalog.mockResolvedValue({
+    activities: [],
+    analyses: [],
+    items: [],
+    inquiry: {
+      interest: { text: "新的问题" },
+      analyses: [{ id: "a", title: "第一组分析", tables: [] }],
+      measurements: [],
+      items: [
+        {
+          id: "q",
+          version: 1,
+          updated_at: "2026-12-14",
+          origin: { actor: "user" },
+          content: {
+            kind: "question",
+            text: "语系分布如何？",
+            uses: [{ analysis_id: "a", purpose: "对照" }],
+          },
+        },
+      ],
+    },
+  });
   render(<View />);
-  const follow = screen.getByRole("button", { name: "跟随助手" });
-  const directory = openHistory().getByRole("button", { name: "打开工作目录" });
-  expect(follow.getAttribute("aria-pressed")).toBe("true");
-  fireEvent.pointerDown(directory);
-  fireEvent.click(directory);
-  const picker = screen.getByRole("dialog", { name: "已有工作" });
-  fireEvent.click(within(picker).getByRole("button", { name: "关闭窗口" }));
-  expect(follow.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(await screen.findByText("语系分布如何？"));
+  const target = () => screen.getByLabelText("提问所属问题").textContent;
+  expect(target()).toBe("q");
+  openHistory();
+  expect(target()).toBe("");
+  closeHistory();
+  expect(target()).toBe("q");
+  fireEvent.click(screen.getByRole("button", { name: "成果目录" }));
+  expect(target()).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "返回研究图" }));
+  expect(target()).toBe("q");
 });
+
+async function openDrafts() {
+  fireEvent.click(screen.getByRole("button", { name: "研究图" }));
+  const entry = await screen.findByRole("button", { name: /^(成果目录|加工草稿)/ });
+  fireEvent.click(entry);
+  if (entry.textContent?.includes("成果目录"))
+    fireEvent.click(screen.getByRole("button", { name: /^加工草稿/ }));
+}
 
 it("opens the shared settings for an agent's newly saved analysis when following", () => {
   state.tasks = [{
@@ -1321,7 +1424,7 @@ it("keeps the exploration number after a previous tab closes", () => {
   expect(screen.queryByRole("tab", { name: "变量探索 1" })).toBeNull();
 });
 
-it("opens distinct processing pages for exact observed inputs and restores a closed draft", () => {
+it("opens distinct processing pages for exact observed inputs and restores a closed draft", async () => {
   const second = material({ id: "grambank:GB002", sha256: "second" }, "变量二");
   const ids = [second.id, observedMaterial.id];
   render(
@@ -1393,8 +1496,7 @@ it("opens distinct processing pages for exact observed inputs and restores a clo
     draft: {},
   });
 
-  selectWorkPage("研究历程");
-  fireEvent.click(screen.getByRole("button", { name: "打开工作目录" }));
+  await openDrafts();
   const directory = screen.getByRole("region", { name: "材料加工草稿" });
   fireEvent.click(within(directory).getByRole("button", { name: joint }));
   expect(processingState(joint)).toMatchObject({
@@ -1432,7 +1534,7 @@ it("recovers only the saved trial's original processing inputs in method order",
   render(
     <View trial={trial} materials={[observedMaterial, second, unrelated]} />,
   );
-  fireEvent.click(openHistory().getByRole("button", { name: "打开工作目录" }));
+  await openDrafts();
   fireEvent.click(
     screen.getByRole("button", { name: "保存原输入并继续已有加工" }),
   );
@@ -1471,7 +1573,7 @@ it("saves all original draft materials including outputs outside its focus", asy
   const refresh = vi.fn(async () => {});
   state.saveTrialMaterials.mockResolvedValue({ materials: [observedMaterial] });
   render(<View trial={trial} studyOverrides={{ refresh }} />);
-  fireEvent.click(openHistory().getByRole("button", { name: "打开工作目录" }));
+  await openDrafts();
   fireEvent.click(
     screen.getByRole("button", { name: "将原草稿中的全部材料保存到材料架" }),
   );
@@ -1547,8 +1649,8 @@ it("restores plan activity and supports keyboard activity navigation", () => {
   expect(tab.getAttribute("aria-selected")).toBe("true");
   fireEvent.keyDown(tab, { key: "ArrowLeft" });
   expect(document.activeElement).toBe(tab);
-  selectWorkPage("研究历程");
-  expect(screen.getByRole("region", { name: "研究历程" })).toBeTruthy();
+  selectWorkPage("研究记录");
+  expect(screen.getByRole("region", { name: "研究记录" })).toBeTruthy();
   expect(tab.tabIndex).toBe(0);
   closeHistory();
   expect(tab.getAttribute("aria-selected")).toBe("true");
@@ -1556,15 +1658,15 @@ it("restores plan activity and supports keyboard activity navigation", () => {
 });
 it("keeps history in its own window and only actual analysis pages among the tabs", () => {
   render(<View />);
-  expect(screen.getByRole("button", { name: "研究历程" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "研究记录" })).toBeTruthy();
   expect(screen.queryByRole("tab", { name: "试验" })).toBeNull();
   expect(screen.queryByRole("tab", { name: "材料加工" })).toBeNull();
   expect(screen.queryByRole("tab", { name: "方案" })).toBeNull();
   expect(screen.queryByRole("tab", { name: "结果" })).toBeNull();
   expect(screen.getByRole("tab", { name: "保存分析" })).toBeTruthy();
-  expect(screen.queryByRole("region", { name: "研究历程" })).toBeNull();
-  const history = within(openHistory().getByRole("region", { name: "研究历程" }));
-  expect(history.getByRole("button", { name: "打开工作目录" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "研究记录" })).toBeNull();
+  const history = within(openHistory().getByRole("region", { name: "研究记录" }));
+  expect(history.queryByRole("region", { name: "成果目录" })).toBeNull();
   closeHistory();
   expect(screen.queryByRole("button", { name: "打开工作目录" })).toBeNull();
 });
@@ -1639,7 +1741,7 @@ const modelAnalysis: ResearchAnalysis = {
   visualization_ids: [],
 };
 
-it("closes the last active analysis and reopens it through existing work", () => {
+it("closes the last active analysis and reopens it through the graph directory", async () => {
   render(
     <View
       analyses={[modelAnalysis]}
@@ -1652,14 +1754,10 @@ it("closes the last active analysis and reopens it through existing work", () =>
   );
   fireEvent.click(screen.getByRole("button", { name: "收起保存分析" }));
   expect(screen.queryByRole("tab", { name: "保存分析" })).toBeNull();
-  expect(screen.queryByRole("region", { name: "研究历程" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "研究记录" })).toBeNull();
   expect(screen.queryByRole("button", { name: "开始模型分析" })).toBeNull();
-  fireEvent.click(openHistory().getByRole("button", { name: "打开工作目录" }));
-  fireEvent.click(
-    within(screen.getByRole("dialog", { name: "已有工作" })).getByRole(
-      "button", { name: /保存分析/ },
-    ),
-  );
+  const directory = await screen.findByRole("region",{name:"成果目录"});
+  fireEvent.click(within(directory).getByRole("button",{name:/保存分析/}));
   expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
 });
 
@@ -1669,7 +1767,7 @@ it("only offers expansion on the floating assistant", () => {
   expect(
     screen.getByRole("button", { name: /^(缩小|放大)阅读$/ }),
   ).toBeTruthy();
-  expect(within(screen.getByRole("complementary", {name: "研究助手"})).queryByRole("button", { name: "研究历程" })).toBeNull();
+  expect(within(screen.getByRole("complementary", {name: "研究助手"})).queryByRole("button", { name: "研究记录" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "右侧固定研究助手" }));
   expect(
     screen.queryByRole("button", { name: /^(缩小|放大)阅读$/ }),
@@ -1762,9 +1860,9 @@ it("does not select a newly saved agent analysis while the user reads or edits a
   expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
   expect(screen.getByRole("article", { name: "助手保存的方案" })).toBeTruthy();
   expect(screen.queryByRole("tab", { name: "开放代码分析" })).toBeNull();
-  selectWorkPage("研究历程");
+  selectWorkPage("研究记录");
   view.rerender(<View analyses={[modelAnalysis, codeAnalysis, secondModel]} />);
-  expect(screen.getByRole("region", { name: "研究历程" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "研究记录" })).toBeTruthy();
 });
 
 it("opens an exact code reference in its owning analysis and restores the separate original model reference", () => {
@@ -1841,7 +1939,7 @@ it("routes a finding to its frozen model result and its specifically named code 
     openHistory();
     act(() => state.openFinding!({ kind: "result", id: "original-result", input_id: "newer-input" }));
     expect(await screen.findByText("原分析结果缺少保存的输入或结果身份。")).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "研究历程" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "研究记录" })).toBeTruthy();
     expect(savedResult).not.toHaveBeenCalled();
     act(() => state.openFinding!({ kind: "result", id: "original-result" }));
     await waitFor(() => expect(state.resultRequests.get(modelAnalysis.id)).toMatchObject({
@@ -1857,7 +1955,7 @@ it("routes a finding to its frozen model result and its specifically named code 
     }));
     expect(savedIdentity).toHaveBeenCalledWith("r", "result", "original-result");
     expect(savedResult).toHaveBeenCalledWith("r", "original-result", "frozen-input", "frozen-result");
-    expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "研究记录" })).toBeNull();
     openHistory();
     act(() => state.openFinding!({
       kind: "code", id: "code-b", artifact_name: "residual_split_by_level.csv",
@@ -1889,7 +1987,7 @@ it("keeps the selected history relationship when opening a saved question in the
   const history = openHistory();
   fireEvent.click(await history.findByRole("button", { name: "选择采用原方法" }));
   fireEvent.click(history.getByRole("button", { name: "打开保存的问题" }));
-  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "研究记录" })).toBeNull();
   expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({
     id: "saved-task", questionId: "saved-question",
   });
@@ -2255,12 +2353,10 @@ it.each([false, true])(
       artifact_name: "main.view.json",
       selection_ids: ["original-group"],
     });
-    selectWorkPage("研究历程");
+    selectWorkPage("研究记录");
     expect(
       JSON.parse(screen.getByLabelText("窗口讨论对象").textContent!),
-    ).toEqual({
-      kind: "research_path",
-    });
+    ).toBeNull();
     closeHistory();
     expect(screen.getByRole("tabpanel", { name: "开放代码分析" })).toBeTruthy();
     expect(
@@ -2309,23 +2405,23 @@ it("keeps following while opening and resizing auxiliary panels, then pauses for
   expect(follow.getAttribute("aria-pressed")).toBe("false");
 });
 
-it("keeps following on the empty work surface and restores the current highlight on manual open", async () => {
+it("keeps following on the empty work surface and forwards the current reply key on manual open", async () => {
   const task = {
     id: "screen", research_id: "r", generation: 1, status: "running", references: [],
     created_at: "2026-10-24T06:00:00Z", updated_at: "2026-10-24T06:00:00Z",
     primary_activity_id: "availability", result: null,
   } as unknown as Task;
   state.tasks = [task];
-  const view = render(<View />);
+  const view = render(<View analyses={[]} />);
   const entry = screen.getByRole("heading", {name: "研究问题"});
   fireEvent.pointerDown(entry);
   fireEvent.click(entry);
   expect(screen.getByRole("button", {name: "跟随助手"}).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", {name: "跟随助手"}));
   state.tasks = [{...task, status: "succeeded"}];
-  view.rerender(<View />);
-  expect(await screen.findByRole("dialog", {name: "研究历程"})).toBeTruthy();
-  expect(screen.getByLabelText("本轮推进").textContent).toBe("availability");
+  view.rerender(<View analyses={[]} />);
+  expect(screen.queryByRole("dialog", {name: "研究记录"})).toBeNull();
+  expect(openHistory().getByLabelText("记录的回复版本").textContent).toBe("screen:1");
 });
 
 it("keeps following through work details, its assistant resize and the original discussion", async () => {
@@ -2460,26 +2556,18 @@ const deliveredReport: ReportDelivery = {
   },
   artifacts: [],
 };
-it("opens a saved final report from manually opened history without changing the active page", async () => {
+it("opens the saved report from the graph directory without replacing it with records",async()=>{
   state.delivery.mockResolvedValue(deliveredReport);
-  render(
-    <View
-      delegations={[deliveredMandate]}
-      initialContext={{ center: "analysis", active_analysis_id: "a" }}
-    />,
-  );
-  await waitFor(() => expect(state.delivery).toHaveBeenCalled());
-  expect(historyToggle().getAttribute("aria-expanded")).toBe("false");
-  expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
-  const history = openHistory();
-  fireEvent.click(await history.findByRole("button", { name: "前往最新进展页面" }));
+  render(<View delegations={[deliveredMandate]} initialContext={{center:"overview"}} />);
+  fireEvent.click(await screen.findByRole("button",{name:/^报告\s*1$/}));
+  fireEvent.click(await screen.findByRole("button",{name:"阅读研究报告"}));
   const dialog = await screen.findByRole("dialog", { name: "研究报告" });
-  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "研究记录" })).toBeNull();
   expect((await within(dialog).findByLabelText("原报告引用")).textContent).toBe(
     "exact-final",
   );
   fireEvent.click(within(dialog).getByRole("button", { name: "关闭窗口" }));
-  expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "成果目录" })).toBeTruthy();
 });
 it("keeps an old report reachable through history after a new research mandate starts", async () => {
   localStorage.setItem("grammosaic:following:r", "paused");
@@ -2489,7 +2577,7 @@ it("keeps an old report reachable through history after a new research mandate s
   await waitFor(() => expect(state.delivery).toHaveBeenCalled());
   expect(historyToggle().getAttribute("aria-expanded")).toBe("false");
   const history = openHistory();
-  await history.findByRole("button", { name: "前往最新进展页面" });
+  await history.findByRole("button", { name: "打开原报告" });
   view.rerender(
     <View
       delegations={[
@@ -2624,7 +2712,7 @@ it("opens processing and scope with the exploration's exact saved inputs", () =>
 });
 
 
-it("announces a newly completed discussion on its own activity once and respects paused reading", async () => {
+it("locates each completed discussion on manual open and keeps paused reading in place", async () => {
   const task = {
     id: "read-result", research_id: "r", generation: 1, status: "running",
     references: [], created_at: "2026-10-24T06:00:00Z", updated_at: "2026-10-24T06:00:00Z",
@@ -2635,30 +2723,30 @@ it("announces a newly completed discussion on its own activity once and respects
   expect(screen.getByRole("tabpanel", {name: "保存分析"})).toBeTruthy();
   state.tasks = [{...task, status: "succeeded"}];
   view.rerender(<View />);
-  await screen.findByRole("dialog", {name: "研究历程"});
-  expect(screen.getByLabelText("本轮推进").textContent).toBe("case-model");
+  expect(screen.queryByRole("dialog", {name: "研究记录"})).toBeNull();
+  expect(openHistory().getByLabelText("记录的回复版本").textContent).toBe("read-result:1");
   expect(screen.getByRole("tab", {name: "保存分析", selected: true})).toBeTruthy();
   closeHistory();
   view.rerender(<View />);
-  expect(screen.queryByRole("dialog", {name: "研究历程"})).toBeNull();
+  expect(screen.queryByRole("dialog", {name: "研究记录"})).toBeNull();
   const follow = screen.getByRole("button", {name: "跟随助手"});
   fireEvent.click(follow);
   fireEvent.click(follow);
-  expect(screen.queryByRole("dialog", {name: "研究历程"})).toBeNull();
+  expect(screen.queryByRole("dialog", {name: "研究记录"})).toBeNull();
   fireEvent.click(follow);
   state.tasks = [{...task, id: "follow-up", status: "running"}, ...state.tasks];
   view.rerender(<View />);
   state.tasks = [{...state.tasks[0], status: "succeeded", primary_activity_id: "follow-up-activity"}, state.tasks[1]];
   view.rerender(<View />);
   expect(screen.getByRole("tabpanel", {name: "保存分析"})).toBeTruthy();
-  expect(screen.queryByRole("dialog", {name: "研究历程"})).toBeNull();
+  expect(screen.queryByRole("dialog", {name: "研究记录"})).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "查看新回复"}));
   expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({id: "follow-up"});
   expect(screen.queryByRole("button", {name: "查看新回复"})).toBeNull();
-  expect(openHistory().getByLabelText("本轮推进").textContent).toBe("follow-up-activity");
+  expect(openHistory().getByLabelText("记录的回复版本").textContent).toBe("follow-up:1");
 });
 
-it("keeps a read-only explanation beside its original figure and announces a subsequent correction", async () => {
+it("keeps the current figure readable through an explanation and subsequent correction", async () => {
   const task = { id: "explain", research_id: "r", generation: 1, status: "running",
     created_at: "2026-10-24T06:00:00Z", updated_at: "2026-10-24T06:00:00Z", primary_activity_id: "case-model",
     references: [], products: [] } as unknown as Task;
@@ -2666,13 +2754,15 @@ it("keeps a read-only explanation beside its original figure and announces a sub
   const view = render(<View initialContext={{center: "analysis", active_analysis_id: "a"}} />);
   state.tasks = [{...task, status: "succeeded", result: {discussion_only: true, disposition: "answer", fit_executed: false}}];
   view.rerender(<View />);
-  expect(screen.queryByRole("dialog", {name: "研究历程"})).toBeNull();
+  expect(screen.queryByRole("dialog", {name: "研究记录"})).toBeNull();
   expect(screen.getByRole("tabpanel", {name: "保存分析"})).toBeTruthy();
   state.tasks = [{...task, id: "correction"}, ...state.tasks];
   view.rerender(<View />);
   state.tasks[0] = {...state.tasks[0], status: "succeeded", result: {discussion_only: false, disposition: "answer", fit_executed: false}};
   view.rerender(<View />);
-  expect(await screen.findByRole("dialog", {name: "研究历程"})).toBeTruthy();
+  expect(screen.queryByRole("dialog", {name: "研究记录"})).toBeNull();
+  expect(screen.getByRole("tabpanel", {name: "保存分析"})).toBeTruthy();
+  expect(openHistory().getByLabelText("记录的回复版本").textContent).toBe("correction:1");
 });
 
 it("does not announce an old completed turn when the research is reopened", () => {
@@ -2683,25 +2773,25 @@ it("does not announce an old completed turn when the research is reopened", () =
   } as unknown as Task];
   render(<View initialContext={{center: "analysis", active_analysis_id: "a"}} />);
   expect(screen.getByRole("tabpanel", {name: "保存分析"})).toBeTruthy();
-  expect(screen.queryByRole("dialog", {name: "研究历程"})).toBeNull();
+  expect(screen.queryByRole("dialog", {name: "研究记录"})).toBeNull();
   expect(historyToggle().getAttribute("aria-expanded")).toBe("false");
 });
 
-it("opens an ungrouped first reply even with following off and keeps its original discussion reachable", async () => {
+it("notifies an ungrouped first reply even with following off and keeps its original discussion reachable", async () => {
   localStorage.setItem("grammosaic:following:r", "paused");
   state.tasks = [{id: "first", research_id: "r", generation: 1, status: "running",
     created_at: "2026-10-24T06:00:00Z", updated_at: "2026-10-24T06:00:00Z",
     references: [], products: [], primary_activity_id: null} as unknown as Task];
-  const view = render(<View />);
+  const view = render(<View initialContext={{inspector_collapsed: true}} />);
   state.tasks = [{...state.tasks[0], status: "succeeded"}];
   view.rerender(<View />);
-  const dialog = within(await screen.findByRole("dialog", {name: "研究历程"}));
-  fireEvent.click(dialog.getByRole("button", {name: "前往最新进展页面"}));
+  expect(screen.queryByRole("dialog", {name: "研究记录"})).toBeNull();
+  fireEvent.click(await screen.findByRole("button", {name: "查看新回复"}));
   expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({id: "first"});
   expect(screen.getByRole("button", {name: "跟随助手"}).getAttribute("aria-pressed")).toBe("false");
 });
 
-it("keeps an open report readable when its writing turn finishes and preserves the history highlight", async () => {
+it("keeps an open report readable when its writing turn finishes and updates records", async () => {
   state.tasks = [{ id: "writing", research_id: "r", generation: 1, status: "running",
     created_at: "2026-11-19T11:00:00Z", updated_at: "2026-11-19T11:00:00Z",
     references: [], products: [], primary_activity_id: "report-activity" } as unknown as Task];
@@ -2710,13 +2800,13 @@ it("keeps an open report readable when its writing turn finishes and preserves t
   const report = await screen.findByRole("dialog", { name: "研究报告" });
   state.tasks = [{ ...state.tasks[0], status: "succeeded" }];
   view.rerender(<View />);
-  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "研究记录" })).toBeNull();
   fireEvent.click(within(report).getByRole("button", { name: "关闭窗口" }));
-  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
-  expect(openHistory().getByLabelText("本轮推进").textContent).toBe("report-activity");
+  expect(screen.queryByRole("dialog", { name: "研究记录" })).toBeNull();
+  expect(openHistory().getByLabelText("记录的回复版本").textContent).toBe("writing:1");
 });
 
-it("uses the automatically opened history action to open the current turn's exact report", async () => {
+it("follows the current turn's exact report without a detour through records", async () => {
   const writing = {
     id: "report-turn",
     research_id: "r",
@@ -2742,10 +2832,7 @@ it("uses the automatically opened history action to open the current turn's exac
     }],
   }];
   view.rerender(<View />);
-  const history = within(await screen.findByRole("dialog", { name: "研究历程" }));
-  expect(history.getByLabelText("本轮推进").textContent).toBe("report-activity");
-  fireEvent.click(history.getByRole("button", { name: "前往最新进展页面" }));
-  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "研究记录" })).toBeNull();
   const report = within(await screen.findByRole("dialog", { name: "研究报告" }));
   expect((await report.findByLabelText("原报告引用")).textContent).toBe("this-turn-report");
 });
@@ -2770,17 +2857,16 @@ it("takes an explanation-only arrival to its discussion without reopening the ea
     center: "analysis", active_analysis_id: codeAnalysis.id,
   }} />);
   await screen.findByRole("tabpanel", { name: "开放代码分析" });
+  fireEvent.click(screen.getByRole("button", {name:"跟随助手"}));
   const earlierReading = state.resultRequests.get(codeAnalysis.id);
   state.tasks = [{
     ...explained,
     status: "succeeded",
-    result: { text: "原图比较的是共同覆盖样本。", fit_executed: false },
+    result: { text: "原图比较的是共同覆盖样本。", fit_executed: false, discussion_only:true },
   }];
   view.rerender(<View {...props} />);
-  const history = within(await screen.findByRole("dialog", { name: "研究历程" }));
-  expect(history.getByLabelText("本轮推进").textContent).toBe("same-activity");
-  fireEvent.click(history.getByRole("button", { name: "前往最新进展页面" }));
-  expect(screen.queryByRole("dialog", { name: "研究历程" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", {name: "查看新回复"}));
+  expect(screen.queryByRole("dialog", { name: "研究记录" })).toBeNull();
   expect(JSON.parse(screen.getByLabelText("请求讨论").textContent!)).toEqual({
     id: "explanation",
   });
@@ -2829,7 +2915,7 @@ it("keeps one assistant in the other window as the main window switches readings
     expect(JSON.parse(other.getByLabelText("待加入的引用").textContent!)).toMatchObject({ researchId: "r", references: [selection] });
     const history = openHistory();
     expect(history.queryByLabelText("助手草稿")).toBeNull();
-    expect(JSON.parse(other.getByLabelText("窗口讨论对象").textContent!)).toEqual({ kind: "research_path" });
+    expect(JSON.parse(other.getByLabelText("窗口讨论对象").textContent!)).toBeNull();
     fireEvent.change(input, { target: { value: "副屏上的续写" } });
     fireEvent.click(history.getByRole("button", { name: "收回独立助手" }));
     expect(history.getByLabelText("助手草稿")).toBe(input);
@@ -2905,7 +2991,7 @@ it("remembers the assistant dock by page kind and briefly hides floating windows
   fireEvent.click(button("工作台布局"));
   fireEvent.click(button("助手在底部"));
   expect(screen.getByRole("separator", {name: "调整研究助手高度"})).toBeTruthy();
-  fireEvent.click(button("研究总览"));
+  fireEvent.click(button("研究图"));
   expect(screen.getByRole("separator", {name: "调整研究助手宽度"})).toBeTruthy();
   selectWorkPage("保存分析");
   expect(screen.getByRole("separator", {name: "调整研究助手高度"})).toBeTruthy();
@@ -2933,4 +3019,169 @@ it("switches to a single panel on narrow screens without changing the wide dock"
     fireEvent(window, new Event("resize"));
   }
   expect(screen.getByRole("separator", {name:"调整研究助手高度"})).toBeTruthy();
+});
+
+it.each(["result", "receipt"])(
+  "follows one chart once, even if the %s reaches the workbench first",
+  async (first) => {
+    const task = {
+      id: "compare",
+      research_id: "r",
+      generation: 1,
+      status: "running",
+      products: [],
+      references: [],
+      created_at: "2026-10-24T06:00:00Z",
+      updated_at: "2026-10-24T06:00:00Z",
+    } as unknown as Task;
+    state.tasks = [task];
+    const scene = () => <View analyses={[codeAnalysis]} />;
+    const view = render(scene());
+    const publish = () => {
+      state.runs = [savedFigure("code-b", "2026-10-24T06:10:00Z")];
+    };
+    const finish = () => {
+      state.tasks = [
+        {
+          ...task,
+          status: "succeeded",
+          products: [
+            {
+              label: "本轮比较",
+              target: {
+                kind: "code",
+                id: "code-b",
+                artifact_name: "main.view.json",
+              },
+            },
+          ],
+        },
+      ];
+    };
+    if (first === "receipt") finish();
+    else publish();
+    view.rerender(scene());
+    if (first === "result") await screen.findByRole("tabpanel", { name: "开放代码分析" });
+    const prior = state.resultRequests.get(codeAnalysis.id);
+    if (first === "receipt") publish();
+    else finish();
+    view.rerender(scene());
+    await screen.findByRole("tabpanel", { name: "开放代码分析" });
+    expect(state.resultRequests.get(codeAnalysis.id)).toMatchObject({
+      run_id: "code-b",
+      artifact_name: "main.view.json",
+    });
+    if (first === "result") expect(state.resultRequests.get(codeAnalysis.id)).toBe(prior);
+    expect(screen.queryByRole("dialog", { name: "研究记录" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "查看新结果" })).toBeNull();
+  },
+);
+
+it("announces an interim figure during independent reading and does not announce it again with the reply", async () => {
+  localStorage.setItem("grammosaic:following:r", "paused");
+  const task = {
+    id: "working",
+    research_id: "r",
+    generation: 1,
+    status: "running",
+    products: [],
+    references: [],
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  } as unknown as Task;
+  state.tasks = [task];
+  const scene = () => (
+    <View
+      analyses={[modelAnalysis, codeAnalysis]}
+      initialContext={{ center: "analysis", active_analysis_id: "a" }}
+    />
+  );
+  const view = render(scene());
+  expect(screen.queryByRole("button", { name: "查看新结果" })).toBeNull();
+  state.runs = [savedFigure("code-b", new Date().toISOString())];
+  view.rerender(scene());
+  expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "查看新结果" }));
+  await screen.findByRole("tabpanel", { name: "开放代码分析" });
+  state.tasks = [
+    {
+      ...task,
+      status: "succeeded",
+      products: [{ label: "比较", target: { kind: "code", id: "code-b" } }],
+    },
+  ];
+  view.rerender(scene());
+  expect(screen.queryByRole("button", { name: "查看新结果" })).toBeNull();
+  expect(screen.getByRole("button", { name: "跟随助手" }).getAttribute("aria-pressed")).toBe("false");
+});
+
+it("returns from graph changes to the chart and the selected record that opened it", async () => {
+  localStorage.setItem("grammosaic:following:r", "paused");
+  state.navigationFixture = pathFixture();
+  state.runs = [savedFigure("code-b", "2026-10-24T06:00:00Z")];
+  const initial = { interest: { text: "当时的研究问题" }, items: [], measurements: [], analyses: [] };
+  const catalog = { activities: [], items: [], analyses: [], inquiry: initial };
+  state.catalog.mockResolvedValue(catalog);
+  const task = {
+    id: "work",
+    research_id: "r",
+    generation: 1,
+    status: "running",
+    products: [],
+    references: [],
+    created_at: "2026-10-24T06:01:00Z",
+    updated_at: "2026-10-24T06:01:00Z",
+  } as unknown as Task;
+  state.tasks = [task];
+  const scene = () => (
+    <View analyses={[modelAnalysis, codeAnalysis]} initialContext={{ center: "overview" }} />
+  );
+  const view = render(scene());
+  await screen.findByText("当时的研究问题");
+  const reader = openHistory();
+  fireEvent.click(reader.getByRole("button", { name: "选择采用原方法" }));
+  fireEvent.click(reader.getByRole("button", { name: "打开原代码图" }));
+  const chart = await screen.findByRole("tabpanel", { name: "开放代码分析" });
+  state.catalog.mockResolvedValue({
+    ...catalog,
+    inquiry: { ...initial, analyses: [{ id: "b", title: "新增的比较", tables: [] }] },
+  });
+  state.tasks = [{ ...task, status: "succeeded" }];
+  view.rerender(scene());
+  fireEvent.click(await screen.findByRole("button", { name: /研究图有更新/ }));
+  fireEvent.click(within(screen.getByRole("region", { name: "研究图变化" })).getByText("新增的比较"));
+  fireEvent.click(screen.getByRole("button", { name: "返回分析" }));
+  expect(screen.getByRole("tabpanel", { name: "开放代码分析" })).toBe(chart);
+  fireEvent.click(screen.getByRole("button", { name: "返回研究记录" }));
+  expect(JSON.parse(screen.getByLabelText("历程当前选择").textContent!).source.id).toBe("12");
+});
+
+it("does not announce an already followed chart when the reader pauses before the final reply", async () => {
+  const task = {
+    id: "active",
+    research_id: "r",
+    generation: 1,
+    status: "running",
+    products: [],
+    references: [],
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  } as unknown as Task;
+  state.tasks = [task];
+  const scene = () => <View analyses={[codeAnalysis]} />;
+  const view = render(scene());
+  state.runs = [savedFigure("code-b", new Date().toISOString())];
+  view.rerender(scene());
+  await screen.findByRole("tabpanel", { name: "开放代码分析" });
+  fireEvent.click(screen.getByRole("button", { name: "跟随助手" }));
+  expect(screen.queryByRole("button", { name: "查看新结果" })).toBeNull();
+  state.tasks = [
+    {
+      ...task,
+      status: "succeeded",
+      products: [{ label: "比较", target: { kind: "code", id: "code-b" } }],
+    },
+  ];
+  view.rerender(scene());
+  expect(screen.queryByRole("button", { name: "查看新结果" })).toBeNull();
 });

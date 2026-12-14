@@ -5,9 +5,11 @@ import pwd
 import shutil
 import subprocess
 
-from grammosaic.platform.codex_cli import MODEL, CodexSol, ContinuousCodexSol, cli_environment
+from grammosaic.platform.codex_cli import (
+    MODEL, REASONING_EFFORT, CodexClient, ContinuousCodexClient, cli_environment,
+)
 
-__all__ = ["CodexSol", "ContinuousCodexSol", "cli_runtime_info"]
+__all__ = ["CodexClient", "ContinuousCodexClient", "cli_runtime_info"]
 
 
 def cli_runtime_info(*, codex_home=None, check_login=False):
@@ -24,5 +26,6 @@ def cli_runtime_info(*, codex_home=None, check_login=False):
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"Codex CLI 检查失败。请使用状态目录 {home} 检查 CLI 版本和登录状态。") from exc
-    return {"model": MODEL, "executable": executable, "cli_version": version,
+    return {"model": MODEL, "reasoning_effort": REASONING_EFFORT,
+            "executable": executable, "cli_version": version,
             "service_user": pwd.getpwuid(os.geteuid()).pw_name, "codex_home": str(home)}

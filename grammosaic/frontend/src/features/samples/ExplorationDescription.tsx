@@ -425,6 +425,7 @@ function DistributionView({
 }
 export function ExplorationDescription({
   value,
+  matrixBase,
   name,
   sourceCategory,
   onPair,
@@ -443,6 +444,7 @@ export function ExplorationDescription({
   onObjectSelection,
 }: {
   value: Summary;
+  matrixBase?: { value: string; onChange: (value: string) => void };
   name: (id: string) => string;
   sourceCategory?: (id: string, code: string) => { label?: string | null; description?: string | null } | undefined;
   onPair?: (ids: string[], sample: string[] | null) => void;
@@ -463,7 +465,9 @@ export function ExplorationDescription({
     selection: GroupCoverageSelection,
   ) => void;
 }) {
-  const [denominator, setDenominator] = useState("joint");
+  const [localBase, setLocalBase] = useState("joint");
+  const denominator = matrixBase?.value ?? localBase;
+  const setDenominator = matrixBase?.onChange ?? setLocalBase;
   const [matrixPage, setMatrixPage] = useState(0);
   const [columnPage, setColumnPage] = useState(0);
   const [groupPage, setGroupPage] = useState(0);

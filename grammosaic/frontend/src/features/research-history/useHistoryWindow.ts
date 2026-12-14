@@ -1,74 +1,59 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { ActivityArrival, HistorySelection } from "./researchHistoryProjection";
+import { useEffect, useMemo, useState } from "react";
+import type { ModalDockPlace } from "../../shared/Modal";
+import type { HistorySelection } from "./researchHistoryProjection";
 
-import type { HistoryGraphPlace } from "./ActivityCanvas";
-
-type TurnArrival = ActivityArrival & { taskId: string; generation: number; related: string[] };
+import type { ReadingPosition } from "./readingPosition";
 
 export type HistoryReadingPlace = {
-  filter: { query: string; after: string; before: string };
+  filter?: { query: string; after: string; before: string };
   count: number;
+  turn?: string;
+  openedRecord?: string;
+  showDates?: boolean;
   list: number;
-  original: number;
-  path: number;
-  expanded: string[];
-  link?: string;
+  original?: ReadingPosition;
+  path?: ReadingPosition;
 };
 export type HistoryReader = {
+  dock?: ModalDockPlace;
   place?: HistoryReadingPlace;
   capture?: () => HistoryReadingPlace;
 };
 
-/** Preserve a selection when reopening the same turn; reveal each new delivery once. */
-export function useHistoryWindow(research: string, latest: TurnArrival | undefined, suppressOpen: boolean) {
-  const [isOpen, setOpen] = useState(false);
-  const bookmark = useMemo<{current: HistoryGraphPlace | undefined}>(() => ({ current: undefined }), [research]);
-  const reader = useMemo<HistoryReader>(() => ({}), [research]);
-  const [canReturn, setReturn] = useState(false);
-  const [selection, select] = useState<HistorySelection>();
-  const [arrival, setArrival] = useState<TurnArrival>();
-  const announced = useRef(new Set<string>());
+/** The record reader is opened only by its reader. Delivery does not own the window. */
+export function useHistoryWindow(research: string) {
+  const [mode, setMode] = useState<"records" | "detail">();
+  const records = useMemo<HistoryReader>(() => ({ dock: {} }), [research]);
+  const detail = useMemo<HistoryReader>(() => ({ dock: {} }), [research]);
+  const [activity, selectActivity] = useState<HistorySelection>({});
+  const [selection, select] = useState<HistorySelection>({});
   useEffect(() => {
-    setReturn(false);
-    announced.current.clear();
-    setOpen(false);
-    select(undefined);
-    setArrival(undefined);
+    setMode(undefined);
+    selectActivity({});
+    select({});
   }, [research]);
-  useEffect(() => {
-    if (!latest || announced.current.has(latest.key)) return;
-    announced.current.add(latest.key);
-    // A delivery may arrive while reading a source, or while away checking its evidence.
-    if (isOpen || canReturn || (suppressOpen && selection)) return;
-    bookmark.current = undefined;
-    reader.place = undefined;
-    select(undefined);
-    setArrival(latest);
-    if (!suppressOpen) setOpen(true);
-  }, [research, latest?.key, suppressOpen, isOpen, canReturn, selection, bookmark, reader]);
-
+  const activityMode = mode === "detail";
+  const reader = activityMode ? detail : records;
   function close() {
-    // Closing the dialog makes its scroll containers non-measurable.
+    // Closing a dialog makes its scroll containers non-measurable.
     if (reader.capture) reader.place = reader.capture();
-    setOpen(false);
+    setMode(undefined);
   }
-
   return {
-    isOpen, selection, select, arrival, bookmark, reader, canReturn,
-    leaveForEvidence: () => { setReturn(true); close(); },
+    isOpen: !!mode,
+    selection: activityMode ? activity : selection,
+    select: activityMode ? selectActivity : select,
+    reader,
+    activityMode,
+    detailLabel: activity.activity_id ? "研究活动" : "研究判断",
     close,
-    open: () => {
-      setReturn(false);
-      if (!canReturn && !selection) setArrival(latest);
-      setOpen(true);
-    },
-    openAt: (place: HistorySelection) => {
-      bookmark.current = undefined;
-      reader.place = undefined;
-      setReturn(false);
-      setArrival(undefined);
-      select(place);
-      setOpen(true);
+    open: () => setMode("records"),
+    openAt: (place?: HistorySelection) => {
+      if (place) {
+        detail.place = undefined;
+        selectActivity(place);
+      }
+      setMode("detail");
     },
   };
 }

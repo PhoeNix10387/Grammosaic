@@ -1,0 +1,140 @@
+.study-bar .graph-progress {
+  position: relative;
+  flex: none;
+}
+.study-bar .graph-progress > button {
+  color: #854313;
+  background: #fff4df;
+  border: 1px solid #edce9d;
+  white-space: nowrap;
+  border-radius: 20px;
+}
+.graph-progress > button b {
+  display: inline-block;
+  padding-inline: 6px;
+  margin-inline-start: 6px;
+  border-radius: 12px;
+  background: #f7dfb3;
+  line-height: 1.42;
+  font-size: 13px;
+}
+.graph-progress > section {
+  position: absolute;
+  z-index: 90;
+  inset: calc(100% + 6px) 0 auto auto;
+  width: min(390px, 52vw);
+  padding: 8px 14px 12px;
+  background: var(--color-surface);
+  box-shadow:
+    0 12px 38px #61402421,
+    0 2px 8px #6140240c;
+  border: 1px solid var(--color-border);
+  border-radius: 15px;
+  color: var(--color-text);
+}
+.graph-progress > section > header {
+  padding: 4px 3px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15px;
+}
+.graph-progress > section button {
+  background: transparent;
+  border: 0;
+  color: #17695e;
+  padding: 5px;
+  font-size: 14px;
+  text-align: left;
+}
+.graph-progress > section > div {
+  max-height: 48vh;
+  overflow: auto;
+}
+.graph-progress > section > div button {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 12px;
+  width: 100%;
+  align-items: baseline;
+  padding-block: 11px;
+  border-top: 1px solid #ede7de;
+  color: #233c37;
+  border-radius: 0;
+  line-height: 1.6;
+  font-size: 15px;
+}
+.graph-progress > section button:hover {
+  background: #faf6ee;
+}
+.graph-progress > section button svg {
+  align-self: center;
+  color: #17695e;
+}
+.graph-progress > section button span {
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.graph-progress small,
+.graph-delta {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  background: #e8f3ef;
+  color: #12675d;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font: 500 13px/1.55 sans-serif;
+  white-space: nowrap;
+  flex: none;
+}
+.graph-progress small[data-change="review"],
+.graph-delta[data-change="review"] {
+  color: #8b460f;
+  background: #ffe6bf;
+}
+.graph-progress small[data-change="judgment"],
+.graph-delta[data-change="judgment"] {
+  color: #864913;
+  background: #fff1d9;
+}
+.graph-progress small[data-change="question"] {
+  color: #6f562f;
+  background: #f6f1e8;
+}
+.directory-row[data-progress],
+.graph-board [data-progress] {
+  outline: 2px solid var(--route, #e87f00);
+  outline-offset: 2px;
+  animation: graph-arrival 1.15s ease-in-out 2;
+}
+.graph-board [data-progress="review"] {
+  outline-style: dashed;
+}
+.graph-board [data-progress="review"] .graph-delta {
+  color: #8b460f;
+  background: #ffe6bf;
+}
+.graph-board .graph-kind .graph-delta {
+  margin-inline-end: 3px;
+}
+.graph-board .graph-questions button small.graph-delta {
+  color: #8b460f;
+  background: #fff1d9;
+}
+@keyframes graph-arrival {
+  0%,
+  100% {
+    outline-offset: 2px;
+  }
+  45% {
+    outline-offset: 5px;
+    box-shadow: 0 0 0 7px #ffb63f30;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .directory-row[data-progress],
+  .graph-board [data-progress] {
+    animation: none;
+  }
+}

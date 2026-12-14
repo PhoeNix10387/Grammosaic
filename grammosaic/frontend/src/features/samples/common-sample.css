@@ -73,3 +73,9 @@
 .formation-members summary { color: var(--color-primary); }
 .formation-members code { margin: 3px 0; font-size: 12px; }
 .formation-reasons { justify-content: flex-start; }
+
+.common-sample-reading .sample-weighted { margin: 0; color: var(--color-text-secondary); }
+.common-sample-reading .sample-cell-basis { padding: .8rem 1rem; display: grid; gap: .3rem; line-height: 1.55; border-inline-start: 3px solid #e5a132; background: var(--color-surface-soft); }
+.common-sample-reading .sample-cross td button { min-width: 3.2em; font-variant-numeric: tabular-nums; background: none; border-color: transparent; }
+.common-sample-reading .sample-cross td button:hover { background: var(--color-surface-soft); text-decoration: underline; }
+.common-sample-reading .sample-cross td button[aria-pressed=true], .common-sample-reading tr[data-focus=true] { background: #fff0cf; color: inherit; font-weight: 600; }

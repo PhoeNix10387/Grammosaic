@@ -106,7 +106,7 @@ function RecordDetail({
         </p>
       )}
       {(!entry || entry.id !== readingId) && busy && (
-        <p role="status">正在读取完整研究记录…</p>
+        <p role="status" data-reader-pending="">正在读取完整研究记录…</p>
       )}
       {entry && entry.id === readingId && (
         <>
@@ -117,7 +117,9 @@ function RecordDetail({
                 : entry.origin?.actor === "assistant"
                   ? "助手整理"
                   : "来源未记录"}
-              {entry.action === "retire"
+              {entry.question_uses?.length ? "　适用情况按问题列出"
+                : entry.fact_checks?.length ? "　需复核"
+                : entry.action === "retire"
                 ? " · 已撤回"
                 : entry.status === "superseded"
                   ? " · 已被修订"
@@ -166,7 +168,7 @@ function RecordDetail({
             </p>
           )}
           {compareRequested && !comparedOriginal && !compareError && (
-            <p role="status">正在读取原判断…</p>
+            <p role="status" data-reader-pending="">正在读取原判断…</p>
           )}
           <div
             className={
@@ -305,7 +307,7 @@ function RecordDetail({
                 <p>原判断适用于其他范围。</p>
               )}
               {entry.applicability === "unknown" && <p>适用范围尚不能确认。</p>}
-              {entry.status === "needs_review" && (
+              {!entry.question_uses?.length && entry.status === "needs_review" && (
                 <section aria-label="待核实原因">
                   {(entry.review_reasons?.length
                     ? [...new Set(entry.review_reasons.map(reviewReasonText))]

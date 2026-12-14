@@ -1,10 +1,11 @@
 """Located evidence and invocation-local handles; no semantic grading of generated claims."""
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+
+from grammosaic.research.bibliography import web_source
+from grammosaic.research.passages import selected_text, source_units, span_location, split_span
 
 
 def read_saved_evidence(service, owner, research_id, reference):
@@ -28,7 +29,7 @@ def read_saved_evidence(service, owner, research_id, reference):
         if artifact is None:
             raise NotFoundError("Saved research evidence not found")
         saved = artifact.payload
-    return restore_predictive_selection(service, owner, research_id, saved)
+    return restore_saved_selection(service, owner, research_id, saved)
 
 
 # The readers return source wording in these named fields. A title, hash,
@@ -122,55 +123,45 @@ def web_scope_purpose(scope):
     return "web_source", "Text actually returned by the page reader, at its recorded scope."
 
 
-def standalone_web_reading(artifact, pointer):
-    """Project one saved search hit or page, preserving the selected passage."""
+def public_document_reading(artifact, pointer):
+    """Project the selected passage of one saved public document."""
+    if artifact.get("status") != "ok" or artifact["tool"] != "web.fetch":
+        return None
     data = artifact.get("data") or {}
-    if artifact.get("status") != "ok":
-        return None
     reading = {}
-    if artifact["tool"] == "web.search":
-        match = re.fullmatch(r"/data/items/(0|[1-9][0-9]*)(?:/(summary|snippet|title|url))?", pointer)
-        if not match or int(match[1]) >= len(data["items"]):
-            return None
-        row = data["items"][int(match[1])]
-        fields = [match[2]] if match[2] else ["summary", "snippet"]
-        content = {k: row[k] for k in fields if k in {"summary", "snippet"} and row.get(k)}
-        scope = "search_snippet" if content else "citation_only"
-        origins = {"summary": "search_service_summary", "snippet": "search_result_excerpt"}
-        if content:
-            reading["text_origins"] = {key: origins[key] for key in content}
-    elif artifact["tool"] == "web.fetch":
-        match = re.fullmatch(r"(?:/data/value(?:/(title|url|content|passages)(?:/(0|[1-9][0-9]*))?)?)?", pointer)
-        if not match:
-            return None
-        row = data["value"]
-        if match[1] and match[1] not in row:
-            return None
-        passages = row["passages"]
-        scope = row.get("reading_scope")
-        if not scope:
-            scope = "title_only" if len(passages) == 1 and passages[0].strip().lstrip("#").strip() == row["title"].strip() else "returned_page_text"
-        content = {}
-        if match[1] in {"url", "title"}:
-            scope = "title_only"
-        if match[2] and (match[1] != "passages" or int(match[2]) >= len(passages)):
-            return None
-        if scope != "title_only":
-            content = {"passages": [passages[int(match[2])]] if match[2] else passages}
-            scope = "page_read"
-    else:
+    pointer, span = split_span(pointer)
+    match = re.fullmatch(r"(?:/data/value(?:/(title|url|content|passages)(?:/(0|[1-9][0-9]*))?)?)?", pointer)
+    if not match:
         return None
-    url = row.get("url") or ""
-    try:
-        parsed = urlsplit(url)
-        valid = parsed.scheme in {"http", "https"} and bool(parsed.hostname)
-    except ValueError:
-        valid = False
-    if not valid:
+    row = data["value"]
+    if match[1] and match[1] not in row:
         return None
+    if span and not match[2]:
+        return None
+    passages = row["passages"]
+    scope = row.get("reading_scope")
+    if not scope:
+        scope = "title_only" if len(passages) == 1 and passages[0].strip().lstrip("#").strip() == row["title"].strip() else "returned_page_text"
+    content = {}
+    if match[1] in {"url", "title"}:
+        scope = "title_only"
+    if match[2] and (match[1] != "passages" or int(match[2]) >= len(passages)):
+        return None
+    if scope != "title_only":
+        content = {"passages": [selected_text(passages[int(match[2])], span)] if match[2] else passages}
+        scope = "page_read"
+    address = web_source(row.get("url"), row.get("title"))
+    if not address:
+        return None
+    if match[2]:
+        index = int(match[2])
+        reading["location"] = {"passage_index": index}
+        if row.get("locations"):
+            reading["location"].update(row["locations"][index])
+        if span:
+            reading["location"].update(span_location(artifact, pointer, span))
     value = {
-        "source": {"kind": "web", "work_id": "web:" + hashlib.sha256(url.encode()).hexdigest(),
-                   "title": row.get("title") or url, "url": url},
+        "source": address,
         "reading": {"scope": scope, **reading},
         "content": content,
     }
@@ -193,6 +184,36 @@ def selected_upload_hit(value, pointer):
     if item.get("passage_id") and item.get("page") is not None and has_source_wording(item.get("text")):
         return item
     return None
+
+
+def upload_reading(value, pointer):
+    """A file is a carrier. Only the selected block supplies its text and page."""
+    file = value.get("file") or {}
+    hit = selected_upload_hit(value, pointer)
+    if not file or not (hit or "view" not in value or (
+        value["view"] == "passage" and isinstance(value.get("passage"), dict)
+    )):
+        return None
+    original = value.get("source") or {}
+    location = {key: original[key] for key in (
+        "page_start", "page_end", "line_start", "line_end", "passage_id"
+    ) if key in original}
+    if hit:
+        location = {"page_start": hit["page"], "page_end": hit["page"],
+                    "passage_id": hit["passage_id"]}
+    metadata = (value.get("metadata") or {}).get("fields") or {}
+    source = {
+        **{k: metadata[k] for k in ("authors", "year", "doi", "venue") if k in metadata},
+        **({"url": original["url"]} if original.get("url") else {}),
+        "kind": "upload", "upload_id": file["id"], "filename": file["filename"],
+        "title": original.get("title") or metadata.get("title") or file["filename"],
+        "sha256": original.get("sha256") or file["sha256"], "purpose": file["purpose"],
+        "citation": "用户提供的文献" if file["purpose"] == "literature" else "用户提供的数据文件",
+    }
+    scope = "uploaded_passage" if hit or value.get("passage") else "uploaded_preview"
+    text = hit["text"] if hit else value.get("text") or (value.get("passage") or {}).get("text")
+    return {"source": source, "reading": {"scope": scope, "location": location},
+            "content": {"text": text} if text else {}}
 
 
 def _document_observation(artifact, pointer):
@@ -268,18 +289,21 @@ def selected_public_definition(artifact, pointer):
 def selected_source_observation(artifact, pointer):
     """Describe the text actually selected from a saved source, independent of its author."""
     tool = artifact["tool"]
+    base, span = split_span(pointer)
+    if span:
+        if not span_location(artifact, base, span):
+            return None
+        return selected_source_observation(artifact, base)
     if tool == "variables.read":
         if selected_public_definition(artifact, pointer):
             return {"scope": "measurement_definition"}
         return None
     if tool in {"research.files", "variables.source"}:
         return _document_observation(artifact, pointer)
-    if tool in {"web.search", "web.fetch"}:
-        value = standalone_web_reading(artifact, pointer)
+    if tool == "web.fetch":
+        value = public_document_reading(artifact, pointer)
         if value:
             return web_observation(value)
-        if tool == "web.search" and pointer in {"", "/data", "/data/items"}:
-            return {"scope": "search_results"}
         return None
     local_search = tool in {"literature.keyword", "literature.hybrid", "literature.search"}
     if not local_search and tool not in {"literature.web", "literature.read", "literature.quote",
@@ -382,6 +406,8 @@ def saved_literature_context(service, owner, research_id, reference):
             raise ValueError("Cyclic literature reference")
         seen.add(root)
         artifact = read_saved_evidence(service, owner, research_id, root)
+        if artifact.get("status") != "ok":
+            raise ValueError("A failed operation is not a saved source.")
         if artifact["tool"] == "evidence.result":
             reference = _reader_target(artifact, reference)
             if reference is None:
@@ -392,15 +418,35 @@ def saved_literature_context(service, owner, research_id, reference):
                 raise ValueError("Select the source reading; use evidence.result for a fragment")
             reference = artifact.get("object_ref") or artifact["input"]["source_ref"]
             continue
-        if artifact["tool"] in {"web.search", "web.fetch"}:
-            value = standalone_web_reading(artifact, pointer)
+        if artifact["tool"] == "web.fetch":
+            value = public_document_reading(artifact, pointer)
             if value is None:
                 raise ValueError("Select one saved search hit or a fetched page or passage")
+            return artifact, LocatedValue(reference, value)
+        base, span = split_span(pointer)
+        if span:
+            position = span_location(artifact, base, span)
+            if not position:
+                raise ValueError("Invalid original text range")
+            _, reading = saved_literature_context(service, owner, research_id, root + "#" + base)
+            value = reading.value
+            content = resolve({root: artifact}, reference)
+            scope = value.get("reading") or {}
+            return artifact, LocatedValue(reference, {**value, "content": {"text": content},
+                "reading": {**scope, "location": {**(scope.get("location") or {}), **position}}})
+        if artifact["tool"] == "research.files":
+            value = upload_reading(artifact["data"].get("value") or {}, pointer)
+            observed = selected_source_observation(artifact, pointer)
+            if not value or not observed or observed["scope"] not in {"uploaded_preview", "uploaded_passage"}:
+                raise ValueError("Select an exact passage of an uploaded literature file.")
             return artifact, LocatedValue(reference, value)
         unit = saved_library_unit(artifact, pointer)
         if unit is not None:
             return artifact, LocatedValue(reference, unit)
-        if not artifact["tool"].startswith("literature."):
+        if artifact["tool"] not in {
+            "literature.read", "literature.quote", "literature.contents", "literature.web",
+            "literature.keyword", "literature.hybrid",
+        }:
             raise ValueError("Select a saved literature source")
         try:
             value = resolve({root: artifact}, reference)
@@ -409,7 +455,18 @@ def saved_literature_context(service, owner, research_id, reference):
         if not pointer:
             value = (value.get("data") or {}).get("value")
         if not isinstance(value, dict) or not isinstance(value.get("source"), dict):
-            raise ValueError("Select one source with its reading context")
+            # A projection of a single literal field must not expose its siblings.
+            observation = selected_source_observation(artifact, pointer)
+            if not observation or observation["scope"] in {"citation_only", "catalogue", "search_results"}:
+                raise ValueError("Select one source with its reading context")
+            if pointer.startswith("/data/items/"):
+                item = artifact["data"]["items"][int(pointer.split("/")[3])]
+            else:
+                item = artifact["data"]["value"]
+            if not isinstance(value, str) or not item.get("source"):
+                raise ValueError("Select an exact text location or a source reading.")
+            field = pointer.rsplit("/", 1)[-1]
+            value = {"source": item["source"], "content": {field: value}, "reading": observation}
         if value["source"].get("kind") == "web":
             value = {**value, "reading": web_reading_metadata(value)}
         return artifact, LocatedValue(reference if pointer else reference + "#/data/value", value)
@@ -472,6 +529,17 @@ def original_evidence_location(result, lookup, reference=None, *, describe_saved
     return original, target
 
 
+def citation_location(result, lookup, reference):
+    """A citation of a reread uses the acquired position, not the reader's rendering."""
+    artifact, address = original_evidence_location(result, lookup, reference)
+    if (artifact and artifact.get("tool") == "literature.read"
+            and (artifact.get("input") or {}).get("source_ref")
+            and address.partition("#")[2] in {"", "/data", "/data/value"}):
+        origin = artifact.get("object_ref") or artifact["input"]["source_ref"]
+        return original_evidence_location(lookup(origin.partition("#")[0]), lookup, origin)
+    return artifact, address
+
+
 def original_read(reference, value, lookup):
     """The access check has already read the requested fragment. Never widen that read."""
     _, target, selected = resolve_reading_source(lookup(reference.partition("#")[0]), lookup, reference, value)
@@ -501,11 +569,26 @@ def snapshot_location(root, data):
 
 
 def storable_selection(result, results):
-    """A selected PPC array already has an immutable source; persist just its location."""
-    if result.get("tool") != "evidence.result" or result.get("status") != "ok":
+    """Keep a receipt for a re-read without copying its immutable document or PPC array."""
+    if result.get("status") != "ok" or result.get("tool") not in {"evidence.result", "literature.read"}:
         return result
-    root, _, pointer = result["input"]["result_ref"].partition("#")
+    target = result.get("object_ref") or result["input"].get("result_ref")
+    if not target:
+        return result
+    root, _, pointer = target.partition("#")
     original = results.get(root)
+    if result["tool"] == "literature.read":
+        value = result["data"]["value"]
+        if (original and original["tool"] == "web.fetch" and
+                (value.get("content") or {}).get("passages")):
+            return {**result, "data": {
+                "document_selection": target,
+                "value": {k: v for k, v in value.items() if k != "content"},
+            }}
+        return result
+    if original and original["tool"] in {"web.fetch", "literature.contents", "research.files"}:
+        if any(_encloses(pointer, u.path) for u in source_units(original) or ()):
+            return {**result, "data": {"document_selection": target}}
     if original and original.get("tool") == "evidence.result" and (
         pointer == "/data/value" or pointer.startswith("/data/value/")
     ):
@@ -531,8 +614,22 @@ def _original_value(service, owner, research_id, owned, pointer):
     return public(resolve({"source": {"status": "ok", "original": original}}, "source#" + pointer))
 
 
-def restore_predictive_selection(service, owner, research_id, artifact):
-    binding = (artifact.get("data") or {}).get("predictive_selection")
+def restore_saved_selection(service, owner, research_id, artifact):
+    data = artifact.get("data") or {}
+    if reference := data.get("document_selection"):
+        root, _, pointer = reference.partition("#")
+        if artifact["research_id"] != research_id or root == artifact["result_ref"]:
+            raise ValueError("Invalid document selection")
+        source = read_saved_evidence(service, owner, research_id, root)
+        if artifact["tool"] == "literature.read":
+            reading = public_document_reading(source, pointer)
+            if not reading:
+                raise ValueError("Missing saved web reading")
+            value = {**data["value"], "content": reading["content"]}
+        else:
+            value = resolve({root: source}, reference)
+        return {**artifact, "data": {"value": value}}
+    binding = data.get("predictive_selection")
     if artifact.get("tool") == "evidence.result" and binding:
         if artifact["research_id"] != research_id:
             raise ValueError("Predictive selection belongs to another research")
@@ -551,7 +648,7 @@ def resolve_owned(service, owner, research_id, artifact, reference):
         if artifact["status"] != "ok" or artifact["research_id"] != research_id or not owned.get("edition"):
             raise ValueError("Missing owned predictive edition")
         return _original_value(service, owner, research_id, owned, pointer)
-    artifact = restore_predictive_selection(service, owner, research_id, artifact)
+    artifact = restore_saved_selection(service, owner, research_id, artifact)
     return resolve({root: artifact}, reference)
 
 
@@ -562,8 +659,13 @@ def resolve(results, reference):
     value = results[root]
     if value.get("status") != "ok":
         raise ValueError("Result did not produce evidence")
+    base, span = split_span(pointer)
+    if span and any(unit.path == base for unit in source_units(value) or ()):
+        return selected_text(resolve(results, root + "#" + base), span)
     for key in pointer[1:].split("/") if pointer else []:
         key = key.replace("~1", "/").replace("~0", "~")
+        if isinstance(value, str):
+            raise ValueError("Expected a terminal source text range")
         if isinstance(value, list) and (not key.isdigit() or str(int(key)) != key):
             raise ValueError("Invalid evidence array index")
         value = value[int(key)] if isinstance(value, list) else value[key]

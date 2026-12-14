@@ -19,7 +19,7 @@ import { ResearchElement } from "../../shared/ResearchElement";
 import type { components } from "../../shared/api/generated";
 import { Modal } from "../../shared/Modal";
 import { NativeChartEditor } from "./NativeChartEditor";
-import { CodeArtifactPreview, csvRows } from "./CodeArtifactPreview";
+import { CodeArtifactPreview } from "./CodeArtifactPreview";
 import "./code.css";
 import { FigureTitle, FigureTools } from "./FigureTools";
 import { NativeChartPreview, NativeCodeView } from "./NativeCodeView";
@@ -192,33 +192,34 @@ export function SavedCodeArtifact({
       {artifact.view_error && (
         <p role="status">{artifact.name.endsWith(".pairing.csv") ? "配对摘要不可用" : "图形声明未发布"}：{artifact.view_error}</p>
       )}
-      {onChartSaved &&
-        researchId &&
-        runId &&
-        artifact.media_type === "text/csv" &&
-        text != null && (
-          <>
-            {!chartEditor && <button onClick={() => setChartEditor(true)}>从数表创建图形</button>}
-            {chartEditor && (
-              <NativeChartEditor
-                researchId={researchId}
-                runId={runId}
-                columns={csvRows(text)[0] ?? []}
-                rows={csvRows(text).slice(1)}
-                initial={{
-                  title: artifact.name,
-                  description: "",
-                  primary: false,
-                  chart: {
-                    show_legend: true,
-                    kind: "bar",
-                    source: { run_id: runId, artifact_name: artifact.name },
-                    x: csvRows(text)[0]?.[0] ?? "",
-                    y: csvRows(text)[0]?.[1] ?? "",
-                  },
-                  selections: csvRows(text)
-                    .slice(1)
-                    .map((row, index) => ({
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : readable && text == null ? (
+        <p role="status">正在读取产物…</p>
+      ) : (
+        <CodeArtifactPreview
+          name={artifact.name}
+          renderTableActions={onChartSaved && researchId && runId ? (columns, rows) => (
+            <>
+              {!chartEditor && <button onClick={() => setChartEditor(true)}>从数表创建图形</button>}
+              {chartEditor && (
+                <NativeChartEditor
+                  researchId={researchId}
+                  runId={runId}
+                  columns={columns}
+                  rows={rows}
+                  initial={{
+                    title: artifact.name,
+                    description: "",
+                    primary: false,
+                    chart: {
+                      show_legend: true,
+                      kind: "bar",
+                      source: { run_id: runId, artifact_name: artifact.name },
+                      x: columns[0] ?? "",
+                      y: columns[1] ?? "",
+                    },
+                    selections: rows.map((row, index) => ({
                       id: `row-${index}`,
                       label: row[0] || `记录 ${index + 1}`,
                       unit: "CSV 记录",
@@ -230,21 +231,14 @@ export function SavedCodeArtifact({
                         },
                       ],
                     })),
-                }}
-                onSaved={onChartSaved}
-                close={() => setChartEditor(false)}
-                renderPreview={(draft) => <NativeChartPreview draft={draft} />}
-              />
-            )}
-          </>
-        )}
-      {error ? (
-        <p role="alert">{error}</p>
-      ) : readable && text == null ? (
-        <p role="status">正在读取产物…</p>
-      ) : (
-        <CodeArtifactPreview
-          name={artifact.name}
+                  }}
+                  onSaved={onChartSaved}
+                  close={() => setChartEditor(false)}
+                  renderPreview={(draft) => <NativeChartPreview draft={draft} />}
+                />
+              )}
+            </>
+          ) : undefined}
           pairingCounts={artifact.pairing_counts}
           mediaType={artifact.media_type}
           url={artifact.url}

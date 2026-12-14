@@ -69,6 +69,13 @@ def test_resumed_delivery_reuses_saved_literature_search_receipts():
     }
     assert not driver.ctx.trace
     driver.validate_delivery(Report(literature=[synthesis]))
+    driver.ctx.results["web"] = {
+        "tool": "literature.web", "status": "ok",
+        "input": {"action": {"type": "search", "queries": ["survey methods", "sample frame"]}},
+    }
+    driver.validate_delivery(Report(literature=[
+        {**synthesis, "search_queries": ["population estimate", "sample frame"]},
+    ]))
     with pytest.raises(ValueError, match="searches that were not executed"):
         driver.validate_delivery(
             Report(literature=[{**synthesis, "search_queries": ["unissued search"]}])
@@ -224,7 +231,7 @@ def test_conversational_finish_supports_citations_and_explicit_full_contract_dis
     report = brief["properties"]["report"]["anyOf"][0]
     assert set(report["properties"]) == {"claims", "gaps"}
     assert "finish.report" in brief["properties"]["report"]["description"]
-    claim = {"analysis_fact_refs": [], "text": "This is a hypothesis.", "basis": "inference",
+    claim = {"analysis_fact_refs": [], "text": "This is a hypothesis.", "basis": "inference", "scope_basis": "unspecified",
              "evidence_refs": [], "qualification": ""}
     Draft202012Validator(brief).validate({
         "disposition": "answer", "text": "This is a hypothesis.",

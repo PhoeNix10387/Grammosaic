@@ -41,7 +41,8 @@ vi.mock("./Workspace", () => ({
   ),
 }));
 vi.mock("./Auth", () => ({
-  Auth: () => <div>Auth</div>,
+  Auth: ({ complete }: { complete: (user: { id: string; username: string }) => void }) =>
+    <button onClick={() => complete({ id: "user", username: "User" })}>Auth</button>,
   AuthLoading: () => <div>Loading</div>,
 }));
 vi.mock("./ResearchPicker", () => ({
@@ -259,6 +260,23 @@ it("refreshes conflicts and starts a new operation after renewed confirmation", 
   expect(JSON.parse(calls[1][1].body).operation_id).not.toBe(
     JSON.parse(calls[0][1].body).operation_id,
   );
+});
+
+it("does not leave an expired-session alert on the current study after reauthentication", async () => {
+  setup(true);
+  sessionStorage.setItem("research:user", "saved");
+  render(<App />);
+  await screen.findByText("Opened saved");
+  mocks.request.mockImplementationOnce(async () => {
+    window.dispatchEvent(new Event("session-expired"));
+    throw new ApiError(401, "Authentication required");
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Choose research" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Auth" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("Opened saved")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Choose research" }));
+  expect(await screen.findByText("Research list")).toBeTruthy();
 });
 
 it("preserves authorization errors during deletion reconciliation", async () => {

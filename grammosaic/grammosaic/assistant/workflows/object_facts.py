@@ -100,7 +100,7 @@ def common_sample_locator(tool, value):
             conditions["scope"] = scope
         if conditions:
             result.setdefault("column_conditions", {})[key] = conditions
-    result.update(fields(sample, "match_filter"))
+    result.update(fields(sample, "match_filter", "weighting", "total_weight", "selected_cell"))
     if tool == "data.connections":
         result["source_coverage"] = column_coverage(value["summary"])
     if table := sample.get("table"):

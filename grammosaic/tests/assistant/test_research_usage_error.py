@@ -2,7 +2,7 @@
 
 # ruff: noqa: F401,F811
 from grammosaic.assistant.tasks import usage
-from grammosaic.platform.deepseek import DeepSeekClient, MODEL_INPUT_LIMIT_MESSAGE
+from grammosaic.platform.model_requests import MODEL_INPUT_LIMIT_MESSAGE
 from tests.fixtures.assistant.actions import action_lab, start
 from tests.fixtures.assistant.relationships import owned
 from tests.fixtures.modeling.additive_saved import saved
@@ -14,9 +14,11 @@ def test_runtime_blocks_exhausted_study_without_provider_dispatch(action_lab, mo
     row = start(lab, "请结合已经保存的结果解释。", references=[])
     monkeypatch.setattr(usage, "RESEARCH_TOKEN_LIMIT", 0)
 
-    class NeverSend(DeepSeekClient):
-        def __init__(self):
-            super().__init__(api_key=None, model="test", base_url="https://example.invalid")
+    class NeverSend:
+        metered = True
+
+        async def close(self):
+            pass
 
         async def respond(self, **kwargs):
             raise AssertionError("an exhausted research must never contact the provider")

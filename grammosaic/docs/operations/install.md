@@ -28,7 +28,7 @@ export GRAMMOSAIC_RESEARCH_DATA_ROOT="$PWD/runtime/public-data"
 
 ## 配置、初始化与启动
 
-在部署环境设置自己的 `GRAMMOSAIC_REGISTRATION_INVITE_CODE`，供新用户注册。研究助手默认通过持续会话调用 GPT-6.2 Sol。运行 API 的操作系统账户需要安装支持该模型的 Codex CLI，并完成登录。在实际运行根目录的 `cli-state/production` 中为服务配置 CLI 登录，用同一个 `CODEX_HOME` 运行 `codex login status` 检查登录状态，并确认模型授权、网络访问和线程状态的持久存储。浏览器用户通过工作台账号登录。邀请码和 CLI 登录状态存放于各自的私密位置。[配置示例](../../.env.example) · [模型连接](operations.md#模型连接)
+在部署环境设置自己的 `GRAMMOSAIC_REGISTRATION_INVITE_CODE`，供新用户注册。研究助手通过持续会话调用 GPT-6.3 Astra（高推理强度）。运行 API 的操作系统账户需要安装支持该模型的 Codex CLI，并完成登录。在实际运行根目录的 `cli-state/production` 中为服务配置 CLI 登录，用同一个 `CODEX_HOME` 运行 `codex login status` 检查登录状态，并确认模型授权、网络访问和线程状态的持久存储。浏览器用户通过工作台账号登录。邀请码和 CLI 登录状态存放于各自的私密位置。[配置示例](../../.env.example) · [模型连接](operations.md#模型连接)
 
 ```bash
 .venv/bin/python -m scripts.ops.initialize_workspace

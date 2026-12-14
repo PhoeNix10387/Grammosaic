@@ -70,11 +70,11 @@ export function RelationshipInputSummary({
       </p>
       <dl className="relationship-sample">
         <div>
-          <dt>原语言</dt>
+          <dt>语言数</dt>
           <dd>{input.sample.languages}</dd>
         </div>
         <div>
-          <dt>社会贡献</dt>
+          <dt>{input.sample.societies > 0 ? "语言与社会的配对记录" : "语言记录"}</dt>
           <dd>{input.sample.contributions}</dd>
         </div>
         <div>
@@ -83,8 +83,9 @@ export function RelationshipInputSummary({
         </div>
       </dl>
       <p>
-        所有 Y/X 使用同一共同样本； 每语言一个观察，社会贡献的 1/n
-        是条件聚合权重。
+        各项测量使用同一批语言。每种语言只计一次。
+        {input.sample.multi_society_languages > 0 &&
+          "同一种语言对应多个社会时，这些社会在该语言内平分权重。"}
       </p>
       <RelationshipInputDetails input={input} />
     </>
@@ -340,6 +341,7 @@ export function RelationshipResult({
   const [distributionId, setDistributionId] = useState<string>();
   const value = result.value;
   const input = value.input;
+  const sampleCount = `${input.sample.languages} 种语言，${input.sample.contributions} 条${input.sample.societies > 0 ? "语言与社会的配对记录" : "语言记录"}`;
   const originalFocus = focus ?? {
     analysis_contract: input.contract,
     analysis_plan: result.plan.id,
@@ -589,12 +591,12 @@ export function RelationshipResult({
           <button
             type="button"
             className="text-button result-reading-action result-sample-reading"
-            aria-label={`查看样本：${input.sample.languages} 原语言，${input.sample.contributions} 社会贡献`}
+            aria-label={`查看样本：${sampleCount}`}
             title="查看本结果的实际样本"
             aria-haspopup="dialog"
             onClick={() => setReading({ kind: "contributions" })}
           >
-            {input.sample.languages} 种语言 · {input.sample.contributions} 条贡献记录
+            {sampleCount}
           </button>
           <button className="text-button result-reading-action" onClick={() => setDistributionId(result.id)}>探索分布</button>
         </div>

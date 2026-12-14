@@ -397,3 +397,60 @@ def test_other_workspace_reference_kinds_keep_existing_navigation_behavior(clien
     result = resolve(a.app, owner, research["id"], task, artifact)
     assert result["status"] == "unknown"
     assert result["reason"] == "unsupported_original_target"
+
+
+def test_evidence_trace_uses_owned_frozen_result_value_and_bound_input(owned):
+    from grammosaic.research.cited_objects import cited_objects
+
+    o = owned
+    tools = ResearchTools(o.service.research, o.config)
+    try:
+        ctx = tools.begin(o.owner, o.research["id"])
+        saved = tools.call(ctx, "analysis.result", {"result_id": "saved-result"})
+        pointer = "/data/value/parameters/0/posterior/mean"
+        target, = cited_objects(saved.model_dump(mode="json"), pointer)
+        assert target.pointer == pointer
+        url = f"/api/researches/{o.research['id']}/evidence/trace"
+        trace = o.a.post(url, json=target.model_dump(mode="json"))
+        trace.raise_for_status()
+        value = trace.json()
+        assert value["original"]["value"] == saved.data["value"]["parameters"][0]["posterior"]["mean"]
+        assert value["original"]["input_id"] == o.input_id
+        assert value["original"]["content_result_id"] == o.result_id
+        input_link, = [item for item in value["inputs"] if item["role"] == "bound"]
+        assert input_link["target"]["id"] == "input-job"
+        backward = o.a.post(url, json=input_link["target"])
+        backward.raise_for_status()
+        assert any(link["target"]["id"] == "saved-result" for link in backward.json()["uses"])
+        assert o.a.post(url, json={**target.model_dump(), "pointer": "/data/value/missing"}).status_code == 404
+    finally:
+        tools.close()
+
+
+def test_passage_opens_the_cited_original_unit_only_and_respects_ownership(clients):
+    from grammosaic.research.cited_objects import cited_objects
+    from tests.fixtures.workspace import create
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    ref = "result:" + "a" * 64
+    source = {"id": "publication", "title": "Example", "release": "v7"}
+    original = {
+        "tool": "literature.contents", "research_id": rid, "result_ref": ref, "status": "ok",
+        "data": {"value": {"source": source, "units": [
+            {"id": "a", "page": 17, "text": "The first sample."},
+            {"id": "b", "page": 19, "text": "The second sample."},
+        ]}},
+    }
+    save_artifacts(client.app, client.get("/api/auth/me").json()["id"], rid, [original])
+    address, = cited_objects(original, "/data/value/units/1/text")
+    other, = cited_objects(original, "/data/value/units/0/text")
+    assert not address.overlaps(other)
+    result = client.post(f"/api/researches/{rid}/evidence/trace", json=address.model_dump())
+    result.raise_for_status()
+    assert result.json()["original"]["source"] == source
+    assert result.json()["original"]["reading"]["location"] == {"id": "b", "page": 19}
+    assert result.json()["original"]["content"]["text"] == "The second sample."
+    assert "The first sample." not in result.text
+    foreign = create(client)["id"]
+    assert client.post(f"/api/researches/{foreign}/evidence/trace", json=address.model_dump()).status_code == 404

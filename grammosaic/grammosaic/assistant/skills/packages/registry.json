@@ -68,7 +68,7 @@
     },
     {
       "id": "analysis",
-      "version": "1.1.32",
+      "version": "1.1.33",
       "summary": "Choose an analysis for the question and data: descriptive checks, open-code regression for binary, continuous or ordered outcomes, or the named binary workflow",
       "files": [
         "SKILL.md",
@@ -103,11 +103,11 @@
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "dc359e79cadae6b7ba427d5b78199bd940febb35c0f6dd352301f348d4a8b1ee"
+      "sha256": "0e5c93e4820db08f6872df5fd941e8b53b8124fe5048ba13319ef56b1769b51a"
     },
     {
       "id": "workbench",
-      "version": "1.1.27",
+      "version": "1.1.32",
       "summary": "Make research visible, follow precise user selections and expert corrections, and share judgments and actual connections",
       "files": [
         "SKILL.md",
@@ -129,11 +129,11 @@
         "operations": "Explain current interface entry points and operation effects when directions are needed",
         "history": "Organize nested research questions, supported transitions, expert corrections and synthesis for readable retrospective and ongoing work"
       },
-      "sha256": "fb866b398173f31c54197e542b6f583588c9b6a1c3d1e5de45a2dbea97c5c253"
+      "sha256": "9e0341f315598ddc7b51f8850032ee63bb11807dc05b6b284431507042550c8d"
     },
     {
       "id": "reporting",
-      "version": "1.2.4",
+      "version": "1.4.1",
       "summary": "Explain substantive findings and uncertainty, correct interpretations and deliver evidence-based research narratives",
       "files": [
         "SKILL.md",
@@ -146,11 +146,11 @@
         "entry": "General interpretation, uncertainty, shared findings and final numerical-result delivery",
         "report": "Write a standalone report for a typologist new to the study: read definitions and sample context, explain comparisons, and connect original figures to supported findings"
       },
-      "sha256": "0d234beac63cdef171441b7799c18700d3d238c4c90b5f1ea2ea7ad09b521ef3"
+      "sha256": "2a14ba78e261daa458c8643861d83d1563b288764d65377ef838ef44f8e13166"
     },
     {
       "id": "literature",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "summary": "Resolve consequential knowledge gaps using saved readings, the installed library or the web",
       "files": [
         "SKILL.md"
@@ -159,7 +159,7 @@
       "part_summaries": {
         "entry": "Identify what reading can change, choose relevant sources, check applicability and retain useful attributed judgments"
       },
-      "sha256": "75180e7d609c0d12002a955ea70b2e96f3e073670606898de6b03359c5369a61"
+      "sha256": "78567d5d7f5342c05f78b27a72d8582fad4297b09d242a0fac789e09187dbba5"
     }
   ]
 }

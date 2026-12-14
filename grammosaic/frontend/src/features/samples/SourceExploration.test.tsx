@@ -168,6 +168,37 @@ function setup() {
     retry: vi.fn(),
   }));
 }
+it("keeps a conditional proportion on a map round trip, scoped to the original comparison", () => {
+  const data = {
+    ...result,
+    descriptive: {
+      ...result.descriptive,
+      total_weight: 4,
+      sample_variables: result.query.variables,
+      variables: result.query.variables.map(variable_id => ({
+        variable_id, kind: "nominal", categories: [], valid_units: 4, excluded_units: 0,
+      })),
+      pair: {
+        kind: "category_category", variables: result.query.variables, points: [],
+        cells: [
+          { row: "a", column: "x", weight: 1, joint_proportion: 0.25, row_proportion: 1, column_proportion: 1 },
+          { row: "b", column: "y", weight: 3, joint_proportion: 0.75, row_proportion: 1, column_proportion: 1 },
+        ],
+      },
+    },
+  };
+  reader.mockImplementation((key) => ({ value: key ? data : undefined, pending: false, retry: vi.fn() }));
+  const props = { study: study(), cards: [], openMaterials: vi.fn() };
+  const reference = { ...materialReference, reading: { view: "distribution" as const } };
+  const view = render(<Reader {...props} initialReference={reference} />);
+  fireEvent.change(screen.getByLabelText("比例分母"), { target: { value: "row" } });
+  fireEvent.click(screen.getByRole("button", { name: "地图与谱系" }));
+  expect(screen.queryByLabelText("比例分母")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "分布" }));
+  expect(screen.getByText("1 / 1")).toBeTruthy();
+  view.rerender(<Reader {...props} study={{ ...props.study, server: { ...props.study.server, id: "another" } }} initialReference={reference} />);
+  expect(screen.getByText("1 / 4")).toBeTruthy();
+});
 it("offers only the returned society collections and keeps the chosen collection in the exploration", () => {
   reader.mockReturnValue({
     pending: false,

@@ -6,7 +6,6 @@ from sqlalchemy import text
 
 from grammosaic.app.storage import TaskRow
 
-
 _BINDING = "_surrogate_thread"
 
 
@@ -62,6 +61,7 @@ class ResearchThreadBinding:
         parent = session.get(TaskRow, parent_id)
         if (
             not self._scoped(parent)
+            or continuation.get("generation") != parent.generation
             or (parent.payload.get("work_resolution") or {}).get("generation") == parent.generation
             or parent.status not in {"succeeded", "waiting_for_input"}
             or parent.kind != "assistant"
@@ -69,10 +69,9 @@ class ResearchThreadBinding:
             or parent.payload.get("origin") not in {"user", "initial_question", "host_continuation"}
         ):
             return None
-        if background and (
-            row.payload.get("background_from") != {"task_id": parent.id, "generation": parent.generation}
-            or continuation.get("generation") != parent.generation
-        ):
+        if background and row.payload.get("background_from") != {
+            "task_id": parent.id, "generation": parent.generation
+        }:
             return None
         binding = parent.payload.get(_BINDING) or {}
         loan = binding.get("borrowed_from")
@@ -133,9 +132,6 @@ class ResearchThreadBinding:
             parent = source.payload[_BINDING] if source else self._take_parent(session, row) or {}
             thread_id = parent.get("thread_id")
             catalog = parent.get("tool_catalog")
-            # A pre-upgrade cursor proves only the definitions available at its last step.
-            if catalog is None and (active := parent.get("tool_fingerprints")):
-                catalog = {"definitions": active, "available": sorted(active)}
             row.payload = {
                 **row.payload,
                 _BINDING: {

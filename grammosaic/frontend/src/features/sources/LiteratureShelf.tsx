@@ -9,21 +9,23 @@ import {
 import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
 import { writeResearchElementsDrag } from "../../shared/ResearchElement";
-import { literatureAuthors as authorsText, webReadingLabel } from "../../shared/literature";
+import {
+  literatureAuthors as authorsText,
+  webReadingLabel,
+} from "../../shared/literature";
+import {
+  LiteratureLocations,
+  readingUrl,
+} from "../../shared/LiteratureLocations";
 import "./LiteratureShelf.css";
 
 type ShelfItem = Omit<LiteratureMaterial, "year"> & {
   year?: string | number | null;
 };
 function literatureReference(item: ShelfItem): ResearchObjectReference {
-  return item.origin === "web"
+  return item.source_ref
     ? { kind: "literature", source_ref: item.source_ref }
     : { kind: "literature", work_id: item.work_id, release: item.release };
-}
-function webUrl(item: ShelfItem): string | undefined {
-  return item.origin === "web" && /^https?:\/\//i.test(item.url ?? "")
-    ? item.url!
-    : undefined;
 }
 type OpenSource = (source: { document_id: string; release: string }) => void;
 type CatalogueItem = {
@@ -132,8 +134,19 @@ export function LiteratureShelf({
     }
   };
   const row = (item: ShelfItem, inCatalogue = false) => {
-    const saved = materials.some((value) => value.work_id === item.work_id);
+    const saved = materials.find(
+      (value) =>
+        value.work_id === item.work_id ||
+        (inCatalogue &&
+          value.readings?.some(
+            (r) =>
+              r.library_work_id === item.work_id && r.release === item.release,
+          )),
+    );
     const title = item.title || item.work_id;
+    const url = readingUrl(
+      item.readings?.[0] ?? { origin: item.origin ?? "library", url: item.url },
+    );
     return (
       <li
         key={item.work_id}
@@ -154,20 +167,24 @@ export function LiteratureShelf({
           <span>{title}</span>
           <small>
             {authorsText(item.authors) || "作者未提供"}
-            {item.year ? ` · ${item.year}` : ""}
-            {item.origin === "web"
-              ? ` · ${webReadingLabel(item.reading_scope)}`
-              : !item.readable && " · 仅书目"}
+            {item.year ? `，${item.year}` : ""}
+            {item.readings && item.readings.length > 1
+              ? `，${item.readings.length} 处阅读位置`
+              : item.origin === "web"
+                ? `，${webReadingLabel(item.reading_scope)}`
+                : item.origin === "upload"
+                  ? "，上传文献"
+                  : !item.readable && "，仅书目"}
           </small>
         </button>
         <div className="literature-actions">
-          {webUrl(item) && (
+          {url && (
             <a
-              href={webUrl(item)}
+              href={url}
               target="_blank"
               rel="noreferrer"
               aria-label={`阅读 ${title}`}
-              title="打开网页"
+              title={item.origin === "upload" ? "打开原件" : "打开网页"}
             >
               <Icon name="book" size={16} />
             </a>
@@ -197,7 +214,7 @@ export function LiteratureShelf({
             disabled={!!busy}
             title={saved ? "移出材料架" : "收藏文献"}
             aria-label={`${saved ? "移除" : "收藏"} ${title}`}
-            onClick={() => void change(item, saved)}
+            onClick={() => void change(saved ?? item, !!saved)}
           >
             <Icon name={saved ? "close" : "plus"} size={16} />
           </button>
@@ -356,37 +373,55 @@ export function LiteratureShelf({
             <p>{authorsText(details.authors)}</p>
             {details.year && <p>{details.year}</p>}
             {details.doi && <p>DOI: {details.doi}</p>}
-            <p>
-              {details.origin === "web"
-                ? webReadingLabel(details.reading_scope)
-                : details.readable
-                  ? "此文献有可读全文"
-                  : "此文献当前仅有书目信息，未提供可读全文"}
-            </p>
-            {webUrl(details) && (
-              <a href={webUrl(details)} target="_blank" rel="noreferrer">
-                打开网页
-              </a>
-            )}
-            {details.origin !== "web" &&
-              details.readable &&
-              details.document_id &&
-              details.release &&
-              openSource && (
-                <button
-                  type="button"
-                  onClick={() => {
+            {details.readings?.length ? (
+              <LiteratureLocations
+                readings={details.readings}
+                researchId={study.server.id}
+                openSource={
+                  openSource &&
+                  ((source) => {
                     setDetails(undefined);
                     setBrowse(false);
-                    openSource({
-                      document_id: details.document_id!,
-                      release: details.release!,
-                    });
-                  }}
-                >
-                  阅读全文
-                </button>
-              )}
+                    openSource(source);
+                  })
+                }
+              />
+            ) : (
+              <>
+                <p>
+                  {details.origin === "web"
+                    ? webReadingLabel(details.reading_scope)
+                    : details.readable
+                      ? "此文献有可读全文"
+                      : "此文献当前仅有书目信息，未提供可读全文"}
+                </p>
+                {details.origin === "web" &&
+                  /^https?:\/\//i.test(details.url ?? "") && (
+                    <a href={details.url!} target="_blank" rel="noreferrer">
+                      打开网页
+                    </a>
+                  )}
+                {details.origin !== "web" &&
+                  details.readable &&
+                  details.document_id &&
+                  details.release &&
+                  openSource && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetails(undefined);
+                        setBrowse(false);
+                        openSource({
+                          document_id: details.document_id!,
+                          release: details.release!,
+                        });
+                      }}
+                    >
+                      阅读全文
+                    </button>
+                  )}
+              </>
+            )}
           </div>
         </Modal>
       )}

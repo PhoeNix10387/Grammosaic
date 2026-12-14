@@ -1,11 +1,9 @@
 import type { components } from "./generated";
-import { request } from "./client";
+import { readQuery } from "./readQuery";
 
 type S = components["schemas"];
 const base = (research: string, job: string) =>
   `/researches/${encodeURIComponent(research)}/preparations/${encodeURIComponent(job)}`;
-const post = <T>(path: string, body: unknown, signal?: AbortSignal) =>
-  request<T>(path, { method: "POST", body: JSON.stringify(body), signal });
 
 export const wide = {
   measurement: (
@@ -14,7 +12,7 @@ export const wide = {
     body: S["WideMeasurementRequest"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedWideMeasurement"]>(
+    readQuery<S["OwnedWideMeasurement"]>(
       base(research, job) + "/wide/measurement",
       body,
       signal,
@@ -25,7 +23,7 @@ export const wide = {
     body: S["WideSummaryRequest"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedWideOverview"]>(
+    readQuery<S["OwnedWideOverview"]>(
       base(research, job) + "/wide/overview",
       body,
       signal,
@@ -36,7 +34,7 @@ export const wide = {
     body: S["ClassificationRequest"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedClassificationTopology"]>(
+    readQuery<S["OwnedClassificationTopology"]>(
       base(research, job) + "/wide/classification",
       body,
       signal,
@@ -47,9 +45,10 @@ export const wide = {
     body: S["WideRead"],
     signal?: AbortSignal,
   ) =>
-    request<Blob>(
+    readQuery<Blob>(
       base(research, job) + "/wide/export",
-      { method: "POST", body: JSON.stringify(body), signal },
+      body,
+      signal,
       (response) => response.blob(),
     ),
   availability: (
@@ -58,7 +57,7 @@ export const wide = {
     body: S["WideRead"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedAvailability"]>(
+    readQuery<S["OwnedAvailability"]>(
       base(research, job) + "/availability",
       body,
       signal,
@@ -69,7 +68,7 @@ export const wide = {
     body: S["WideRead"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedWideSchema"]>(
+    readQuery<S["OwnedWideSchema"]>(
       base(research, job) + "/wide/schema",
       body,
       signal,
@@ -80,7 +79,7 @@ export const wide = {
     body: S["WideSummaryRequest"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedWideSummary"]>(
+    readQuery<S["OwnedWideSummary"]>(
       base(research, job) + "/wide/summary",
       body,
       signal,
@@ -91,5 +90,5 @@ export const wide = {
     body: S["WidePageRequest-Input"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedWidePage"]>(base(research, job) + "/wide/page", body, signal),
+    readQuery<S["OwnedWidePage"]>(base(research, job) + "/wide/page", body, signal),
 };

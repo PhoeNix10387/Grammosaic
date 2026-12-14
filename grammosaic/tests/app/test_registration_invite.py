@@ -70,10 +70,13 @@ def test_missing_or_wrong_invitation_does_not_create_accounts(registration_app, 
 
 
 def test_valid_invitation_creates_ordinary_account_and_login_needs_no_invitation(registration_app):
-    app, client, _ = registration_app()
+    app, client, config = registration_app()
     response = client.post("/api/auth/register", json={**CREDENTIALS, "invite_code": INVITATION})
     assert response.status_code == 200, response.text
-    assert response.json() == {"id": CREDENTIALS["username"], "username": CREDENTIALS["username"]}
+    assert response.json() == {
+        "id": CREDENTIALS["username"], "username": CREDENTIALS["username"],
+        "web_search_available": config.web_available,
+    }
     assert INVITATION not in response.text
     assert response.cookies["grammosaic_session"]
     assert account_counts(app) == (1, 1)

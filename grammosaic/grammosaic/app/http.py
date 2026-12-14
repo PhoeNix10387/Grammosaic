@@ -28,7 +28,7 @@ def create_app(
     researches = ResearchService(database, evidence, config=config)
     from grammosaic.research.upload_jobs import UploadPreparation
 
-    researches.upload_preparation = UploadPreparation()
+    researches.upload_preparation = UploadPreparation(researches)
     from grammosaic.assistant.tasks.runtime import AssistantRuntime
 
     runtime = AssistantRuntime(researches, config, assistant_client_factory)
@@ -80,9 +80,11 @@ def create_app(
         with database.session() as session:
             for table in TABLES:
                 session.execute(select(table).limit(0))
+        from grammosaic.assistant.tasks.code_continuation import recover_notices
         from grammosaic.research import code
 
         code.recover(researches)
+        recover_notices(runtime)
         runtime.store.recover()
         researches.upload_preparation.recover(researches)
         preparations.recover()

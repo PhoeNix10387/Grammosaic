@@ -1131,3 +1131,104 @@ def test_ordinary_child_pending_and_stop_follow_only_explicit_background_work_li
     )
     with service.database.session() as session:
         assert session.get(CodeRunRow, "unrelated-running").payload["status"] == "running"
+
+
+def test_manual_stop_and_continue_keeps_files_without_reopening_old_notices(continuation):
+    from grammosaic.assistant.tasks.store import TaskCommand
+    from grammosaic.research.background_work import status_for_task
+
+    runtime, service, owner, research, _, context, pool, submitted, status, run = continuation
+    rid = research["id"]
+    completed, sibling = run(), run("running")
+    status("succeeded")
+    service.code_completed(owner, rid, completed, context)
+    pool.drain()
+    child = submitted[0][-1]
+    # A second file was saved before the stop, but its notification arrives later.
+    with service.database.session() as session:
+        other = session.get(CodeRunRow, sibling)
+        other.payload = {**other.payload, "status": "succeeded"}
+        session.commit()
+    stopped = runtime.store.command(
+        owner, rid, "stop",
+        TaskCommand(operation_id=uuid4().hex, expected_version=child["version"]), child["id"],
+    )
+    resumed = runtime.store.command(
+        owner, rid, "continue",
+        TaskCommand(operation_id=uuid4().hex, expected_version=stopped["version"]), child["id"],
+    )
+    with service.database.session() as session:
+        session.get(TaskRow, resumed["id"]).status = "running"
+        session.commit()
+    assert not status_for_task(service, owner, rid, resumed["id"], resumed["generation"])
+    for identity in (completed, sibling):
+        assert read_run(service, owner, rid, identity).status == "succeeded"
+        service.code_completed(owner, rid, identity, context)
+    pool.drain()
+    assert len(submitted) == 1
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+def test_recover_saved_work_once_without_automatic_replay(continuation, delegated):
+    from sqlalchemy import select
+
+    from grammosaic.assistant.tasks.code_continuation import recover_notices
+    from grammosaic.assistant.tasks.store import TaskCommand
+    from grammosaic.research import code
+
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    if delegated:
+        context["delegation_id"] = research_scope(continuation)["id"]
+    saved, unfinished, cancelled = run(), run("running"), run("stopped")
+    status("succeeded")
+    rid = research["id"]
+    for _ in range(2):
+        code.recover(service)
+        recover_notices(runtime)
+        runtime.store.recover()
+        assert not pool.jobs and not submitted
+        with service.database.session() as session:
+            child = session.scalars(select(TaskRow).where(
+                TaskRow.research_id == rid, TaskRow.id != source["id"]
+            )).one()
+            assert child.status == "interrupted"
+            assert {r["run_id"]: r["status"] for r in completed_run_reads(session, rid, child.id)} == {
+                saved: "succeeded", unfinished: "stopped",
+            }
+            assert not session.get(CodeRunRow, cancelled).payload.get("continuation_task_id")
+            version, identity = child.version, child.id
+    runtime.store.command(
+        owner, rid, "continue",
+        TaskCommand(operation_id=uuid4().hex, expected_version=version), identity,
+    )
+    with service.database.session() as session:
+        child = session.get(TaskRow, identity)
+        assert child.status == "queued"
+        assert child.payload["session_context"]["continuation_from"] == {
+            "reason": "background_work", "task_id": source["id"], "generation": 1
+        }
+        assert child.payload["delegated_request"]["text"] == source["question"]
+    service.code_completed(owner, rid, saved, context)
+    pool.drain()
+    assert not submitted
+
+
+def test_late_or_misdirected_code_callback_never_replaces_a_saved_result(continuation):
+    from grammosaic.research import code
+
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    status("running")
+    identity = run("running")
+    rid = research["id"]
+    original = read_run(service, owner, rid, identity)
+
+    def finish(origin, state):
+        value = original.model_copy(update={"status": state})
+        return code._finish(service, owner, rid, value, origin).status
+
+    assert finish({**context, "generation": 2}, "failed") == "running"
+    assert not pool.jobs
+    assert finish(context, "succeeded") == "succeeded"
+    assert finish(context, "failed") == "succeeded"
+    assert len(pool.jobs) == 1
+    assert read_run(service, owner, rid, identity).status == "succeeded"

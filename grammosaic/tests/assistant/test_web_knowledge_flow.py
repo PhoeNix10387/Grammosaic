@@ -115,6 +115,124 @@ def persist(store, ctx, result):
     return result
 
 
+def test_cli_receipts_remain_readable_without_a_live_connection(tools):
+    response = {
+        "web_calls": [
+            {
+                "id": "lookup",
+                "action": "search",
+                "query": "article",
+                "sources": [
+                    {
+                        "url": "https://example.org/article",
+                        "title": "Article",
+                        "snippet": "A result.",
+                    },
+                ],
+            },
+            {
+                "id": "open",
+                "action": "open_page",
+                "sources": [
+                    {"url": "https://example.org/article", "title": "Article"},
+                    {"url": "https://user:pass@example.org/not-a-source"},
+                ],
+            },
+        ],
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "Model answer"}]}
+        ],
+    }
+    ctx, store, receipts = retained(tools, response)
+    search, opened = receipts
+    assert search["result_ref"] != opened["result_ref"]
+    assert search["input"]["query"] == "article"
+    for receipt in receipts:
+        ref = receipt["result_ref"]
+        saved = store.artifact(ctx.owner, ctx.research_id, ctx.task_id, ref)
+        assert saved["data"] == receipt["data"]
+        value = call(tools, ctx, "literature.read", source_ref=ref).data["value"]
+        assert value["content"] == ({"snippet": "A result."} if receipt is search else {})
+        assert value["reading"]["scope"] == (
+            "search_snippet" if receipt is search else "citation_only"
+        )
+        with pytest.raises(NotFoundError):
+            store.artifact("bob", ctx.research_id, ctx.task_id, ref)
+
+
+def test_retry_uses_current_web_permission_even_with_the_original_research_input(tools):
+    import json
+
+    from grammosaic.app.research.contracts import EditResearch
+    from grammosaic.assistant.tasks.runtime import AssistantRuntime
+    from grammosaic.platform.codex_cli import CodexClient
+    from tests.fixtures.assistant.native import current_frame
+
+    observed = []
+
+    class Probe(CodexClient):
+        def __init__(self):
+            super().__init__(native_web=True)
+            self.executable = "probe"
+
+        async def _run(self, prompt, schema, timeout):
+            request = json.loads(prompt.split("Grammosaic request:\n", 1)[1])
+            observed.append((self.web.mode, request))
+            return {"text": "No public search requested.", "calls": []}, {
+                "codex_thread_id": str(uuid4()),
+                "codex_resumed": False,
+                "codex_thread_usage": {
+                    "input_tokens": 50,
+                    "cached_input_tokens": 5,
+                    "output_tokens": 4,
+                },
+            }
+
+    ctx = begin(tools)
+    runtime = AssistantRuntime(
+        tools.service, tools.config.model_copy(update={"web_provider": "codex"}), Probe
+    )
+    store = runtime.store
+    try:
+        start(tools, ctx, store)
+        task = store.get(ctx.owner, ctx.research_id, ctx.task_id)
+        assert tools.service.get(ctx.owner, ctx.research_id)["web_search_enabled"]
+        stopped = store.command(
+            ctx.owner,
+            ctx.research_id,
+            "stop",
+            TaskCommand(operation_id=uuid4().hex, expected_version=task["version"]),
+            task["id"],
+        )
+        study = tools.service.get(ctx.owner, ctx.research_id)
+        tools.service.command(
+            ctx.owner,
+            "edit",
+            EditResearch(
+                operation_id=uuid4().hex,
+                expected_version=study["version"],
+                web_search_enabled=False,
+                **{k: study[k] for k in ("title", "question", "notes")},
+            ),
+            ctx.research_id,
+        )
+        retry = store.command(
+            ctx.owner,
+            ctx.research_id,
+            "continue",
+            TaskCommand(operation_id=uuid4().hex, expected_version=stopped["version"]),
+            task["id"],
+        )
+        runtime._execute(ctx.owner, ctx.research_id, retry)
+        assert store.get(ctx.owner, ctx.research_id, task["id"])["status"] == "succeeded"
+        ((mode, request),) = observed
+        assert mode == "disabled"
+        assert current_frame(request["input"])["source_access"]["provider_web_tools"] is False
+        assert "web__search" not in str(request["tools"])
+    finally:
+        runtime.close()
+
+
 def test_web_receipt_to_shelf_next_task_record_and_report(
     tools, native_response, monkeypatch, tmp_path
 ):

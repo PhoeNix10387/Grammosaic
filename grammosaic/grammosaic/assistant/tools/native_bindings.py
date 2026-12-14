@@ -33,6 +33,7 @@ RECEIPT_READERS = frozenset().union(
         "evidence.find_passages",
         "evidence.result",
         "literature.catalogue",
+        "web.fetch",
         "research.history",
         "research.memory",
         "research.record.read",
@@ -99,6 +100,15 @@ def direct_readers(permitted, *projections):
             add("evidence.result")
             if tool == "evidence.find_passages":
                 add(tool)
+            if tool == "evidence.sources" and any(
+                item.get("available_for_writing") and item.get("tool") in {
+                    "literature.contents", "literature.read", "web.fetch", "research.files"
+                }
+                for item in (value.get("data") or {}).get("items", [])
+            ):
+                add("evidence.find_passages")
+            if tool == "literature.web" and not value.get("available_for_writing"):
+                add("web.fetch")
         if tool in ("literature.keyword", "literature.hybrid", "code.list"):
             data = value.get("data") or {}
             items = data.get("items") or []

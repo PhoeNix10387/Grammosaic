@@ -160,6 +160,8 @@ def test_untracked_older_messages_are_not_editable(action_lab):
 
 def test_replacement_cancels_host_continuation_and_hides_its_reply(action_lab):
     from grammosaic.assistant.tasks.session import recent_history
+    from grammosaic.research.discussion import DiscussionUpdate
+    from grammosaic.research.inquiry import current_items
 
     lab = action_lab
     store = lab.runtime.store
@@ -179,14 +181,23 @@ def test_replacement_cancels_host_continuation_and_hides_its_reply(action_lab):
             continuation_reason="background_work",
         )
         session.commit()
-    assert store.write(child, 1, "result", {"text": "withdrawn result"}, status="succeeded")
+    assert store.write(
+        child, 1, "result", {"text": "withdrawn result"}, status="succeeded",
+        reply_direction=(DiscussionUpdate(action="open", text="Original direction"), {}),
+    )
     latest = next(
         item.editable_message
         for item in store.summaries(lab.owner, research_id)
         if item.id == source["id"]
     )
+    with store.database.session() as session:
+        (item,) = current_items(session, research_id)
+        assert item.origin.task_id == child
+        assert item.origin.message_event_id == latest.event_id
     new, retired = replace_message(store, lab.owner, research_id, edit(lab, latest.event_id))
     assert retired == {source["id"], child}
+    with store.database.session() as session:
+        assert current_items(session, research_id) == []
     assert "withdrawn result" not in repr(
         recent_history(store.service, lab.owner, research_id, new["id"])
     )
@@ -527,3 +538,35 @@ def test_replacing_resolving_reply_reopens_its_parent_with_new_generation(
     assert not reopened.get("work_resolution")
     assert updated["interrupted_work"] == {"task_id": parent["id"], "generation": next_generation}
     assert not store.write(parent["id"], 1, "result", {"text": "late"}, status="succeeded")
+
+
+def test_edit_withdraws_its_question_revision_without_rewriting_another_question(action_lab):
+    from grammosaic.research.inquiry import SaveInquiry, current_items, save
+
+    lab = action_lab
+    store = lab.runtime.store
+    research_id = lab.research["id"]
+
+    def ask(wording, context=None, **version):
+        return save(
+            store.service,
+            lab.owner,
+            research_id,
+            SaveInquiry(**op(content={"kind": "question", "text": wording}, **version)),
+            task_context=context,
+        )
+
+    original = ask("Original question")
+    source = start(lab, "Change this wording")
+    with store.database.session() as session:
+        session.get(TaskRow, source["id"]).status = "running"
+        session.commit()
+    context = {"task_id": source["id"], "generation": 1}
+    ask("Edited question", context, subject_id=original["id"], expected_version=1)
+    ask("Question added in this turn", context)
+    independent = ask("A different question")
+    message = store.summaries(lab.owner, research_id)[0].editable_message
+    replace_message(store, lab.owner, research_id, edit(lab, message.event_id))
+    with store.database.session() as session:
+        items = current_items(session, research_id)
+        assert [i.model_dump(mode="json") for i in items] == [original, independent]

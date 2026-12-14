@@ -17,6 +17,7 @@ vi.mock("./api/client", async () => {
 });
 const initial: Research = {
   id: "research",
+  web_search_enabled: true,
   title: "Title",
   question: "Question",
   notes: "",
@@ -267,6 +268,8 @@ describe("server-backed research saving", () => {
       await result.current.flush().catch(() => {});
     });
     expect(mock).toHaveBeenCalledTimes(1);
+    await expect(result.current.flush()).rejects.toMatchObject({ status: 409 });
+    expect(mock).toHaveBeenCalledTimes(1);
     await act(() => result.current.resolve(true));
     expect(
       JSON.parse(mock.mock.calls[2][1]!.body as string).expected_version,
@@ -288,6 +291,27 @@ it("keeps view-only save progress quiet but reports its failure distinctly", asy
   expect(result.current.status).toBe("浏览状态保存失败");
   expect(result.current.errorKind).toBe("view");
   expect(result.current.context.analysis_scroll).toBe(450);
+  unmount();
+});
+
+it("does not resubmit a rejected position on later gestures and resolves to the latest local position", async () => {
+  vi.useFakeTimers();
+  const remote = { ...initial, view_version: 2 };
+  const view = { ...initial.view, analysis_scroll: 900 };
+  mock.mockRejectedValueOnce(new ApiError(409, "View version changed"))
+    .mockResolvedValueOnce(remote)
+    .mockResolvedValueOnce({ ...remote, view, view_version: 3 });
+  const { result, unmount } = renderHook(() => useStudy(initial));
+  act(() => result.current.updateContext({ analysis_scroll: 200 }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  act(() => result.current.saveContext(view));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(result.current.errorKind).toBe("view");
+  await expect(result.current.flush()).rejects.toMatchObject({ status: 409 });
+  expect(mock).toHaveBeenCalledTimes(1);
+  await act(() => result.current.resolveView());
+  expect(JSON.parse(String(mock.mock.calls[2][1]?.body))).toMatchObject({ expected_version: 2, view });
+  expect(result.current.error).toBeUndefined();
   unmount();
 });
 

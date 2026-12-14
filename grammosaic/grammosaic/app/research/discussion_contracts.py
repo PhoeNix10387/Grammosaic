@@ -43,12 +43,13 @@ from grammosaic.modeling.methods.additive_contracts import (
 from grammosaic.modeling.methods.model_comparison import ModelComparison
 from grammosaic.platform.contracts import Model
 from grammosaic.app.research.contracts.analysis import RelationshipFocus
+from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.common_samples import CommonSampleView
 from grammosaic.research.activities import Activity, ActivitySourceRef
 from grammosaic.research.code import CodeRun
 from grammosaic.research.code_views import CodeVisualSelection
 from grammosaic.research.objects import (
-    AddLiterature,
+    LiteratureAddress,
     CodeReference,
     CodeTableSelection,
     ExplorationReference,
@@ -204,7 +205,7 @@ class InputSnapshot(Model):
     value: OwnedInput
 
 
-class LiteratureReference(AddLiterature):
+class LiteratureReference(LiteratureAddress):
     kind: Literal["literature"] = "literature"
 
 
@@ -294,6 +295,7 @@ class ReductionSnapshot(Model):
 
 
 class CommonSampleReference(Model):
+    sample_reading: SampleReading | None = Field(default=None, exclude_if=lambda v: v is None)
     kind: Literal["common_sample"] = "common_sample"
     sample_ref: str = Field(min_length=1)
 

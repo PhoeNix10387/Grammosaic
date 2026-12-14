@@ -564,6 +564,15 @@ def _stored_sources(session, record, kinds):
                     else model.payload["status"].as_string()
                 ).label("status"),
                 _source_task(model).label("task_id"),
+                func.coalesce(
+                    model.payload["source_task_generation"].as_integer(),
+                    model.payload["task_context"]["generation"].as_integer(),
+                    model.payload["origin"]["generation"].as_integer(),
+                ).label("generation"),
+                func.coalesce(
+                    model.payload["execution_origin"]["message_event_id"].as_integer(),
+                    model.payload["origin"]["message_event_id"].as_integer(),
+                ).label("message_event_id"),
             ).where(
                 model.research_id == record.id,
                 *([visible_report()] if kind == "report" else []),
@@ -577,6 +586,11 @@ def _stored_sources(session, record, kinds):
                 status=row.status,
                 task_id=row.task_id,
                 created=row.created,
+                details={
+                    key: value for key, value in (
+                        ("generation", row.generation), ("message_event_id", row.message_event_id)
+                    ) if value is not None
+                },
             )
 
 
@@ -1080,7 +1094,7 @@ def read_source(service, owner, research_id, kind, identity):
                      if item.get("id", item.get("work_id")) == identity), None)
         if item is None:
             raise missing
-        if kind == "literature" and item.get("origin") == "web" and item.get("source_ref"):
+        if kind == "literature" and item.get("origin") in {"web", "upload"} and item.get("source_ref"):
             from grammosaic.app.evidence.references import saved_literature_context
 
             try:

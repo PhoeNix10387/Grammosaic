@@ -7,7 +7,7 @@ import pytest
 from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask
-from grammosaic.platform.deepseek import DeepSeekResponseError
+from grammosaic.platform.model_requests import ModelResponseError
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -30,7 +30,7 @@ def test_first_message_preserves_request_and_reports_provider_remedy(
     runtime = AssistantRuntime(tools.service, tools.config)
 
     async def denied(*args):
-        raise DeepSeekResponseError("Model provider rejected request", code=code)
+        raise ModelResponseError("Model provider rejected request", code=code)
 
     monkeypatch.setattr(runtime, "_assist", denied)
     try:

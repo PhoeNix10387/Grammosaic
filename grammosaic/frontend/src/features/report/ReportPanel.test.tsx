@@ -18,7 +18,7 @@ import { RESEARCH_ELEMENT_MIME } from "../../shared/ResearchElement";
 import { reportApi, type ProgressReport } from "../../shared/api/report";
 import type { Study } from "../../shared/study";
 vi.mock("../../shared/api/report", () => ({
-  reportApi: { list: vi.fn(), read: vi.fn() },
+  reportApi: { list: vi.fn(), read: vi.fn(), updates: vi.fn() },
 }));
 beforeEach(() => {
   vi.mocked(reportApi.list).mockResolvedValue([]);
@@ -86,10 +86,10 @@ it("reopens cited selections and shows later corrections without changing the sa
   const mark = {kind: "code", id: "run", artifact_name: "groups.view.json", selection_ids: ["A"]};
   const map = {kind: "visualization", visualization_id: "places", reading: "map", object_keys: ["language:a"]};
   const result = {kind: "result", id: "saved-fit"};
-  const html = '<html><head></head><body><p>原判断</p><span data-cited-judgment="record"></span>' +
+  const html = '<html><head></head><body><p>原判断</p><span data-cited-judgment="record" data-citation-key="answer:record"></span>' +
     [mark, map, result].map(item => "<span hidden data-workbench-object='" + JSON.stringify(item) + "'>查看原件</span>").join("") +
     "</body></html>";
-  const report = {...saved("edition"), html, judgment_updates: {record: {current_id: "revised", retired: false, needs_review: false, summary: "新判断"}}};
+  const report = {...saved("edition"), html, judgment_updates: {"answer:record": {record_id:"record", claim_path:"answer", historical:false, current_id: "revised", retired: false, needs_review: false, summary: "新判断"}}};
   render(<SavedReportPreview report={report}/>);
   const preview = new DOMParser().parseFromString(screen.getByTitle("研究报告预览").getAttribute("srcdoc")!, "text/html");
   expect(preview.querySelector(".qualification")?.textContent).toContain("新判断");
@@ -721,4 +721,116 @@ it("keeps displaying the formal report while drafts are saved and switches on pu
   view.rerender(<ReportPanel study={study} savedEvent="work/25" />);
   await waitFor(() => expect(frame.getAttribute("srcdoc")).toBe(final.html));
   expect(screen.getByRole("option", {name: /^最新 · .* · 正式报告 · report$/})).toBeTruthy();
+});
+
+it("checks the question attached to each passage on return without reloading the edition", async () => {
+  const study = { server: { id: "r" } } as unknown as Study;
+  const html =
+    "<html><head></head><body>" +
+    ["answer", "process[0]"]
+      .map(
+        (path) =>
+          '<div class="report-claim">组内比较的范围更小。</div><span data-cited-judgment="r1" data-citation-key="' +
+          path +
+          ':r1"></span>',
+      )
+      .join("") +
+    "</body></html>";
+  const original = { ...saved("edition"), html };
+  const update = {
+    record_id: "r1",
+    claim_path: "process[0]",
+    question_id: "q2",
+    question: "组内差异如何？",
+    historical: false,
+    current_id: "narrower",
+    retired: false,
+    needs_review: false,
+    summary: "只适用于总体。",
+    reason: "组内比较的范围更小。",
+  };
+  vi.mocked(reportApi.read).mockResolvedValue(original);
+  vi.mocked(reportApi.updates)
+    .mockResolvedValueOnce({ "process[0]:r1": update })
+    .mockResolvedValueOnce({});
+  const open = vi.fn();
+  const panel = (active: boolean, version = "1") => (
+    <ReportPanel
+      study={study}
+      reportId="edition"
+      active={active}
+      findingVersion={version}
+      onOriginal={open}
+    />
+  );
+  const view = render(panel(true));
+  const frame = (await screen.findByTitle("研究报告预览")) as HTMLIFrameElement;
+  expect(reportApi.updates).not.toHaveBeenCalled();
+  const srcdoc = frame.srcdoc;
+  const contents = frame.contentDocument!;
+  contents.body.innerHTML = new DOMParser().parseFromString(srcdoc, "text/html").body.innerHTML;
+  fireEvent.load(frame);
+  const paragraph = contents.querySelector(".report-claim");
+  view.rerender(panel(false));
+  view.rerender(panel(true));
+  await waitFor(() => expect(contents.body.textContent).toContain(update.summary));
+  expect(screen.getByText("报告引用的判断已有修订")).toBeTruthy();
+  const markers = contents.querySelectorAll("[data-cited-judgment]");
+  expect(markers[0].textContent).toBe("");
+  expect(markers[1].textContent).toContain(update.question);
+  expect(markers[1].textContent).toContain(update.summary);
+  expect(markers[1].textContent).not.toContain(update.reason);
+  expect(frame.srcdoc).toBe(srcdoc);
+  fireEvent.click(frame.contentDocument!.querySelector("button[data-judgment-key]")!);
+  expect(open).toHaveBeenCalledWith(
+    { kind: "evidence", target: { kind: "record", id: "narrower" } },
+    expect.objectContaining({ id: "edition" }),
+  );
+  expect(contents.querySelector(".report-claim")).toBe(paragraph);
+  expect(screen.getByRole("button", { name: "定位到该段" })).toBeTruthy();
+  view.rerender(panel(true, "2"));
+  await waitFor(() => expect(frame.contentDocument!.body.textContent).not.toContain(update.summary));
+  expect(frame.srcdoc).toBe(srcdoc);
+  expect(frame.contentDocument!.querySelector(".report-claim")).toBe(paragraph);
+  expect(screen.queryByRole("button", { name: "定位到该段" })).toBeNull();
+  expect(reportApi.read).toHaveBeenCalledTimes(1);
+  expect(reportDeliveryHtml(original)).toBe(html);
+});
+
+it("cycles through updated passages and skips a stale record key even at the end of a report", () => {
+  const html =
+    "<html><head></head><body>" +
+    ["a", "b", "c"]
+      .map((key) => '<span data-cited-judgment="r1" data-citation-key="' + key + '"></span>')
+      .join("") +
+    "</body></html>";
+  const update = {
+    record_id: "r1",
+    claim_path: "answer",
+    question_id: "q2",
+    question: "同群是否也成立？",
+    historical: false,
+    current_id: "updated",
+    retired: false,
+    needs_review: true,
+    summary: "",
+    reason: "需要复核。",
+  };
+  const report = {
+    ...saved("old"),
+    html,
+    judgment_updates: { a: update, b: { ...update, record_id: "different" }, c: update },
+  };
+  render(<SavedReportPreview report={report} onOriginal={vi.fn()} />);
+  const frame = screen.getByTitle("研究报告预览") as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.body.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").body.innerHTML;
+  frame.contentWindow!.scrollBy = vi.fn();
+  fireEvent.load(frame);
+  const go = screen.getByRole("button", { name: "逐处查看" });
+  expect(doc.querySelectorAll(".reading-change")).toHaveLength(2);
+  for (const key of ["a", "c", "a"]) {
+    fireEvent.click(go);
+    expect(doc.activeElement?.getAttribute("data-judgment-key")).toBe(key);
+  }
 });

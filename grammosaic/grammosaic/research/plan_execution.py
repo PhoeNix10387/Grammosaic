@@ -68,7 +68,7 @@ def prepare_plan(service, owner, research_id, plan_id, command, *, task_context=
             research_id,
             request,
             request_digest=digest,
-            origin=service.choice_origin(source_task),
+            origin=service.choice_origin(session, source_task),
         )
         actual_collection = job["input"]["society_collection_id"]
         selected_collection = definition["society_collection_id"]
@@ -474,7 +474,7 @@ def start_plan(service, owner, research_id, plan_id, command, *, task_context=No
                 else {"kind": "preparation", "id": row.id},
             ],
             before={"plan_id": plan_id, "version": plan["version"]},
-            origin=service.choice_origin(source_task),
+            origin=service.choice_origin(session, source_task),
             outcome="submitted",
         )
         session.add(

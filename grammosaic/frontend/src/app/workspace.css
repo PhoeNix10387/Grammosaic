@@ -280,15 +280,13 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.analysis-executions,
-.analysis-directory {
+.analysis-executions {
   display: grid;
   gap: 10px;
   padding: 16px;
   align-content: start;
 }
-.analysis-executions > button,
-.analysis-directory > button {
+.analysis-executions > button {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -297,19 +295,9 @@
   background: var(--color-surface);
   padding: 12px;
 }
-.analysis-executions > button > span:first-of-type,
-.analysis-directory > button > span {
+.analysis-executions > button > span:first-of-type {
   flex: 1;
   min-width: 0;
-}
-.analysis-directory small {
-  display: block;
-  color: var(--color-text-secondary);
-  margin-top: 4px;
-}
-.analysis-directory button.primary {
-  background: var(--color-primary);
-  color: white;
 }
 .analysis-section > .research-results {
   min-height: 0;
@@ -323,8 +311,7 @@
   flex-shrink: 0;
   margin-bottom: 2px;
 }
-.analysis-executions > button:hover,
-.analysis-directory > button:hover {
+.analysis-executions > button:hover {
   outline: 1px solid var(--color-primary);
 }
 .research-display {
@@ -539,45 +526,6 @@
   border-radius: 4px;
 }
 
-.research-path-page {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.overview-refresh {
-  position: absolute;
-  right: 16px;
-  bottom: 8px;
-  z-index: 2;
-  padding: 4px 8px;
-  background: var(--color-surface);
-  color: var(--color-text-secondary);
-  border-radius: 4px;
-  font-size: 12px;
-  pointer-events: none;
-}
-.analysis-directory h3 {
-  margin: 0;
-  font-size: var(--text-reading);
-}
-.analysis-directory > section {
-  display: grid;
-  gap: 8px;
-}
-.analysis-directory > section button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  text-align: left;
-  white-space: normal;
-}
-.analysis-directory strong,
-.analysis-directory small {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 /* One navigation row; menus float without extending the stage. */
 .work-page-menu-trigger {
   display: inline-flex;
@@ -666,24 +614,13 @@
   min-height: 0;
   padding: 0;
 }
-.research-path-window .history-overview {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-.research-path-window .history-overview > :first-child {
-  flex: 1 1 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
 .workspace-start {
   container-type: inline-size;
   display: grid;
   flex: 1;
   min-height: 0;
   overflow: auto;
-  background: linear-gradient(120deg,#fcfaf5,#f7f3ec 80%);
+  background: radial-gradient(circle, #e3ddd2 .76px, transparent .94px) center top / 19px 19px, #fcfaf5;
 }
 .workbench-frontispiece {
   position: relative;
@@ -695,29 +632,41 @@
   width: min(84%, 1100px);
   margin: 2rem auto;
   padding-block: clamp(3rem,8cqw,8rem);
-  border-block: 1px solid #d9cfbe;
+  border-block: 1px solid #ded8c9;
 }
-.frontispiece-copy { z-index: 1; padding-right: 2rem; }
-.frontispiece-label, .history-origin > span {
+.frontispiece-copy {
+  z-index: 1;
+  padding-right: 2rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.frontispiece-label {
   display: flex; align-items: center; gap: .85rem;
   font-size: .95rem; font-weight: 550; letter-spacing: .12em; color: #89573f;
 }
 .frontispiece-label::before { content: ""; width: 2rem; height: 2px; background: #ab7958; }
-.frontispiece-copy h1, .frontispiece-prompt, .history-origin blockquote {
+.frontispiece-copy h1, .frontispiece-prompt {
   font-family: var(--research-reading-title-font);
   overflow-wrap: anywhere; text-wrap: balance; color: #352e26;
 }
 .frontispiece-copy h1, .frontispiece-prompt {
+  color: #203333;
   margin: 1.15rem 0 0;
-  font-size: clamp(1.5rem, 2.1cqw, 2.1rem);
+  font-size: clamp(1.5rem, 2.2cqw, 2.1rem);
   font-weight: 500; line-height: 1.65;
 }
 .frontispiece-prompt { border: 0; background: transparent; padding: 0; text-align: left; }
+.frontispiece-prompt:is(:hover,:focus-visible) { color: #186a62; text-decoration: underline; text-underline-offset: .4em; }
 .frontispiece-copy .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
   margin-top: 1.8rem; padding: .55rem 1rem; border-radius: 2rem;
-  background: #fffdf9; border: 1px solid #d6c5b2; color: #754b35;
+  background: #fffefa; border: 1px solid #cbddd2; color: #186a62;
 }
-.frontispiece-copy .text-button:hover { background: #f2e8db; }
+.frontispiece-copy .text-button:hover { background: #eaf3ee; }
 .frontispiece-plate {
   position: relative; display: grid; align-items: center;
   min-height: clamp(180px,21cqw,310px);

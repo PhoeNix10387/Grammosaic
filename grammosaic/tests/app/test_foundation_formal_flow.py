@@ -1,6 +1,5 @@
 """New sources reach owned frozen input; numerical backend is explicitly synthetic."""
 
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -43,7 +42,7 @@ def prepare(service, owner, rid, materials):
         paths = dict(session.get(PreparationRow, job["id"]).binding)
     reader = FrozenPreparationReader.open(
         service.preparations._path(paths, "ordinary"),
-        Path(paths["catalog"]),
+        service.preparations._path(paths, "catalog"),
         expected_preparation_id=saved["source_preparation_id"],
         request_intent=saved["input"]["request_intent"],
     )

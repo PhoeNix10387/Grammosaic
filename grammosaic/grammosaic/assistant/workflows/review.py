@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from grammosaic.assistant.tasks.interpretation_memory import (
+from grammosaic.research.interpretation_memory import (
     BINDING_FIELDS,
     binding_view,
     frozen_binding,

@@ -6,15 +6,17 @@ from pydantic import Field, StringConstraints
 
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.platform.contracts import Model
+from grammosaic.research.claims import ClaimBasis
+from grammosaic.research.judgment_state import JudgmentKind as JudgmentKind
+from grammosaic.research.judgment_state import QuestionUse, ReviewCause, ScopeBasis
 from grammosaic.research.key_comparisons import ResolvedKeyComparison
 from grammosaic.research.objects import ChoiceOrigin, Operation, RecordTarget
 from grammosaic.research.quantity_readings import CitedQuantity
 
 NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-JudgmentKind = Literal["hypothesis", "observation", "interpretation"]
 
 
-def record_reading(entry):
+def record_reading(entry, *, question_id=None):
     """Reading role derived from saved disposition, never from scientific prose.
 
     A current hypothesis is still a hypothesis. Closing a study does not revise
@@ -34,9 +36,41 @@ def record_reading(entry):
         return "history"
     if closure is not None:
         return "closure"
-    if status == "needs_review":
+    uses = (
+        entry.get("question_uses")
+        if isinstance(entry, dict)
+        else getattr(entry, "question_uses", None)
+    )
+    if uses:
+        states = {
+            u["status"] if isinstance(u, dict) else u.status
+            for u in uses
+            if question_id is None
+            or (u["question_id"] if isinstance(u, dict) else u.question_id) == question_id
+        }
+        if not states or states == {"history"}:
+            return "history"
+        return "pending" if "pending" in states else "current"
+    if status == "needs_review" or (
+        entry.get("fact_checks") if isinstance(entry, dict) else getattr(entry, "fact_checks", None)
+    ):
         return "pending"
     return "current" if record_type == "finding" else "context"
+
+
+def reading_status(entry):
+    """Unscoped status for lists. QuestionUse remains authoritative for each application."""
+
+    def get(key):
+        return entry.get(key) if isinstance(entry, dict) else getattr(entry, key, None)
+
+    if get("action") == "retire" or get("status") == "superseded":
+        return get("status")
+    if get("question_uses") or get("fact_checks"):
+        return {"history": "superseded", "pending": "needs_review", "current": "active"}.get(
+            record_reading(entry), get("status")
+        )
+    return get("status")
 
 
 def routine_operation(entry):
@@ -193,12 +227,13 @@ class MemoryEntry(Model):
     action: Literal["note", "correct", "retire"] | None = None
     content: str | None = None
     evidence_scope: NonBlankText | None = None
+    scope_basis: ScopeBasis = "unspecified"
+    question_uses: list[QuestionUse] = Field(default_factory=list, exclude_if=lambda uses: not uses)
+    fact_checks: list[ReviewCause] = Field(default_factory=list, exclude_if=lambda causes: not causes)
     key_comparisons: list[ResolvedKeyComparison] = Field(default_factory=list)
     qualification: str | None = None
     limitations: list[str] = Field(default_factory=list)
-    basis: (
-        Literal["source", "program_fact", "researcher_decision", "inference", "unknown"] | None
-    ) = None
+    basis: ClaimBasis | None = None
     title: str | None = None
     summary: str | None = None
     record_type: Literal["finding", "expert_guidance", "reason"] | None = None

@@ -3,7 +3,6 @@
 import re
 from dataclasses import dataclass
 
-
 OBJECT_READERS = {
     "report": {"workspace.report.read", "evidence.sources"},
     "upload": {"research.files"},
@@ -56,8 +55,8 @@ DOMAINS = (
                    "literature.catalogue"),
         capability("literature reading", "paper article passage citation quote original text",
                    "literature.contents literature.read literature.quote", "literature"),
-        capability("public web", "website webpage url public page internet",
-                   "web.search web.fetch"),
+        capability("public web", "website webpage url public page internet original html pdf",
+                   "web.fetch"),
         capability("uploads", "uploaded file attachment private pdf csv spreadsheet",
                    "research.files", "upload"),
         capability("saved evidence", "citation passage original source previously read",
@@ -176,6 +175,8 @@ DOMAINS = (
                    "workspace.report.generate workspace.report.progress workspace.report.read"),
     )),
     Domain("collaboration", "Read study history, organize activities, save findings, or request review.", (
+        capability("research questions", "inquiry concept measurement scope shared analysis purpose",
+                   "workspace.inquiry.save workspace.judgment.save"),
         capability("research records", "memory finding guidance objection decision reasoning",
                    "research.memory research.record.read research.record.save"),
         capability("research history", "conversation previous turn message discussion path",
@@ -192,7 +193,7 @@ DOMAINS = (
 _WORD = re.compile(r"[\w]+")
 _DOMAIN_ALIASES = {"literature": "sources", "sample": "samples", "reporting": "delivery"}
 _DOMAIN_STARTERS = {
-    "sources": "literature search",
+    "literature": "literature search",
     "computation": "code execution",
     "samples": "sample exploration",
     "delivery": "report",
@@ -230,7 +231,10 @@ def matching_capabilities(query, permitted, objects=()):
                 continue
             title = _words(group.name)
             if exact_domain:
-                score = 2 if group.name == _DOMAIN_STARTERS.get(domain.name) else 1
+                # "sources" spans the library, uploads, public text and saved
+                # readings. Only an explicit library request prefers its search.
+                starter = _DOMAIN_STARTERS.get(query.strip().casefold(), _DOMAIN_STARTERS.get(domain.name))
+                score = 2 if group.name == starter else 1
                 readers = tuple(name for name in available if name in object_readers)
                 if readers and set(group.objects).intersection(objects):
                     available, score = readers, 3
@@ -270,6 +274,16 @@ def route_requests(names, permitted, objects=(), unavailable=()):
             discover.append(query)
             if query.casefold() in {"all", "functions"}:
                 continue
+        if query.casefold() == "sources" and not is_discovery and not any(
+            kind in objects for kind in ("literature", "upload")
+        ):
+            # Open entry points together, not every reader and shelf action.
+            exact.extend(
+                tool for tool in ("evidence.sources", "research.files", "literature.keyword",
+                                  "literature.hybrid", "web.fetch")
+                if tool in permitted and tool not in unavailable
+            )
+            continue
         matches = matching_capabilities(query, permitted, objects)
         if matches:
             _, domain, group, available = matches[0]

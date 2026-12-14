@@ -15,6 +15,9 @@
 
 各计划记录开发范围和验收条件。
 
+- [研究系统重构计划与专题共识](plans/research-system-redesign.md)
+  - 第一阶段　[重构方案](plans/research-system-redesign.md#第一阶段重构方案)、[实施批次](plans/research-system-redesign.md#第一阶段分批实施计划)、[综合验收](plans/research-system-redesign.md#第一阶段综合验收标准)与[研究图基准](plans/research-system-redesign.md#研究图验收基准)
+  - 第二阶段　[科研能力与学术贡献](plans/research-system-redesign.md#第二阶段重构方案)、[二十批实施计划](plans/research-system-redesign.md#第二阶段分批实施计划)、[预定义建模流程退出条件](plans/research-system-redesign.md#预定义建模流程的退出条件)、[综合验收](plans/research-system-redesign.md#第二阶段综合验收标准)与[论文评价](plans/research-system-redesign.md#第二阶段研究评价)
 - [前端重设计方案与实施计划](plans/frontend-redesign.md)
 - [样本分析与缺失研究](plans/sample-analysis.md)
 - [研究级代码工作区](plans/code-workspace.md)

@@ -242,6 +242,14 @@ def literature_selection(service, ctx, source_ref):
     source = value["source"]
     release = (artifact.get("resource_versions") or {}).get("literature")
     reading = {"read": {"tool": "literature.read", "arguments": {"source_ref": origin}}}
+    from grammosaic.research.bibliography import attribution
+
+    if work := attribution(ctx.research.get("literature", []), origin, source=source,
+                           location=(value.get("reading") or {}).get("location")):
+        reading["work"] = work
+    if source.get("kind") == "upload":
+        return {**reading, "citation": fields(source, "title", "upload_id", "filename"),
+                "reading": value["reading"], "text": value["content"]["text"]}
     if source.get("kind") == "web":
         reading.update(citation=fields(source, "title", "url"), reading=value["reading"])
         content = value.get("content") or {}

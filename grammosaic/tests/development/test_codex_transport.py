@@ -5,8 +5,8 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.assistant.tasks.execution import LoggedClient
-from grammosaic.platform.deepseek import DeepSeekResponseError
-from grammosaic.platform.codex_cli import CodexSol, ContinuousCodexSol, _read_turn
+from grammosaic.platform.model_requests import ModelResponseError
+from grammosaic.platform.codex_cli import CodexClient, ContinuousCodexClient, _read_turn
 
 
 def wire(thread, text, *items):
@@ -20,11 +20,11 @@ def wire(thread, text, *items):
 
 
 def test_only_opening_action_exposes_a_separate_work_intent(monkeypatch):
-    client = CodexSol()
+    client = CodexClient()
     client.executable = "codex"
     schemas = []
 
-    async def reply(prompt, schema, effort, timeout):
+    async def reply(prompt, schema, timeout):
         schemas.append(schema)
         return {"text": "", "calls": [{"name": "read", "arguments": "{}"}],
                 "work_intent": "给出两组的比例。"}, {}
@@ -51,7 +51,7 @@ def test_cli_cannot_switch_threads_execute_other_tools_or_return_malformed_data(
     thread = str(uuid4())
     stdout = wire(thread, "bad data" if wrong == "reply" else "{}",
                   *(["command_execution"] if wrong == "tool" else []))
-    with pytest.raises(DeepSeekResponseError) as caught:
+    with pytest.raises(ModelResponseError) as caught:
         _read_turn(stdout, b"", 0, str(uuid4()) if wrong == "thread" else thread)
     assert caught.value.code == "provider_error"
 
@@ -63,7 +63,7 @@ def test_cli_cannot_switch_threads_execute_other_tools_or_return_malformed_data(
     ("upstream failed", "provider_error"),
 ])
 def test_failed_cli_step_has_no_fabricated_response(error, code):
-    with pytest.raises(DeepSeekResponseError) as caught:
+    with pytest.raises(ModelResponseError) as caught:
         _read_turn(b"", error.encode(), 1, str(uuid4()))
     assert caught.value.code == code
 
@@ -93,11 +93,19 @@ def test_logged_transport_routes_tool_result_to_same_session_only_in_continuous_
                 return
             elif method == "config/read":
                 result = {"config": {"mcp_servers": {"external": {}}}}
-            elif method == "thread/start":
+            elif method in ("thread/start", "thread/resume"):
+                assert params["model"] == "gpt-6.3-astra"
+                expected_web = "live" if method == "thread/start" else "disabled"
+                assert params["config"]["web_search"] == expected_web
+                assert f'web_search="{expected_web}"' in invocations[-1]
+                assert params["config"]["model_reasoning_effort"] == "high"
+                if method == "thread/resume":
+                    assert params["threadId"] == thread
                 assert params["config"]["mcp_servers"]["external"] == {"enabled": False}
                 result = {"thread": {"id": thread}}
             elif method == "turn/start":
                 assert params["threadId"] == thread
+                assert (params["model"], params["effort"]) == ("gpt-6.3-astra", "high")
                 payloads.append(params["input"][0]["text"])
                 body = ({"text": "", "calls": [{"name": "read", "arguments": "{}"}]}
                         if len(payloads) == 1 else {"text": "read result", "calls": []})
@@ -147,7 +155,7 @@ def test_logged_transport_routes_tool_result_to_same_session_only_in_continuous_
     monkeypatch.setenv("GRAMMOSAIC_RUNTIME_ROOT", str(tmp_path))
     monkeypatch.setenv("PARATERA_API_KEY", "must-not-pass")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
-    client = ContinuousCodexSol()
+    client = ContinuousCodexClient(native_web=True)
     client.executable = "codex"
     client.bind_research_thread(Binding())
     assert client.open_prompt_state() == {}
@@ -160,48 +168,57 @@ def test_logged_transport_routes_tool_result_to_same_session_only_in_continuous_
     client.save_prompt_state({"study": "hash"})
     call_id = first["output"][0]["call_id"]
     _, metrics = asyncio.run(logged.respond(
-        owner_id="a", name="second", tools=[read, new],
+        owner_id="a", name="second", tools=[read, new], thinking="low",
         input=[{"type": "function_call_output", "call_id": call_id, "output": "source text"}],
     ))
     delta = {"upsert": [new], "remove": ["old"]}
     assert json.loads(payloads[0].split("Grammosaic request:\n")[1])["tools"] == [read, old]
     assert json.loads(payloads[1].split("Grammosaic request:\n")[1])["tools"] == delta
     assert [data["tools"] for kind, data in events if kind == "model_started"] == [[read, old], delta]
+    assert [(data["model"], data["thinking"]) for kind, data in events if kind == "model_started"] == [
+        ("gpt-6.3-astra", "high"), ("gpt-6.3-astra", "high"),
+    ]
+    assert metrics["model"] == "gpt-6.3-astra" and metrics["reasoning_effort"] == "high"
     assert [tid for tid, _ in writes] == [thread] * 3 and "resume" not in invocations[0]
     assert writes[1][1] == {"prompt_state": {"study": "hash"}}
     assert client.project_tools([new, read]) is None
     assert len(invocations) == 1 and invocations[0][1] == "app-server"
     assert rpc_methods.count("thread/start") == 1 and rpc_methods.count("turn/start") == 2
     assert metrics["codex_process_reused"]
-    asyncio.run(client.close())
     assert call_id in payloads[1] and "source text" in payloads[1]
     assert metrics["codex_resumed"] and metrics["codex_thread_id"] == thread
     assert metrics["codex_thread_usage"]["input_tokens"] == 53
     assert [data for kind, data in events if kind == "model_progress"] == [{"state": "accepted"}] * 2
-    blind = CodexSol()
+    # A permission change reopens the connection and resumes the same thread.
+    client.native_web = False
+    asyncio.run(logged.respond(owner_id="a", name="resumed", input=[], tools=[], thinking="disabled"))
+    assert len(invocations) == 2 and rpc_methods.count("thread/resume") == 1
+    assert "built-in web search" in payloads[0] and "built-in web search" not in payloads[-1]
+    asyncio.run(client.close())
+    blind = CodexClient()
     blind.executable = "codex"
-    asyncio.run(blind.respond(owner_id="a", input=[]))
-    assert len(invocations) == 2 and "--ephemeral" in invocations[1] and sent_bytes
+    _, receipt = asyncio.run(blind.respond(owner_id="a", input=[], thinking="xhigh"))
+    command = invocations[-1]
+    assert len(invocations) == 3 and "--ephemeral" in command and sent_bytes
+    assert 'web_search="disabled"' in command
+    assert command[command.index("-m") + 1] == "gpt-6.3-astra"
+    assert 'model_reasoning_effort="high"' in command
+    assert receipt["model"] == "gpt-6.3-astra" and receipt["reasoning_effort"] == "high"
 
 
-def test_issued_tool_accepts_its_exact_saved_recipe_spelling_but_not_mixed_or_closed_names():
-    client = ContinuousCodexSol()
-    offered = [{"type": "function", "name": "data__source_schema"}]
-
-    def project(name, menu):
-        call = {"name": name, "arguments": '{"field":"family"}'}
-        return client._project_response({"text": "", "calls": [call]}, True, menu)
-
-    for name in ("data.source_schema", "data__source_schema"):
-        projected, = project(name, offered)
-        assert projected["name"] == name  # retain the original response for the journal
-        with pytest.raises(DeepSeekResponseError, match="unavailable tool"):
-            project(name, [])
-    with pytest.raises(DeepSeekResponseError, match="unavailable tool"):
-        project("research.record__save", [{"type": "function", "name": "research__record__save"}])
+def test_cli_preserves_a_mixed_batch_for_individual_dispatch_without_authorizing_calls():
+    client = ContinuousCodexClient()
+    names = ["tools", "skill", "workspace__bag__add", "data.source_schema"]
+    calls = [{"name": name, "arguments": "{}"} for name in names]
+    batch = client._project_response({"text": "", "calls": calls}, True)
+    assert [call["name"] for call in batch] == names
+    assert len({call["call_id"] for call in batch}) == len(names)
+    for name in ("", None, 123):
+        with pytest.raises(ModelResponseError, match="Invalid Codex tool name"):
+            client._project_response({"text": "", "calls": [{"name": name, "arguments": "{}"}]}, True)
 
 
-def test_resumed_tool_catalog_uses_wire_size_but_validates_against_current_tools(tmp_path, monkeypatch):
+def test_resumed_catalog_uses_wire_size_and_forwards_stale_names_for_feedback(tmp_path, monkeypatch):
     thread = str(uuid4())
     read = {"type": "function", "name": "read", "description": "x" * 1000}
 
@@ -216,23 +233,23 @@ def test_resumed_tool_catalog_uses_wire_size_but_validates_against_current_tools
         def save(self, tid, **state):
             pass
 
-    async def run(prompt, schema, effort, timeout):
+    async def run(prompt, schema, timeout):
         return {"text": "", "calls": [{"name": "read", "arguments": "{}"}]}, {
             "codex_thread_id": thread,
         }
 
-    client = ContinuousCodexSol()
+    client = ContinuousCodexClient()
     client.executable = "codex"
     client.bind_research_thread(Binding())
     monkeypatch.setattr(client, "_run", run)
     logged = LoggedClient(client, lambda kind, data: True, asyncio.Event())
     asyncio.run(logged.respond(owner_id="a", name="first", input=[], tools=[read]))
 
-    monkeypatch.setattr("grammosaic.platform.deepseek.MODEL_INPUT_CHARACTER_LIMIT", 200)
+    monkeypatch.setattr("grammosaic.platform.model_requests.MODEL_INPUT_CHARACTER_LIMIT", 200)
     _, metrics = asyncio.run(logged.respond(owner_id="a", name="second", input=[], tools=[read]))
     assert metrics["tools_characters"] == len("null")
-    with pytest.raises(DeepSeekResponseError, match="selected an unavailable tool"):
-        asyncio.run(logged.respond(owner_id="a", name="third", input=[], tools=[]))
+    response, _ = asyncio.run(logged.respond(owner_id="a", name="third", input=[], tools=[]))
+    assert response["output"][0]["name"] == "read"
 
 
 def test_catalog_restores_names_and_reissues_changed_or_compacted_definitions(tmp_path, monkeypatch):
@@ -241,13 +258,13 @@ def test_catalog_restores_names_and_reissues_changed_or_compacted_definitions(tm
     thread = str(uuid4())
     cursor = SimpleNamespace(claim=lambda: thread, prompt_state={}, tool_catalog=None, cwd=tmp_path)
     cursor.save = lambda tid, **state: vars(cursor).update(state)
-    client = ContinuousCodexSol()
+    client = ContinuousCodexClient()
     client.executable = "codex"
     client.bind_research_thread(cursor)
     compacted = False
     wire_tools = []
 
-    async def run(prompt, schema, effort, timeout):
+    async def run(prompt, schema, timeout):
         wire_tools.append(json.loads(prompt.split("Grammosaic request:\n")[1])["tools"])
         return {"text": "done", "calls": []}, {"codex_thread_id": thread, "codex_context_compacted": compacted}
     monkeypatch.setattr(client, "_run", run)
@@ -306,9 +323,9 @@ def test_interrupted_cli_is_reaped_without_dispatching_a_second_step(monkeypatch
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     monkeypatch.setattr("grammosaic.platform.codex_cli.os.killpg", lambda pid, sig: killed.append(pid))
-    client = CodexSol()
+    client = CodexClient()
     client.executable = "codex"
-    with pytest.raises(asyncio.CancelledError if cancel else DeepSeekResponseError) as caught:
+    with pytest.raises(asyncio.CancelledError if cancel else ModelResponseError) as caught:
         asyncio.run(client.respond(owner_id="test", input=[], timeout=0.01))
     if not cancel:
         assert caught.value.code == "provider_timeout"
@@ -316,21 +333,21 @@ def test_interrupted_cli_is_reaped_without_dispatching_a_second_step(monkeypatch
 
 
 @pytest.mark.parametrize("development", [False, True])
-def test_sol_is_the_default_backend_and_never_falls_back(monkeypatch, development):
+def test_continuous_cli_is_the_default_backend_and_never_falls_back(monkeypatch, development):
     from scripts.ops.serve_workspace import _surrogate_factory
 
-    monkeypatch.delenv("GRAMMOSAIC_CODEX_SOL", raising=False)
-    assert _surrogate_factory(development=development) is ContinuousCodexSol
-    monkeypatch.setenv("GRAMMOSAIC_CODEX_SOL", "continuous")
-    assert _surrogate_factory(development=development) is ContinuousCodexSol
-    monkeypatch.setenv("GRAMMOSAIC_CODEX_SOL", "blind")
+    monkeypatch.delenv("GRAMMOSAIC_CODEX_MODE", raising=False)
+    assert _surrogate_factory(development=development) is ContinuousCodexClient
+    monkeypatch.setenv("GRAMMOSAIC_CODEX_MODE", "continuous")
+    assert _surrogate_factory(development=development) is ContinuousCodexClient
+    monkeypatch.setenv("GRAMMOSAIC_CODEX_MODE", "blind")
     if development:
-        assert _surrogate_factory(development=True) is CodexSol
+        assert _surrogate_factory(development=True) is CodexClient
     else:
         with pytest.raises(ValueError):
             _surrogate_factory()
     for invalid in ("0", "1", "misspelled"):
-        monkeypatch.setenv("GRAMMOSAIC_CODEX_SOL", invalid)
+        monkeypatch.setenv("GRAMMOSAIC_CODEX_MODE", invalid)
         with pytest.raises(ValueError):
             _surrogate_factory(development=development)
 
@@ -341,7 +358,7 @@ def test_workbenches_check_service_login_before_opening_the_store(monkeypatch, t
     settings = tmp_path / "deployment.json"
     settings.write_text("{}")
     monkeypatch.setenv("GRAMMOSAIC_DEPLOYMENT_FILE", str(settings))
-    monkeypatch.delenv("GRAMMOSAIC_CODEX_SOL", raising=False)
+    monkeypatch.delenv("GRAMMOSAIC_CODEX_MODE", raising=False)
     calls = []
 
     monkeypatch.setattr(entry, "PROJECT_ROOT", tmp_path)
@@ -353,13 +370,13 @@ def test_workbenches_check_service_login_before_opening_the_store(monkeypatch, t
     def check(*, codex_home, check_login):
         assert check_login
         calls.append(codex_home)
-        return {"model": "gpt-6.2-sol", "cli_version": "test", "service_user": "tester"}
+        return {"model": "gpt-6.3-astra", "reasoning_effort": "high", "cli_version": "test", "service_user": "tester"}
 
     monkeypatch.setattr(entry, "cli_runtime_info", check)
     monkeypatch.setattr(entry, "create_app", lambda **kwargs: kwargs)
     for start, prewarm in [(entry.create_development_app, False), (entry.create_published_app, True)]:
         app = start()
-        assert app["assistant_client_factory"] is ContinuousCodexSol
+        assert app["assistant_client_factory"] is ContinuousCodexClient
         assert app["prewarm_retrieval"] is prewarm
     assert calls == [root / "cli-state" / role for role in ("development", "production")]
 
@@ -402,6 +419,7 @@ def test_runtime_probe_uses_cli_user_and_env_without_api_credentials(monkeypatch
     monkeypatch.setattr(probe.subprocess, "run", invoke)
     info = probe.cli_runtime_info(codex_home=tmp_path, check_login=True)
     assert calls == [["/opt/test/codex", "--version"], ["/opt/test/codex", "login", "status"]]
+    assert (info["model"], info["reasoning_effort"]) == ("gpt-6.3-astra", "high")
     assert info["cli_version"] == "codex-cli 0.test" and info["codex_home"] == str(tmp_path)
     monkeypatch.setattr(probe.shutil, "which", lambda _: None)
     with pytest.raises(RuntimeError, match="PATH"):
@@ -440,9 +458,9 @@ def test_resident_session_uses_only_the_current_turn_and_thread(tmp_path, monkey
         return {"turn": {"id": current}}
 
     monkeypatch.setattr(session, "_rpc", start)
-    step = session.step("unused", tmp_path, {}, "test", session.thread, "question", {}, "low")
+    step = session.step("unused", tmp_path, {}, session.thread, "question", {})
     if native:
-        with pytest.raises(DeepSeekResponseError) as caught:
+        with pytest.raises(ModelResponseError) as caught:
             asyncio.run(step)
         assert caught.value.code == "provider_error"
     else:
@@ -483,9 +501,9 @@ def test_resident_session_retries_only_the_current_turn_and_keeps_terminal_usage
         return {"turn": {"id": "current"}}
 
     monkeypatch.setattr(session, "_rpc", start)
-    with pytest.raises(DeepSeekResponseError) as caught:
+    with pytest.raises(ModelResponseError) as caught:
         asyncio.run(session.step(
-            "unused", tmp_path, {}, "test", session.thread, "question", {}, "low",
+            "unused", tmp_path, {}, session.thread, "question", {},
             on_progress=lambda *step: progress.append(step),
         ))
     assert progress == [("accepted",), ("retrying", "provider_overloaded"), ("resumed",)]
@@ -535,6 +553,6 @@ def test_quiet_accepted_turn_checks_liveness_without_resubmission(monkeypatch, p
         assert asyncio.run(run)[0] == {"ok": True} and len(probes) == 2
     else:
         error = {"no_reply": TimeoutError, "idle": TimeoutError, "cancel": asyncio.CancelledError}
-        with pytest.raises(error.get(probe_state, DeepSeekResponseError)):
+        with pytest.raises(error.get(probe_state, ModelResponseError)):
             asyncio.run(run)
         assert len(probes) == 1

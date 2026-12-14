@@ -294,7 +294,7 @@ def save(service, owner, research_id, material_id, command, *, task_context=None
             updated,
             current.measurement_ref,
             references,
-            origin=service.choice_origin(task),
+            origin=service.choice_origin(session, task),
         )
         from grammosaic.research.materials import refresh_materials
 
@@ -322,7 +322,7 @@ def save(service, owner, research_id, material_id, command, *, task_context=None
                     "id": material_id if saved_material else record.payload["trial"]["id"],
                 }
             ],
-            origin=service.choice_origin(task),
+            origin=service.choice_origin(session, task),
         )
         session.commit()
     return _reading(material_id, current.measurement, readings, True)

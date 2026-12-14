@@ -18,7 +18,7 @@ from grammosaic.assistant.workflows.comparison_delivery import (
 from grammosaic.assistant.workflows.contracts import NextStepRecommendation, NextStepText
 from grammosaic.assistant.workflows.frozen_reviews import support_item
 from grammosaic.errors import ConflictError, NotFoundError
-from grammosaic.research.claims import Claim
+from grammosaic.research.claims import ReplyClaim
 
 
 class ReviewConcern(Model):
@@ -52,7 +52,10 @@ DeliveryText = Annotated[str | None, AfterValidator(delivery_text)]
 
 class Report(Model):
     text: DeliveryText = None
-    claims: list[Claim] = Field(default_factory=list)
+    claims: list[ReplyClaim] = Field(
+        default_factory=list,
+        description="Scientific findings worth keeping. Put work progress in the reply text.",
+    )
     analysis_gaps: list[c.FactExplanation] = Field(default_factory=list)
     result_interpretations: list[c.ResultInterpretation] = Field(default_factory=list)
     plan_reviews: list[c.PlanReview] = Field(default_factory=list)
@@ -140,11 +143,12 @@ class ResearchDelivery:
         # The native reply already has a text channel; the host copies it into Report.
         schema["properties"].pop("text")
         definitions = schema.setdefault("$defs", {})
-        claim_schema = definitions["Claim"]
-        for field in ("citation_status", "citation_issues"):
-            claim_schema["properties"].pop(field, None)
-            if field in claim_schema.get("required", []):
-                claim_schema["required"].remove(field)
+        for name in ("Claim", "ReplyClaim"):
+            claim_schema = definitions[name]
+            for field in ("citation_status", "citation_issues"):
+                claim_schema["properties"].pop(field, None)
+                if field in claim_schema.get("required", []):
+                    claim_schema["required"].remove(field)
         interpretation = definitions["ResultInterpretation"]
         interpretation["properties"]["fact_refs"]["minItems"] = 1
         interpretation["required"] = list(dict.fromkeys([*interpretation["required"], "fact_refs"]))
@@ -436,13 +440,18 @@ class ResearchDelivery:
             executed = {
                 x["arguments"].get("query")
                 for x in self.ctx.trace
-                if x["result"]["tool"].startswith("literature.") or x["result"]["tool"] == "web.search"
+                if x["result"]["tool"].startswith("literature.")
             } | {
                 value.get("input", {}).get("query")
                 for value in self.ctx.results.values()
-                if (value.get("tool", "").startswith("literature.") or value.get("tool") == "web.search")
+                if value.get("tool", "").startswith("literature.")
                 and value.get("status") in {"ok", "no_matches"}
             }
+            for result in self.ctx.results.values():
+                if result.get("tool") == "literature.web" and result.get("status") == "ok":
+                    action = result.get("input", {}).get("action", {})
+                    if action.get("type") == "search":
+                        executed.update(action.get("queries") or [])
             if set(item.search_queries) - executed:
                 raise ValueError("Synthesis claims searches that were not executed")
             for claim in [*item.claims, *item.disagreements]:

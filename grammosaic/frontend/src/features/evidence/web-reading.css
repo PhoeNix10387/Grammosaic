@@ -1,0 +1,167 @@
+.modal.web-readings {
+  width: min(1120px, 89vw);
+}
+.web-library {
+  display: grid;
+  grid-template-columns: minmax(226px, 29%) minmax(0, 1fr);
+  height: min(69vh, 740px);
+}
+.web-library > nav,
+.web-library > article {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 18px 24px;
+}
+.web-library > nav {
+  background: var(--color-page);
+  border-right: 1px solid var(--color-border);
+}
+.web-library :is(h3, h4, summary) {
+  margin: 8px 0 12px;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+}
+.web-library h3 {
+  font-size: 17px;
+  font-family: Georgia, var(--font-serif, serif);
+}
+.web-library :is(h4, summary) {
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  margin-top: 24px;
+}
+.web-library summary {
+  cursor: pointer;
+}
+.web-library nav button {
+  width: 100%;
+  display: grid;
+  text-align: left;
+  padding: 10px 12px;
+  gap: 4px;
+  line-height: 1.42;
+  border: 1px solid transparent;
+  background: transparent;
+  white-space: normal;
+}
+.web-library nav button:is(:hover, [aria-current]) {
+  background: #fff8eb;
+  border-color: #e9bb6c;
+  color: #754414;
+}
+.web-library nav small {
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+}
+.web-excerpt {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.web-search-head > header,
+.web-excerpt label {
+  display: flex;
+  gap: 16px;
+  align-items: baseline;
+  justify-content: space-between;
+  padding-bottom: 12px;
+}
+.web-excerpt a {
+  flex: none;
+  font-size: 14px;
+  color: var(--color-primary);
+}
+.web-excerpt input {
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 14px;
+}
+.web-excerpt small {
+  color: var(--color-text-secondary);
+}
+.web-wording {
+  white-space: pre-wrap;
+  font:
+    18px/1.7 Georgia,
+    "Noto Serif SC",
+    serif;
+}
+.web-wording p {
+  color: var(--color-text-secondary);
+  margin: 12px 18px;
+  font-size: 16px;
+}
+.web-wording blockquote {
+  color: var(--color-text);
+  margin: 8px 0 16px;
+  background: #fff8e9;
+  border-left: 3px solid #edaa39;
+  padding: 12px 17px;
+}
+.web-wording mark {
+  background: #ffc04a;
+  color: #532b10;
+}
+.answer-passages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 10px 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+.answer-passages button {
+  color: var(--color-primary);
+  padding: 3px 0;
+  background: none;
+  border: none;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.answer-passages button:hover {
+  text-decoration: underline;
+}
+.modal.modal-reading.web-readings:not(.modal-with-assistant) {
+  width: min(1120px, 89vw);
+}
+.web-readings.modal-with-assistant .modal-main > .modal-body {
+  flex: 1;
+}
+.web-readings.modal-with-assistant .web-library {
+  height: 100%;
+}
+.web-library nav button {
+  border-radius: 8px;
+  justify-items: start;
+}
+.web-library nav button > small {
+  text-align: left;
+}
+.web-library .web-wording blockquote {
+  scroll-margin: 1rem;
+}
+.web-search-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-top: 8px;
+  background: var(--color-surface);
+}
+.web-library > article {
+  padding-top: 0;
+}
+.web-search-head input {
+  font-family: inherit;
+}
+.web-library > article .web-search-head {
+  padding-top: 18px;
+}
+.web-library > article .web-wording mark {
+  scroll-margin-block-start: 100px;
+}

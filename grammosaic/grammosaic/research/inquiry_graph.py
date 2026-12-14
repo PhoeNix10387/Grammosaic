@@ -1,0 +1,155 @@
+"""A reading of existing question applications, never a second store of judgments."""
+
+from typing import Literal
+
+from pydantic import Field
+
+from grammosaic.platform.contracts import Model
+from grammosaic.research.judgment_state import JudgmentKind
+from grammosaic.research.memory_contracts import record_reading
+
+
+class GraphRate(Model):
+    label: str
+    numerator: str
+    denominator: str
+    rate: float
+
+
+class GraphComparison(Model):
+    # This index addresses the record's sealed comparison, including both row selectors.
+    index: int
+    outcome: str
+    scope: str
+    weighting: str | None = None
+    focal: GraphRate
+    reference: GraphRate | None = None
+    difference: float | None = None
+
+
+class GraphPosition(Model):
+    question_id: str
+    status: Literal["current", "pending"]
+    decision: str
+    reason: str
+
+
+class GraphFinding(Model):
+    id: str
+    title: str
+    statement: str
+    qualification: str | None = None
+    judgment_kind: JudgmentKind | None = None
+    positions: list[GraphPosition]
+    # Placement (the subject) and the work actually cited are deliberately distinct.
+    analysis_ids: list[str]
+    cited_analysis_ids: list[str]
+    cited_records: list[str]
+    cited_files: list[tuple[str, str]]
+    comparisons: list[GraphComparison] = Field(default_factory=list, exclude_if=lambda v: not v)
+
+
+def _rate(group, weighted):
+    return GraphRate(
+        label=group.label,
+        numerator=str(group.numerator_weight if weighted else group.numerator_count),
+        denominator=str(group.denominator_weight if weighted else group.denominator_count),
+        rate=group.rate,
+    )
+
+
+def _comparison(index, value):
+    return GraphComparison(
+        index=index,
+        outcome=value.outcome,
+        scope=value.scope,
+        weighting=value.weighting,
+        focal=_rate(value.focal, value.weighting),
+        reference=_rate(value.reference, value.weighting) if value.reference else None,
+        difference=value.difference,
+    )
+
+
+def graph_findings(analyses, entries, *, grouped, methods=()):
+    """Project one fact once even when several branches disagree about its use.
+
+    No artifact reads, no matching names, no edges inferred from temporal proximity.
+    A target can place a local observation but does not by itself supply evidence.
+    """
+    owners = {}
+    for work in analyses:
+        owners["analysis", work["id"]] = work["id"]
+        for kind, field in (
+            ("code", "code_run_ids"),
+            ("visualization", "visualization_ids"),
+            ("plan", "workspace_plan_ids"),
+            ("plan", "relationship_plan_ids"),
+        ):
+            for identity in work.get(field, ()):
+                owners[kind, identity] = work["id"]
+    for row in methods:
+        if analysis := owners.get(("plan", row.plan_id)):
+            owners["job", row.id] = analysis
+            if row.result_id:
+                owners["result", row.result_id] = analysis
+
+    def linked(objects):
+        return {owners[key] for obj in objects if (key := (obj.kind, obj.id)) in owners}
+
+    for entry in sorted(entries, key=lambda r: r.created_at or "", reverse=True):
+        if entry.record_type != "finding" or record_reading(entry) not in ("current", "pending"):
+            continue
+        # Unassigned observations retain their own reader when there are named questions.
+        # A wholly withdrawn finding must never resurface as an unassigned observation.
+        if not entry.question_uses and (grouped or record_reading(entry) != "current"):
+            continue
+        positions = [
+            GraphPosition(
+                question_id=use.question_id,
+                status=use.status,
+                decision=use.decision,
+                reason=use.explanation(first_cause_only=True),
+            )
+            for use in entry.question_uses
+            if use.status != "history"
+        ]
+        cited = linked(entry.evidence_objects)
+        for item in entry.key_comparisons:
+            for group in (item.focal, item.reference):
+                if group:
+                    for source in (group.numerator, group.denominator):
+                        for binding in source if isinstance(source, list) else [source]:
+                            if analysis := owners.get(("code", binding.run_id)):
+                                cited.add(analysis)
+        subjects = {
+            t.id for t in entry.targets if ("analysis", t.id) in owners and t.kind == "analysis"
+        }
+        yield GraphFinding(
+            id=entry.id,
+            title=entry.title if entry.title and entry.title != "研究发现" else "",
+            statement=entry.summary or entry.content or entry.text,
+            qualification=entry.qualification or next(iter(entry.limitations), None),
+            judgment_kind=entry.judgment_kind,
+            positions=positions,
+            analysis_ids=sorted(subjects or linked(entry.targets) or cited),
+            cited_analysis_ids=sorted(cited),
+            cited_files=list(
+                dict.fromkeys(
+                    (t.id, t.artifact_name)
+                    for t in entry.evidence_objects
+                    if t.kind == "code"
+                    and t.artifact_name
+                    and not t.selection_ids
+                    and not t.row_indices
+                )
+            ),
+            cited_records=list(
+                dict.fromkeys(
+                    [
+                        *(t.id for t in entry.evidence_objects if t.kind == "record"),
+                        *entry.related_record_ids,
+                    ]
+                )
+            ),
+            comparisons=[_comparison(i, c) for i, c in enumerate(entry.key_comparisons)],
+        )

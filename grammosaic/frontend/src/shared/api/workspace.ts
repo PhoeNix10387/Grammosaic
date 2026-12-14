@@ -1,5 +1,6 @@
 import type { components } from "./generated";
 import { request } from "./client";
+import { readQuery } from "./readQuery";
 
 type S = components["schemas"];
 export type ReductionFit = S["ReductionFit"];
@@ -12,11 +13,16 @@ export type LiteratureMaterial = S["LiteratureMaterial"];
 export type AddLiterature = S["AddLiterature"];
 export type WorkspacePlan = S["WorkspacePlan"];
 export type ResearchAnalysis = S["ResearchAnalysis"];
+export type InquiryOverview = S["InquiryOverview"];
+export type InquiryItem = S["InquiryItem"];
+export type InquiryContent = InquiryItem["content"];
 export type ResearchPath = S["ResearchPath"];
 export type Activity = S["Activity"];
 export type ActivitySourceKind = S["ActivitySourceRef"]["kind"];
 export type HistorySource = S["HistoryReadingSource"];
 export type HistoryReading = S["HistoryReading"];
+export type HistoryTurn = S["HistoryTurn"];
+export type TurnNote = S["TurnNote"];
 export type HistoryQuery = {
   activity_id?: string;
   query?: string;
@@ -48,12 +54,23 @@ const post = <T>(path: string, body: unknown) =>
 export const workspaceApi = {
   activityWork: (research: string, signal?: AbortSignal) =>
     request<S["ActivityWorkCatalog"]>(`${root(research)}/history/work`, { signal }),
+  saveInquiry: (research: string, body: S["SaveInquiry"]) =>
+    post<InquiryItem>(`${root(research)}/inquiry`, body),
+  inquiryVersions: (research: string, subject: string, signal?: AbortSignal) =>
+    request<InquiryItem[]>(`${root(research)}/inquiry/${encodeURIComponent(subject)}/versions`, { signal }),
   history: (research: string, query: HistoryQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     Object.entries(query).forEach(([key, value]) => {
       if (value !== undefined && value !== "") params.set(key, String(value));
     });
     return request<HistoryReading>(`${root(research)}/history?${params}`, { signal });
+  },
+  historyTurns: (research: string, query: Omit<HistoryQuery, "activity_id"> = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    Object.entries(query).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") params.set(key, String(value));
+    });
+    return request<S["HistoryTurns"]>(`${root(research)}/history/turns?${params}`, { signal });
   },
   historySource: (research: string, kind: ActivitySourceKind, id: string, signal?: AbortSignal) =>
     request<Record<string, unknown>>(
@@ -64,8 +81,6 @@ export const workspaceApi = {
     ),
   delivery: (research: string, signal?: AbortSignal) =>
     request<ReportDelivery | null>(`${root(research)}/delivery`, { signal }),
-  path: (research: string, signal?: AbortSignal) =>
-    request<ResearchPath>(`${root(research)}/path`, { signal }),
   analyses: (research: string, signal?: AbortSignal) =>
     request<ResearchAnalysis[]>(`${root(research)}/analyses`, { signal }),
   saveAnalysis: (research: string, body: S["SaveAnalysis"], id?: string) =>
@@ -104,13 +119,10 @@ export const workspaceApi = {
     reference: ResearchObjectReference,
     signal?: AbortSignal,
   ) =>
-    request<S["TaskOut"]["references"][number]>(
+    readQuery<S["TaskOut"]["references"][number]>(
       `${root(research)}/references/read`,
-      {
-        method: "POST",
-        body: JSON.stringify(reference),
-        signal,
-      },
+      reference,
+      signal,
     ),
   reduction: (research: string, id: string, signal?: AbortSignal) =>
     request<ReductionFit>(
@@ -190,21 +202,13 @@ export const workspaceApi = {
     query: ResearchExplorationQuery,
     signal?: AbortSignal,
   ) =>
-    request<ExplorationResult>(`${root(research)}/exploration/read`, {
-      method: "POST",
-      body: JSON.stringify(query),
-      signal,
-    }),
+    readQuery<ExplorationResult>(`${root(research)}/exploration/read`, query, signal),
   exploreMap: (
     research: string,
     query: ResearchExplorationQuery,
     signal?: AbortSignal,
   ) =>
-    request<ExplorationResult>(`${root(research)}/exploration/map`, {
-      method: "POST",
-      body: JSON.stringify(query),
-      signal,
-    }),
+    readQuery<ExplorationResult>(`${root(research)}/exploration/map`, query, signal),
   saveExploration: (research: string, query: ResearchExplorationQuery) =>
     request<S["ResearchOut"]>(`${root(research)}/exploration`, {
       method: "PUT",

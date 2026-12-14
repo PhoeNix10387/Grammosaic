@@ -10,7 +10,8 @@ def test_registered_tools_are_reachable_from_domains(monkeypatch):
 
     monkeypatch.setattr(assistant, "MULTI_AGENT_ENABLED", True)
     dispatcher = driver().tools
-    register_tools(dispatcher, standalone_web=True)
+    dispatcher.web_provider = "codex"
+    register_tools(dispatcher)
     covered = {name for domain in DOMAINS for group in domain.capabilities for name in group.tools}
     assert covered == set(dispatcher.tools)
     assert all(len(group.tools) <= 3 for domain in DOMAINS for group in domain.capabilities)
@@ -197,3 +198,17 @@ def test_domain_starts_from_identified_object_and_preserves_other_purposes():
     assert route_requests(["open:literature search"], tools, {"literature"})[0] == [
         "literature.keyword", "literature.hybrid",
     ]
+
+
+def test_sources_route_offers_the_permitted_entry_points_without_preselecting_a_library():
+    permitted = {"evidence.sources", "literature.keyword", "literature.hybrid", "web.fetch",
+                 "research.files", "workspace.literature.add"}
+    opened, _ = route_requests(["sources"], permitted, unavailable={"literature.hybrid"})
+    assert set(opened) == {"evidence.sources", "research.files", "literature.keyword", "web.fetch"}
+    offline, _ = route_requests(["sources"], permitted - {"web.fetch"})
+    assert "web.fetch" not in offline and "evidence.sources" in offline
+    _, selection = route_requests(["discover:sources"], permitted)
+    groups = capability_navigation(dict.fromkeys(permitted), permitted, selection=selection,
+                                   native_tools=[{"name": k.replace(".", "__"), "type": "function"}
+                                                 for k in permitted])
+    assert len(groups["results"][0]["groups"]) >= 4

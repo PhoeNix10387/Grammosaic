@@ -18,6 +18,7 @@ afterEach(() => {
 const record = (content: string): MemoryEntry => ({
   id: "record",
   kind: "evidence",
+  scope_basis: "unspecified",
   text: "摘要",
   status: "active",
   applicability: "not_checked",

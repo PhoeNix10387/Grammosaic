@@ -2,7 +2,11 @@
 
 from sqlalchemy import func, select
 
-from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, read_user_message
+from grammosaic.app.research.user_messages import (
+    USER_INPUT_SOURCES,
+    bound_user_message,
+    request_event_id,
+)
 from grammosaic.app.storage import EventRow, TaskRow
 from grammosaic.errors import InvalidInputError
 
@@ -16,11 +20,15 @@ def verify_pairing_decision(service, owner, study, quote):
         data = EventRow.payload["data"]
         record = session.execute(
             select(TaskRow, EventRow.id)
-            .join(EventRow, EventRow.id == TaskRow.payload["user_message_event_id"].as_integer())
+            .join(EventRow, EventRow.id == request_event_id())
             .where(
                 TaskRow.research_id == study,
                 EventRow.task_id == TaskRow.id,
-                EventRow.generation == TaskRow.generation,
+                EventRow.payload["kind"].as_string() == "message",
+                (TaskRow.payload["user_message_event_id"].as_integer().is_(None))
+                | (EventRow.generation == TaskRow.generation),
+                func.coalesce(TaskRow.payload["work_resolution"]["disposition"].as_string(), "")
+                .not_in(("stopped", "superseded")),
                 data["role"].as_string() == "user",
                 data["source"].as_string().in_(USER_INPUT_SOURCES),
                 func.instr(data["text"].as_string(), wording) > 0,
@@ -32,5 +40,5 @@ def verify_pairing_decision(service, owner, study, quote):
             raise InvalidInputError(
                 "当前研究中找不到这段研究者原话。未确认的对应可作为替代情景比较。"
             )
-        message = read_user_message(session, record[0], event_id=record[1])
+        message = bound_user_message(session, record[0])
         return {"task_id": message.task_id, "event_id": message.event_id, "quote": wording}

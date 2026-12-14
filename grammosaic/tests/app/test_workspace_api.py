@@ -62,6 +62,27 @@ def test_description_writes_only_conflict_on_changed_fields(clients):
     assert client.get(root).json()["question"] == "New question"
 
 
+def test_research_web_preference_is_owned_and_survives_concurrent_description_saves(clients):
+    client, other, config = clients
+    owner = client.get("/api/auth/me").json()
+    assert owner["web_search_available"] is config.web_available
+    original = create(client)
+    root = "/api/researches/" + original["id"]
+    assert original["web_search_enabled"]
+    off = {**edit_payload(original), "web_search_enabled": False}
+    assert other.patch(root, json=off).status_code == 404
+    assert client.patch(root, json=off).json()["web_search_enabled"] is False
+    stale = {**edit_payload(original, notes="changed"), "web_search_enabled": True}
+    saved = client.patch(root, json=stale).json()
+    assert saved["notes"] == "changed" and not saved["web_search_enabled"]
+    assert not client.get(root).json()["web_search_enabled"]
+    assert client.patch(root, json=edit_payload(saved, title="Renamed")).status_code == 200
+    assert client.patch(root, json={**edit_payload(saved), "web_search_enabled": True}).status_code == 200
+    assert client.get(root).json()["web_search_enabled"]
+    disabled = client.post("/api/researches", json=op(web_search_enabled=False)).json()
+    assert not disabled["web_search_enabled"]
+
+
 def test_init_backup_preserves_accounts(tmp_path):
     from scripts.ops.initialize_workspace import initialize
 

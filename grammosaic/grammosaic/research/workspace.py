@@ -31,23 +31,10 @@ def now():
     return utc_now().isoformat()
 
 
-def output(record, *, session=None, view=None):
+def output(record, *, view=None):
     from grammosaic.research.shelf_delivery import pending_shelf_items
 
     delegations = record.payload.get("delegations", [])
-    if session is not None:
-        from grammosaic.research.delegations import completed_comparison_delivery
-
-        delegations = [
-            {
-                **value,
-                "status": "completed",
-                "waiting": None,
-                "feedback": "原委托的说明已交付。",
-            }
-            if completed_comparison_delivery(session, record.id, value) else value
-            for value in delegations
-        ]
     return {
         "pending_shelf_item_ids": [
             item["id"]
@@ -57,7 +44,6 @@ def output(record, *, session=None, view=None):
         ],
         "id": record.id,
         **record.payload,
-        **({"delegations": delegations} if session is not None else {}),
         "analyses": record.payload.get("analyses", []),
         "files": record.payload.get("files", []),
         "version": record.version,
@@ -148,7 +134,7 @@ class ResearchService:
             view = ViewState(evidence=evidence if isinstance(evidence, str) else None).model_dump(
                 mode="json"
             )
-            value = output(record, session=session, view=view)
+            value = output(record, view=view)
             validated = validate_output(value)
         return validated.model_dump() if normalized else value
 
@@ -179,7 +165,7 @@ class ResearchService:
 
     def get(self, owner, identity):
         with self.database.session() as s:
-            value = output(self.owned(s, owner, identity), session=s)
+            value = output(self.owned(s, owner, identity))
             validate_output(value)
             return value
 
@@ -247,7 +233,7 @@ class ResearchService:
             if previous is not None:
                 return previous
             task = self.check_task(s, identity, task_context)
-            origin = self.choice_origin(task)
+            origin = self.choice_origin(s, task)
             if task is not None:
                 from grammosaic.research.autoresearch import active_for_task
 
@@ -358,6 +344,7 @@ class ResearchService:
                 view_version=1,
                 updated_at=now(),
                 payload={
+                    "web_search_enabled": body["web_search_enabled"],
                     "title": question[:200] if body.get("question") else body["title"],
                     "question": question,
                     "goal_origin": origin.model_dump(mode="json") if question else None,
@@ -389,26 +376,30 @@ class ResearchService:
                 {"question": body["text"]} if action == "save_goal"
                 else {key: body[key] for key in ("title", "question", "notes")}
             )
+            if action == "edit" and body.get("web_search_enabled") is not None:
+                requested["web_search_enabled"] = body["web_search_enabled"]
             base_version = body["expected_version"]
             if base_version == r.version:
                 before = r.payload
             else:
-                # Uploads may advance the research version between description revisions.
-                # Select only the fields the editor could have changed.
+                # A refresh, upload or permission change may advance the study
+                # while another field is being edited. Preserve JSON booleans.
                 fields = RevisionRecord.payload["research"]
                 previous = s.execute(
-                    select(*(fields[key].as_string() for key in requested))
+                    select(*(fields[key].as_boolean() if key == "web_search_enabled"
+                             else fields[key].as_string() for key in requested))
                     .where(RevisionRecord.research_id == r.id, RevisionRecord.version <= base_version)
                     .order_by(RevisionRecord.version.desc()).limit(1)
                 ).first()
                 if previous is None or base_version > r.version:
                     raise ConflictError("找不到此次编辑依据的研究说明版本。")
                 before = dict(zip(requested, previous, strict=True))
+            current = {key: r.payload.get(key) for key in requested}
             changes = {
                 key: value for key, value in requested.items()
-                if value != before[key] and value != r.payload[key]
+                if value != before.get(key) and value != current[key]
             }
-            if any(r.payload[key] != before[key] for key in changes):
+            if any(current[key] != before.get(key) for key in changes):
                 raise ConflictError("正在编辑的内容已被更新，请读取当前内容后再保存。")
             if not changes:
                 return output(r)
@@ -792,56 +783,72 @@ class ResearchService:
     def read_literature(self, owner, research_id, request):
         from research_literature.search.knowledge_base import material_metadata
 
-        from grammosaic.research.objects import AddLiterature, LiteratureMaterial
+        from grammosaic.research.bibliography import acquired_material, catalogue_material, selection_key
+        from grammosaic.research.objects import AddLiterature
 
         request = AddLiterature.model_validate(request)
-        self.get(owner, research_id)
         if request.source_ref:
-            from urllib.parse import urlsplit
-
-            from grammosaic.app.evidence.references import saved_literature_context
+            from grammosaic.app.evidence.references import (
+                LocatedValue, saved_literature_context, selected_source_observation,
+            )
 
             try:
                 artifact, selection = saved_literature_context(
                     self, owner, research_id, request.source_ref
                 )
-                reading = selection.value
             except ValueError as error:
                 raise ConflictError(str(error)) from error
-            source = reading["source"]
-            if source.get("kind") == "web":
-                if urlsplit(source["url"]).scheme not in {"https", "http"}:
-                    raise ConflictError("网页来源地址无效。")
-                return LiteratureMaterial(
-                    work_id=source["work_id"],
-                    source_ref=request.source_ref,
-                    origin="web",
-                    url=source["url"],
-                    title=source["title"],
-                    authors=source.get("authors", []),
-                    readable=False,
-                    reading_scope=reading["reading"]["scope"],
-                ).model_dump(mode="json")
-            request = AddLiterature(
-                work_id=source["work_id"], release=artifact["resource_versions"]["literature"]
+            ref = selection.object_ref
+            if selection_key(ref) == selection_key(request.source_ref):
+                ref = request.source_ref
+            value = selection.value
+            source = value["source"]
+            release = source.get("release") or (artifact.get("resource_versions") or {}).get("literature")
+            if source.get("kind") not in {"web", "upload"} and not source.get("title"):
+                try:
+                    metadata = material_metadata(self.config.literature_root, source["work_id"], release)
+                except (KeyError, ValueError) as error:
+                    raise ConflictError("无法从该馆藏版本确认作品信息。") from error
+                value = {**value, "source": {**metadata, **source, "title": metadata["title"]}}
+            observation = selected_source_observation(artifact, ref.partition("#")[2]) or {}
+            context = value.get("context") or value.get("content")
+            hit = context.get("hit") if isinstance(context, dict) else None
+            reading = {**(value.get("reading") or {}), **observation}
+            if isinstance(hit, dict):
+                reading["location"] = {
+                    k: hit[k] for k in ("id", "page", "pages", "chapter", "section_path") if k in hit
+                }
+            return acquired_material(
+                LocatedValue(ref, {**value, "reading": reading}),
+                release=release,
             )
+        self.get(owner, research_id)
         try:
             value = material_metadata(self.config.literature_root, request.work_id, request.release)
         except KeyError as error:
             raise NotFoundError("文献不在当前目录中。") from error
         except ValueError as error:
             raise ConflictError(str(error)) from error
-        return LiteratureMaterial.model_validate(value).model_dump(mode="json")
+        return catalogue_material(value)
 
     def add_literature(self, owner, research_id, request, *, task_context=None, retained=None):
-        value = self.read_literature(owner, research_id, request)
+        from grammosaic.research.bibliography import retain
+        from grammosaic.research.objects import AddLiterature
+
+        request = AddLiterature.model_validate(request)
+        materials = [self.read_literature(owner, research_id, request)]
+        for item in request.other_readings:
+            materials.append(self.read_literature(owner, research_id, {"source_ref": item.source_ref}))
+        basis = [
+            self.read_literature(owner, research_id, {"source_ref": ref})["source_ref"]
+            for ref in request.basis_refs
+        ]
         with self.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             record = self.owned(session, owner, research_id)
             self.check_task(session, research_id, task_context)
-            values = {v["work_id"]: v for v in record.payload.get("literature", [])}
-            values[value["work_id"]] = value
-            record.payload = {**record.payload, "literature": list(values.values())}
+            works, value = retain(record.payload.get("literature", []), materials, request, basis)
+            record.payload = {**record.payload, "literature": works}
             record.updated_at = now()
             session.commit()
             if retained is not None:
@@ -899,7 +906,7 @@ class ResearchService:
                     record,
                     operation_id=uuid4().hex,
                     operation="materials_added",
-                    origin=self.choice_origin(task),
+                    origin=self.choice_origin(session, task),
                     inputs=[],
                     outputs=added,
                     targets=[{"kind": "material", "id": m["id"]} for m in added],
@@ -925,7 +932,7 @@ class ResearchService:
                     record,
                     operation_id=uuid4().hex,
                     operation="material_removed",
-                    origin=self.choice_origin(task),
+                    origin=self.choice_origin(session, task),
                     inputs=[],
                     outputs=[],
                     targets=[{"kind": "material", "id": material_id}],
@@ -1224,15 +1231,17 @@ class ResearchService:
         record.updated_at = now()
 
     @staticmethod
-    def choice_origin(task):
-        return (
-            ChoiceOrigin(
-                actor="assistant",
-                task_id=task.id,
-                message_event_id=task.payload.get("user_message_event_id"),
-            )
-            if task
-            else ChoiceOrigin(actor="user")
+    def choice_origin(session, task):
+        """Attribute work to the executing task and the request it actually continued."""
+        if task is None:
+            return ChoiceOrigin(actor="user")
+        from grammosaic.app.research.user_messages import bound_user_message
+
+        message = bound_user_message(session, task)
+        return ChoiceOrigin(
+            actor="assistant",
+            task_id=task.id,
+            message_event_id=message.event_id if message else None,
         )
 
     @staticmethod

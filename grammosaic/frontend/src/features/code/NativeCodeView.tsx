@@ -1,3 +1,4 @@
+import { TraceButton } from "../evidence/EvidenceReader";
 import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
@@ -285,7 +286,8 @@ export function NativeCodeView({
     }
   }, [editing]);
   useEffect(() => {
-    if (!showSelectionHint || !storedValue?.selections?.length || selectionHintSeen) return;
+    if (!showSelectionHint || !storedValue?.selections?.length || selectionHintSeen
+      || selected.length || tableOpen || editing) return;
     selectionHintSeen = true;
     try {
       if (localStorage.getItem(selectionHintKey)) return;
@@ -294,12 +296,18 @@ export function NativeCodeView({
       // The in-memory flag also covers browsers that disable local storage.
     }
     setHint(true);
-  }, [showSelectionHint, storedValue]);
+  }, [showSelectionHint, storedValue, selected.length, tableOpen, editing]);
+  const originalIds = JSON.stringify(selectionIds ?? []);
+  const lastOriginal = useRef<string | null>(null);
   useEffect(() => {
+    // Leaving a tab retires its navigation request. Only an incoming request
+    // or an actual change of the cited IDs should replace a local selection.
+    if (!selectionRequest && lastOriginal.current === originalIds) return;
+    lastOriginal.current = originalIds;
     setSelection({ ids: selectionIds ?? [], origin: "original" });
     appliedObjects.current =
       selectionIds != null || selectionRequest ? linkedSelection : undefined;
-  }, [JSON.stringify(selectionIds ?? []), selectionRequest]);
+  }, [originalIds, selectionRequest]);
   useEffect(() => {
     if (
       !linkedSelection ||
@@ -798,6 +806,9 @@ export function NativeCodeView({
       <header className="native-code-heading">
         <FigureTitle title={value.title} navigation={navigation} />
         {!draft && !spatial && <FigureTools slot={figureToolbar}>
+          {!editing && !tableOpen && !invalid && <TraceButton research={run.research_id} target={{
+            kind:"code", id:run.id, artifact_name:artifact.name, ...(selected.length ? { selection_ids:selected } : {}),
+          }} />}
           {!editing && !tableOpen && ((member?.glottocodeColumn && scope?.rows.length > 0) || canExplorePlot) && (
             <button ref={chartExploreButton} onClick={() => setDistribution(member ? {
               key: artifactKey, runId: member.runId, name: member.name,
@@ -918,7 +929,7 @@ export function NativeCodeView({
               )}
             </div>
           )}
-          {hint && showSelectionHint && !tableOpen && (
+          {hint && showSelectionHint && !tableOpen && !selected.length && (
             <div className="native-code-hint">
               <p>点选或框选图中对象，可以带入讨论。</p>
               <button type="button" className="icon-button" aria-label="关闭图形操作提示"

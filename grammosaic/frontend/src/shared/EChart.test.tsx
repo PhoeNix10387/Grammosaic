@@ -3,6 +3,9 @@ import { StrictMode } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { getInstanceByDom } from "echarts/core";
+// Load the real runtime at collection. The tests exercise mounting and disposal,
+// independently of how long the bundler needs to compile ECharts on a cold start.
+import "./echartsRuntime";
 import { EChart } from "./EChart";
 import { countBarOption } from "./chartOptions";
 afterEach(() => {

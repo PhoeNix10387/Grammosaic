@@ -23,6 +23,11 @@ export type SharedAssistantActivity = AssistantEventState & {
   generation: number;
 };
 
+// Both stop and service interruption retire a writer by advancing its generation.
+function hasRetiredAttempt(task: Task) {
+  return task.status === "stopped" || task.status === "interrupted";
+}
+
 export function useAssistantEvents(
   research: string,
   task?: Task,
@@ -49,8 +54,8 @@ export function useAssistantEvents(
       }
     | undefined
   >(undefined);
-  const stoppedHistory = (value?: { scope: string; generation?: number }) =>
-    task?.status === "stopped" &&
+  const retiredHistory = (value?: { scope: string; generation?: number }) =>
+    task && hasRetiredAttempt(task) &&
     value?.scope === scope &&
     Number.isInteger(value.generation) &&
     value.generation! <= task.generation;
@@ -59,7 +64,7 @@ export function useAssistantEvents(
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const previousRead =
-      received.current?.key === key || stoppedHistory(received.current)
+      received.current?.key === key || retiredHistory(received.current)
         ? received.current
         : undefined;
     const previous = previousRead?.events ?? [];
@@ -67,10 +72,9 @@ export function useAssistantEvents(
     const events = new Map<number, Event>(
       previous.map((event) => [event.id, event]),
     );
-    // Stop invalidates the worker by incrementing generation; its earlier normal
-    // work remains task history. Reopen from page one to recover that history too.
+    // Re-read from page one on recovery so already saved work remains visible.
     let cursor =
-      task.status === "stopped"
+      hasRetiredAttempt(task)
         ? 0
         : previous.reduce((max, event) => Math.max(max, event.id), 0);
     function publish(error: boolean) {
@@ -100,7 +104,7 @@ export function useAssistantEvents(
             if (
               !event.kind.startsWith("late_") &&
               (event.generation === task!.generation ||
-                (task!.status === "stopped" &&
+                (hasRetiredAttempt(task!) &&
                   event.generation <= task!.generation))
             )
               events.set(event.id, event);
@@ -123,7 +127,7 @@ export function useAssistantEvents(
     };
   }, [key, task?.status, attempt, enabled]);
   return {
-    ...(history?.key === key || stoppedHistory(history)
+    ...(history?.key === key || retiredHistory(history)
       ? history!
       : { events: [], error: false }),
     retry: () => setAttempt((value) => value + 1),
@@ -131,7 +135,6 @@ export function useAssistantEvents(
 }
 
 const toolLabels: Record<string, string> = {
-  "web.search": "正在查找公开网页",
   "web.fetch": "正在核对网页来源",
   "variables.keyword": "正在查找变量",
   "variables.semantic": "正在查找变量",
@@ -160,8 +163,9 @@ const toolLabels: Record<string, string> = {
   "research.review.request": "发起独立审阅",
   "research.review.resolve": "记录审阅处理",
   "research.worker.read": "查看分项研究进展",
+  "evidence.find_passages": "正在定位原文段落",
   "evidence.result": "读取保存的研究依据",
-  "workspace.activity.update": "整理研究历程",
+  "workspace.activity.update": "整理研究记录",
   "workspace.visualize": "生成工作台图表",
   "workspace.visualization.read": "读取图表与所选对象",
   "workspace.report.generate": "撰写研究报告",
@@ -255,7 +259,6 @@ export type ActivityNames = {
 const searchCollections: Record<string, string> = {
   "variables.semantic": "变量", "variables.keyword": "变量",
   "literature.catalogue": "文献", "literature.keyword": "文献", "literature.hybrid": "文献",
-  "web.search": "网页",
 };
 
 function namedSelection(names: string[], total: number) {
@@ -530,7 +533,7 @@ function operationState(item: Operation) {
 export function AssistantOperationHistory({ task, events }: { task: Task; events: Event[] }) {
   const operationsForRound = groupedOperations(operations(
     events.filter((event) => event.generation === task.generation ||
-      (task.status === "stopped" && event.generation <= task.generation)),
+      (hasRetiredAttempt(task) && event.generation <= task.generation)),
     {},
     false,
   )).filter((item) => item.tool === "code.workspace" || completedOperationLabels[item.tool]);
@@ -581,7 +584,7 @@ const savedWorkLabels: Record<string, string> = {
 
 export function savedWorkOnFailure(task: Task | undefined, events: Event[]) {
   if (!task || !["failed", "interrupted", "stale", "stopped"].includes(task.status)) return "";
-  const generation = task.status === "stopped" ? task.generation - 1 : task.generation;
+  const generation = hasRetiredAttempt(task) ? task.generation - 1 : task.generation;
   const labels = new Set<string>();
   for (const event of events) {
     if (event.generation !== generation || event.data.status !== "ok") continue;
@@ -594,10 +597,10 @@ export function savedWorkOnFailure(task: Task | undefined, events: Event[]) {
 }
 
 const webScopes: Record<string, string> = {
-  search_snippet: "搜索结果",
-  citation_only: "引文链接",
+  search_snippet: "搜索摘录",
+  citation_only: "仅有链接",
   title_only: "仅返回标题",
-  page_read: "网页打开记录",
+  page_read: "已保存网页片段",
   returned_page_text: "已返回网页正文",
 };
 
@@ -627,7 +630,7 @@ function savedWebSources(events: Event[]) {
   return [...sources.values()];
 }
 
-export function AssistantWebSources({ events }: { events: Event[] }) {
+export function AssistantWebSources({ events, completed }: { events: Event[]; completed?: boolean }) {
   const sources = savedWebSources(events);
   const fetches = events.filter((event) =>
     event.kind === "tool_completed" && event.data.tool === "web.fetch",
@@ -636,27 +639,33 @@ export function AssistantWebSources({ events }: { events: Event[] }) {
     Array.isArray(event.data.web_sources) ? event.data.web_sources.map(record) : [],
   );
   const textCount = scopedFetches.filter((source) => source.scope === "returned_page_text").length;
+  const leads = new Set(sources.filter(s => s.scope === "search_snippet" || s.scope === "citation_only").map(s => s.url));
   const titleCount = scopedFetches.filter((source) => source.scope === "title_only").length;
   const unavailableCount = fetches.filter((event) =>
     event.data.status === "error" || event.data.error,
   ).length;
   const summary = [
+    leads.size && `发现 ${leads.size} 个网页线索`,
     textCount && `获取正文 ${textCount} 次`,
     titleCount && `仅返回标题 ${titleCount} 次`,
     unavailableCount && `未取回网页 ${unavailableCount} 次`,
-  ].filter(Boolean).join(" · ");
+  ].filter(Boolean).join("，");
   if (!sources.length && !summary) return null;
   return (
     <section className="assistant-web-progress" aria-label="网页查证进展">
-      {summary && <p>{summary}</p>}
+      {summary && (!completed || !sources.length) && <p role="status">{summary}</p>}
+      {!sources.length && unavailableCount > 0 && <p>本次未取得网页正文。可以稍后重试，或上传原文继续核对。</p>}
       {sources.length > 0 && (
         <details className="assistant-web-sources">
-          <summary>已保存的网页来源（{sources.length} 条记录）</summary>
+          <summary>{completed ? "查看网页查阅记录" : "网页查阅记录"}（{sources.length}）</summary>
+          {completed && summary && <p>{summary}</p>}
+          {leads.size > 0 && <p>搜索摘录和链接只提供线索，不能据此确认网页原文。</p>}
+          {unavailableCount > 0 && <p>部分地址未能取得正文。可打开来源网站，或上传原文继续核对。</p>}
           <ul>
-            {sources.map(({ url, title, scope }) => (
+            {[...sources].sort((a, b) => Number(b.scope === "returned_page_text") - Number(a.scope === "returned_page_text")).map(({ url, title, scope }) => (
               <li key={JSON.stringify([url, scope])}>
                 <a href={url} target="_blank" rel="noopener noreferrer">{title}</a>
-                {" · "}{webScopes[scope]}
+                <small>{webScopes[scope]}</small>
               </li>
             ))}
           </ul>
@@ -703,7 +712,7 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
   const status = event.data.status;
   const label = (text: string, active = true) => ({ label: text, event, active });
   if (event.kind === "tool_completed" && record(event.data.error).code === "page_unavailable")
-    return label("网页链接已失效，助手正在处理");
+    return label("暂时无法取得网页，助手正在处理");
   // A tool receipt confirms delivery. Only the code run itself confirms execution.
   const pending = new Set<string>();
   for (const step of events) {
@@ -749,6 +758,8 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
   const preparing = confirmed && `${confirmed}，正在准备下一步`;
   switch (event.kind) {
     case "model_progress":
+      if (event.data.state === "web_active") return label("正在查阅公开网页");
+      if (event.data.state === "web_finished") return label("正在整理网页查证结果");
       if (event.data.state === "queued") return label("正在排队，等待助手");
       if (event.data.state === "retrying") {
         const reason = event.data.code === "provider_rate_limit" ? "模型服务请求受限"
@@ -763,7 +774,7 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
       return label(preparing ?? (event.data.source === "surrogate" ? "正在连接助手" : "助手正在工作"));
     case "model_completed":
       if (Array.isArray(event.data.web_sources) && event.data.web_sources.length > 0)
-        return label("已保存网页来源");
+        return label("已记录网页线索");
       return label(confirmed ?? "助手正在工作");
     case "model_failed":
       return label("模型请求失败，正在确认任务状态", false);
@@ -777,8 +788,6 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
         return label("操作失败，正在处理反馈", false);
       if (["failed", "stopped", "cancelled"].includes(String(execution)))
         return label("执行未完成，正在处理反馈", false);
-      if (event.data.tool === "web.search" && Array.isArray(event.data.web_sources))
-        return label(event.data.web_sources.length ? "已保存网页搜索结果" : "没有找到网页来源");
       if (event.data.tool === "web.fetch" && Array.isArray(event.data.web_sources)) {
         const scope = record(event.data.web_sources[0]).scope;
         return label(
@@ -1002,7 +1011,7 @@ export function AssistantActivity({
       {terminal && task.error && (
         <p className="assistant-activity-error" role="alert">{task.error}</p>
       )}
-      {error && (
+      {error && !connectionError && (
         <div>
           <p className="assistant-activity-error" role="alert">
             暂时无法读取工作进展，已收到的记录仍保留。
@@ -1017,9 +1026,12 @@ export function AssistantActivity({
       {connectionError && (
         <div>
           <p className="assistant-activity-error" role="alert">{connectionError}</p>
-          {onRefreshStatus && (
-            <button type="button" onClick={onRefreshStatus}>
-              重试读取任务状态
+          {(onRefreshStatus || (error && onRetry)) && (
+            <button type="button" onClick={() => {
+              onRefreshStatus?.();
+              if (error) onRetry?.();
+            }}>
+              {error ? "重试读取进展" : "重试读取任务状态"}
             </button>
           )}
         </div>

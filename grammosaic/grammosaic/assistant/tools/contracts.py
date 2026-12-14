@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import Field, JsonValue, field_validator, model_validator
+from pydantic import Field, JsonValue, RootModel, field_validator, model_validator
 from research_literature.catalog.curation import CATEGORIES
 
 from grammosaic.app.research.contracts import (
@@ -10,11 +10,21 @@ from grammosaic.app.research.contracts import (
     Model,
 )
 from grammosaic.research import claims as research_claims
+from grammosaic.research.inquiry import InquiryOverview
+from grammosaic.research.judgment_state import JudgmentReading
+from grammosaic.research.evidence_trace import EvidenceTrace
 from grammosaic.research.objects import MethodReadiness
 
 
 class Empty(Model):
     pass
+
+
+class SourceDirectory(Model):
+    include_leads: bool = Field(
+        default=False,
+        description="Also list native web links and search excerpts without saved original wording.",
+    )
 
 
 class Query(Model):
@@ -99,7 +109,7 @@ class ReadInput(Model):
     identity: str | None = None
     source_ref: str | None = Field(
         default=None,
-        description="Saved literature evidence reference, including native web sources.",
+        description="Exact saved web, library or uploaded literature reading reference.",
     )
     kind: Literal["units", "chunks"] = "chunks"
     adjacent: bool = True
@@ -157,11 +167,27 @@ class ResearchOutput(ObjectOutput):
     reading: dict[str, JsonValue]
 
 
-class WorkspaceOutput(ResearchOutput):
+class WorkspaceDirectory(ResearchOutput):
     analyses: list[dict[str, JsonValue]]
     relationship_plans: list[dict[str, JsonValue]]
     reports: list[dict[str, JsonValue]]
     visualizations: list[dict[str, JsonValue]] = Field(default_factory=list)
+
+
+class InquiryOutput(Model):
+    inquiry: InquiryOverview
+
+
+class TraceOutput(Model):
+    evidence: EvidenceTrace
+
+
+class JudgmentOutput(Model):
+    judgments: JudgmentReading
+
+
+class WorkspaceOutput(RootModel[WorkspaceDirectory | InquiryOutput | TraceOutput | JudgmentOutput]):
+    pass
 
 
 class EvidenceOutput(Model):
@@ -244,12 +270,19 @@ class ResultInput(Model):
 
 
 class PassageLookup(Model):
-    result_ref: str = Field(description="Original saved web.fetch or literature.contents result_ref.")
-    text: str = Field(min_length=1, description="Literal text to locate, case insensitive.")
-    include_text: bool = Field(
-        default=False,
-        description="Return the complete matching source units alongside their references.",
-    )
+    result_ref: str = Field(description="Original saved document receipt root.")
+    outline: bool = Field(default=False, description="List headings and tables with offset and limit, without reading bodies.")
+    text: str | None = Field(default=None, min_length=1, description="Literal phrase, ignoring case and line wrapping.")
+    include_text: bool = Field(default=False, description="Return exact source ranges with their citable references.")
+    page: int | None = Field(default=None, ge=1, description="Physical PDF page as recorded in this reading.")
+    section: str | None = Field(default=None, min_length=1, description="Heading text or part thereof.")
+    table: str | None = Field(default=None, min_length=1, description="Table label from the document index.")
+    start_line: int | None = Field(default=None, ge=1, description="First reading line, one-based, inclusive.")
+    end_line: int | None = Field(default=None, ge=1, description="Last reading line, inclusive.")
+    before: int = Field(default=0, ge=0, description="Extra reading lines preceding each hit.")
+    after: int = Field(default=0, ge=0, description="Extra reading lines following each hit.")
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, description="Matches or selected lines per page. Continue with next_offset.")
 
 
 class FactExplanation(Model):

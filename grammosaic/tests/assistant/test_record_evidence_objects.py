@@ -119,8 +119,10 @@ def test_result_discovery_follows_only_the_cited_wrappers_and_preserves_claim_sc
         session.flush()
         entries = judgments(session, ctx.research_id)
         exact = entries.pop("Exact result")
-        assert [(item.kind, item.id) for item in exact.evidence_objects] == [
-            ("result", "first-result"), ("result", "other-result"),
+        assert [(item.kind, item.id, item.pointer) for item in exact.evidence_objects] == [
+            ("result", "first-result", "/data/value/parameters/0/a~1b"),
+            ("result", "first-result", "/data/value/parameters/0/estimate"),
+            ("result", "other-result", "/data/value/parameters/0/estimate"),
         ]
         assert exact.evidence_refs[0] == earlier_wrapper + "#/data/value/0/a~1b"
         assert not exact.targets and not exact.bindings
@@ -130,7 +132,7 @@ def test_result_discovery_follows_only_the_cited_wrappers_and_preserves_claim_sc
         assert [target.id for target in envelope.evidence_objects] == ["first-result"]
         assert all(not item.evidence_objects for item in entries.values())
         scoped = judgments(session, ctx.research_id, object_ids={"first-result"})
-        assert [target.id for target in scoped["Exact result"].evidence_objects] == ["first-result"]
+        assert [target.id for target in scoped["Exact result"].evidence_objects] == ["first-result", "first-result"]
         assert not scoped["Unrecognized result field"].evidence_objects
 
 

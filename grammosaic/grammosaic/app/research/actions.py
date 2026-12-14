@@ -19,6 +19,7 @@ from grammosaic.app.research.user_messages import (
     read_user_message,
 )
 from grammosaic.app.storage import (
+    EventRow,
     PreparationRow,
     ProposalRecord,
     ReceiptRecord,
@@ -81,6 +82,11 @@ class ResearchActionService:
     @staticmethod
     def _record(session, kind, value):
         data = value.model_dump(mode="json")
+        if kind == "choice" and value.outcome == "free_text":
+            # A task can answer several questions with identical text across attempts.
+            task = session.get(TaskRow, value.continuation_task_id)
+            event = session.get(EventRow, task.payload["user_message_event_id"])
+            event.payload = {**event.payload, "answered_question_id": value.question_id}
         session.add(
             ResearchActionRow(
                 id=value.id,
@@ -689,10 +695,10 @@ class ResearchActionService:
         return row
 
     def _finish_source(self, session, source):
-        if source.status in ACTIVE:
-            from grammosaic.assistant.tasks.session import preserve_user_request
+        from grammosaic.assistant.tasks.session import preserve_user_request
 
-            preserve_user_request(session, source)
+        preserve_user_request(session, source)
+        if source.status in ACTIVE:
             source.status = "stopped"
             source.generation += 1
             source.version += 1
@@ -723,20 +729,11 @@ class ResearchActionService:
             delegation = find(research, source.payload["delegation_id"])
         if delegation is not None and delegation["status"] in {"completed", "stopped"}:
             raise ConflictError("原委托已结束，不能接续旧交付。")
-        background_from = (
-            {"task_id": source.id, "generation": source.generation}
-            if source is not None and continuation_reason == "background_work"
-            else None
+        predecessor = (
+            {"task_id": source.id, "generation": source.generation} if source else None
         )
-        if (
-            source is not None
-            and not source.payload.get("delegated_request")
-            and source.payload.get("user_message_event_id") is not None
-        ):
-            source.payload = {
-                **source.payload,
-                "delegated_request": read_user_message(session, source).model_dump(mode="json"),
-            }
+        background_from = predecessor if continuation_reason == "background_work" else None
+        resumed = source.payload.get("resumed_after") if source else None
         if source is not None:
             # Supersede the old turn atomically, including within a persistent
             # delegation. Cancelling its provider after commit must not let the
@@ -774,7 +771,9 @@ class ResearchActionService:
                 ],
             ]
         from grammosaic.assistant.tasks.session import initialize_turn, new_turn
+        from grammosaic.research.discussion import question_at_send
 
+        inquiry_id = question_at_send(session, research.id, None, source)
         row = new_turn(
             session,
             research,
@@ -793,7 +792,9 @@ class ResearchActionService:
                 else None
             ),
             extra={
+                **({"inquiry_id": inquiry_id} if inquiry_id else {}),
                 **({"background_from": background_from} if background_from else {}),
+                **({"resumed_from": resumed} if resumed and background_from else {}),
                 "delegated_request": source.payload.get("delegated_request")
                 if source is not None
                 else None,
@@ -835,8 +836,7 @@ class ResearchActionService:
             operation_id=user_message_operation_id,
             new_references=discussion_references is not None or workspace_plan is not None,
             continuation_from={
-                **(background_from or {}),
-                "task_id": source.id if source else None,
+                **(predecessor or {"task_id": None}),
                 "reason": continuation_reason
                 or ("background_delivery" if delegation else "research_action"),
             },

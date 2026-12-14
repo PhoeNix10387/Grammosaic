@@ -8,4 +8,4 @@
 
 `reset_researches` 是全库破坏性维护入口。它先备份当前数据库，再按表间依赖清空研究记录，保留账户。脚本修订与其父版本在同一条删除语句中处理。此操作不清除运行目录中的私有文件或 CLI 状态。
 
-`python -m scripts.ops.publish_internal` 构建并发布内部前端（9019）和 API（127.0.0.1:9020），保存 SQLite 恢复点并重启应用，仅在明确发布请求中执行。发布的研究助手通过服务账户已登录的 Codex CLI 使用 GPT-6.2 Sol 持续会话。配置、资源与恢复方式见[运行说明](../../docs/operations/operations.md)。
+`python -m scripts.ops.publish_internal` 构建并发布内部前端（9019）和 API（127.0.0.1:9020），保存 SQLite 恢复点并重启应用，仅在明确发布请求中执行。发布的研究助手通过服务账户已登录的 Codex CLI 使用 GPT-6.3 Astra（高推理强度） 持续会话。配置、资源与恢复方式见[运行说明](../../docs/operations/operations.md)。

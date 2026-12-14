@@ -42,6 +42,9 @@ export function useAssistant(
   const [loadedTaskScope, setLoadedTaskScope] = useState<string>();
   const [pollTag, setPollTag] = useState<string>();
   const requests = useRef(0);
+  // Once the server has retired a visible task, a delayed POST cannot reinsert it.
+  const listed = useRef(new Set<string>());
+  const retired = useRef(new Set<string>());
   const pollSnapshot = useRef<{ id: string; tag: string; tasks: Task[] } | undefined>(undefined);
   const lock = useRef(false);
   const commands = useRef(new Map<string, unknown>());
@@ -120,6 +123,11 @@ export function useAssistant(
         return values;
       }
       setPausedResearch(pauseReason ? { id, reason: pauseReason } : undefined);
+      const visible = new Set(values.map(task => task.id));
+      for (const previous of listed.current) {
+        if (!visible.has(previous)) retired.current.add(previous);
+      }
+      listed.current = visible;
       setTasks(values.sort((a, b) => a.created_at.localeCompare(b.created_at)));
       setLoadedTaskScope(id);
       const state = JSON.stringify(
@@ -165,7 +173,8 @@ export function useAssistant(
     return values;
   }, [id]);
   const acceptTask = (value: Task) => {
-    if (!live.current || ownerScope.current !== id) return;
+    if (!live.current || ownerScope.current !== id || retired.current.has(value.id)) return;
+    listed.current.add(value.id);
     setTasks((old) => {
       const current = old.find((item) => item.id === value.id);
       if (
@@ -183,6 +192,8 @@ export function useAssistant(
   useEffect(() => {
     live.current = true;
     setTasks([]);
+    listed.current.clear();
+    retired.current.clear();
     setLoadedTaskScope(undefined);
     setConnectionError("");
     setFollowedTaskId(undefined);
@@ -209,8 +220,8 @@ export function useAssistant(
         if (!stopped && live.current)
           setConnectionError(
             e instanceof ApiError && e.status === 401
-              ? "登录已失效，请重新登录。"
-              : "暂时无法连接助手服务，正在重连；当前输入已保留。",
+              ? "正在重新确认助手进度。"
+              : "暂时无法连接助手服务，正在重连。当前输入已保留。",
           );
       }
       if (!stopped)
@@ -240,6 +251,10 @@ export function useAssistant(
     const key = JSON.stringify([
       id, task.id, task.generation, action, reply, references,
     ]);
+    const alreadyResumed = (current: Task) =>
+      action === "continue" && !reply && current.research_id === id &&
+      current.id === task.id && current.generation === task.generation + 1 &&
+      current.question === task.question && ["queued", "running", "succeeded"].includes(current.status);
     if (!commands.current.has(key)) {
       if (action === "reply") {
         await beforeSend?.(references);
@@ -247,6 +262,7 @@ export function useAssistant(
       }
       const current = await request<Task>(`/researches/${id}/tasks/${task.id}`);
       if (action === "stop" && !activeTask(current)) return current;
+      if (alreadyResumed(current)) return current;
       if (
         current.generation !== task.generation ||
         (action === "continue" && current.status !== task.status)
@@ -286,6 +302,10 @@ export function useAssistant(
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
         commands.current.delete(key);
         if (action === "reply") sending.current = undefined;
+        if (action === "continue" && e.status === 409) {
+          const current = await request<Task>(`/researches/${id}/tasks/${task.id}`);
+          if (alreadyResumed(current)) return current;
+        }
       }
       throw e;
     }
@@ -303,21 +323,7 @@ export function useAssistant(
     ))
       await command(task, "stop");
     for (const delegation of latestStudy.current.server.delegations ?? []) {
-      const comparisonDelivered =
-        delegation.deliverable === "model_comparison" &&
-        delegation.status === "needs_input" &&
-        remaining.some(
-          (task) =>
-            task.id === delegation.task_id &&
-            task.delegation_id === delegation.id &&
-            task.status === "succeeded" &&
-            task.result?.disposition === "deliver" &&
-            task.result.delivery?.status === "complete",
-        );
-      if (
-        !comparisonDelivered &&
-        ["waiting", "delivering", "needs_input"].includes(delegation.status)
-      )
+      if (["waiting", "delivering", "needs_input"].includes(delegation.status))
         await request(`/researches/${id}/delegations/${delegation.id}/stop`, {
           method: "POST",
           body: JSON.stringify({ operation_id: operationId() }),
@@ -366,10 +372,11 @@ export function useAssistant(
     {
       references = [],
       parentTaskId = null,
+      inquiry_id,
       recommendationIndex,
       requested_output,
       viewing,
-    }: Partial<Pick<StartTask, "references" | "viewing" | "requested_output">> & {
+    }: Partial<Pick<StartTask, "references" | "viewing" | "requested_output" | "inquiry_id">> & {
       parentTaskId?: string | null;
       recommendationIndex?: number;
     } = {},
@@ -379,6 +386,7 @@ export function useAssistant(
         pending.current &&
         (pending.current.body.question !== question ||
           pending.current.body.parent_id !== parentTaskId ||
+          pending.current.body.inquiry_id !== inquiry_id ||
           pending.current.body.recommendation_index !== recommendationIndex ||
           pending.current.body.requested_output !== requested_output ||
           JSON.stringify(pending.current.body.references) !==
@@ -402,6 +410,7 @@ export function useAssistant(
             kind: "assistant",
             origin: "user",
             parent_id: parentTaskId,
+            ...(inquiry_id ? { inquiry_id } : {}),
             recommendation_index: recommendationIndex,
             requested_output,
             viewing,
@@ -519,12 +528,9 @@ export function useAssistant(
         value = next;
       }
       if (!live.current || ownerScope.current !== id) return;
+      if (retired.current.has(value.id)) return;
       setFollowedTaskId(value.id);
-      setTasks((old) =>
-        [...old.filter((task) => task.id !== value.id), value].sort((a, b) =>
-          a.created_at.localeCompare(b.created_at),
-        ),
-      );
+      acceptTask(value);
       return value.id;
     },
     send,

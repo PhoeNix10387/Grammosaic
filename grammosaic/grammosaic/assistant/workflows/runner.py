@@ -37,7 +37,7 @@ from grammosaic.assistant.workflows.tool_feedback import (
     review_feedback,
 )
 from grammosaic.research.activity_organization import ActivityUpdate
-
+from grammosaic.research.discussion import DirectionReceipt, DiscussionUpdate
 
 _WORKSPACE_FUNCTIONS = {
     "code__workspace", "code__edit", "code__execute", "code.workspace", "code.edit", "code.execute",
@@ -118,6 +118,14 @@ class FinishStep(Model):
     report: Report | None = None
     sample_coverage: CoverageChoice | None = Field(default=None, description="For a request to show joint language–society coverage, publish the selected exploration reads as one workbench comparison. The host draws the figure. Use null for unrelated work.")
     explained_pending_fit: bool = False
+    direction: DiscussionUpdate | None = Field(
+        default=None, description=(
+            "When a durable question takes shape, open it. Branch for a separately answerable "
+            "direction actually pursued. Clarify the same question when the researcher corrects "
+            "its meaning, including during a pause. Focus to switch or link actual analyses "
+            "and judgments. Null for ordinary replies and mere suggestions."
+        ),
+    )
     activity_update: ActivityUpdate | None = Field(
         default=None,
         description="Record a changed question, comparison or interpretation on its activity and link its basis. "
@@ -126,9 +134,8 @@ class FinishStep(Model):
     next_steps: list[NextStepDraft] = Field(
         default_factory=list,
         description=(
-            "Offer the most useful next research choice first, and include meaningful alternatives when they "
-            "address a different uncertainty or lead to a different decision within the same goal. Honor the researcher's "
-            "scope. "
+            "Offer editable paths when useful. Name the actual subject and comparison so a reader seeing "
+            "the option alone knows where it leads. Include alternatives for genuinely different decisions. "
             "If only the researcher can supply missing material or a judgment, ask in the reply. "
             "Use [] if no useful follow-up applies, work continues under its existing mandate, "
             "or this turn is yielding for background work or "
@@ -223,6 +230,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         self._opened_controls = set()
         self._activity_delivery = False
         self._writing_links = {}
+        self._writing_literature = []
         self.requirements = requirements or TaskRequirements()
         if getattr(invocation, "worker_scope", None) is not None:
             from grammosaic.assistant.tools.worker_scope import allowed_worker_tools, stage_tools
@@ -244,6 +252,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         if "code.execute" in (self.requirements.allowed_tools or []):
             self.open_tools(["code.execute"])
         self.before_reading_step = None
+        self.save_direction = None
         self.start_request = None
         self.pending_code_at_decision = set()
         self.emit = lambda kind, data: True
@@ -300,6 +309,13 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         elif not focused or self.reference_kinds & {"input", "plan"}:
             visible.add("start")
         return visible
+
+    def _can_set_direction(self):
+        allowed = self.requirements.allowed_tools
+        return self.ctx.worker_scope is None and not self.requirements.background_delivery and (
+            allowed is None or "workspace.inquiry.save" in allowed
+            or "workspace.inquiry.save" in self.requirements.discoverable_tools
+        )
 
     def native_surface(self, *, hosted=False):
         """Registered tool contracts become native functions without a decision union."""
@@ -388,6 +404,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 )
             add("start", start_parameters, {"kind": "start"}, description)
         parameters = control_parameters(FinishStep)
+        if not self._can_set_direction():
+            parameters["properties"].pop("direction")
         if not getattr(self, "interrupted_work", None):
             parameters["properties"].pop("interrupted_work_disposition")
         if self.ctx.worker_scope is not None or not any(
@@ -602,6 +620,10 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
 
             entries = source_entries(self.ctx.results, cache=source_cache)
             parents = {}
+            literature = self.ctx.research.get("literature", [])
+            if literature != self._writing_literature:
+                self._writing_links.clear()
+                self._writing_literature = literature
 
             def load_parent(root):
                 if root not in parents:
@@ -619,12 +641,14 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 if ref in adopted_sources and not entry.get("available_for_writing"):
                     if ref not in self._writing_links:
                         try:
-                            self._writing_links[ref] = located_writing_source(ref, load_parent)
+                            self._writing_links[ref] = located_writing_source(
+                                ref, load_parent, literature=literature
+                            )
                         except NotFoundError:
                             continue
                     entry.update(self._writing_links[ref])
             index.extend(entries.values())
-            mark_retained_sources(index, self.ctx.research.get("literature", []))
+            mark_retained_sources(index, literature)
         return index
 
     def apply(self, decision):
@@ -777,6 +801,14 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 raise ValueError("Resolve this review against current scientific records before delivering its interpretation.")
             if not (report.text or "").strip():
                 raise ValueError("Explain the current answer and what the review changed or confirmed.")
+        if step.direction is not None:
+            if not self._can_set_direction() or step.disposition not in {"answer", "deliver"}:
+                raise ValueError("Use direction on the final research reply only.")
+            if step.direction.judgments and self.requirements.allowed_tools is not None and (
+                "workspace.judgment.save" not in set(self.requirements.allowed_tools)
+                | set(self.requirements.discoverable_tools)
+            ):
+                raise ValueError("This task cannot change judgments.")
         if step.activity_update is not None:
             name = "workspace.activity.update"
             permitted = set(self.requirements.discoverable_tools) | set(
@@ -907,11 +939,23 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             receipt = synthesis_receipt(result, self.requirements.comparison_group)
             if receipt is not None:
                 return receipt
-        return compact(
+        receipt = compact(
             result,
             candidate_read=True,
             result_lookup=lambda root: self.tools.saved_result(self.ctx, root),
         )
+        if result.get("tool") == "literature.read" and result.get("status") == "ok":
+            from grammosaic.research.bibliography import attribution
+
+            value = result["data"]["value"]
+            work = attribution(
+                self.ctx.research.get("literature", []), result.get("object_ref") or result["result_ref"],
+                source=value.get("source"), location=(value.get("reading") or {}).get("location")
+            )
+            if work:
+                # Reusable receipts stay immutable. Resolve current attribution at delivery.
+                receipt = {**receipt, "work": work}
+        return receipt
 
     def permitted_routes(self):
         permitted = set(self.requirements.discoverable_tools)
@@ -1135,7 +1179,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         )
         from grammosaic.assistant.tools.handlers.actions import ActionHandoff
         from grammosaic.assistant.variables.batch import publish_screening, recall_candidates
-        from grammosaic.platform.deepseek import DeepSeekResponseError
+        from grammosaic.platform.model_requests import ModelResponseError
         from grammosaic.research.background_work import ACTIVE, acknowledge, snapshot_for_task
 
         surface = conversation.surface
@@ -1149,8 +1193,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             "discover:functions supplies the full contract index on demand. "
             "On an object, use its linked sources or the study run index for a different saved run. "
             "Open search_variables for a new measurement search or start for an explicitly requested fit. "
-            "Use skill(name,part) alongside discovery if guidance is needed. For a changed research "
-            "activity use workspace.activity.update or open finish.activity for delivery. "
+            "Use skill(name,part) alongside discovery when useful. Inquiry tracks research questions "
+            "and their uses of findings. Activities organize work sessions. "
             "Tools and suggested next steps do not grant permission to act."
         )
         failures = set()
@@ -1380,6 +1424,18 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     ),
                 )
                 surface.frame["research_activities"] = self.handles.encode(activity_context)
+                inquiry = memory.pop("inquiry", {})
+                if inquiry:
+                    surface.frame["inquiry"] = self.handles.encode(inquiry)
+                else:
+                    surface.frame.pop("inquiry", None)
+                self.direction_seen = {
+                    "focus": inquiry.get("focus"),
+                    "versions": {q["id"]: q["version"] for q in inquiry.get("questions", [])},
+                    "decisions": {inquiry.get("focus"): {
+                        u["id"]: u["decision_id"] for u in inquiry.get("findings", [])
+                    }},
+                }
                 surface.frame["research_memory"] = self.handles.encode(memory)
                 actions = getattr(self.tools.service, "actions", None)
                 if self.ctx.task_id is not None and actions is not None:
@@ -1421,6 +1477,13 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             self.observed()
             operations = surface.frame.get("operations") or {}
             direct = set(direct_readers(self.permitted_routes(), operations, surface.frame.get("current_work")))
+            # Native search runs inside a CLI step and produces no workbench
+            # function receipt to trigger direct_readers.
+            if conversation.hosted:
+                if surface.has_sources:
+                    direct.add("evidence.sources")
+                if any(item["tool"] == "literature.web" for item in self.ctx.results.values()):
+                    direct.update(("evidence.sources", "web.fetch"))
             if operations.get("preparations") or any(
                 entry.get("job") or entry.get("preparation") for entry in operations.get("submitted_operations", [])
             ):
@@ -1570,7 +1633,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         )
                         for item in output
                     ):
-                        raise DeepSeekResponseError(
+                        raise ModelResponseError(
                             "Completed response contains no public answer or function call",
                             code="provider_empty_response",
                             metrics=metrics,
@@ -1579,7 +1642,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         decision = Decision(step=AnswerStep(kind="answer", text=text))
                     decisions = [(decision, None)]
             except (ValidationError, ValueError, KeyError, TypeError) as exc:
-                raise DeepSeekResponseError(
+                raise ModelResponseError(
                     "Native response contract violated",
                     code="provider_schema_violation",
                     metrics=metrics,
@@ -1890,7 +1953,24 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 if step.kind == "answer" or (
                     step.kind == "finish" and result.get("disposition") != "continue"
                 ):
-                    return self.with_discovery(result)
+                    reply = self.with_discovery(result)
+                    if (
+                        isinstance(step, FinishStep) and step.direction is not None
+                        and result.get("disposition") in {"answer", "deliver"}
+                    ):
+                        seen = getattr(self, "direction_seen", {})
+                        self.ctx.reply_direction = (step.direction, seen)
+                        if self.save_direction and not conversation.replaying:
+                            receipt = self.save_direction(reply)
+                            if not isinstance(receipt, DirectionReceipt):
+                                return None  # Committed or superseded. Never submit it twice.
+                            from grammosaic.assistant.workflows.direction_repair import repair_links
+
+                            corrected = await repair_links(
+                                self, conversation, call_id, directory, step.direction, receipt
+                            )
+                            self.ctx.reply_direction = (corrected, seen)
+                    return reply
                 if step.kind == "finish" and result.get("disposition") == "continue":
                     stage_boundary = True
 

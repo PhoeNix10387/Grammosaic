@@ -31,7 +31,7 @@ def save(directory, kind, value):
         temporary.unlink(missing_ok=True)
 
 
-def prepare(kind):
+def prepare(kind, *, allow_registry=False):
     # The caller sets cwd to the owned upload directory. Deleting the research
     # while a worker runs cannot cause it to recreate the deleted upload path.
     directory = Path(".")
@@ -43,7 +43,7 @@ def prepare(kind):
     elif kind == "metadata":
         from grammosaic.research.upload_metadata import lookup_pdf_metadata
 
-        fields = lookup_pdf_metadata("original", "registry-cache")
+        fields = lookup_pdf_metadata("original", "registry-cache", allow_registry=allow_registry)
         value = {"status": fields.pop("metadata_status"), "fields": fields}
         for key in ("metadata_provider", "metadata_provenance"):
             if key in fields:
@@ -54,7 +54,8 @@ def prepare(kind):
 
 
 class UploadPreparation:
-    def __init__(self):
+    def __init__(self, service):
+        self.service = service
         self.pools = {
             kind: ThreadPoolExecutor(max_workers=1, thread_name_prefix="upload-" + kind)
             for kind in ("text", "metadata")
@@ -76,6 +77,20 @@ class UploadPreparation:
                 self.active.add(key)
                 pool.submit(self.run, directory, kind)
 
+    def registry_allowed(self, directory):
+        # A queued or recovered job may start after the researcher changed the setting.
+        from sqlalchemy import select
+
+        from grammosaic.app.storage import ResearchRecord
+
+        if not self.service.config.web_available or (directory / "prepare").read_text() != "registry":
+            return False
+        with self.service.database.session() as session:
+            return session.scalar(
+                select(ResearchRecord.payload["web_search_enabled"].as_boolean())
+                .where(ResearchRecord.id == directory.parent.name)
+            ) is True
+
     def run(self, directory, kind):
         try:
             module_root = str(Path(__file__).resolve().parents[2])
@@ -83,8 +98,11 @@ class UploadPreparation:
                 **os.environ,
                 "PYTHONPATH": os.pathsep.join([module_root, os.environ.get("PYTHONPATH", "")]),
             }
+            command = [sys.executable, "-m", "grammosaic.research.upload_jobs", kind]
+            if kind == "metadata" and self.registry_allowed(directory):
+                command.append("--registry")
             subprocess.run(
-                [sys.executable, "-m", "grammosaic.research.upload_jobs", kind],
+                command,
                 cwd=directory,
                 env=env,
                 check=True,
@@ -127,4 +145,4 @@ class UploadPreparation:
 
 
 if __name__ == "__main__":
-    prepare(sys.argv[1])
+    prepare(sys.argv[1], allow_registry="--registry" in sys.argv[2:])

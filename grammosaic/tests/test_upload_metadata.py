@@ -165,3 +165,16 @@ def test_doi_with_contradictory_embedded_author_is_rejected(tmp_path, monkeypatc
     assert "doi" not in result
     assert "doi" not in result["metadata_provenance"]
     assert result["authors"] == ["Clara Newman"]
+
+
+def test_private_mode_keeps_document_evidence_without_opening_a_registry(tmp_path, monkeypatch):
+    path = _pdf(tmp_path, body="doi:10.1234/villages")
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("offline registration must not query a bibliography service")
+
+    monkeypatch.setattr(upload_metadata, "_cache_client", unexpected)
+    result = upload_metadata.lookup_pdf_metadata(path, tmp_path / "cache", allow_registry=False)
+    assert result["metadata_status"] == "local"
+    assert result["title"] == _TITLE
+    assert not (tmp_path / "cache").exists()

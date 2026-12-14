@@ -5,6 +5,7 @@ import pytest
 
 from grammosaic.app.storage import ArtifactRow, CodeRunRow, TaskRow
 from grammosaic.assistant.tasks.store import TaskCommand
+from grammosaic.errors import ConflictError
 from tests.fixtures.assistant.actions import action_lab, clients, owned, saved, start, task
 from tests.fixtures.workspace import op
 
@@ -79,6 +80,12 @@ def test_multiple_questions_preserve_source_and_resolve_only_its_work(action_lab
         "disposition": decision, "generation": 1, "by": {"task_id": second["id"], "generation": 1},
     }
     assert final["result"] is None
+    if decision in {"stopped", "superseded"}:
+        with pytest.raises(ConflictError, match="撤回或替换"):
+            store.command(
+                lab.owner, research_id, "continue",
+                TaskCommand(**op(expected_version=final["version"])), source["id"],
+            )
     with store.database.session() as session:
         assert session.get(CodeRunRow, "pending").payload["status"] == (
             "running" if decision == "fulfilled" else "stopped"

@@ -46,6 +46,9 @@ export function RecommendationInput({
           {step.reason.trim() !== step.title.trim() && (
             <span className="recommendation-reason">{step.reason}</span>
           )}
+          {step.consequence?.trim() && step.consequence.trim() !== step.reason.trim() && (
+            <span className="recommendation-consequence">{step.consequence}</span>
+          )}
           <Icon
             name="arrow-right"
             size={16}
@@ -55,6 +58,9 @@ export function RecommendationInput({
       )}
       {progressing && step.reason.trim() !== step.title.trim() && (
         <p>{step.reason}</p>
+      )}
+      {progressing && step.consequence && step.consequence !== step.reason && (
+        <p className="recommendation-consequence">{step.consequence}</p>
       )}
       {!progressing && replacementIndex === index && (
         <div
@@ -87,11 +93,12 @@ export function RecommendationInput({
       className={`assistant-recommendation${!progressing && !multiple ? " recommendation-inline" : ""}`}
       aria-label={progressing ? "研究接续" : "下一步建议"}
     >
-      {(progressing || independent || multiple) && (
+      <div className="recommendation-heading">
         <span className="recommendation-label">
           {progressing ? "研究接续" : independent ? "也可以先做" : "接下来可以"}
         </span>
-      )}
+        {!progressing && <small>点击填入，可再修改</small>}
+      </div>
       {!progressing && multiple ? (
         <ul>
           {steps.map((step, index) => (

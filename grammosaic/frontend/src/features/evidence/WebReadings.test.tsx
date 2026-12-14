@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+import type { ReactNode } from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { request } from "../../shared/api/client";
+import { readingUrl } from "../../shared/literature";
+import { WebReadings } from "./WebReadings";
+
+vi.mock("../../shared/Modal", () => ({
+  Modal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../../shared/api/client", () => ({
+  request: vi.fn(),
+  ApiError: class extends Error {},
+}));
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+const url = "https://example.org/file?lang=es";
+const first = "result:one#/data/value/passages/1";
+const second = "result:one#/data/value/passages/4/@12:30";
+const doc = {
+  url,
+  title: "A grammar",
+  positions: [
+    { reference: first, page: 4, hit: true, line: 3 },
+    { reference: second, page: 45, hit: false, line: 59 },
+  ],
+};
+const excerpt = {
+  original: {
+    text: "EXACT " + "abc ".repeat(72),
+    web_excerpt: { url, before: "Context", location: { page: 45 } },
+  },
+};
+
+it("follows a reply page, keeps original wording on demand and highlights literal search", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce([doc])
+    .mockResolvedValueOnce(excerpt);
+  render(
+    <WebReadings research="r" task="turn" text={`[Grammar](${url}#page=45)`} />,
+  );
+  const page = await screen.findByRole("button", { name: "第 45 页" });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("引用原文")).toBeNull();
+  fireEvent.click(page);
+  const search = await screen.findByRole("searchbox");
+  expect(request).toHaveBeenLastCalledWith(
+    "/researches/r/evidence/trace",
+    expect.objectContaining({
+      body: JSON.stringify({
+        kind: "passage",
+        id: "result:one",
+        pointer: second.split("#")[1],
+      }),
+    }),
+  );
+  expect(screen.getByRole("link").getAttribute("href")).toBe(url + "#page=45");
+  fireEvent.change(search, { target: { value: "exact" } });
+  expect(screen.getByText("EXACT").tagName).toBe("MARK");
+  fireEvent.change(search, { target: { value: ".*" } });
+  expect(screen.getByText("0 处")).toBeTruthy();
+});
+
+it("uses an explicit reference and recovers from a failed original read", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce([doc])
+    .mockRejectedValueOnce(new Error("读件不可用"))
+    .mockResolvedValueOnce(excerpt);
+  render(<WebReadings research="r" task="turn" citations={[second]} />);
+  fireEvent.click(await screen.findByText("第 45 页"));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "读件不可用",
+  );
+  fireEvent.click(screen.getByText("重试读取"));
+  expect(await screen.findByText("Context")).toBeTruthy();
+});
+
+it("only links to public web URL forms and keeps named fragments", () => {
+  for (const address of [
+    "javascript:abc",
+    "https://user@example.org/",
+    "file:///test",
+  ])
+    expect(readingUrl({ origin: "web", url: address })).toBeUndefined();
+  expect(
+    readingUrl({ origin: "web", url: url + "#name", location: { page: 4 } }),
+  ).toBe(url + "#name");
+});

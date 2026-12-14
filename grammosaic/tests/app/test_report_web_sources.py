@@ -143,23 +143,16 @@ def test_page_range_keeps_its_meaning_in_report_bibliography():
     assert "页码：3–7" in entries
     assert "3" not in entries and "7" not in entries
 
-@pytest.mark.parametrize("tool", ["web.search", "literature.read"])
+@pytest.mark.parametrize("tool", ["literature.web", "literature.read"])
 def test_search_service_wording_remains_attributed_after_freezing_and_rendering(tool):
     url = "https://example.org/identified"
-    if tool == "web.search":
-        artifact = {"tool": tool, "status": "ok", "data": {"items": [{
-            "url": url, "title": "Identified work", "summary": "Search service wording",
-            "snippet": "A distinct excerpt",
-        }]}}
-        ref = "saved#/data/items/0/summary"
-    else:
-        artifact = web_receipt(url)
-        artifact["tool"] = tool
-        artifact["data"]["value"]["content"]["summary"] = "Search service wording"
-        artifact["data"]["value"]["reading"]["text_origins"] = {
-            "summary": "search_service_summary", "snippet": "search_result_excerpt",
-        }
-        ref = "saved#/data/value/content/summary"
+    artifact = web_receipt(url)
+    artifact["tool"] = tool
+    artifact["data"]["value"]["content"]["summary"] = "Search service wording"
+    artifact["data"]["value"]["reading"]["text_origins"] = {
+        "summary": "search_service_summary", "snippet": "search_result_excerpt",
+    }
+    ref = "saved#/data/value/content/summary"
     evidence = report_evidence(ref, artifact, "Search service wording")
     assert evidence.reading_scope == "search_snippet"
     assert evidence.value["text_origins"] == {"summary": "search_service_summary"}
@@ -212,11 +205,13 @@ def test_unrecorded_web_acquisition_cannot_establish_a_page_read():
 def test_adopted_web_lead_keeps_its_text_origin_when_used_for_writing(field, origin):
     from grammosaic.assistant.tasks.writing_sources import located_writing_source
 
-    artifact = {"tool": "web.search", "status": "ok", "result_ref": "W", "data": {"items": [{
-        "url": "https://example.org/work", "title": "Paper",
-        "summary": "Service summary", "snippet": "Search excerpt",
-    }]}}
-    ref = f"W#/data/items/0/{field}"
+    artifact = web_receipt("https://example.org/work")
+    artifact.update(status="ok", result_ref="W")
+    artifact["data"]["value"]["content"]["summary"] = "Service summary"
+    artifact["data"]["value"]["reading"]["text_origins"] = {
+        "summary": "search_service_summary", "snippet": "search_result_excerpt",
+    }
+    ref = f"W#/data/value/content/{field}"
     entry = located_writing_source(ref, {"W": artifact}.get)
     assert entry["reading_kind"] == "web_discovery"
     assert entry["citation"]["text_origins"] == {field: origin}
@@ -225,7 +220,7 @@ def test_adopted_web_lead_keeps_its_text_origin_when_used_for_writing(field, ori
 
 
 def test_reopening_a_page_does_not_promote_a_selected_heading_to_body_text():
-    from grammosaic.app.evidence.references import standalone_web_reading
+    from grammosaic.app.evidence.references import public_document_reading
     from grammosaic.assistant.tasks.writing_sources import located_writing_source
 
     page = {"tool": "web.fetch", "status": "ok", "data": {"value": {
@@ -233,7 +228,7 @@ def test_reopening_a_page_does_not_promote_a_selected_heading_to_body_text():
         "reading_scope": "returned_page_text",
     }}}
     read = {"tool": "literature.read", "result_ref": "R", "status": "ok",
-            "data": {"value": standalone_web_reading(page, "")}}
+            "data": {"value": public_document_reading(page, "")}}
     for i, scope in enumerate(("title_only", "page_read")):
         direct = report_evidence(f"P#/data/value/passages/{i}", page, None)
         ref = f"R#/data/value/content/passages/{i}"
@@ -242,3 +237,63 @@ def test_reopening_a_page_does_not_promote_a_selected_heading_to_body_text():
         assert report_source_reading(reopened) == bool(i)
         entry = located_writing_source(ref, {"R": read}.get)
         assert (entry or {}).get("reading_kind") == ("web_source" if i else None)
+
+
+def test_one_confirmed_work_has_separate_links_for_each_original_passage():
+    url = "https://example.org/grammar"
+    artifact = {"tool": "web.fetch", "status": "ok", "data": {"value": {
+        "title": "Grammar", "url": url, "passages": ["one", "two"],
+        "locations": [{"page": 4}, {"page": 25}], "reading_scope": "returned_page_text",
+    }}}
+    artifact["result_ref"] = "result:grammar"
+    entries = []
+    for i in range(2):
+        ref = f"result:grammar#/data/value/passages/{i}"
+        item = report_evidence(ref, artifact, "one" if not i else "two")
+        item.value["work"] = {"work_id": "book", "title": "Grammar",
+                              "authors": [{"family": "Smith", "given": "A."}], "year": 2025}
+        entries.append(item)
+    answer = Claim(text="Two locations.", basis="source", qualification="",
+                   evidence_refs=[e.reference for e in entries])
+    materials = SimpleNamespace(narrative=ReportDraft(title="A", answer=answer),
+                                evidence=entries, research=SimpleNamespace(question="Q"), code_artifacts=[])
+    html = render_narrative(materials, {}, "today", "Details")
+    assert html.count('id="report-source-1"') == 1
+    assert html.count('href="https://example.org/grammar"') == 1
+    assert 'target="_blank" rel="noopener noreferrer"' in html
+    for n, page in enumerate((4, 25), 1):
+        assert f"Smith（2025）　第 {page} 页" in html
+        assert f'data-report-target="report-source-1-reading-{n}"' in html
+        assert f'id="report-source-1-reading-{n}"' in html
+        assert f'href="#report-citation-{n}"' in html
+    assert html.count('data-workbench-object=') == 2
+
+
+def test_inline_chapter_byline_does_not_credit_volume_editors():
+    from grammosaic.app.report_narrative import _author_year, _reading_label
+
+    chapter = {"title": "Contribution", "authors": "Chapter Author"}
+    source = {"chapter": chapter, "authors": ["First Editor", "Second Editor"], "year": 2020}
+    item = SimpleNamespace(value={"source": source, "location": {"section": "2.1. Usage"}})
+    assert _author_year(item) == "Chapter Author（2020）"
+    assert _reading_label(item, 4) == "第 2.1 节"
+    chapter.update(year=2019, authors=[{"family": "Author"}])
+    assert _author_year(item) == "Author（2019）"
+    chapter.pop("authors")
+    assert not _author_year(item)
+    item.value["work"] = {"authors": ["Confirmed"], "year": 2023, "chapter": "Contribution"}
+    assert _author_year(item) == "Confirmed（2023）"
+
+
+def test_pdf_producer_filename_is_not_a_work_title_when_citing_the_original():
+    url = "https://example.org/article.pdf"
+    title = "Microsoft Word - final manuscript.docx"
+    value = {
+        "source": {"kind": "web", "url": url, "title": title},
+        "location": {"page": 5},
+    }
+    item = SimpleNamespace(reference="R", tool="web.fetch", value=value)
+    assert literature_sources([item]) == [(["R"], [url, "页码：5"])]
+    assert value["source"]["title"] == title
+    value["work"] = {"work_id": "W", "title": "A field study"}
+    assert literature_sources([item]) == [(["R"], ["A field study", url, "页码：5"])]

@@ -1,0 +1,631 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import type { InquiryOverview } from "../../shared/api/workspace";
+import { codeApi, type NativeView } from "../../shared/api/code";
+import { graphChanges, useGraphChanges } from "./graphChanges";
+import { InquiryMap, type GraphPlace } from "./InquiryMap";
+import { ResearchOverview } from "../../app/ResearchOverview";
+import { graphDirectory } from "./GraphDirectory";
+import type { Catalog } from "./activityWork";
+import type { GraphReader } from "./useResearchGraph";
+import { InquiryActivities } from "./InquiryActivities";
+import { FigurePreview, previewBars } from "./InquiryMiniature";
+import { basis, graphPage, type Fact, type Branch, type Usage } from "./inquiryLayout";
+
+afterEach(cleanup);
+const table = (run: string) => ({ run_id: run, artifact_name: "same.csv" });
+function question(id: string, links: string[]): Branch {
+  return {
+    id,
+    version: 1,
+    updated_at: "2026-12-13",
+    origin: { actor: "user" },
+    content: {
+      kind: "question",
+      text: "Question " + id,
+      uses: links.map(
+        (key): Usage => ({
+          analysis_id: key,
+          table: table(key),
+          purpose: id + " uses " + key,
+          role: "check",
+        }),
+      ),
+    },
+  };
+}
+const position = (id: string, pending = false) => ({
+  question_id: id,
+  status: pending ? ("pending" as const) : ("current" as const),
+  decision: "apply",
+  reason: "scope " + id,
+});
+function finding(id: string, questions: string[], work: string[], fields: Partial<Fact> = {}): Fact {
+  return {
+    id,
+    title: "Title " + id,
+    statement: "Statement " + id,
+    positions: questions.map((q) => position(q)),
+    analysis_ids: work,
+    cited_analysis_ids: work,
+    cited_records: [],
+    cited_files: [],
+    ...fields,
+  };
+}
+const original = finding("shared", ["one", "two"], ["b"], {
+  comparisons: [
+    {
+      outcome: "Has property",
+      scope: "Included",
+      index: 4,
+      focal: { label: "Group", numerator: "2", denominator: "5", rate: 0.4 },
+    },
+  ],
+});
+const synthesis = finding("combined", ["one", "two"], ["a", "b", "c"], {
+  judgment_kind: "interpretation",
+});
+const study: InquiryOverview = {
+  title: "Study",
+  interest: { text: "What did I ask?" },
+  measurements: [],
+  items: [question("one", ["a", "b"]), question("two", ["b", "c"])],
+  analyses: ["a", "b", "c"].map((id) => ({
+    id,
+    title: "Analysis " + id,
+    tables: [table(id)],
+  })),
+  findings: [synthesis, original],
+  judgment_questions: ["one", "two"],
+};
+
+it("keeps the two uses and all three distinct producers when a synthesis spans both questions", () => {
+  const result = graphPage(study, "two", false, 0, 1200);
+  expect(result.visible.map((c) => c.here.map((s) => s.q.id))).toEqual([["one"], ["one", "two"], ["two"]]);
+  expect(result.groups.map((g) => g.facts[0].id)).toEqual(["combined", "combined"]);
+  const open = vi.fn();
+  const reader: { graph?: GraphPlace } = {};
+  const renderGraph = () => (
+    <InquiryMap
+      overview={study}
+      reader={reader}
+      selected="two"
+      explicit={false}
+      onOpen={open}
+      onSelect={vi.fn()}
+    />
+  );
+  const view = render(renderGraph());
+  fireEvent.click(screen.getByRole("button", { name: /Has property/ }));
+  expect(open.mock.calls[0][0].target).toEqual({
+    kind: "evidence",
+    id: "shared",
+    location: { kind: "record", id: "shared", pointer: "/key_comparisons/4" },
+  });
+  fireEvent.click(screen.getByText("查看依据"));
+  const nav = screen.getByRole("navigation");
+  for (const id of ["a", "b", "c"]) expect(within(nav).getByText("Analysis " + id)).toBeTruthy();
+  fireEvent.click(within(nav).getByText("Analysis c"));
+  fireEvent.click(screen.getByText("打开完整分析"));
+  expect(open.mock.calls.at(-1)?.[0].target).toEqual({
+    kind: "analysis",
+    id: "c",
+  });
+  view.unmount();
+  render(renderGraph());
+  expect(screen.getByRole("heading", { name: "Analysis c" })).toBeTruthy();
+  fireEvent.click(screen.getByText("返回研究图"));
+  expect(screen.getAllByText("查看依据")).toHaveLength(1);
+});
+it("keeps a single observation visible once without merging its different scopes", () => {
+  const first = question("one", ["b"]);
+  const second = question("two", ["b"]);
+  first.content.uses![0].role = "reference";
+  first.clarification = "Stricter definition has not been counted.";
+  const g = {
+    ...study,
+    items: [first, second],
+    analyses: [study.analyses[1]],
+    findings: [original],
+  };
+  const view = render(<InquiryMap overview={g} onOpen={vi.fn()} onSelect={vi.fn()} />);
+  expect(view.container.querySelectorAll(".graph-card")).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: /Has property/ })).toHaveLength(1);
+  const [a, b] = Array.from(view.container.querySelectorAll(".graph-conclusion"));
+  expect(a.textContent).toContain(first.clarification);
+  expect(b.textContent).toContain("two uses b");
+  expect(b.textContent).not.toContain(first.clarification);
+  fireEvent.click(screen.getAllByText("查看依据")[0]);
+  expect(screen.getByText(first.clarification)).toBeTruthy();
+  expect(screen.getByText(original.statement)).toBeTruthy();
+  expect(graphPage(g, "one", true, 0, 1100).displayed[0].scope?.text).toBe(first.clarification);
+});
+
+it("preserves distinct adoption reasons even for matching uses, and unifies identical applications", () => {
+  const a = question("one", ["b"]);
+  const b = question("two", ["b"]);
+  b.content.uses![0].purpose = a.content.uses![0].purpose;
+  const g = { ...study, items: [a, b], findings: [original] };
+  const page = () => graphPage(g, undefined, false, 0, 1100);
+  expect(page().displayed.map((group) => group.scope?.text)).toEqual(["scope one", "scope two"]);
+  g.findings = [{ ...original, positions: original.positions.map((p) => ({ ...p, reason: "same" })) }];
+  expect(page().displayed).toHaveLength(1);
+  expect(page().displayed[0].scope).toBeUndefined();
+});
+
+it("never borrows another question's figures, data or disposition in a shared analysis", () => {
+  const mixed = finding("mixed", ["one", "two"], ["b"], {
+    positions: [position("one"), position("two", true)],
+  });
+  const g = { ...study, findings: [mixed], pending_questions: ["two"] };
+  const result = graphPage(g, "two", false, 0, 1024);
+  expect(result.visible[1].distinct).toBe(true);
+  expect(result.visible[1].reading.fact).toBeUndefined();
+  const view = render(<InquiryMap overview={g} onOpen={vi.fn()} onSelect={vi.fn()} />);
+  expect(screen.getAllByText("查看依据")).toHaveLength(2);
+  expect(view.container.querySelector(".graph-conclusion.pending")?.textContent).toContain("scope two");
+  const ports = Array.from(view.container.querySelectorAll("[data-port]"), (node) =>
+    node.getAttribute("data-port"),
+  );
+  expect(ports.length).toBe(new Set(ports).size);
+  expect(screen.getByText("one uses b")).toBeTruthy();
+  expect(screen.getByText("two uses b")).toBeTruthy();
+});
+it("reaches other analyses on the same branch without changing the shared card's identity", () => {
+  const many = {
+    ...study,
+    items: [question("one", ["a", "b", "c", "d", "e"]), question("two", ["b"])],
+    analyses: [...study.analyses, ...["d", "e"].map((id) => ({ id, title: id, tables: [] }))],
+  };
+  const page = (p: number, q: string) => graphPage(many, q, true, p, 1150);
+  expect(page(0, "one").pages).toBe(2);
+  expect(page(1, "two").visible.map((c) => c.analysis.id)).toEqual(["d", "b", "e"]);
+  expect(page(0, "one").visible[1].analysis).toBe(page(1, "two").visible[1].analysis);
+  expect(graphPage(many, "two", true, 0, 640).visible.length).toBe(2);
+  const resized = graphPage(study, "two", true, undefined, 690);
+  expect(resized.visible.map((c) => c.analysis.id).sort()).toEqual(["b", "c"]);
+});
+it("limits transitive support to active cited facts and handles reference cycles", () => {
+  const conclusion = finding("A", ["one"], ["subject"], {
+    cited_analysis_ids: [],
+    cited_records: ["B"],
+  });
+  const intermediate = finding("B", ["one"], ["data"], {
+    cited_records: ["A"],
+  });
+  expect([...basis(conclusion, [conclusion, intermediate])]).toEqual(["data"]);
+  expect([...basis(conclusion, [conclusion])]).toEqual([]);
+});
+it("shows an untitled, unassigned observation once, and never ascribes it to a new question", () => {
+  const first = finding("one", [], ["b"], {
+    title: "",
+    judgment_kind: "hypothesis",
+  });
+  const input = { ...study, items: [], findings: [first] };
+  const view = render(<InquiryMap overview={input} onOpen={vi.fn()} onSelect={vi.fn()} />);
+  expect(screen.getByText("待检验的解释")).toBeTruthy();
+  fireEvent.click(screen.getByText("查看依据"));
+  fireEvent.click(screen.getByText("返回研究图"));
+  view.rerender(
+    <InquiryMap overview={{ ...input, items: study.items }} onOpen={vi.fn()} onSelect={vi.fn()} />,
+  );
+  expect(screen.queryByText("待检验的解释")).toBeNull();
+});
+it("keeps named activities, exact products and relation readings accessible inside the one graph", () => {
+  const select = vi.fn(),
+    open = vi.fn(),
+    read = vi.fn();
+  const node = {
+    id: "analysis",
+    title: "Original comparison",
+    summary: "",
+    kind: "work",
+    role: "analysis",
+    status: "saved",
+    target: { kind: "analysis", id: "b" },
+  } as const;
+  const base = { created_at: "", updated_at: "", question: "" };
+  render(
+    <InquiryMap overview={study} onSelect={vi.fn()} onOpen={open}>
+      <InquiryActivities
+        research="r"
+        activities={[
+          { ...base, id: "A", title: "Source checks" },
+          {
+            ...base,
+            id: "B",
+            title: "Comparison",
+            parent_id: "A",
+            relations: [{ target_id: "A", kind: "contrast", record_id: "because" }],
+          },
+        ]}
+        work={new Map([["B", [node]]])}
+        methods={new Map()}
+        select={select}
+        open={open}
+        read={read}
+      />
+    </InquiryMap>,
+  );
+  const directory = within(screen.getByRole("region", { name: "按研究活动查阅" }));
+  fireEvent.click(directory.getByText("Comparison"));
+  expect(select).toHaveBeenCalledWith("B");
+  fireEvent.click(directory.getByText(/对照/));
+  expect(read).toHaveBeenCalledWith("B", "because");
+  fireEvent.click(directory.getByText(/项分析与成果/));
+  fireEvent.click(directory.getByText("Original comparison"));
+  expect(open).toHaveBeenCalledWith(node);
+});
+it("binds repeated values to original noncontiguous rows, preserves zeros and refuses ambiguous marks", () => {
+  const source = { artifact_name: "same.csv", run_id: "previous" };
+  const bar = {
+    chart: {
+      kind: "bar",
+      x: "x",
+      y: "y",
+      group: "g",
+      source,
+      category_order: ["A", "B"],
+      group_order: ["f", "m"],
+    },
+    columns: ["x", "y", "g"],
+    rows: [
+      ["B", "3", "m"],
+      ["A", "0", "m"],
+      ["A", "0", "f"],
+      ["B", "3", "f"],
+    ],
+    row_indices: [90, 25, 60, 20],
+    selections: [
+      {
+        id: "wrong",
+        sources: [{ ...source, run_id: "other", row_indices: [60] }],
+      },
+      { id: "right", sources: [{ ...source, row_indices: [60] }] },
+    ],
+  } as unknown as NativeView;
+  const preview = previewBars(bar, "run");
+  expect(preview?.bars.map((b) => b.value)).toEqual([0, 0, 3, 3]);
+  const triple = {
+    ...bar,
+    rows: [...bar.rows, ["B", "1", "third"], ["A", "2", "third"]],
+    row_indices: [...bar.row_indices, 29, 32],
+  };
+  const matrix = previewBars(triple, "run");
+  expect(matrix?.labels).toEqual(["A", "B"]);
+  expect(matrix?.groups).toEqual(["f", "m", "third"]);
+  expect(matrix?.bars.map((b) => b.value)).toEqual([0, 0, 2, 3, 3, 1]);
+  expect(matrix?.bars[0].mark?.id).toBe("right");
+  expect(previewBars({ ...triple, rows: triple.rows.slice(0, -1) }, "run")).toBeUndefined();
+  expect(preview?.bars[0].mark?.id).toBe("right");
+  expect(preview?.bars[1].mark).toBeUndefined();
+  expect(previewBars({ ...bar, rows: bar.rows.slice(1) }, "run")).toBeUndefined();
+  expect(
+    previewBars({ ...bar, selections: [...bar.selections!, bar.selections![1]] }, "run")?.bars[0].mark,
+  ).toBeUndefined();
+});
+
+it("keeps unassigned analyses discoverable without duplicating shared work or unrelated judgments", () => {
+  const inquiry = {
+    ...study,
+    analyses: [...study.analyses, { id: "free", title: "独立检查", tables: [table("d"), table("a")] }],
+  };
+  const catalog: Catalog = {
+    inquiry,
+    analyses: [],
+    activities: [],
+    items: [
+      { title: "复查", activity_ids: [], target: { kind: "analysis", id: "b" } },
+      { title: "独立检查", activity_ids: ["act"], target: { kind: "analysis", id: "free" } },
+      {
+        title: "表",
+        activity_ids: ["act"],
+        artifact_category: "table",
+        target: { kind: "code", id: "d", artifact_name: "same.csv" },
+      },
+      {
+        title: "其他原表",
+        activity_ids: [],
+        artifact_category: "table",
+        target: { kind: "code", id: "outside", artifact_name: "source.csv" },
+      },
+      {
+        title: "图",
+        activity_ids: [],
+        artifact_category: "figure",
+        target: { kind: "code", id: "f", artifact_name: "fig" },
+      },
+      {
+        title: "未画图的计算",
+        activity_ids: [],
+        artifact_category: "work",
+        target: { kind: "code", id: "d" },
+      },
+    ],
+    research_path: {
+      research_id: "r",
+      question: "",
+      findings: [],
+      pending_judgments: { shared: "已在问题下", free: "未关联的判断" },
+    },
+  };
+  const { counts, groups, other } = graphDirectory(catalog);
+  const open = vi.fn();
+  render(
+    <ResearchOverview
+      question="Study"
+      catalog={catalog}
+      reader={{}}
+      inquiryFocus={{ select: vi.fn() }}
+      onEdit={vi.fn()}
+      onHistory={vi.fn()}
+      onEvidence={open}
+      error=""
+      retry={vi.fn()}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(screen.queryByText("独立检查")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /未关联问题的分析/ }));
+  fireEvent.click(screen.getByRole("button", { name: "独立检查" }));
+  expect(open.mock.calls[0][0].target).toEqual({ kind: "analysis", id: "free" });
+  expect(counts).toMatchObject({
+    analysis: 3,
+    unassigned: 1,
+    tables: 5,
+    figures: 1,
+    results: 1,
+    findings: 1,
+  });
+  expect(groups.analysis?.find((row) => row.node.target?.id === "b")?.caption).toBe("2 个问题共用");
+  expect(groups.unassigned?.[0].node.target?.id).toBe("free");
+  const beforeCitation = graphDirectory({ ...catalog, items: [] });
+  expect(groups.tables?.find((e) => e.node.target?.id === "d")?.node.id).toBe(
+    beforeCitation.groups.tables?.find((e) => e.node.target?.id === "d")?.node.id,
+  );
+  expect(groups.tables?.map((row) => row.node.target?.id)).toEqual(["a", "b", "c", "d", "outside"]);
+  expect(other?.pending_judgments).toEqual({ free: "未关联的判断" });
+  expect(
+    graphPage(inquiry, undefined, false, undefined, 1100).cards.some((c) => c.analysis.id === "free"),
+  ).toBe(false);
+  expect(
+    graphDirectory({ ...catalog, inquiry: { ...inquiry, items: [], findings: [] } }).counts.analysis,
+  ).toBe(4);
+});
+
+it("returns from an exact table to its filtered section and then the selected graph reading", () => {
+  const files = ["first", "second", "3", "4", "5", "6", "7"].map((run, index) =>
+    index < 2 ? table(run) : { run_id: run, artifact_name: "table-" + run + ".csv" },
+  );
+  const catalog: Catalog = {
+    activities: [],
+    analyses: [],
+    items: [],
+    inquiry: { ...study, analyses: [{ ...study.analyses[1], tables: files }] },
+  };
+  const reader: GraphReader = {};
+  const open = vi.fn();
+  const home = () => (
+    <ResearchOverview
+      question="Study"
+      catalog={catalog}
+      reader={reader}
+      inquiryFocus={{ questionId: "two", explicit: true, select: vi.fn(), reset: vi.fn() }}
+      onEdit={vi.fn()}
+      onHistory={vi.fn()}
+      onEvidence={open}
+      error=""
+      retry={vi.fn()}
+      onOpen={vi.fn()}
+    />
+  );
+  const view = render(home());
+  fireEvent.click(screen.getByText("原始提问"));
+  const graph = screen.getByRole("region", { name: "研究概况" });
+  graph.scrollTop = 160;
+  fireEvent.click(screen.getByRole("button", { name: "成果目录" }));
+  expect(reader.position?.top).toBe(160);
+  fireEvent.click(screen.getByRole("button", { name: /^原表/ }));
+  const search = () => screen.getByRole("searchbox", { name: "在本组查找" }) as HTMLInputElement;
+  fireEvent.change(search(), { target: { value: "SAME" } });
+  const row = screen.getByRole("button", { name: /same.csv.*第 2 份/ });
+  row.focus();
+  fireEvent.click(row);
+  expect(open.mock.calls[0][0].target).toEqual({ kind: "code", id: "second", artifact_name: "same.csv" });
+  view.unmount();
+  render(home());
+  expect(search().value).toBe("SAME");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: /same.csv.*第 2 份/ }));
+  fireEvent.click(screen.getByRole("button", { name: "返回研究图" }));
+  expect(screen.getByText("What did I ask?")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Question two/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("region", { name: "研究概况" }).scrollTop).toBe(160);
+  expect(reader.directory).toBeUndefined();
+});
+
+it("does not turn early saved work into a directory visit while the graph is loading", () => {
+  const reader: GraphReader = {};
+  const home = (catalog?: Catalog) => (
+    <ResearchOverview
+      question="Study"
+      reader={reader}
+      catalog={catalog}
+      drafts={{ count: 1, content: <div>Saved processing</div> }}
+      inquiryFocus={{ select: vi.fn() }}
+      onEdit={vi.fn()}
+      onHistory={vi.fn()}
+      onEvidence={vi.fn()}
+      error=""
+      retry={vi.fn()}
+      onOpen={vi.fn()}
+    />
+  );
+  const first = render(home());
+  expect(reader.directory).toBeUndefined();
+  first.unmount();
+  render(home({ activities: [], analyses: [], items: [], inquiry: study }));
+  expect(screen.getByRole("button", { name: "成果目录" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "成果目录" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "成果目录" }));
+  fireEvent.click(screen.getByRole("button", { name: /^加工草稿/ }));
+  expect(screen.getByText("Saved processing")).toBeTruthy();
+  expect(reader.directory?.section).toBe("drafts");
+});
+
+it("keeps the review for each question separate and lists all questions beyond the page", () => {
+  const questions = ["one", "two", "three", "four", "five"];
+  const g = {
+    ...study,
+    items: questions.map((id) => question(id, ["b"])),
+    pending_questions: ["two"],
+    judgment_questions: questions,
+  };
+  render(<InquiryMap overview={g} onSelect={vi.fn()} onOpen={vi.fn()} />);
+  const button = screen.getByRole("button", { name: "判断与变化" });
+  fireEvent.click(button);
+  const list = within(screen.getByRole("region", { name: "按问题查看判断" }));
+  expect(list.getAllByRole("button")).toHaveLength(5);
+  expect(list.getByRole("button", { name: /Question two/ }).textContent).toContain("需复核");
+  expect(list.getByRole("button", { name: /Question one/ }).textContent).not.toContain("需复核");
+  fireEvent.keyDown(list.getByRole("button", { name: /Question five/ }), { key: "Escape" });
+  expect(screen.queryByRole("region", { name: "按问题查看判断" })).toBeNull();
+  expect(document.activeElement).toBe(button);
+});
+
+it("keeps the exact figure available while its preview loads and when the preview fails", async () => {
+  const figure = { run_id: "r12", artifact_name: "counts.view.json", title: "语系分布" };
+  const visit = vi.fn();
+  const read = vi.spyOn(codeApi, "view").mockRejectedValueOnce(new Error("offline"));
+  try {
+    render(<FigurePreview figure={figure} research="study" visit={visit} />);
+    expect(screen.getByRole("status").textContent).toContain("正在读取原图");
+    fireEvent.click(screen.getByRole("button", { name: "打开原图" }));
+    const original = await screen.findByRole("button", { name: "语系分布" });
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(original);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(visit.mock.calls).toEqual(
+      Array(2).fill([
+        { kind: "code", id: figure.run_id, artifact_name: figure.artifact_name },
+        figure.title,
+      ]),
+    );
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it("names a new finding separately from the question and counts only its own changes", () => {
+  const initial = { ...study, items: [], findings: [] };
+  const changes = graphChanges(initial, study);
+  const question = changes.find((c) => c.kind === "question" && c.question === "one");
+  const finding = changes.find((c) => c.kind === "judgment" && c.question === "one");
+  expect(finding?.title).toBe(question?.title);
+  expect(finding?.statement).toEqual(study.findings?.[0].statement);
+  expect(finding?.records).toHaveLength(2);
+});
+
+it("marks only the affected use of a shared judgment and never mistakes a discussion for a graph change", () => {
+  const next = {
+    ...study,
+    items: study.items.map((i) => ({ ...i, version: 2, updated_at: "2026-12-14" })).reverse(),
+    findings: [original, { ...synthesis, positions: [position("two"), position("one")] }],
+    analyses: [...study.analyses].reverse(),
+  };
+  expect(graphChanges(study, next)).toEqual([]);
+  const reviewed = {
+    ...study,
+    pending_questions: ["two"],
+    findings: [original, { ...synthesis, positions: [position("one"), position("two", true)] }],
+  };
+  const changes = graphChanges(study, reviewed);
+  expect(changes).toEqual([
+    expect.objectContaining({ label: "判断待复核", question: "two", records: ["combined"] }),
+  ]);
+  const props = { onSelect: vi.fn(), onOpen: vi.fn() };
+  const view = render(<InquiryMap {...props} overview={reviewed} changes={changes} />);
+  expect(view.container.querySelector("[data-port=one]")!.getAttribute("data-progress")).toBeNull();
+  expect(view.container.querySelector("[data-port=two]")?.getAttribute("data-progress")).toBe("review");
+  // Neither the first question nor a different statement visible under the second is pending.
+  expect(view.container.querySelector(".graph-conclusion[data-progress]")).toBeNull();
+  const corrected = {
+    ...study,
+    findings: [
+      original,
+      { ...synthesis, positions: [position("one"), { ...position("two"), reason: "only a subset" }] },
+    ],
+  };
+  expect(graphChanges(reviewed, corrected)).toEqual([
+    expect.objectContaining({ label: "判断已修订", question: "two", review: false }),
+  ]);
+});
+
+it("compares every publication with the turn's starting graph and acknowledges only visible changes", () => {
+  const { result, rerender } = renderHook(({ id, g, turn }) => useGraphChanges(id, g, turn), {
+    initialProps: { id: "r", g: study, turn: "prior" },
+  });
+  expect(result.current.changes).toEqual([]);
+  const updated = {
+    ...study,
+    analyses: [...study.analyses, { id: "extra", title: "Analysis a", tables: [table("a")] }],
+  };
+  rerender({ id: "r", g: updated, turn: "run" });
+  expect(result.current.changes).toMatchObject([
+    { kind: "analysis", analysis: "extra", label: "新增分析" },
+  ]);
+  const corrected = { ...updated, findings: [{ ...synthesis, statement: "Corrected" }, original] };
+  rerender({ id: "r", g: corrected, turn: "run" });
+  expect(result.current.changes.map((c) => c.label)).toEqual(["新增分析", "判断已修订", "判断已修订"]);
+  act(() => result.current.clear());
+  rerender({ id: "r", g: { ...corrected }, turn: "run" });
+  expect(result.current.changes).toEqual([]);
+  rerender({ id: "other", g: study, turn: "run" });
+  expect(result.current.changes).toEqual([]);
+});
+
+it("locates a specific new analysis even on a later page with duplicate titles", () => {
+  const ids = ["a", "b", "c", "d", "e"];
+  const g = {
+    ...study,
+    items: [question("one", ids)],
+    analyses: ids.map((id) => ({ id, title: "Comparison", tables: [table(id)] })),
+  };
+  const page = graphPage(g, "one", true, undefined, 1200, "e");
+  expect(page.index).toBe(1);
+  expect(page.visible.map((c) => c.analysis.id)).toContain("e");
+});
+
+it("shows the requested pending interpretation without turning it into evidence or relabeling the new observation", () => {
+  const revised = {
+    ...study,
+    findings: [
+      { ...synthesis, positions: [position("one"), position("two", true)] },
+      original,
+      finding("extra", ["two"], ["c"], { judgment_kind: "observation" }),
+    ],
+  };
+  const changes = graphChanges(study, revised);
+  expect(changes.map((c) => [c.question, c.label, c.records])).toEqual([
+    ["two", "判断待复核", ["combined"]],
+    ["two", "新增判断", ["extra"]],
+  ]);
+  const show = graphPage(revised, "two", true, undefined, 1200, undefined, "combined");
+  expect(show.displayed[0].facts[0].id).toBe("combined");
+  expect(show.displayed[0].live.map((f) => f.id)).not.toContain("combined");
+  const { container } = render(
+    <InquiryMap
+      overview={revised}
+      selected="two"
+      explicit
+      reader={{ graph: { reveal: changes[0] } }}
+      changes={changes}
+      onSelect={vi.fn()}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(container.querySelector(".graph-conclusion[data-progress=review]")?.textContent).toContain(
+    "scope two",
+  );
+});

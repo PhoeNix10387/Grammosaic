@@ -2,7 +2,7 @@
 
 Grammosaic 是语言类型学专家与研究助手共用的研究工作台。一个仓库包括四个可分别开发和测试的 Python 项目。
 
-研究助手默认通过服务端已登录的 Codex CLI 使用 GPT-6.2 Sol，沿同一研究分支接续讨论。服务账户与环境见[部署指南](grammosaic/docs/operations/install.md#配置初始化与启动)。
+研究助手通过服务端已登录的 Codex CLI 使用 GPT-6.3 Astra（高推理强度），沿同一研究分支接续讨论。服务账户与环境见[部署指南](grammosaic/docs/operations/install.md#配置初始化与启动)。
 
 ## 从这里开始
 

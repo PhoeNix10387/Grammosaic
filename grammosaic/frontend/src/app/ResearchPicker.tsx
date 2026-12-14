@@ -5,6 +5,7 @@ import type { RefObject } from "react";
 import type { ResearchSummary } from "../shared/api/client";
 import { Modal } from "../shared/Modal";
 import fieldNotes from "../assets/field-notes.webp";
+import { WebSearchPermission } from "../shared/WebSearchPermission";
 import "./research-picker.css";
 
 const examples = [
@@ -127,22 +128,27 @@ export function ResearchPicker({
   error,
   clearError,
   pendingQuestion,
+  pendingWebSearch,
+  webSearchAvailable = true,
 }: {
   items: ResearchSummary[];
   currentId?: string;
   select: (research: ResearchSummary) => Promise<void>;
-  create: (question: string) => Promise<void>;
+  create: (question: string, allowWeb: boolean) => Promise<void>;
   close?: () => void;
   busy: boolean;
   remove?: (research: ResearchSummary) => Promise<void>;
   error?: string;
   clearError?: () => void;
   pendingQuestion?: string;
+  pendingWebSearch?: boolean;
+  webSearchAvailable?: boolean;
 }) {
   const [creating, setCreating] = useState(
     !!pendingQuestion || items.length === 0,
   );
   const [question, setQuestion] = useState(pendingQuestion ?? "");
+  const [allowWeb, setAllowWeb] = useState(pendingWebSearch ?? webSearchAvailable);
   const [query, setQuery] = useState("");
   const [searchShown, setSearchShown] = useState(items.length > 4);
   const [deleting, setDeleting] = useState<ResearchSummary>();
@@ -244,7 +250,7 @@ export function ResearchPicker({
             onSubmit={(event) => {
               event.preventDefault();
               if (question.trim())
-                void run({ kind: "create" }, () => create(question.trim()));
+                void run({ kind: "create" }, () => create(question.trim(), allowWeb && webSearchAvailable));
             }}
           >
             <div className="picker-scroll">
@@ -309,6 +315,8 @@ export function ResearchPicker({
                   返回已有研究
                 </button>
               )}
+              <WebSearchPermission enabled={allowWeb} available={webSearchAvailable}
+                locked={locked || !!pendingQuestion} change={setAllowWeb} />
               {locked && (
                 <span className="picker-progress" role="status">
                   正在创建研究，请稍候。
@@ -405,9 +413,10 @@ export function ResearchPicker({
             <div className="picker-scroll">
               {feedback}
               <p>
-                确定永久删除这项研究及其任务、分析计划、结果和报告吗？此操作无法撤销。
+                删除后，你将无法在工作台中恢复这项研究及其任务、分析计划、结果和报告。
               </p>
               <blockquote>{deleting.title}</blockquote>
+              <p>服务器上的计算文件和备份中可能仍有副本。</p>
             </div>
             <footer className="picker-footer">
               <button
@@ -430,7 +439,7 @@ export function ResearchPicker({
                   })
                 }
               >
-                {locked ? "正在删除…" : "永久删除"}
+                {locked ? "正在删除…" : "确认删除"}
               </button>
               {locked && (
                 <span className="picker-progress" role="status">

@@ -6,41 +6,11 @@ from grammosaic.app import reports
 from grammosaic.app.relationships.contracts import JobOut
 from grammosaic.app.report_contracts import ReportRequirement
 from grammosaic.app.storage import RelationshipJobRow, RelationshipResultRow, ReportRow
-from grammosaic.assistant.tasks.store import StartTask
-from grammosaic.assistant.tools.dispatcher import ResearchTools
 from tests.fixtures.assistant.frozen_reviews import frozen as frozen  # noqa: F401
 from tests.fixtures.assistant.frozen_reviews import save_plan, specification
+from tests.fixtures.assistant.report_author import draft, writing_task
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
-
-
-def writing_task(client, config, research, question="Write a brief report.", **options):
-    actions = client.app.state.actions
-    tools = ResearchTools(actions.research, config)
-    owner = client.get("/api/auth/me").json()["id"]
-    ctx = tools.begin(owner, research["id"])
-    store = actions.tasks
-    task = store.command(
-        owner,
-        ctx.research_id,
-        "start",
-        StartTask(**op(expected_version=research["version"], question=question, **options)),
-    )
-    assert store.write(task["id"], task["generation"], "started", {}, status="running")
-    ctx.task_id, ctx.task_generation = task["id"], task["generation"]
-    return tools, ctx, store
-
-
-def draft(reference):
-    return {
-        "title": "Evidence brief",
-        "answer": {
-            "text": "The saved source describes the scope of this study.",
-            "basis": "inference",
-            "qualification": "The relationship remains open.",
-            "evidence_refs": [reference],
-        },
-    }
 
 
 def test_method_citation_is_frozen_at_its_claim_and_survives_revision(clients):

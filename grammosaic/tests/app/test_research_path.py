@@ -252,7 +252,8 @@ def test_old_view_and_remounted_input_keep_their_adopted_version(path_lab):
         s.commit()
     path = read(o.service, o.owner, rid)
     nodes = {n.id: n for n in path.nodes}
-    inputs = {e.target: nodes[e.source] for e in path.edges if e.kind == "uses"}
+    inputs = {e.target: nodes[e.source] for e in path.edges if e.kind in {"uses", "available"}}
+    assert [e.kind for e in path.edges if e.target == "code:reuse"] == ["available"]
     before, after = inputs["visualization:before"], inputs["visualization:after"]
     assert before.id == inputs["code:reuse"].id != after.id
     assert (before.target.kind, before.target.id) == ("visualization", "before")
@@ -312,7 +313,8 @@ def test_remounted_common_sample_keeps_selection_and_input_weights(path_lab):
         assert str(count) in targets[sample].summary
         links = [e for e in path.edges if e.source == targets[sample].id]
         assert {e.target for e in links} == {"code:first", "code:second"}
-        assert all(detail in e.reason for e in links)
+        assert all(detail in e.reason and e.kind == "available" for e in links)
+    assert targets[exact].target.sample_reading.weighting == "equal_language"
 
 
 def test_shared_original_material_branches_to_distinct_inputs_and_explicit_reason(path_lab):

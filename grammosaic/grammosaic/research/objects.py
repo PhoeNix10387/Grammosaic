@@ -12,6 +12,7 @@ from pydantic import (
     model_validator,
 )
 
+from grammosaic.research.evidence_parts import EvidencePart
 from grammosaic.app.relationships.design import (
     ResearchDesign,
 )
@@ -119,10 +120,7 @@ class ResearchTarget(Model):
     id: str = Field(min_length=1)
 
 
-class RecordTarget(Model):
-    """Actual saved work or material discussed by a research record."""
-
-    kind: Literal[
+RecordKind = Literal[
         "code",
         "visualization",
         "result",
@@ -137,6 +135,12 @@ class RecordTarget(Model):
         "reduction",
         "common_sample",
     ]
+
+
+class RecordTarget(EvidencePart):
+    """Actual saved work or material discussed by a research record."""
+
+    kind: RecordKind | Literal["record", "message", "measurement", "passage", "observation", "input", "inquiry"]
     id: str = Field(min_length=1)
     artifact_name: str | None = None
     selection_ids: list[Annotated[str, Field(min_length=1)]] | None = Field(
@@ -152,7 +156,23 @@ class RecordTarget(Model):
         """Whether two references share an addressed research object or part of it."""
         if (self.kind, self.id) != (other.kind, other.id):
             return False
+        if self.kind == "code" and (self.pointer and other.artifact_name or other.pointer and self.artifact_name):
+            return False
         if self.artifact_name and other.artifact_name and self.artifact_name != other.artifact_name:
+            return False
+        if self.version and other.version and self.version != other.version:
+            return False
+        if self.column and other.column and self.column != other.column:
+            return False
+        if self.pointer and other.pointer and not (
+            (self.pointer + "/").startswith(other.pointer + "/")
+            or (other.pointer + "/").startswith(self.pointer + "/")
+        ):
+            return False
+        if self.sample_reading and other.sample_reading and not (
+            self.sample_reading.includes(other.sample_reading)
+            or other.sample_reading.includes(self.sample_reading)
+        ):
             return False
         if self.row_indices and other.row_indices:
             return not set(self.row_indices).isdisjoint(other.row_indices)
@@ -164,6 +184,14 @@ class RecordTarget(Model):
     def evidence_for(self, requested: "RecordTarget") -> bool:
         """A citation to a container cannot identify a particular file or mark inside it."""
         if requested.artifact_name and self.artifact_name != requested.artifact_name:
+            return False
+        if requested.version and requested.version != self.version:
+            return False
+        if requested.column and self.column != requested.column:
+            return False
+        if requested.pointer and (not self.pointer or not (self.pointer + "/").startswith(requested.pointer + "/")):
+            return False
+        if requested.sample_reading and (not self.sample_reading or not requested.sample_reading.includes(self.sample_reading)):
             return False
         if requested.row_indices and not self.row_indices:
             return False
@@ -178,6 +206,12 @@ class RecordTarget(Model):
 
     @model_validator(mode="after")
     def selected_marks(self):
+        if self.kind == "code" and self.pointer and (self.pointer != "/stdout" or self.artifact_name):
+            raise ValueError("Separate standard output from saved files.")
+        if self.sample_reading and self.kind != "common_sample":
+            raise ValueError("Sample coordinates require a frozen sample")
+        if self.column and not self.row_indices:
+            raise ValueError("A column addresses selected CSV records")
         if self.row_indices is not None and (
             self.kind != "code" or not (self.artifact_name or "").lower().endswith(".csv")
             or len(set(self.row_indices)) != len(self.row_indices)
@@ -783,7 +817,7 @@ class TransformSummary(Model):
     estimation_scope: ExplorationQuery | None
 
 
-class AddLiterature(Model):
+class LiteratureAddress(Model):
     work_id: str | None = Field(default=None, min_length=1)
     release: str | None = Field(default=None, min_length=1)
     source_ref: str | None = Field(default=None, min_length=1)
@@ -798,13 +832,78 @@ class AddLiterature(Model):
         return self
 
 
+class BibliographicFields(Model):
+    title: str | None = Field(default=None, min_length=1)
+    authors: list[str] | None = None
+    year: int | None = None
+    doi: str | None = None
+    venue: str | None = None
+    chapter: str | None = None
+    pages: str | None = None
+
+
+class CitationLocation(Model):
+    """A reported position in a publication, separate from the acquired text range."""
+
+    page_label: str | None = Field(default=None, description="Printed page or page range.")
+    section: str | None = None
+    table: str | None = None
+    example: str | None = None
+
+
+class OtherReading(Model):
+    source_ref: str = Field(min_length=1)
+    locator: CitationLocation | None = None
+
+
+class AddLiterature(LiteratureAddress):
+    metadata: BibliographicFields | None = Field(
+        default=None, description="Set or correct fields of the cited work, not its container."
+    )
+    locator: CitationLocation | None = None
+    other_readings: list[OtherReading] = Field(
+        default_factory=list, description="Other exact selections of this same work only."
+    )
+    same_work_as: str | None = Field(
+        default=None, description="Retained work_id or retained source_ref for the same work."
+    )
+    basis_refs: list[str] = Field(
+        default_factory=list, description="Additional saved sources supporting the attribution."
+    )
+    reason: str | None = Field(
+        default=None, description="Basis for correcting metadata or identifying the same work."
+    )
+
+
+class LiteratureReading(Model):
+    source_id: str
+    source_ref: str | None = None
+    origin: Literal["library", "web", "upload"]
+    url: str | None = None
+    release: str | None = None
+    document_id: str | None = None
+    upload_id: str | None = None
+    library_work_id: str | None = None
+    scope: str
+    received: dict[str, JsonValue]
+    location: dict[str, JsonValue] = Field(default_factory=dict)
+    locator: CitationLocation | None = None
+
+
+class LiteratureRevision(Model):
+    basis_refs: list[str]
+    reason: str | None = None
+    fields: dict[str, JsonValue]
+    positions: dict[str, CitationLocation] = Field(default_factory=dict)
+
+
 class LiteratureMaterial(Model):
     work_id: str
     release: str | None = None
     source_ref: str | None = None
-    origin: Literal["library", "web"] = "library"
+    origin: Literal["library", "web", "upload"] = "library"
     url: str | None = None
-    reading_scope: Literal["search_snippet", "page_read", "title_only", "citation_only"] | None = None
+    reading_scope: str | None = None
     document_id: str | None = None
     title: str
     authors: list
@@ -812,3 +911,8 @@ class LiteratureMaterial(Model):
     doi: str | None = None
     file_sha256: str | None = None
     readable: bool
+    venue: str | None = None
+    chapter: str | None = None
+    pages: str | None = None
+    readings: list[LiteratureReading] = Field(default_factory=list)
+    revisions: list[LiteratureRevision] = Field(default_factory=list)

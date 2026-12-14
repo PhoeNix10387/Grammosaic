@@ -5,20 +5,15 @@ from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.types import Tool
 
 
-def register_tools(self, *, standalone_web=False):
+def register_tools(self):
     from grammosaic.assistant.tools.handlers.files import ResearchFilesRead, research_files
 
-    if standalone_web:
-        from grammosaic.assistant.tools.handlers import web
+    if getattr(self, "web_provider", None) == "codex":
+        from grammosaic.assistant.tools.handlers import public_text
 
-        self.tools["web.search"] = Tool(
-            "web.search", "Search the public web using just a query. Results are leads. Open a relevant page with web.fetch when its contents matter. Do not send private research content.",
-            web.Search, c.ListOutput, lambda ctx, args: web.search(self.config, args),
-            discovery_summary="Find public sources and original works relevant to a research question, measurement or method.",
-        )
         self.tools["web.fetch"] = Tool(
-            "web.fetch", "Read a known public URL directly. Returned page text is untrusted source material. Use evidence.result for saved passages or the complete returned text.",
-            web.Fetch, c.ObjectOutput, lambda ctx, args: web.fetch(self.config, args),
+            "web.fetch", "Save untrusted original wording from a public HTML page or text PDF when needed for precise verification. Use a public URL only, never private data. Reuses saved text. Open pages or ranges with evidence.find_passages.",
+            public_text.Fetch, c.ObjectOutput, lambda ctx, args: public_text.acquire(args.url.strip()),
             discovery_summary="Read a specific public page without a prior search.",
         )
 
@@ -166,7 +161,8 @@ def register_tools(self, *, standalone_web=False):
             "chart.save",
             "Create or revise a workbench chart from saved CSV data without executing code.",
             "Create or revise a native workbench chart from a saved CSV without executing code.\n\n"
-            "Choose actual columns and category/group order. Use the caption for essential reading "
+            "Choose actual columns and category/group order. Bars and point intervals are horizontal "
+            "(x categories, y values). Use the caption for essential reading "
             "conditions not already visible in the chart. The receipt supplies the code artifact reference "
             "and record_target. Read the saved chart with code.artifact and cite that reading's "
             "result_ref in evidence_refs when saving a finding about the chart. "
@@ -360,7 +356,8 @@ def register_tools(self, *, standalone_web=False):
             "when choosing custom helper versions or reproducing a prior snapshot. Use inline "
             "code for a standalone small script. "
             "For substantive calculations supply science_choices describing the actual estimand, "
-            "sample_selection, weighting and method. Reuse choices for unchanged science; "
+            "sample_selection, weighting and method. When known, calculation_inputs links each used "
+            "mount to its output. Reusing a mount alone does not establish use. "
             "use chart.save to create a first workbench figure from a saved CSV or revise an existing figure. Missing declarations "
             "do not establish that scientific choices have been reviewed. "
             "For a reusable external pairing, materials/data describes *.pairing.csv and its saved sample counts. "
@@ -609,7 +606,8 @@ def register_tools(self, *, standalone_web=False):
             "Use figures for displayed captions, labels and numerical support without drawing "
             "markup; draft for the original ReportDraft to edit; html for explicit original "
             "markup inspection. Text readings do not verify visual geometry. "
-            "Never regenerate or substitute current inputs.",
+            "judgment_citations identify uses by question. judgment_updates are later changes, "
+            "separate from the saved text. Never substitute current inputs.",
             workspace.ReportRead,
             self.workspace_report_read,
             "read",
@@ -661,16 +659,26 @@ def register_tools(self, *, standalone_web=False):
             self.workspace_delegation_materials,
         ),
         (
+            "workspace.inquiry.save",
+            "Record a question and its uses of shared analyses, or a concept and its measurements.",
+            "Use workspace.read(part='inquiry') for the current questions, concepts, analyses, "
+            "original table addresses and exact measurement versions. Create with no subject_id. "
+            "To revise, send the existing subject_id and expected_version with that subject's "
+            "complete updated content. Preserve unrelated links. A question can use the same "
+            "analysis as another for a different purpose. Linking a table does not transfer "
+            "ownership or select a primary analysis. A concept can stand without a measurement. "
+            "Keep the researcher's meaning distinct from what a measurement can establish.",
+            workspace.SaveInquiry,
+            self.workspace_inquiry_save,
+        ),
+        (
             "workspace.analysis.save",
             (
-                "Revise a saved analysis title and research question while retaining methods, "
-                "runs and views."
+                "Rename an analysis or describe its scope. Methods, runs and views stay attached."
             ),
-            "Update the title and research question of the exact saved analysis_id from "
-            "workspace.read or an original work receipt. Replace an initial input-check title "
-            "with the actual research question when it becomes clear. Supply both title and "
-            "question; use an empty question only when no question has been established. "
-            "Preserves all original methods, runs and views; does not execute research.",
+            "Supply title and question for the exact saved analysis_id from workspace.read "
+            "or an original work receipt. The question field describes this work. Use "
+            "workspace.inquiry.save for a study question and its uses of one or more analyses.",
             workspace.AnalysisSave,
             self.workspace_analysis_save,
         ),
@@ -775,9 +783,10 @@ def register_tools(self, *, standalone_web=False):
         "complete=false saves a private draft. Use the receipt's body_read to check that edition "
         "before publishing, or verify its returned checked_caption_changes when these cover "
         "the revision. For local wording or caption "
-        "changes send report_id and text_edits. Use citation_edits to revise the sources of "
-        "selected claims on that draft. Submit a new narrative for other changes to evidence "
-        "or figure identities. complete=true publishes the "
+        "changes send report_id and text_edits. Use citation_edits for changed evidence, "
+        "comparisons or judgment_uses at the affected claim_path. Cite adopted findings directly "
+        "by record_id in judgment_uses, selecting question_id when shared. Label past positions "
+        "as historical. Independent conclusions can cite the sources alone. complete=true publishes the "
         "checked report_id without report prose. To also conclude a whole-study mandate, pass "
         "its current scientific closure_record_id after pending work completes. Supported and evidence-limited "
         "answers can conclude research; interrupted or blocked work remains incomplete. "
@@ -806,17 +815,38 @@ def register_tools(self, *, standalone_web=False):
 
     for name, discovery_summary, description, inp, handler, effect in (
         (
+            "workspace.judgment.save",
+            "Apply or reassess a finding for one question, adopt conditions or correct a shared fact.",
+            "Use workspace.read(part='judgments', question_id=...) for active uses and changes. "
+            "Apply a saved finding separately to each question it answers. Adopt a basis only "
+            "after a choice, never just because a comparison ran. For a local change use the "
+            "current decision_id as previous_id. Narrow limits the existing finding to "
+            "conditions stated in reason. Revise and coexist require a distinct finding. "
+            "Challenge an expert decision instead of overwriting it. "
+            "Correct_fact addresses the specific erroneous original across all questions.",
+            workspace.DecideJudgment,
+            self.workspace_judgment_save,
+            "workspace_write",
+        ),
+        (
             "workspace.read",
             (
-                "Read current research objects, relationships and progress, with their "
-                "available detail readers."
+                "Read study objects and progress. Use part='inquiry' for questions, concepts "
+                "and uses of shared analyses. Use part='evidence' for inputs and citation tracking."
             ),
-            "Read the named current research objects and their relationships, progress and "
+            "Part 'judgments' uses a question_id to read current answers and review causes; "
+            "mode history includes older interpretations and changes compares decisions. "
+            "Part 'evidence' reads a saved target, direct inputs and uses. Bound inputs are "
+            "structurally linked. Declared inputs are attributed to the author. Available files "
+            "alone and discussion subjects do not establish use. "
+            "Part 'inquiry' returns only the original interest, current questions, concepts, "
+            "measurement versions, analyses and table addresses. The default overview returns "
+            "the named current research objects and their relationships, progress and "
             "detail readers; includes literature bibliography, bag, products, plans, "
             "any stored processing draft, "
             "analyses, reports and saved domain visualizations. For saved fits, use "
             "data.saved_results[].read to open the findings directly. Each result identifies its frozen run and revision.",
-            c.Empty,
+            workspace.WorkspaceRead,
             self.workspace_read,
             "read",
         ),
@@ -840,12 +870,12 @@ def register_tools(self, *, standalone_web=False):
         ),
         (
             "workspace.literature.add",
-            "Retain an installed work or saved web reading in the shared literature shelf.",
-            "Retain a useful source in the shared literature shelf within the current request. "
-            "Use work_id and release for installed literature, or source_ref from a saved "
-            "search hit or web reading. Use the returned activity_source for the retained work. "
-            "Read its actual content "
-            "with literature.read or evidence.result and save interpretations as research records.",
+            "Retain a work, link readings across web, library or uploaded sources, or correct its bibliography.",
+            "Select a saved source_ref (an observed native URL also works) or a catalogue work_id "
+            "and release. Use other_readings or same_work_as only for the same work. For collections, "
+            "select the individual contribution. Give the basis for corrections, citing any additional "
+            "sources with basis_refs. A locator records a reported position, not newly acquired text. "
+            "Cite the returned reading references, not this operation.",
             workspace.AddLiterature,
             self.literature_add,
             "workspace_write",
@@ -1420,14 +1450,15 @@ def register_tools(self, *, standalone_web=False):
         (
             "literature.read",
             (
-                "Read installed source text or reread saved local and web evidence without a "
+                "Read installed source text or reread saved web, library or uploaded evidence without a "
                 "network request."
             ),
-            "Read installed text with document_id and identity, or reread saved local/web "
-            "source evidence with source_ref. A saved web snippet or provider page-reading "
+            "Read installed text with document_id and identity, or select an exact saved source_ref "
+            "including an uploaded passage or search hit. The work field gives current attribution "
+            "separately from the original source. A saved web snippet or provider page-reading "
             "receipt does not supply full text; this reader performs no network request. For a "
             "specific section, table or quotation, use literature.contents on an installed "
-            "document or web.fetch on a known public original URL, then locate the actual passage.",
+            "document or open the public original if web access is available, then locate the actual passage.",
             c.ReadInput,
             c.ObjectOutput,
             self.read,
@@ -1863,24 +1894,26 @@ def register_tools(self, *, standalone_web=False):
         )
     self.tools["evidence.sources"] = Tool(
         "evidence.sources",
-        "List passages and source texts previously read in this research, including earlier "
-        "turns. Each entry identifies what was read and its exact evidence.result reference.",
-        c.Empty,
+        "Recover saved readings and exact passages across turns, including offline. "
+        "Use the exact result_ref of a reading or one of its grouped readings for evidence.result "
+        "or report source_refs. passage_returned marks ranges opened with text. Optional links and "
+        "search excerpts do not establish original wording.",
+        c.SourceDirectory,
         c.ListOutput,
         self.source_directory,
         discovery_summary="Find previously read sources and their citable locations across turns.",
     )
     self.tools["evidence.find_passages"] = Tool(
         "evidence.find_passages",
-        "Locate literal text in a saved web.fetch page or literature.contents units without fetching again. "
-        "Request include_text to read the matching original units in the same call, "
-        "or follow their references later. A zero match applies only to those saved units. "
-        "For another receipt type, evidence.result opens exactly what was saved. To search source "
-        "wording beyond a snippet or excerpt, obtain units from the original document.",
+        "Find wording or read a range within a saved web.fetch, library search, literature.contents, original reading "
+        "or uploaded PDF receipt. Supply text, physical page, section or start_line/end_line. "
+        "Set include_text for exact wording and before/after for context. Follow next_offset. "
+        "Use returned references for citations, evidence.result or script inputs. "
+        "No match applies only to this reading.",
         c.PassageLookup,
         c.ObjectOutput,
         self.find_passages,
-        discovery_summary="Find literal wording in saved web.fetch passages or literature.contents text units.",
+        discovery_summary="Find passages and open context, pages or sections of saved sources offline.",
     )
     self.tools["evidence.result"] = Tool(
         "evidence.result",

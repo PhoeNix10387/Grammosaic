@@ -62,3 +62,20 @@
   background: var(--color-selected-surface);
   font-weight: 650;
 }
+
+.assistant-unsent-revision {
+  gap: 8px;
+  border-inline-start: 3px solid var(--color-primary);
+  background: var(--color-surface-soft);
+}
+.assistant-unsent-text {
+  max-height: 8lh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.assistant-unsent-revision .assistant-edit-message-actions button:last-child {
+  color: var(--color-primary);
+  font-weight: 600;
+}

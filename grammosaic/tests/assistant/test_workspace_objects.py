@@ -1761,8 +1761,12 @@ def test_literature_tools_share_metadata_and_respect_stop(workspace, monkeypatch
         "file_sha256": "a" * 64 if readable else None,
         "readable": readable,
     }
-    # Source catalogue boundary is synthetic; shared storage and task guards stay real.
-    monkeypatch.setattr(w.service, "read_literature", lambda *args: dict(material))
+    # Stub the external catalogue only. The application binds its release to a
+    # catalogue position and projects that position into the assistant's directory.
+    monkeypatch.setattr(
+        "research_literature.search.knowledge_base.material_metadata",
+        lambda *args: dict(material),
+    )
     row = start(w, text="Keep this literature")
     w.store.write(row["id"], row["generation"], "progress", {}, status="running")
     tools = WorkspaceTools()
@@ -1776,8 +1780,12 @@ def test_literature_tools_share_metadata_and_respect_stop(workspace, monkeypatch
     )
     command = AddLiterature(work_id=material["work_id"], release=material["release"])
     receipt = tools.literature_add(ctx, command)
-    assert receipt["value"]["literature"] == [material]
+    saved, = receipt["value"]["literature"]
+    assert {key: saved.get(key) for key in material} == material
+    assert saved["readings"][0]["scope"] == "catalogue"
+    assert saved["readings"][0]["library_work_id"] == material["work_id"]
     current = w.service.get(w.owner, w.research["id"])
+    assert current["literature"][0]["readings"][0]["release"] == material["release"]
     directory = model_research_state(w.service, w.owner, w.research["id"], current)
     assert directory["literature"][0]["body_read"] is False
     reader = directory["literature"][0]["read"]
@@ -1789,7 +1797,7 @@ def test_literature_tools_share_metadata_and_respect_stop(workspace, monkeypatch
     ctx.research = current
     tools._literature_pointer = None
     context = ContextTools.context(tools, ctx, None)
-    assert context["value"]["research"]["literature"] == [material]
+    assert context["value"]["research"]["literature"] == [saved]
     assert tools.workspace_read(ctx, None)["reading"]["literature"] == directory["literature"]
     # Attachment snapshot preserves the original document after shelf removal.
     reference = {
@@ -1819,7 +1827,7 @@ def test_literature_tools_share_metadata_and_respect_stop(workspace, monkeypatch
         tools.literature_remove(ctx, LiteratureRemove(work_id=material["work_id"]))
     with pytest.raises(ConflictError):
         tools.literature_add(ctx, command)
-    assert w.service.get(w.owner, w.research["id"])["literature"] == [material]
+    assert w.service.get(w.owner, w.research["id"])["literature"] == current["literature"]
 
 
 def test_native_transform_schema_uses_saved_material_ids_and_supported_methods():

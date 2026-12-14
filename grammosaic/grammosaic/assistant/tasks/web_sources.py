@@ -2,9 +2,9 @@
 
 import hashlib
 import json
-from urllib.parse import urlsplit
 
 from grammosaic.app.evidence.references import web_reading_metadata, web_reading_purpose
+from grammosaic.research.bibliography import web_source
 
 
 def _hash(value):
@@ -13,19 +13,18 @@ def _hash(value):
     ).hexdigest()
 
 
-def _web_url(value):
-    if not isinstance(value, str) or any(char.isspace() or ord(char) < 32 for char in value):
-        return False
-    try:
-        parsed = urlsplit(value)
-        return parsed.scheme in {"http", "https"} and bool(parsed.hostname)
-    except ValueError:
-        return False
-
-
 def web_artifacts(response, *, research_id, evidence=None, resources=None):
     """Issue stable receipts for actual URLs, preserving observation and reading scope."""
     observations = []
+    # The workbench receives CLI events, not the model's internal page contents.
+    # Keep them outside Responses output: that array is also used to replay calls.
+    for event in response.get("web_calls", ()):
+        kind = event["action"]
+        action = {k: event[k] for k in ("query", "queries", "url", "pattern") if event.get(k)}
+        call = {"id": event["id"], "status": "completed", "action": {"type": kind, **action}}
+        for source in event["sources"]:
+            scope = "search_snippet" if kind == "search" else "citation_only"
+            observations.append((call, source, scope))
     for call in response.get("output", []):
         if call.get("type") != "web_search_call" or call.get("status") != "completed":
             continue
@@ -53,7 +52,8 @@ def web_artifacts(response, *, research_id, evidence=None, resources=None):
     response_identity = response.get("id") or _hash(response)
     for call, source, scope in observations:
         url = source.get("url")
-        if not _web_url(url):
+        address = web_source(url, source.get("title"))
+        if not address:
             continue
         content = {
             key: source[key]
@@ -96,6 +96,7 @@ def web_artifacts(response, *, research_id, evidence=None, resources=None):
                 "input": {
                     "url": url,
                     "call_id": reading["call_id"],
+                    **({"query": call["action"]["query"]} if call and call.get("action", {}).get("query") else {}),
                     "action": {
                         key: value
                         for key, value in (call.get("action", {}) if call else {}).items()
@@ -104,13 +105,7 @@ def web_artifacts(response, *, research_id, evidence=None, resources=None):
                 },
                 "data": {
                     "value": {
-                        "source": {
-                            "kind": "web",
-                            "work_id": "web:" + hashlib.sha256(url.encode()).hexdigest(),
-                            "title": source.get("title") or url,
-                            "url": url,
-                            "authors": [],
-                        },
+                        "source": address,
                         "reading": reading,
                         "content": content,
                     }
@@ -132,3 +127,26 @@ def web_index(result):
         "source": value["source"],
         "reading": web_reading_metadata(value),
     }
+
+
+def observed_reference(results, reference):
+    """Resolve a URL used during this CLI step before a local handle could be issued."""
+    if not reference.startswith(("https://", "http://")):
+        return reference
+    from grammosaic.assistant.tools.types import ToolFailure
+
+    candidates = {}
+    for ref, item in results.items():
+        if item.get("tool") != "literature.web" or item.get("status") != "ok":
+            continue
+        value = item["data"]["value"]
+        if value["source"]["url"] == reference:
+            # Duplicate events in a single step can represent the same observed facts.
+            key = _hash([value["source"], value["content"], value["reading"]["scope"]])
+            candidates[key] = ref
+    if len(candidates) == 1:
+        return next(iter(candidates.values()))
+    if candidates:
+        raise ToolFailure("invalid_reference", "Choose one saved reading for this URL: "
+                          + ", ".join(candidates.values()))
+    raise ToolFailure("invalid_reference", "Use an observed URL or a saved reading reference.")

@@ -12,8 +12,13 @@ from itertools import pairwise
 from os.path import commonprefix
 from pathlib import Path
 
-from grammosaic.assistant.tasks.usage import codex_step_usage, is_codex_receipt, weighted_receipt
-from grammosaic.platform.deepseek import reported_input_cache
+from grammosaic.assistant.tasks.usage import (
+    RECEIPT_KIND_SQL,
+    codex_step_usage,
+    input_cache_split,
+    is_codex_receipt,
+    weighted_receipt,
+)
 
 CANONICAL_REQUEST_FIELDS = ("tools", "schema", "input")
 
@@ -23,7 +28,7 @@ def read_tasks(database, users, *, codex_steps=None):
     filters = "WHERE u.username COLLATE NOCASE IN (" + ",".join("?" for _ in users) + ")"
     rows = database.execute(
         f"""
-        SELECT t.research_id, t.id, e.generation, json_extract(e.payload,'$.kind'),
+        SELECT t.research_id, t.id, e.generation, {RECEIPT_KIND_SQL} AS receipt_kind,
           json_extract(e.payload,'$.data.call_id'), json_extract(e.payload,'$.data.model_call_id'),
           json_extract(e.payload,'$.data.metrics'), json_extract(e.payload,'$.data.response.usage'),
           json_extract(e.payload,'$.data.decision.step.kind'),
@@ -33,14 +38,14 @@ def read_tasks(database, users, *, codex_steps=None):
         FROM users u JOIN workspace_researches r ON r.owner_id=u.id
         JOIN workspace_tasks t ON t.research_id=r.id JOIN workspace_task_events e ON e.task_id=t.id
         {filters if users else ""}
-        {"AND" if users else "WHERE"} json_extract(e.payload,'$.kind') IN
+        {"AND" if users else "WHERE"} receipt_kind IN
           ('model_started','model_completed','late_model_completed','model_failed','late_model_failed',
            'external_call_unknown','tool_completed','decision','message','result')
-        AND (json_extract(e.payload,'$.kind') <> 'external_call_unknown' OR NOT EXISTS (
+        AND (receipt_kind <> 'external_call_unknown' OR NOT EXISTS (
           SELECT 1 FROM workspace_task_events terminal
           WHERE terminal.task_id=e.task_id AND terminal.generation=e.generation
             AND json_extract(terminal.payload,'$.data.call_id')=json_extract(e.payload,'$.data.call_id')
-            AND json_extract(terminal.payload,'$.kind') IN
+            AND coalesce(json_extract(terminal.payload,'$.call_kind'), json_extract(terminal.payload,'$.kind')) IN
               ('model_completed','late_model_completed','model_failed','late_model_failed')
         ))
         ORDER BY e.id
@@ -147,12 +152,7 @@ def read_tasks(database, users, *, codex_steps=None):
                 if value is not None:
                     stats[key] += value
                     stats[key + "_observations"] += 1
-            hit, miss = reported_input_cache(
-                usage.get("input_tokens", metrics.get("input_tokens")),
-                (usage.get("input_tokens_details") or {}).get("cached_tokens"),
-                usage.get("prompt_cache_hit_tokens", metrics.get("cache_hit_tokens")),
-                usage.get("prompt_cache_miss_tokens", metrics.get("cache_miss_tokens")),
-            )
+            hit, miss = input_cache_split(metrics, usage)
             if hit is not None and miss is not None:
                 stats["cache_split_observations"] += 1
                 stats["cache_hit_tokens"] += hit

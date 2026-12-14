@@ -4,9 +4,13 @@ import hashlib
 import json
 from contextlib import asynccontextmanager
 
-from grammosaic.assistant.tasks.session import ResearchPrompt, reference_call_input, reference_code_submission
+from grammosaic.assistant.tasks.session import (
+    ResearchPrompt,
+    reference_call_input,
+    reference_code_submission,
+)
 from grammosaic.assistant.workflows.conversation import ModelExchange
-from grammosaic.platform.deepseek import DeepSeekResponseError
+from grammosaic.platform.model_requests import ModelResponseError
 
 
 def _json(value):
@@ -63,10 +67,23 @@ class HostedPrompt(ResearchPrompt):
         self.question_sent = False
         self.seen_refs = set()
         self.handles = handles
+        self.has_sources = state.get("has_sources", False)
 
     def messages(self, guidance, skill_materials, evidence_index):
         self.current_projection = (guidance, skill_materials, evidence_index)
-        return super().messages(guidance, skill_materials, evidence_index)
+        # Filter before the follow-up projection builds shared scope descriptions.
+        visible = []
+        for entry in evidence_index:
+            native = entry.get("tool") == "literature.web"
+            if entry.get("available_for_writing") or native:
+                self.has_sources = True
+            if (
+                not native
+                or entry.get("available_for_writing")
+                or entry.get("retained_in_workspace")
+            ):
+                visible.append(entry)
+        return super().messages(guidance, skill_materials, visible)
 
     def recover(self, history):
         self.state = {}
@@ -121,6 +138,8 @@ class HostedPrompt(ResearchPrompt):
             })
         self.question_sent = True
         self.state = {"guidance": _digest(guidance), "frame": snapshot}
+        if self.has_sources:
+            self.state["has_sources"] = True
         for item in self.exchanges:
             if item.get("type") == "function_call_output":
                 # Only a receipt adjacent to its CLI reply can refer to submitted
@@ -177,11 +196,31 @@ class HostedPrompt(ResearchPrompt):
             elif entry.get("available_for_writing"):
                 # Citation eligibility does not imply whole-work coverage. Keep the
                 # acquisition scope and location without repeating source wording.
-                directory.append({key: entry[key] for key in (
-                    "result_ref", "original_ref", "available_for_writing", "source", "citation",
-                    "reading_kind", "reading",
-                ) if key in entry})
+                directory.append(
+                    {
+                        key: entry[key]
+                        for key in (
+                            "result_ref",
+                            "original_ref",
+                            "available_for_writing",
+                            "source",
+                            "citation",
+                            "work",
+                            "reading_kind",
+                            "reading",
+                        )
+                        if key in entry
+                    }
+                )
         frame["saved_evidence"] = directory
+        if self.has_sources:
+            frame["source_recovery"] = {
+                "tool": "evidence.sources",
+                "readings": (
+                    "Recover saved text and exact passages offline. "
+                    "Set include_leads=true for native links and excerpts."
+                ),
+            }
 
     def close_read_batch(self, start, **kwargs):
         # The next message carries the receipts themselves, without a segment handoff.
@@ -197,7 +236,7 @@ class HostedConversation(ModelExchange):
     async def respond(self, messages, tools, schema):
         try:
             result = await super().respond(messages, tools, schema)
-        except DeepSeekResponseError as error:
+        except ModelResponseError as error:
             if error.code != "conversation_not_found" or self.recovered_thread:
                 raise
             self.check_active()
@@ -205,6 +244,17 @@ class HostedConversation(ModelExchange):
                 raise
             self.recovered_thread = True
             result = await super().respond(self.surface.recover(self.read_branch()), tools, schema)
+        response, metrics = result
+        if response.get("web_calls"):
+            # A terminal reply can be the first and last native search of a turn.
+            self.surface.has_sources = True
+            self.surface.state["has_sources"] = True
+        if metrics.get("codex_context_compacted"):
+            # The thread summary may have lost addresses. Reissue the directory
+            # and recovery route on the next step, even across a task boundary.
+            frame = self.surface.state["frame"]
+            for field in ("source_recovery", "saved_evidence", "source_access"):
+                frame.pop(field, None)
         self.save_state({**self.surface.state, "addresses": self.handles.thread_addresses()})
         return result
 

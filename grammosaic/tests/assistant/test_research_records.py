@@ -639,12 +639,12 @@ def test_code_record_correction_preserves_original_target_and_read_evidence(tool
     correction = {
         **args,
         "operation_id": "correct-code",
-        "evidence_refs": [],
         "targets": [],
         "action": "correct",
         "supersedes": first["id"],
         "content": "Corrected synthetic interpretation",
     }
+    correction.pop("evidence_refs")
     saved = call(tools, ctx, "research.record.save", **correction).data["value"]
     assert saved["targets"] == first["targets"]
     assert saved["evidence_refs"] == first["evidence_refs"]
@@ -1152,5 +1152,54 @@ def test_task_claim_deduplication_keeps_full_metadata_for_known_noncode_evidence
         session.flush()
         research = tools.service.owned(session, ctx.owner, ctx.research_id)
         projected = records.read_records(session, research)
-    assert seen == [{(ctx.task_id, source.result_ref), (ctx.task_id, saved.result_ref)}]
-    assert [item.id for item in projected if item.record_type == "finding"] == [record["id"]]
+        assert seen == [{(ctx.task_id, source.result_ref), (ctx.task_id, saved.result_ref)}]
+        assert [item.id for item in projected if item.record_type == "finding"] == [record["id"]]
+        # Equal wording and evidence can still have different applicability.
+        (claim,) = task.payload["result"]["claims"]
+        task.payload = {
+            **task.payload,
+            "result": {"claims": [{**claim, "scope_basis": "frozen"}]},
+        }
+        session.flush()
+        projected = records.read_records(session, research)
+        assert {item.scope_basis for item in projected if item.record_type == "finding"} == {
+            "unspecified", "frozen"
+        }
+
+
+def test_explicit_citation_removal_does_not_return_when_rereading_a_correction(tools, active):
+    ctx, _, source = active
+    baseline = call(tools, ctx, "research.record.save", **command(source)).data["value"]
+    other = call(tools, ctx, "research.record.save", **command(source)).data["value"]
+    change = command(source, action="correct", supersedes=baseline["id"], related_record_ids=[other["id"]])
+    change["evidence_refs"] = []
+    current = call(tools, ctx, "research.record.save", **change).data["value"]
+    again = call(tools, ctx, "research.record.read", record_id=current["id"]).data["value"]
+    assert current["evidence_refs"] == again["evidence_refs"] == []
+    assert again["related_record_ids"] == [other["id"]]
+    assert not again.get("evidence_objects")
+    for unchanged in [baseline, other]:
+        record = call(tools, ctx, "research.record.read", record_id=unchanged["id"]).data["value"]
+        assert record["evidence_refs"] == [source.result_ref]
+
+
+def test_measurement_definition_in_catalogue_and_sample_uses_same_original(tools, active):
+    from grammosaic.research.cited_objects import cited_objects
+
+    ctx, _, _ = active
+    ids = ["grambank:GB079", "grambank:GB080"]
+    variables = call(tools, ctx, "variables.read", ids=ids).model_dump(mode="json")
+    address, = cited_objects(variables, "/data/items/1/definition")
+    assert address.id == ids[1] and address.version == variables["data"]["items"][1]["measurement_ref"]["digest"]
+    coverage = call(tools, ctx, "data.connections", kind="coverage", measurement_ids=ids)
+    summary = coverage.data["value"]["summary"]
+    sample = summary.get("matched_sample") or summary["sample"]
+    answer = call(tools, ctx, "workspace.read", part="evidence", target={
+        "kind": "common_sample", "id": sample["sample_ref"],
+    })
+    assert address in [type(address).model_validate(link["target"]) for link in answer.data["evidence"]["inputs"]]
+    detail, = cited_objects(variables, "/data/items/1/definition/name")
+    assert detail.evidence_for(address) and not address.evidence_for(detail)
+    reread = call(tools, ctx, "workspace.read", part="evidence", target=detail.model_dump(exclude_none=True))
+    assert reread.data["evidence"]["original"]["value"] == variables["data"]["items"][1]["definition"]["name"]
+    assert cited_objects(reread.model_dump(mode="json"), "/data/evidence/original/value") == [detail]

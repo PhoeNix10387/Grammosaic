@@ -11,6 +11,9 @@ COOKIE = "grammosaic_session"
 def install_routes(app, auth, researches, evidence, runtime, config, user):
     CurrentUser = Annotated[object, Depends(user)]
 
+    def profile(current):
+        return UserOut(id=current.id, username=current.username, web_search_available=config.web_available)
+
     def authenticate(body, response, register=False):
         try:
             current, token, expiry = (auth.register if register else auth.login)(
@@ -27,7 +30,7 @@ def install_routes(app, auth, researches, evidence, runtime, config, user):
             expires=expiry,
             path="/",
         )
-        return {"id": current.id, "username": current.username}
+        return profile(current)
 
     @app.post("/api/auth/register", response_model=UserOut)
     def register(body: RegistrationCredentials, response: Response):
@@ -46,7 +49,7 @@ def install_routes(app, auth, researches, evidence, runtime, config, user):
 
     @app.get("/api/auth/me", response_model=UserOut)
     def me(current: CurrentUser):
-        return {"id": current.id, "username": current.username}
+        return profile(current)
 
     @app.post("/api/auth/logout", status_code=204)
     def logout(request: Request, response: Response):

@@ -4,6 +4,7 @@ import json
 import re
 
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
+from grammosaic.research.passages import document_outline, reading_lines, source_units
 
 
 def literature_units_view(result):
@@ -112,10 +113,15 @@ def literature_search_view(result):
     for index, item in enumerate(result["data"]["items"]):
         hit = item["context"]["hit"]
         passage = hit.get("source_text") or hit.get("text") or ""
-        sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z“‘(])|(?<=[。！？])", passage)
+        sentences = (
+            sentence
+            for a, b in reading_lines(passage)
+            for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z“‘(])|(?<=[。！？])", passage[a:b])
+        )
         excerpt = max(
             sentences,
-            key=lambda line: len(terms.intersection(re.findall(r"\w+", line.casefold()))),
+            key=lambda line: sum(t in line.casefold() for t in terms),
+            default="",
         )
         original_source = item.get("source") or {}
         source = {
@@ -151,10 +157,12 @@ def literature_search_view(result):
         })
     return {
         "view": "passage_matches",
+        "locate_text": {"tool": "evidence.find_passages", "result_ref": result["result_ref"]},
         "sources": sources,
         "items": items,
         "reading_note": (
             "Each source_index selects a zero-based entry in sources. Excerpts locate candidates. hit_ref, when present, retains this query-specific hit. "
+            "Use locate_text for literal matching inside these hits with exact text references. "
             "Read source_ref with evidence.result for the full matched passage, bibliographic source and location. "
             "Use the same source_ref with workspace.literature.add to retain the work. "
             "Use context_ref for the original search context. Follow quote_mode when quoting exact wording."
@@ -224,7 +232,7 @@ def literature_catalogue_view(result):
             "reading_note": note,
         }
     selected = query.get("work_ids") is not None
-    bibliography_fields = {"title", "authors", "year", "venue", "doi", "venue", "bibliographic_url"}
+    bibliography_fields = {"title", "authors", "year", "venue", "doi", "bibliographic_url"}
     rows = []
     for index, item in enumerate(items):
         base = result["result_ref"] + f"#/data/items/{index}"
@@ -317,3 +325,62 @@ def literature_reading(value, reference):
         },
         "read": evidence_read(reference),
     }
+
+
+def document_directory(result):
+    """Map long saved text to scoped readers; do not copy any text into the index."""
+    units = source_units(result)
+    if not units or sum(len(u.text) for u in units) <= 3000:
+        return None
+    root = result["result_ref"]
+    headings, tables = document_outline(result, units)
+    if len(headings) + len(tables) > 20:
+        return {
+            "locate_text": {"tool": "evidence.find_passages", "result_ref": root},
+            "heading_count": len(headings), "table_count": len(tables),
+            "outline": {"tool": "evidence.find_passages",
+                        "arguments": {"result_ref": root, "outline": True}},
+            "reading_note": "Use the outline for navigation, or read directly by phrase, "
+                            "section, table, page or line. Set include_text for the original.",
+        }
+    return {
+        "locate_text": {"tool": "evidence.find_passages", "result_ref": root},
+        "reading_note": "Read by text, section, table, PDF page or reading lines. Use include_text "
+                        "to see the original in the same call. The full reference includes all saved text.",
+        **({"headings": headings} if headings else {}),
+        **({"tables": tables} if tables else {}),
+    }
+
+
+def source_directory_view(entries):
+    """Share attribution only within the same original, scope and retained work."""
+    groups = {}
+    for entry in entries:
+        row = {
+            k: v for k, v in entry.items() if k not in {"read", "status", "answers", "result_ref"}
+        }
+        reading = dict(row["reading"])
+        location = dict(reading.pop("location", {}))
+        row["reading"] = reading
+        for alias, original in (("line_start", "start_line"), ("line_end", "end_line")):
+            if alias in location and location[alias] == location.get(original):
+                location.pop(alias)
+        path = location.get("section_path")
+        if (
+            isinstance(path, list)
+            and all(isinstance(part, str) for part in path)
+            and location.get("section") == " / ".join(path)
+        ):
+            location.pop("section")
+        # The section is shared only when identical within this exact source.
+        for field in ("section_path", "section"):
+            if field in location:
+                reading[field] = location.pop(field)
+        ref = entry["result_ref"]
+        key = (ref.partition("#")[0], json.dumps(row, sort_keys=True, ensure_ascii=False))
+        _, readings = groups.setdefault(key, (row, []))
+        readings.append({"result_ref": ref, **({"location": location} if location else {})})
+    return [
+        {**row, **(readings[0] if len(readings) == 1 else {"readings": readings})}
+        for row, readings in groups.values()
+    ]

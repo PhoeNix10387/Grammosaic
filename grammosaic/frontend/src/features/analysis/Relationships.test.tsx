@@ -750,7 +750,7 @@ it("loads a newly selected result's own preparation within the same mounted work
   act(() => h.updateView(resultFocus));
   fireEvent.click(await screen.findByRole("button", { name: /^查看样本/ }));
   expect(
-    await screen.findByRole("dialog", { name: "原语言与社会贡献" }),
+    await screen.findByRole("dialog", { name: "纳入分析的样本记录" }),
   ).toBeTruthy();
   expect(
     mock.calls.some((call) =>

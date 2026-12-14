@@ -177,6 +177,13 @@ def background_parent(task):
     return None
 
 
+def inherited_background_link(task):
+    parent = background_parent(task)
+    if parent and _inherits_background(task, parent):
+        return task.payload["session_context"]["continuation_from"]
+    return None
+
+
 def _inherits_background(task, parent):
     """Only the original continuation attempt inherits the earlier turn's work."""
     context = task.payload.get("session_context") or {}
@@ -593,7 +600,7 @@ def _stop_worker(session, service, record, row):
     service.actions.runtime.cancel(row.id)
 
 
-def deliver(service, owner, research_id, *, task_id=None):
+def deliver(service, owner, research_id, *, task_id=None, recovery_id=None):
     """Try once after a committed completion or turn; defer while a user turn is live."""
     runtime = service.actions.runtime
     if getattr(runtime, "closing", False):
@@ -605,6 +612,7 @@ def deliver(service, owner, research_id, *, task_id=None):
             d["id"]
             for d in record.payload.get("delegations", [])
             if d["deliverable"] == "research"
+            and (not recovery_id or d["id"] == recovery_id)
             and d["status"] in {"active", "waiting", "delivering", "failed"}
         ]
         missing_source = any(
@@ -722,6 +730,8 @@ def deliver(service, owner, research_id, *, task_id=None):
                 _record_delivery(kind, row, context, child_id)
             session.commit()
             tasks.append(child_id)
+    if recovery_id:
+        return
     for identity in tasks:
         runtime.submit(owner, research_id, service.actions.tasks.get(owner, research_id, identity))
     _deliver_task_diagnostics(service, owner, research_id)

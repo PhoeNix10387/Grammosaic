@@ -11,39 +11,31 @@ from grammosaic.assistant.workflows.search_feedback import SearchOverlap
 TEXT = "This is the same visible discovery excerpt, with its important qualification. " * 6
 
 
-def search(ref="E1", *, tool="web.search", text=TEXT, **updates):
+def search(ref="E1", *, tool="literature.keyword", text=TEXT, **updates):
     row = {
         "title": "Research",
-        "url": "https://source.test/book?edition=1#page4",
-        "date": "2020",
-        "snippet": text,
+        "excerpt": text,
         "rank": 1,
         "score": 0.9,
         "source_ref": ref + "#/data/items/0",
+        "source_index": 0,
+        "pages": [4],
+        "section": ["Argument"],
         **updates,
     }
-    data = {"items": [row]}
-    if tool.startswith("literature."):
-        row.pop("url")
-        row.pop("date")
-        row["excerpt"] = row.pop("snippet")
-        row.update(source_index=0, pages=[4], section=["Argument"])
-        data.update(
-            view="passage_matches",
-            sources=[
-                {
-                    "work_id": "work",
-                    "document_id": "edition-1",
-                    "year": 2020,
-                    "title": "Research",
-                    "priority": "P1",
-                }
-            ],
-        )
+    data = {
+        "items": [row],
+        "view": "passage_matches",
+        "sources": [{
+            "work_id": "work", "document_id": "edition-1", "year": 2020,
+            "title": "Research", "priority": "P1",
+            "url": "https://source.test/book?edition=1#page4",
+        }],
+    }
     return {"tool": tool, "status": "ok", "result_ref": ref, "data": data}
 
 
-@pytest.mark.parametrize("tool", ["web.search", "literature.keyword", "literature.hybrid"])
+@pytest.mark.parametrize("tool", ["literature.keyword", "literature.hybrid"])
 def test_same_pending_batch_reuses_text_and_preserves_current_identity_and_ranking(tool):
     overlap = SearchOverlap()
     first, second = search(tool=tool), search("E2", tool=tool, rank=2, score=0.7)
@@ -53,14 +45,14 @@ def test_same_pending_batch_reuses_text_and_preserves_current_identity_and_ranki
     assert row["same_excerpt_as"] == "E1#/data/items/0"
     assert row["rank"] == 2 and row["score"] == 0.7
     assert row["source_ref"] == "E2#/data/items/0"
-    assert "snippet" not in row and "excerpt" not in row
+    assert "excerpt" not in row
     assert second == original
     overlap.consumed()
     later_result = overlap.project(search("E3", tool=tool))
     later = later_result["data"]["items"][0]
     assert later_result["data"]["seen_excerpt_indices"] == [0]
     assert "same_excerpt_as" not in later
-    assert later.get("excerpt", later.get("snippet")) == TEXT
+    assert later["excerpt"] == TEXT
 
 
 @pytest.mark.parametrize(
@@ -68,17 +60,17 @@ def test_same_pending_batch_reuses_text_and_preserves_current_identity_and_ranki
     ["excerpt", "url_fragment", "url_parameter", "year", "edition", "location", "qualification"],
 )
 def test_changed_scientific_identity_or_visible_wording_is_not_overlap(change):
-    tool = "literature.keyword" if change in {"year", "edition", "location"} else "web.search"
+    tool = "literature.keyword"
     overlap = SearchOverlap()
     overlap.project(search(tool=tool))
     result = search("E2", tool=tool)
     row = result["data"]["items"][0]
     if change == "excerpt":
-        row["snippet"] += "A new observation."
+        row["excerpt"] += "A new observation."
     elif change == "url_fragment":
-        row["url"] += "1"
+        result["data"]["sources"][0]["url"] += "1"
     elif change == "url_parameter":
-        row["url"] = row["url"].replace("edition=1", "edition=2")
+        result["data"]["sources"][0]["url"] = result["data"]["sources"][0]["url"].replace("edition=1", "edition=2")
     elif change == "year":
         result["data"]["sources"][0]["year"] = 2021
     elif change == "edition":
@@ -94,7 +86,7 @@ def test_short_text_keeps_its_words_and_explicit_detail_reads_never_participate(
     overlap = SearchOverlap()
     overlap.project(search(text="Short"))
     short = overlap.project(search("E2", text="Short"))["data"]["items"][0]
-    assert short["snippet"] == "Short"
+    assert short["excerpt"] == "Short"
     for tool in ("web.fetch", "literature.read", "evidence.result"):
         read = search("E3", tool=tool, text="Short")
         assert overlap.project(read) is read
@@ -105,7 +97,7 @@ def test_short_text_keeps_its_words_and_explicit_detail_reads_never_participate(
 def append(prompt, ref, **kwargs):
     call = {
         "type": "function_call",
-        "name": "web__search",
+        "name": "literature__keyword",
         "call_id": ref,
         "arguments": json.dumps({"query": ref}),
     }
@@ -119,16 +111,16 @@ def test_consumption_handoff_and_fresh_segment_do_not_claim_invisible_text():
     prompt = SessionPrompt({}, [], None)
     append(prompt, "E1")
     second = append(prompt, "E2")
-    assert "snippet" not in second["data"]["items"][0]
+    assert "excerpt" not in second["data"]["items"][0]
     captured = deepcopy(prompt.exchanges)
     prompt.handoff(0, [], "task", 1)
-    assert "snippet" not in json.loads(prompt.exchanges[-1]["output"])["data"]["items"][0]
+    assert "excerpt" not in json.loads(prompt.exchanges[-1]["output"])["data"]["items"][0]
     assert prompt.exchanges == captured
     prompt.extend(
         [
             {
                 "type": "function_call",
-                "name": "web__search",
+                "name": "literature__keyword",
                 "call_id": "E3",
                 "arguments": '{"query":"a new independent search"}',
             }
@@ -136,12 +128,12 @@ def test_consumption_handoff_and_fresh_segment_do_not_claim_invisible_text():
     )
     prompt.append_output("E3", search("E3"))
     latest = json.loads(prompt.exchanges[-1]["output"])["data"]["items"][0]
-    assert latest["snippet"] == TEXT and "same_excerpt_as" not in latest
+    assert latest["excerpt"] == TEXT and "same_excerpt_as" not in latest
     assert json.loads(prompt.exchanges[-1]["output"])["data"]["seen_excerpt_indices"] == [0]
     start = len(prompt.exchanges) - 2
     prompt.handoff(start, [], "task", 1)
     latest = json.loads(prompt.exchanges[-1]["output"])["data"]["items"][0]
-    assert latest["snippet"] == TEXT and "same_excerpt_as" not in latest
+    assert latest["excerpt"] == TEXT and "same_excerpt_as" not in latest
     assert "seen_excerpt_indices" not in json.loads(prompt.exchanges[-1]["output"])["data"]
     fresh = SearchOverlap()
     assert fresh.project(search("E4")) == search("E4")
@@ -156,7 +148,7 @@ def test_same_list_overlap_keeps_both_ranks_and_literature_new_excerpt_is_new():
     projected = overlap.project(result)["data"]["items"]
     assert len(projected) == 2 and projected[1]["rank"] == 2
     assert projected[1]["same_excerpt_as"] == "E1#/data/items/0"
-    assert "snippet" not in projected[1]
+    assert "excerpt" not in projected[1]
     overlap = SearchOverlap()
     overlap.project(search(tool="literature.keyword"))
     result = search("E2", tool="literature.hybrid")
@@ -170,7 +162,7 @@ def test_same_list_overlap_keeps_both_ranks_and_literature_new_excerpt_is_new():
 def test_handoff_preserves_failed_search_with_null_data():
     overlap = SearchOverlap()
     failed = {
-        "tool": "web.search",
+        "tool": "literature.keyword",
         "status": "error",
         "data": None,
         "error": {"code": "unavailable", "message": "Actual failure"},
@@ -184,9 +176,9 @@ def test_later_fresh_excerpt_can_anchor_another_hit_in_its_own_batch():
     overlap.project(search("E1"))
     overlap.consumed()
     fresh = overlap.project(search("E2"))
-    assert fresh["data"]["items"][0]["snippet"] == TEXT
+    assert fresh["data"]["items"][0]["excerpt"] == TEXT
     repeated = overlap.project(search("E3"))
-    assert "snippet" not in repeated["data"]["items"][0]
+    assert "excerpt" not in repeated["data"]["items"][0]
     assert repeated["data"]["items"][0]["same_excerpt_as"] == "E2#/data/items/0"
 
 

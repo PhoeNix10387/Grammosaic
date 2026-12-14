@@ -172,7 +172,7 @@ def test_worker_runtime_uses_fresh_context_and_same_configured_reasoning(worker_
     assert observed["frame"]["current_request"]["source"] == "bounded_worker_task"
     assert "delegation" not in observed["frame"]
     assert "session_context" not in observed["frame"]
-    assert observed["thinking"] == runtime.config.assistant_reasoning_effort
+    assert observed["thinking"] == "high"
     assert observed["client"] is client
     assert observed["skill"] == ("research", "worker")
     assert observed["requirements"].allowed_tools == []

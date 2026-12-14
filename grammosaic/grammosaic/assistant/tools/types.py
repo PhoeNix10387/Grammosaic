@@ -92,6 +92,8 @@ class Invocation:
     worker_scope: dict | None = None
     pending_fit: dict | None = None
     explained_fit: dict | None = None
+    # Bound to the working model view, not to a label in an assistant response.
+    reply_direction: tuple[BaseModel, dict] | None = None
     unknown_operations: set[str] = field(default_factory=set)
     unknown_requests: dict[str, tuple] = field(default_factory=dict)
     # Lazy evidence can support a claim without becoming a tool action of this task.

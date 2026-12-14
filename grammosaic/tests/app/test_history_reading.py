@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import event as sql_event
 
-from grammosaic.app.storage import EventRow, MemoryRow, ResearchRecord, TaskRow
+from grammosaic.app.storage import EventRow, MemoryRow, ReportRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
@@ -64,6 +64,9 @@ def test_normal_history_excludes_internal_worker_replies_and_operation_records(c
                 research_id=study["id"],
                 revision=1,
                 payload={
+                    "id": "operation:read-only-preview",
+                    "kind": "decision",
+                    "text": "scientific-scope-original",
                     "record_type": "reason",
                     "title": "Operation saved",
                     "summary": "scientific-scope-original",
@@ -76,6 +79,7 @@ def test_normal_history_excludes_internal_worker_replies_and_operation_records(c
     root = "/api/researches/" + study["id"]
     normal = ok(a.get(root + "/history"))
     assert not normal["sources"]
+    assert not ok(a.get(root + "/history/turns", params={"query": "internal-review-only"}))["turns"]
     assert not ok(a.get(root + "/history", params={"query": "internal-review-only"}))["sources"]
     result = ok(a.get(root + "/history", params={"query": "scientific-scope-original"}))
     assert result["sources"][0]["excerpt"] == "scientific-scope-original"
@@ -291,7 +295,37 @@ def test_graph_work_opens_each_saved_figure_from_its_own_activity(clients):
         ("样本分布", "one.view.json", [activity["id"]]),
         ("组间差异", "two.view.json", [activity["id"]]),
     ]
+    assert [item["artifact_category"] for item in catalog["items"]] == ["figure", "figure"]
     assert other.get(root + "/history/work").status_code in (403, 404)
+
+
+def test_work_catalog_distinguishes_run_and_cited_table_even_with_no_analysis(clients):
+    from grammosaic.app.storage import CodeRunRow
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    table = {"kind": "code", "id": "counts", "artifact_name": "members.csv"}
+    with client.app.state.database.session() as session:
+        session.add(CodeRunRow(
+            id="counts", research_id=rid, operation_id=uuid4().hex,
+            payload={
+                "status": "succeeded", "title": "记录核查",
+                "artifacts": [{"name": "members.csv", "media_type": "text/csv", "size": 234}],
+            },
+        ))
+        session.add(MemoryRow(
+            id="check", research_id=rid, revision=1,
+            payload={
+                "id": "check", "record_type": "finding", "kind": "evidence", "status": "active",
+                "title": "检查共同样本", "text": "同一组对象", "targets": [table],
+            },
+        ))
+        session.commit()
+    catalog = ok(client.get(f"/api/researches/{rid}/history/work"))
+    assert {(item["artifact_category"], item["target"].get("artifact_name"))
+            for item in catalog["items"]} == {("work", None), ("table", "members.csv")}
+    # A file mentioned by the record is discoverable, but is not a citation.
+    assert catalog["research_path"]["findings"][0]["evidence"] == []
 
 
 def test_progress_uses_frozen_run_and_explicit_interpretation(clients):
@@ -439,6 +473,7 @@ def test_method_catalog_uses_each_runs_original_working_version(clients):
 
 def test_history_retains_distinct_delivered_readings_of_one_visualization(clients):
     from grammosaic.app.storage import VisualizationRow
+    from grammosaic.research.path import PathTarget
 
     a, _, _ = clients
     study = create(a)
@@ -465,6 +500,12 @@ def test_history_retains_distinct_delivered_readings_of_one_visualization(client
         ("地图", "map"), ("谱系", "phylogeny")]
     assert all(item["activity_ids"] == [activity["id"]] for item in items)
     assert all(item["target"]["visualization_reading"]["object_keys"] == ["original-language"] for item in items)
+    turn, = ok(a.get(root + "/history/turns", params={"query": "谱系"}))["turns"]
+    expected = [PathTarget.model_validate(saved["target"]) for saved in readings]
+    assert [PathTarget.model_validate(view["target"]) for view in turn["views"]] == expected
+    assert [PathTarget.model_validate(item["target"]) for item in items] == expected
+    assert [(s["ref"]["kind"], s["ref"]["id"]) for s in turn["sources"]
+            if s["ref"]["kind"] == "visualization"] == [("visualization", "sample")]
 
 
 def test_overview_and_focused_memory_share_original_finding_and_selected_evidence(clients):
@@ -553,3 +594,102 @@ def test_overview_and_focused_memory_share_original_finding_and_selected_evidenc
     assert current["id"] == finding["id"]
     assert current["qualification"] == finding["qualification"]
     assert current["evidence_objects"] == [e["target"] for e in finding["evidence"]]
+
+
+def test_turns_search_includes_whole_exchange_not_private_model_payloads(clients):
+    client, other, _ = clients
+    study = create(client)
+    root = "/api/researches/" + study["id"] + "/history"
+    _, user, stage = seed(client, study["id"])
+    path = root + "/turns"
+    for query, hit in [("algic", f"message:{stage}"), ("phonology", "saved-judgment")]:
+        result = ok(client.get(path, params={"query": query, "limit": 1}))
+        assert result["total"] == 1
+        turn, = result["turns"]
+        assert turn["id"] == f"message:{user}" and turn["matches"] == [hit]
+        assert [s["details"]["event_kind"] for s in turn["sources"]] == [
+            "message", "model_completed", "reply", "result",
+        ]
+        assert turn["notes"][0]["record_id"] == "saved-judgment"
+        if query == "phonology":
+            assert query in turn["notes"][0]["excerpt"]
+        assert turn["notes"][0]["text"] == "只保留已核对的科学判断。"
+        assert all(value not in str(turn) for value in (
+            "已压缩问题", "private-reasoning", "large-call", "large-record-body", "host-only-marker"
+        ))
+        assert "fricatives" in ok(client.get(turn["sources"][0]["read"]))["data"]["text"]
+    dates = dict(after="2026-11-17T01:00:00Z", before="2026-11-17T01:02:00Z")
+    assert ok(client.get(path, params=dates))["turns"][0]["matches"] == [f"message:{stage}"]
+    assert not ok(client.get(path, params={**dates, "query": "phonology"}))["turns"]
+    assert client.get(path, params={"after": "bad"}).status_code == 400
+    assert other.get(path).status_code == 404
+
+
+def test_background_delivery_resumes_original_turn_but_follow_up_stays_independent(clients):
+    client, _, _ = clients
+    study = create(client)
+    path = f"/api/researches/{study['id']}/history/turns"
+    parent, user, _ = seed(client, study["id"])
+    with client.app.state.relationships.research.database.session() as session:
+        record = session.get(ResearchRecord, study["id"])
+        follow = new_turn(session, record, owner=record.owner_id, question="为什么？",
+                          resources={}, parent_id=parent)
+        initialize_turn(session, record, follow, source="user_request", message="为什么？",
+                        operation_id=uuid4().hex)
+        follow_id = follow.payload["user_message_event_id"]
+        resumed = new_turn(
+            session, record, owner=record.owner_id, question="后台交付", resources={},
+            origin="host_continuation", parent_id=follow.id,
+            extra={"session_context": {"continuation_from": {"task_id": parent}}},
+        )
+        session.add(EventRow(task_id=resumed.id, generation=1, payload={
+            "kind": "result", "at": "2026-11-17T01:07:00Z", "data": {"text": "来自原计算的结果"},
+        }))
+        session.commit()
+    page = ok(client.get(path, params={"limit": 1}))
+    assert page["total"] == 2 and page["next_offset"] == 1
+    assert page["turns"][0]["id"] == f"message:{follow_id}"
+    previous, = ok(client.get(path, params={"offset": 1}))["turns"]
+    assert previous["id"] == f"message:{user}"
+    assert previous["sources"][-1]["excerpt"] == "来自原计算的结果"
+    assert len(page["turns"][0]["sources"]) == 1
+
+
+def test_turns_bind_the_report_to_its_generation_and_omit_replaced_messages_and_drafts(clients):
+    client, _, _ = clients
+    study = create(client)
+    path = f"/api/researches/{study['id']}/history"
+    task_id, user, _ = seed(client, study["id"])
+    database = client.app.state.relationships.research.database
+    with database.session() as session:
+        task = session.get(TaskRow, task_id)
+        task.generation = 2
+        new_message = EventRow(task_id=task.id, generation=2, payload={
+            "at": "2026-11-18T01:00:00Z", "kind": "message",
+            "data": {"text": "请另写一份", "source": "user_request"},
+        })
+        session.add(new_message)
+        for identity, publication, generation in [
+            ("earlier", "published", 1), ("edition", "published", 2), ("draft", "draft", 2),
+        ]:
+            session.add(ReportRow(id=identity, research_id=study["id"], payload={
+                "title": identity, "source_task_id": task.id, "source_task_generation": generation,
+                "publication": publication, "created_at": "2026-11-18T02:00:00Z",
+            }))
+        session.flush()
+        later = new_message.id
+        session.commit()
+
+    def editions():
+        return {s["ref"]["id"]: t["id"] for t in ok(client.get(path + "/turns"))["turns"]
+                for s in t["sources"] if s["ref"]["kind"] == "report"}
+
+    assert editions() == {"earlier": f"message:{user}", "edition": f"message:{later}"}
+    with database.session() as session:
+        task = session.get(TaskRow, task_id)
+        task.payload = {**task.payload, "withdrawn_from_generation": 2}
+        session.commit()
+    assert editions() == {"earlier": f"message:{user}"}
+    assert ok(client.get(path + "/turns", params={"query": "另写"}))["total"] == 0
+    assert client.get(f"{path}/messages/{later}").status_code == 404
+    assert client.get(f"{path}/messages/{user}").status_code == 200

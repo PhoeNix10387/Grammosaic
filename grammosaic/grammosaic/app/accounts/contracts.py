@@ -15,3 +15,4 @@ class RegistrationCredentials(Credentials):
 class UserOut(Model):
     id: str
     username: str
+    web_search_available: bool = False

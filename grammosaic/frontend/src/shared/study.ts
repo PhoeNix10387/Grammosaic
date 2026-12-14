@@ -7,11 +7,12 @@ import {
   type ResearchContinuity,
   type SaveContinuity,
 } from "./api/continuity";
-export type Draft = Pick<Research, "title" | "question" | "notes">;
+export type Draft = Pick<Research, "title" | "question" | "notes" | "web_search_enabled">;
 export const content = (r: Research): Draft => ({
   title: r.title,
   question: r.question,
   notes: r.notes,
+  web_search_enabled: r.web_search_enabled,
 });
 const equal = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
@@ -21,7 +22,7 @@ const latestContent = (incoming: Research, acknowledged: Research) =>
     incoming.updated_at >= acknowledged.updated_at)
     ? incoming
     : acknowledged;
-type PendingSave = { path: string } & (
+type PendingSave = { path: string; conflict?: ApiError } & (
   | {
       method: "PATCH";
       kind: "edit";
@@ -62,6 +63,9 @@ export function useStudy(initial: Research) {
   };
   const flush = useCallback(async () => {
     if (running.current) return running.current;
+    // A rejected version cannot succeed by replaying the same operation.
+    // Retry uncertain network receipts with the original operation ID.
+    if (pending.current?.conflict) throw pending.current.conflict;
     if (continuityPending.current)
       throw new ApiError(0, "上次草稿或阅读位置保存结果未知，请先重试原内容。");
     const run = async () => {
@@ -127,7 +131,7 @@ export function useStudy(initial: Research) {
             // again during the request stay queued against the newer version.
             const next = { ...desired.current };
             for (const key of Object.keys(next) as (keyof Draft)[]) {
-              if (equal(next[key], item.body[key])) next[key] = current[key];
+              if (equal(next[key], item.body[key])) Object.assign(next, { [key]: current[key] });
             }
             desired.current = next;
             if (alive.current) setDraft(next);
@@ -145,21 +149,29 @@ export function useStudy(initial: Research) {
         const onlyView =
           failedKind === "view" &&
           equal(desired.current, content(base.current));
+        if (pending.current && e instanceof ApiError && e.status === 409) {
+          pending.current.conflict = new ApiError(
+            409,
+            onlyView ? "浏览位置有冲突，请确认要使用的位置。" : "保存有冲突，请先核对服务器版本。",
+            e.code,
+          );
+        }
         if (e instanceof ApiError && e.status === 422) pending.current = null;
+        const failure = pending.current?.conflict ?? e;
         if (alive.current) {
           setStatus(onlyView ? "浏览状态保存失败" : "保存失败");
           setError(
-            e instanceof ApiError
-              ? e
+            failure instanceof ApiError
+              ? failure
               : new ApiError(
                   0,
                   onlyView
-                    ? "网络连接失败；浏览位置与选择仍保留在当前窗口"
-                    : "网络连接失败；编辑仍保留在当前窗口",
+                    ? "网络连接失败，浏览位置与选择仍保留在当前窗口"
+                    : "网络连接失败，编辑仍保留在当前窗口",
                 ),
           );
         }
-        throw e;
+        throw failure;
       }
     };
     running.current = run();
@@ -172,12 +184,13 @@ export function useStudy(initial: Research) {
   const edit = useCallback((patch: Partial<Draft>) => {
     desired.current = { ...desired.current, ...patch };
     setDraft(desired.current);
-    setStatus("待保存");
+    setStatus(pending.current?.conflict ? "保存失败" : "待保存");
   }, []);
   const saveContext = useCallback((value: ViewState) => {
     if (!equal(desiredView.current, value)) {
       desiredView.current = value;
       setContext(value);
+      if (pending.current?.conflict) return;
       setStatus(
         !equal(desired.current, content(base.current))
           ? "待保存"

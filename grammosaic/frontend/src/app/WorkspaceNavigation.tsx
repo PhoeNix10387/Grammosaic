@@ -1,3 +1,4 @@
+import { studyHeading } from "../shared/studyHeading";
 import { Wordmark } from "./Wordmark";
 import { useState, type DragEventHandler, type ReactNode, type RefObject } from "react";
 import { Icon } from "../shared/Icon";
@@ -24,6 +25,7 @@ type Props = {
   assistantOpen: boolean;
   onAssistant: (open: boolean) => void;
   onRecall?: () => void;
+  progress?: ReactNode;
   onReply?: () => void;
   onResult?: () => void;
   returnReport?: { title: string; open: () => void };
@@ -32,6 +34,7 @@ type Props = {
   following: boolean;
   onFollow: () => void;
   statusRef: RefObject<HTMLDivElement | null>;
+  graphToolbarRef?: (host: HTMLDivElement | null) => void;
   layout?: ReactNode;
 };
 
@@ -41,9 +44,8 @@ export function WorkspaceNavigation(props: Props) {
   const dismissNarrowDirectory = () => {
     if (window.innerWidth < 960) setExpanded(false);
   };
-  const activeTitle = pages.find(page => page.id === active)?.title ?? "研究总览";
+  const activeTitle = pages.find(page => page.id === active)?.title ?? "研究图";
   const heading = focused ? activeTitle : title;
-  const firstSentence = heading.match(/^.{6,36}?(?=[。？！!?\n])/u)?.[0];
   const focusLabel = focused ? "退出沉浸" : "专注画布";
   const select = (id: string) => {
     props.onSelect(id);
@@ -57,9 +59,11 @@ export function WorkspaceNavigation(props: Props) {
       </button>
       <div className="study-heading" title={heading}>
         {focused && <Icon name="expand" size={16}/>}
-        <span aria-label={heading}>{heading.length > 40 && firstSentence ? firstSentence : heading}</span>
+        <span aria-label={heading}>{studyHeading(heading)}</span>
       </div>
+      {props.graphToolbarRef && <div className="study-graph-tools" ref={props.graphToolbarRef}/>}
       <div className="study-work-status" ref={props.statusRef} />
+      {props.progress}
       {props.returnReport && <button type="button" className="study-tool study-reply"
         aria-label="返回报告" title={"返回报告 · " + props.returnReport.title} onClick={props.returnReport.open}>
         <Icon name="arrow-left" size={16}/><span>返回报告</span>
@@ -109,10 +113,10 @@ export function WorkspaceNavigation(props: Props) {
         <Icon name="panel-left" size={18}/><span>研究目录</span>
       </button>
       <div className="study-index">
-        <button id="workspace-overview" className="sidebar-button" aria-label="研究总览"
+        <button id="workspace-overview" className="sidebar-button" aria-label="研究图"
           aria-current={active === "overview" ? "page" : undefined}
-          title="研究总览" onClick={() => select("overview")}>
-          <Icon name="overview" size={18}/><span>总览</span>
+          title="研究图" onClick={() => select("overview")}>
+          <Icon name="overview" size={18}/><span>研究图</span>
         </button>
         <button id="workspace-materials-toggle" className="sidebar-button"
           aria-label={materialsOpen ? "收起材料架" : "打开材料架"} title="材料架"
@@ -136,9 +140,9 @@ export function WorkspaceNavigation(props: Props) {
           </nav>}
         <span className="sidebar-divider" />
         <button id="workspace-history-toggle" className="sidebar-button"
-          aria-label="研究历程" title="研究历程" aria-controls="workspace-panel-overview"
+          aria-label="研究记录" title="研究记录" aria-controls="workspace-panel-history"
           aria-haspopup="dialog" aria-expanded={props.historyOpen} onClick={props.onHistory}>
-          <Icon name="history" size={18}/><span>历程</span>
+          <Icon name="history" size={18}/><span>{expanded ? "研究记录" : "记录"}</span>
         </button>
         <button className="sidebar-button" aria-label="打开研究报告" title="研究报告"
           aria-haspopup="dialog" aria-expanded={props.reportOpen} onClick={props.onReport}>

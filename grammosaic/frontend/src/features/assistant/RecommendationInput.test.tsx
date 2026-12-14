@@ -43,6 +43,7 @@ const alternative: NextStep = {
 };
 const primary: NextStep = {
   title: "检查所选语言的资料覆盖",
+  consequence: "如果多数语言缺乏记录，就先缩小比较范围。",
   reason: "确认两个对象是否有共同资料。",
   message: "请先检查这些语言的资料覆盖。",
   references: [selected],
@@ -91,11 +92,17 @@ const send = vi.fn(),
 
 function View({
   tasks = [first],
+  inquiryAtSend,
+  reading = focus,
+  onOpenDirection,
   initialPrompt = "",
   initialReferences = [],
   delegated = false,
 }: {
   tasks?: Task[];
+  inquiryAtSend?: string;
+  reading?: ResearchObjectReference | null;
+  onOpenDirection?: (id: string) => void;
   initialPrompt?: string;
   initialReferences?: ResearchObjectReference[];
   delegated?: boolean;
@@ -119,6 +126,8 @@ function View({
   const assistant = (
     <Assistant
       study={currentStudy}
+      inquiryAtSend={inquiryAtSend}
+      onOpenDirection={onOpenDirection}
       assistance={
         { tasks, send, command, busy: false } as unknown as Assistance
       }
@@ -137,7 +146,7 @@ function View({
   );
   return (
     <ModalAssistantProvider assistant={assistant}>
-      <AssistantHome reference={focus} />
+      <AssistantHome reference={reading} />
       <button onClick={() => setModal(true)}>打开材料窗口</button>
       {modal && (
         <Modal
@@ -251,10 +260,12 @@ it.each([false, true])("handles a pending question with blocking=%s alongside a 
 });
 
 it("fills one editable composer with the exact object selection and sends only the edited text", async () => {
-  render(<View />);
+  render(<View inquiryAtSend="different-path" />);
   const recommendation = screen.getByRole("region", { name: "下一步建议" });
   expect(within(recommendation).getAllByRole("listitem")).toHaveLength(2);
   expect(within(recommendation).getByText(primary.reason)).toBeTruthy();
+  expect(within(recommendation).getByText(primary.consequence!)).toBeTruthy();
+  expect(within(recommendation).getByText("点击填入，可再修改")).toBeTruthy();
   expect(within(recommendation).getByText(primary.title)).toBeTruthy();
   expect(message().value).toBe("");
   select(primary);
@@ -452,4 +463,46 @@ it("shows a continuing full delegation's next step as progress without a confirm
   expect(message().value).toBe("");
   expect(send).not.toHaveBeenCalled();
   expect(command).not.toHaveBeenCalled();
+});
+
+it("locates the question of the displayed reply without sending, and preserves a manual choice on send", async () => {
+  const open = vi.fn();
+  const direction = { id: "branch", version: 2, text: "哪种人称对立发生变化？" };
+  render(<View tasks={[{ ...first, result: { ...first.result!, direction } }]}
+    reading={null} onOpenDirection={open} inquiryAtSend="other-question" />);
+  fireEvent.click(screen.getByRole("button", { name: direction.text }));
+  expect(open).toHaveBeenCalledWith(direction.id);
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.change(message(), { target: { value: "只谈样本。" } });
+  sendMessage();
+  await waitFor(() => expect(send).toHaveBeenCalledWith("只谈样本。",
+    expect.objectContaining({ inquiry_id: "other-question" })));
+});
+
+it.each([false, true])("uses only the visible reading over a graph selection (modal: %s)", async (modal) => {
+  render(<View inquiryAtSend="hidden-question" />);
+  if (modal) fireEvent.click(screen.getByRole("button", { name: "打开材料窗口" }));
+  fireEvent.change(message(), { target: { value: "这份报告呢？" } });
+  sendMessage();
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  const [, request] = send.mock.calls[0];
+  expect(request).not.toHaveProperty("inquiry_id");
+  expect(request).toMatchObject({
+    viewing: modal ? { kind: "report", report_id: "modal-focus" } : focus,
+  });
+});
+
+it.each([
+  ["message", "所选消息"],
+  ["record", "所选记录原文"],
+] as const)("identifies the selected %s and passes the exact source without the underlying graph", async (kind, label) => {
+  const reading = { kind: "activity", source: { kind, id: "263" } } as const;
+  render(<View reading={reading} inquiryAtSend="hidden-question" />);
+  expect(await screen.findByText(label)).toBeTruthy();
+  fireEvent.change(message(), { target: { value: "就看这条。" } });
+  sendMessage();
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  const [, request] = send.mock.calls[0];
+  expect(request).not.toHaveProperty("inquiry_id");
+  expect(request).toMatchObject({ viewing: reading, references: [] });
 });

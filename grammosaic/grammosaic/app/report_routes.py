@@ -6,7 +6,13 @@ from fastapi import Depends
 
 from grammosaic.app.accounts.types import User
 from grammosaic.app.report_contracts import ReportPreview, ReportRequest, ReportSummary
-from grammosaic.app.reports import generate_report, list_reports, read_report_preview
+from grammosaic.app.report_judgments import ReportJudgmentUpdate
+from grammosaic.app.reports import (
+    generate_report,
+    list_reports,
+    read_report_preview,
+    read_report_updates,
+)
 
 
 def install_routes(app, researches, relationships, user):
@@ -23,3 +29,10 @@ def install_routes(app, researches, relationships, user):
     @app.get("/api/researches/{research_id}/reports/{report_id}", response_model=ReportPreview)
     def saved_report(research_id: str, report_id: str, current: CurrentUser):
         return read_report_preview(researches, current.id, research_id, report_id)
+
+    @app.get(
+        "/api/researches/{research_id}/reports/{report_id}/judgments",
+        response_model=dict[str, ReportJudgmentUpdate],
+    )
+    def judgment_updates(research_id: str, report_id: str, current: CurrentUser):
+        return read_report_updates(researches, current.id, research_id, report_id)

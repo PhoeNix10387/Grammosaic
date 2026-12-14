@@ -6,6 +6,7 @@ from pydantic import Field
 
 from grammosaic.platform.contracts import Model
 from grammosaic.research.claims import Claim
+from grammosaic.research.judgment_state import QuestionUse, ReviewCause
 from grammosaic.research.key_comparisons import ResolvedKeyComparison
 from grammosaic.research.memory_contracts import (
     JudgmentCheck,
@@ -36,6 +37,8 @@ class ResearchFinding(Model):
     created_at: str
     claim: Claim
     status: Literal["active", "needs_review"]
+    question_uses: list[QuestionUse] = Field(default_factory=list, exclude_if=lambda uses: not uses)
+    fact_checks: list[ReviewCause] = Field(default_factory=list, exclude_if=lambda uses: not uses)
     corrected: bool = False
     origin: ChoiceOrigin | None = None
     supersedes: str | None = None
@@ -113,11 +116,14 @@ def project_findings(records, matches, target_kind):
                 claim=Claim(
                     text=entry.content or entry.text,
                     basis=entry.basis or "unknown",
+                    scope_basis=entry.scope_basis,
                     evidence_refs=entry.evidence_refs,
                     qualification=entry.qualification or "",
-                    citation_status="unresolved" if entry.status == "needs_review" else "resolved",
+                    citation_status="unresolved" if record_reading(entry) == "pending" else "resolved",
                 ),
-                status=entry.status,
+                status="needs_review" if record_reading(entry) == "pending" else "active",
+                question_uses=entry.question_uses,
+                fact_checks=entry.fact_checks,
                 corrected=entry.action == "correct",
                 origin=entry.origin,
                 supersedes=entry.supersedes,

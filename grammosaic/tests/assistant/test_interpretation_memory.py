@@ -6,15 +6,15 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.app.storage import ArtifactRow, MemoryRow, TaskRow
-from grammosaic.assistant.tasks.interpretation_memory import (
+from grammosaic.research.interpretation_memory import (
     BINDING_FIELDS,
     applicability,
     frozen_binding,
 )
-from grammosaic.assistant.tasks.interpretation_memory import (
+from grammosaic.research.interpretation_memory import (
     interpretation_entries as derive_entries,
 )
-from grammosaic.assistant.tasks.interpretation_memory import (
+from grammosaic.research.interpretation_memory import (
     interpretation_provenance as derive_provenance,
 )
 from grammosaic.assistant.tasks.memory import snapshot
@@ -209,6 +209,7 @@ def saved_task(tools):
 
 def test_nested_claims_and_caveats_keep_all_limits_refs_and_stable_positions():
     original = payload()
+    original["result"]["result_interpretations"][0]["claims"][0]["scope_basis"] = "frozen"
     untouched = deepcopy(original)
     entries = interpretation_entries("T", original, binding())
     descriptors = interpretation_provenance("T", original)
@@ -218,6 +219,7 @@ def test_nested_claims_and_caveats_keep_all_limits_refs_and_stable_positions():
         "task:T:/result/result_interpretations/0/caveats/0",
     ]
     assert entries[0].kind == "suggestion" and entries[1].kind == "open_question"
+    assert [e.scope_basis for e in entries] == ["frozen", "unspecified"]
     assert all(e.status == "active" for e in entries)
     for entry in entries:
         assert all(

@@ -7,8 +7,12 @@ import signal
 from collections import deque
 from uuid import UUID
 
-from grammosaic.platform.deepseek import DeepSeekResponseError
+from grammosaic.platform.codex_web import WebSearch
+from grammosaic.platform.model_requests import ModelResponseError
 
+# One policy for thread creation, resumption and every turn, including retries.
+MODEL = "gpt-6.3-astra"
+REASONING_EFFORT = "high"
 
 _USAGE_FIELDS = {
     "inputTokens": "input_tokens", "cachedInputTokens": "cached_input_tokens",
@@ -16,6 +20,17 @@ _USAGE_FIELDS = {
     "reasoningOutputTokens": "reasoning_output_tokens",
 }
 _RESPONSE_DELTAS = {"item/agentMessage/delta", "item/reasoning/summaryTextDelta"}
+
+
+def cli_permissions(web):
+    """Both CLI transports may use public retrieval, never local execution."""
+    disabled = ("shell_tool", "multi_agent", "plugins", "apps", "image_generation",
+                "view_image", "hooks", "memories")
+    return [
+        *(arg for feature in disabled for arg in ("--disable", feature)),
+        "--enable", "skip_host_skill_discovery", "-c", "project_doc_max_bytes=0",
+        "-c", 'approval_policy="never"', "-c", f'web_search="{web.mode}"',
+    ]
 
 
 def codex_failure_code(error, *, resuming=False):
@@ -53,7 +68,7 @@ def codex_failure_code(error, *, resuming=False):
 
 
 def _failure(error, *, resuming=False):
-    return DeepSeekResponseError("Codex could not complete the requested operation",
+    return ModelResponseError("Codex could not complete the requested operation",
                                  code=codex_failure_code(error, resuming=resuming))
 
 
@@ -62,6 +77,7 @@ class CodexSession:
         self.process = None
         self.thread = None
         self.request_id = 0
+        self.web = WebSearch()
 
     def reset_receipt(self, expected):
         self.receipt = {
@@ -114,16 +130,12 @@ class CodexSession:
             }:
                 early.append(msg)
 
-    async def _start(self, executable, cwd, env, model, expected, prompt, schema, effort, early):
+    async def _start(self, executable, cwd, env, expected, prompt, schema, early):
         reused = self.process is not None
         if not reused:
             cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
-            flags = [arg for feature in ("shell_tool", "multi_agent", "plugins", "apps",
-                     "image_generation", "view_image", "hooks", "memories") for arg in ("--disable", feature)]
             self.process = await asyncio.create_subprocess_exec(
-                executable, "app-server", "--stdio", *flags, "--enable", "skip_host_skill_discovery",
-                "-c", "project_doc_max_bytes=0", "-c", 'web_search="disabled"',
-                "-c", 'approval_policy="never"',
+                executable, "app-server", "--stdio", *cli_permissions(self.web),
                 cwd=cwd, env=env, start_new_session=True, limit=4_000_000,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
@@ -133,18 +145,21 @@ class CodexSession:
                 "capabilities": {"experimentalApi": True},
             })
             await self._send({"method": "initialized"})
-            params = {"model": model, "modelProvider": "openai", "cwd": str(cwd),
+            params = {"model": MODEL, "modelProvider": "openai", "cwd": str(cwd),
+                      "config": {"model_reasoning_effort": REASONING_EFFORT, "web_search": self.web.mode},
                       "sandbox": "read-only", "approvalPolicy": "never"}
             # App-server merges TOML tables, so setting mcp_servers={} would retain
             # personal MCP servers. Disable each configured server before loading a thread.
             config = await self._rpc("config/read", {"cwd": str(cwd), "includeLayers": False})
             servers = config["config"].get("mcp_servers") or {}
             if servers:
-                params["config"] = {"mcp_servers": {name: {"enabled": False} for name in servers}}
+                params["config"]["mcp_servers"] = {name: {"enabled": False} for name in servers}
             if expected:
                 response = await self._rpc("thread/resume", {**params, "threadId": expected, "excludeTurns": True})
             else:
                 response = await self._rpc("thread/start", params)
+            if response.get("model", MODEL) != MODEL:
+                raise ModelResponseError("Codex selected another model", code="model_unavailable")
             self.thread = str(UUID(response["thread"]["id"]))
         if (expected or reused) and self.thread != expected:
             raise _failure("Thread identity mismatch")
@@ -154,16 +169,22 @@ class CodexSession:
         self.receipt.pop("codex_not_sent")
         started = await self._rpc("turn/start", {
             "threadId": self.thread, "input": [{"type": "text", "text": prompt, "text_elements": []}],
-            "effort": effort, "outputSchema": schema,
+            "model": MODEL, "effort": REASONING_EFFORT, "outputSchema": schema,
         }, early=early)
         return started["turn"]["id"]
 
-    async def step(self, executable, cwd, env, model, expected, prompt, schema, effort, timeout=300,
-                   *, on_progress=None):
+    async def step(self, executable, cwd, env, expected, prompt, schema, timeout=300,
+                   *, on_progress=None, web=None):
+        current = web or WebSearch()
+        if self.process is not None and self.web.mode != current.mode:
+            # The setting belongs to the CLI connection. Resume the same thread
+            # with the new permissions, even for a temporary structured-only step.
+            await self.close()
+        self.web = current
         self.reset_receipt(expected)
         early = deque()
         async with asyncio.timeout(timeout):
-            turn = await self._start(executable, cwd, env, model, expected, prompt, schema, effort, early)
+            turn = await self._start(executable, cwd, env, expected, prompt, schema, early)
 
         if on_progress is not None:
             on_progress("accepted")
@@ -231,13 +252,16 @@ class CodexSession:
                 retry_code = None
             if method in ("item/started", "item/completed"):
                 item = p["item"]
-                if item["type"] not in ("userMessage", "reasoning", "contextCompaction", "agentMessage"):
-                    raise _failure("Unexpected native action")
-                if retry_code and item["type"] in {"reasoning", "agentMessage"}:
+                if retry_code and item["type"] in {"reasoning", "agentMessage", "webSearch"}:
                     if on_progress is not None:
                         on_progress("resumed")
                     retry_code = None
-                if method == "item/completed" and item["type"] == "agentMessage":
+                if item["type"] == "webSearch":
+                    self.web.observe(item, done=method == "item/completed")
+                elif item["type"] not in ("userMessage", "reasoning", "contextCompaction", "agentMessage"):
+                    raise _failure("Unexpected native action")
+                elif (method == "item/completed" and item["type"] == "agentMessage"
+                      and item.get("phase") in {None, "final_answer"}):
                     message = item["text"]
             if method == "thread/tokenUsage/updated":
                 total = p["tokenUsage"]["total"]

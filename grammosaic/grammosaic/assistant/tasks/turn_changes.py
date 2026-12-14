@@ -11,6 +11,8 @@ TRACKED = {
     for model in (
         rows.ResearchRecord,
         rows.ResearchActivityRow,
+        rows.InquiryRevisionRow,
+        rows.JudgmentChangeRow,
         rows.RelationshipPlanRow,
         rows.ProposalRecord,
         rows.ReportRow,
@@ -77,7 +79,7 @@ def _delta(before, after, key=None):
             [item for item in before if item not in after],
             [item for item in after if item not in before],
         )
-    identity_field = "name" if key == "artifacts" else "id"
+    identity_field = {"artifacts": "name", "literature": "work_id"}.get(key, "id")
     if (
         key in ENTITY_LISTS
         and all(isinstance(value, list) for value in (before, after))
@@ -170,7 +172,7 @@ def _restore(before, after, current, key=None):
                 result[field] = value
         return result
     if key in ENTITY_LISTS and all(isinstance(value, list) for value in (before, after, current)):
-        identity_field = "name" if key == "artifacts" else "id"
+        identity_field = {"artifacts": "name", "literature": "work_id"}.get(key, "id")
         if not all(
             isinstance(item, dict) and isinstance(item.get(identity_field), str)
             for values in (before, after, current)
@@ -203,20 +205,27 @@ def _restore(before, after, current, key=None):
     return current
 
 
-def restore_changes(session, research, thresholds):
+def restore_changes(session, research, thresholds, resumed=None):
     """Undo affected changes in reverse commit order while preserving later independent fields."""
+    attempts = dict(thresholds)
+    if resumed:
+        attempts[resumed["parent_id"]] = resumed["parent_generation"]
     changes = session.scalars(
         select(rows.TurnChangeRow)
         .where(
             rows.TurnChangeRow.research_id == research.id,
-            rows.TurnChangeRow.task_id.in_(thresholds),
+            rows.TurnChangeRow.task_id.in_(attempts),
         )
         .order_by(rows.TurnChangeRow.id.desc())
     ).all()
     created = set()
     created_artifacts = set()
     for row in changes:
-        if row.generation < thresholds[row.task_id]:
+        if row.generation < attempts[row.task_id]:
+            continue
+        # Continuing after an interruption does not create a new researcher message.
+        # The saved cursor still separates original work from work based on the reply.
+        if resumed and row.task_id == resumed["parent_id"] and row.id <= resumed["through_change"]:
             continue
         change = row.payload
         model = TRACKED[change["table"]]

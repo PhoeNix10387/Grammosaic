@@ -177,3 +177,66 @@ def test_weights_on_real_repeated_languages_do_not_change_membership(foundation_
     })
     other.raise_for_status()
     assert other.json()["summary"]["matched_sample"]["sample_ref"] == ref
+
+
+def test_cited_cell_reopens_same_reading_from_saved_sample_and_attachment(foundation_app):
+    import pytest
+
+    from grammosaic.app.research.discussion_contracts import CommonSampleReference
+    from grammosaic.app.research.discussions import freeze_reference
+    from grammosaic.research.cited_objects import cited_objects
+
+    client, service = foundation_app
+    columns = ["wals:45A", "dplace:EA066"]
+    study, root, owner, _ = setup_study(client, service, columns)
+    result = client.post(root + "/data-connections/read", json={"kind": "coverage", "measurement_ids": columns})
+    ref = result.json()["summary"]["matched_sample"]["sample_ref"]
+    address = dict(sample_ref=ref, column_ids=columns[::-1], weighting="equal_language")
+
+    def get(**kwargs):
+        reply = client.post(root + "/samples/read", json={**address, **kwargs})
+        reply.raise_for_status()
+        return reply.json()
+
+    table = get(view="table")
+    assert table["total_weight"] == 93 and table["count"] == 110
+    cells = table["table"]["cells"]
+    index, original = next((i, c) for i, c in enumerate(cells) if c["members"] > c["weight"] > 0)
+    receipt = {"tool": "exploration.sample", "status": "ok", "data": {"value": table}}
+    target, = cited_objects(receipt, f"/data/value/table/cells/{index}/row_proportion")
+    reading = target.sample_reading
+    assert reading.weighting == "equal_language"
+    assert reading.axes == tuple(columns[::-1]) and reading.cell == (original["row"], original["column"])
+    assert reading.metric == "row_proportion"
+    assert not target.overlaps(target.model_copy(update={
+        "sample_reading": reading.model_copy(update={"weighting": "members"})
+    }))
+    saved = freeze_reference(service, owner, study, CommonSampleReference(
+        sample_ref=ref, sample_reading=reading,
+    ))
+    again, = cited_objects({"tool":"workspace.reference", "data":{"value":saved}})
+    assert again == target
+    cell = saved["value"]["selected_cell"]
+    assert cell["row_total"] == pytest.approx(sum(c["weight"] for c in cells if c["row"] == original["row"]))
+    assert cell["column_total"] == pytest.approx(sum(c["weight"] for c in cells if c["column"] == original["column"]))
+    assert cell["row_proportion"] == pytest.approx(cell["weight"] / cell["row_total"])
+    members = get(view="members", cell=reading.cell, limit=1000)
+    assert len(members["members"]) == original["members"]
+    page = get(view="members", cell=reading.cell, offset=0, limit=1)
+    member, = cited_objects({"tool": "exploration.sample", "data": {"value": page}},
+                            "/data/value/members/0/weight")
+    assert member.sample_reading.member_index == page["member_indices"][0]
+    reread = client.post(root + "/evidence/trace", json=member.model_dump(mode="json"))
+    assert reread.json()["original"]["members"] == page["members"]
+    same, = cited_objects({"tool": "exploration.sample", "data": {"value": page}},
+                          "/data/value/selected_cell/row_proportion")
+    assert same == target
+    assert sum(row["weight"] for row in members["members"]) == pytest.approx(original["weight"])
+    traced = client.post(root + "/evidence/trace", json=target.model_dump(mode="json"))
+    traced.raise_for_status()
+    assert traced.json()["original"]["selected_cell"] == cell
+    for link in traced.json()["inputs"]:
+        assert link["target"]["kind"] == "measurement"
+        source = client.post(root + "/evidence/trace", json=link["target"])
+        source.raise_for_status()
+        assert any(use["target"]["id"] == ref for use in source.json()["uses"])

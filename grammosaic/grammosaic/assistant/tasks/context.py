@@ -34,6 +34,9 @@ def research_content(research):
     from grammosaic.research.reading import current_requirements
 
     result["requirements"] = current_requirements(research.get("requirements", []))
+    from grammosaic.research.bibliography import work_summary
+
+    result["literature"] = [work_summary(work) for work in research.get("literature", [])]
     result["files"] = research.get("files", [])
     return result
 
@@ -553,8 +556,8 @@ def worker_context(ctx, row, request_text, user_request, state, requested_reads)
         },
         **({"selected_recommendation": selected} if selected is not None else {}),
         "activity_context_note": (
-            "Activities organize the scientific path and can span turns. Key records link to "
-            "their originals. Read workbench/history when organizing substantial changes."
+            "Use inquiry.focus for the discussion subject, not for authorization. An edited "
+            "message controls over the original suggestion. Keep proposed directions in next_steps."
         ),
         "memory_refresh_note": (
             "Each record's status, scope and revision links determine its current use. "

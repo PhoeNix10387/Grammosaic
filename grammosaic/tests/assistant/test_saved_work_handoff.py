@@ -539,14 +539,14 @@ def test_stage_delivery_defers_handoff_when_batch_links_to_an_earlier_read(tools
 
 def test_directory_details_are_visible_until_next_decision_and_original_evidence_survives():
     prompt = SessionPrompt({}, [], SimpleNamespace(catalogue=lambda: []))
-    search = {"tool": "web.search", "status": "ok", "result_ref": "E1",
-              "input": {"query": "case"}, "data": {"items": [
-                  {"title": "Grammar", "url": "https://example.org", "snippet": "A search excerpt"}
+    search = {"tool": "literature.keyword", "status": "ok", "result_ref": "E1",
+              "input": {"query": "case"}, "data": {"view": "passage_matches", "items": [
+                  {"title": "Grammar", "source_ref": "E1#/data/items/0", "excerpt": "A search excerpt"}
               ]}}
     original = {"tool": "evidence.result", "status": "ok", "result_ref": "E2",
                 "data": {"value": "Verbatim source passage with a necessary qualification."}}
     prompt.messages("guide", [], [])
-    prompt.extend([native_call("a", "web.search"), native_call("b", "evidence.result")])
+    prompt.extend([native_call("a", "literature.keyword"), native_call("b", "evidence.result")])
     prompt.append_output("a", search)
     prompt.append_output("b", original)
     first = prompt.messages("guide", [], [])
@@ -557,7 +557,7 @@ def test_directory_details_are_visible_until_next_decision_and_original_evidence
     prompt.extend([native_call("next", "evidence.result")])
     retained = tool_outputs(prompt.messages("guide", [], []))
     assert retained["a"]["input"] == search["input"]
-    assert retained["a"]["data"]["items"] == [{"title": "Grammar", "url": "https://example.org"}]
+    assert retained["a"]["data"]["items"] == [{"title": "Grammar", "source_ref": "E1#/data/items/0"}]
     assert retained["a"]["result_ref"] == "E1"
     assert retained["b"] == original
     assert prompt.condensed_calls == {"a"}

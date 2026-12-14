@@ -1,3 +1,4 @@
+import { WebReadings } from "../evidence/WebReadings";
 import { samplingTableTitle } from "../../shared/samplingArtifacts";
 import { hasDiscussionReference, hasObjectDetail } from "./DiscussionContext";
 import { formatNumberText } from "../../shared/formatNumberText";
@@ -17,7 +18,9 @@ import {
   userDiscussionMessage,
 } from "./discussionMessages";
 import { Icon } from "../../shared/Icon";
+import { WebSearchPermission } from "../../shared/WebSearchPermission";
 import { activeTask, deliveredAnswerText } from "./taskState";
+import { TraceButton } from "../evidence/EvidenceReader";
 import type { Task } from "./taskState";
 import {
   AssistantActivity,
@@ -43,7 +46,7 @@ import { ResearchActions } from "./ResearchActions";
 import { AssistantDetail, DiscussionContext } from "./DiscussionContext";
 import type { RelationshipJob } from "../../shared/api/relationships";
 import { AssistantSources } from "./AssistantSources";
-import { AssistantMessageEditor } from "./AssistantMessageEditor";
+import { AssistantMessageEditor, UnsentRevision } from "./AssistantMessageEditor";
 import type {
   EvidenceNavigation,
   ReadingPosition,
@@ -75,6 +78,7 @@ function appendReferences(existing: ResearchObjectReference[], additions: Resear
 
 export function Assistant({
   study,
+  webSearchAvailable,
   assistance,
   openCard,
   openSource,
@@ -96,6 +100,8 @@ export function Assistant({
   codeRuns = [],
   removeReference,
   clearReferences,
+  inquiryAtSend,
+  onOpenDirection,
   recommendationDraft,
   setRecommendationDraft,
   newDiscussion = false,
@@ -119,6 +125,7 @@ export function Assistant({
   embeddedHeader?: boolean;
   expanded?: boolean;
   study: Study;
+  webSearchAvailable?: boolean;
   variableNames?: Record<string, string>;
   activityNames?: Record<string, string>;
   requestedTask?: { id: string; questionId?: string };
@@ -134,6 +141,8 @@ export function Assistant({
   codeRuns?: CodeRunSummary[];
   removeReference?: (index: number) => void;
   clearReferences?: () => void;
+  inquiryAtSend?: string;
+  onOpenDirection?: (id: string) => void;
   recommendationDraft?: RecommendationDraft | null;
   setRecommendationDraft?: (draft: RecommendationDraft | null) => void;
   newDiscussion?: boolean;
@@ -422,7 +431,10 @@ export function Assistant({
     text: string;
     references: ResearchObjectReference[];
   }>();
+  useLayoutEffect(() => setMessageEdit(undefined), [study.server.id]);
   const editingMessage = messageEdit && editableMessage?.event_id === messageEdit.event_id;
+  const unsentRevision = messageEdit && !editingMessage && !busy && !assistance.loadingTasks &&
+    !tasks.some(item => "editable_message" in item && item.editable_message?.event_id === messageEdit.event_id);
   const [questionWhileEditing, setQuestionWhileEditing] = useState(false);
   useLayoutEffect(() => {
     if (!editingMessage) setQuestionWhileEditing(false);
@@ -514,6 +526,8 @@ export function Assistant({
     try {
       const result = await assistance.send(outgoingText, {
         references: submittedReferences,
+        ...(!inModal && !discussionReference && !separateDiscussion && !recommendationDraft && inquiryAtSend
+          ? { inquiry_id: inquiryAtSend } : {}),
         ...(!quotation && discussionReference ? {viewing: discussionReference} : {}),
         parentTaskId: discussionOrigin ?? (newDiscussion
           ? null
@@ -600,6 +614,10 @@ export function Assistant({
     if (attachment.intent === "ask") {
       setReplyQuestionId(undefined);
       const [first] = attachment.references;
+      if (first?.kind === "activity" && first.source?.kind === "message" && attachment.selectionLabel) {
+        const label = attachment.selectionLabel;
+        setDraftLabels((prev) => new Map(prev).set(researchReferenceKey(first), label));
+      }
       if (first?.kind === "code" && first.row_indices?.length && attachment.selectionLabel) {
         // The workspace clones and deduplicates attachments. Key the display
         // label by its saved source and rows, outside the submission payload.
@@ -635,6 +653,10 @@ export function Assistant({
     (question) => question.question === result?.question,
   );
   const answerText = deliveredAnswerText(task, activity.events);
+  const findings = result?.claims?.filter((c) => c.basis !== "operation");
+  const showActivity = task && showAssistantActivity(
+    task, activity.events, answerText, activity.error, assistance.connectionError,
+  );
   const interrupted = task?.interrupted_work;
   const linkedTask = interrupted && tasks.find((item) =>
     item.id === interrupted.task_id && item.research_id === task?.research_id,
@@ -666,8 +688,13 @@ export function Assistant({
     if (!value.artifact_name) return run?.title ?? "代码运行";
     return title || (value.artifact_name.endsWith(".view.json") ? "研究图形" : value.artifact_name);
   };
-  const referenceLabel = (value: ResearchObjectReference) =>
-    value.kind === "material"
+  const referenceLabel = (value: ResearchObjectReference) => {
+    if (value.kind === "activity") {
+      if (value.source?.kind === "message") return "所选消息";
+      if (value.source?.kind === "record") return "所选记录原文";
+      return value.activity_id ? activityNames[value.activity_id] || "研究活动" : "研究记录";
+    }
+    return value.kind === "material"
       ? (study.server.materials?.find((item) => item.id === value.material_id)
           ?.name ?? "研究材料")
       : value.kind === "variable"
@@ -713,8 +740,8 @@ export function Assistant({
                         transform: "加工前后",
                         trial: "试验材料与加工草稿",
                         research_path: "研究图",
-                        activity: value.kind === "activity" && value.activity_id ? activityNames[value.activity_id] || "研究活动" : "研究历程",
                       }[value.kind];
+  };
   return (
     <section
       className="assistant-panel"
@@ -786,6 +813,10 @@ export function Assistant({
             onOpenDelivery={onOpenDelivery}
           />
         ))}
+        {unsentRevision && (
+          <UnsentRevision draft={messageEdit} referenceLabel={referenceLabel}
+            onDismiss={() => setMessageEdit(undefined)} />
+        )}
         {task && userMessage && originalQuestion ? (
           <>
             <div className="assistant-message assistant-current-message">
@@ -818,14 +849,14 @@ export function Assistant({
                 editButtonRef={editButtonRef}
                 text={editableMessage?.text ?? userMessage.text}
                 onDiscuss={(excerpt) => discussMessage(originalQuestion.source, excerpt, editableMessage?.references ?? userMessage.references)}
-                onEdit={editableMessage && assistance.replaceMessage
+                onEdit={!messageEdit && editableMessage && assistance.replaceMessage
                   ? () => setMessageEdit(editableMessage)
                   : undefined}
               />
               </>}
             </div>
             {!editingMessage && <>
-            {showAssistantActivity(task, activity.events, answerText, activity.error, assistance.connectionError) && (
+            {showActivity && (
               <AssistantActivity
                 task={task}
                 events={activity.events}
@@ -845,7 +876,7 @@ export function Assistant({
             )}
             {task.status === "running" && pages}
             {savedOnFailure && <p className="assistant-task-error">{savedOnFailure}</p>}
-            {task.status === "stopped" && <AssistantWebSources events={activity.events} />}
+            {!answerText && <AssistantWebSources events={activity.events} />}
             {interimEvents.length > 0 && (
               <AssistantMessages
                 events={interimEvents}
@@ -853,9 +884,25 @@ export function Assistant({
                 onDiscuss={(text) => discussMessage(task, text, taskMessageReferences(task))}
               />
             )}
+            {result?.direction && onOpenDirection && (
+              <button type="button" className="assistant-direction" title="在研究图中定位这个问题"
+                onClick={() => onOpenDirection(result.direction!.id)}>
+                <Icon name="locate" size={15} />
+                <span>{result.direction.text}</span>
+                <Icon name="arrow-right" size={15} />
+              </button>
+            )}
+            {result?.direction_notice && <p role="status" className="direction-notice">{result.direction_notice}</p>}
             {answerText && (
               <div className="assistant-answer assistant-message">
                 <ResearchMarkdown text={answerText} task={task} onOpenDelivery={onOpenDelivery} />
+                {(/https?:\/\//i.test(answerText) || result?.claims?.some(c => c.basis === "source")) && <WebReadings
+                  research={study.server.id} literature={study.server.literature}
+                  task={task.id} text={answerText}
+                  citations={result?.claims?.flatMap(c => c.evidence_refs)}
+                />}
+                {(task.has_citations || Object.keys(task.reply_links ?? {}).length > 0) &&
+                  <TraceButton research={study.server.id} target={{kind: "task", id:task.id}} label="查看答复依据" />}
                 <AssistantMessageActions
                   key={`${task.id}:${task.generation}:answer`}
                   text={answerText}
@@ -888,7 +935,15 @@ export function Assistant({
                 />
                 </div>
               )}
-            {result?.claims?.map((c, i) => (
+            {findings?.length && answerText && result?.direction ? (
+              <details className="direction-findings">
+                <summary>查看判断及适用条件</summary>
+                {findings.map((claim, index) => <div key={index} className="assistant-claim">
+                  <ResearchMarkdown text={claim.text} />
+                  {claim.qualification && <small>{formatNumberText(claim.qualification)}</small>}
+                </div>)}
+              </details>
+            ) : findings?.map((c, i) => (
               <div className="assistant-claim" key={i}>
                 <ResearchMarkdown text={c.text} />
                 {c.qualification && (
@@ -897,6 +952,7 @@ export function Assistant({
 
               </div>
             ))}
+            {answerText && <AssistantWebSources completed events={activity.events} />}
             <ResultInterpretations
               onNavigate={onNavigate}
               study={study}
@@ -1214,12 +1270,19 @@ export function Assistant({
             {assistance.error}
           </small>
         )}
-        {!task && assistance.connectionError && (
+        {!showActivity && assistance.connectionError && (
           <small role="status" className="connection-status">
             {assistance.connectionError}
           </small>
         )}
         <div className="compose-actions">
+          <WebSearchPermission enabled={study.server.web_search_enabled} available={webSearchAvailable}
+            locked={!!stopTask || busy || assistance.loadingTasks || !!study.error}
+            saving={study.draft?.web_search_enabled !== study.server.web_search_enabled && !study.error}
+            change={(enabled) => {
+              study.edit({ web_search_enabled: enabled });
+              void study.flush().catch(() => {}); // The workbench owns save errors and retry.
+            }} />
           <small className="compose-shortcut">⌘ / Ctrl ↵</small>
           {stopTask && !workStatusManaged && (
             <button

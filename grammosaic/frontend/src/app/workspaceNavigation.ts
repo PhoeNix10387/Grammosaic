@@ -1,3 +1,4 @@
+import type { Location } from "../features/evidence/EvidenceReader";
 import type { FindingOriginal } from "../features/research-history/ResearchHistoryView";
 import type { ReadingPosition } from "../features/sources/evidenceNavigation";
 import { relationshipApi, type RelationshipJob } from "../shared/api/relationships";
@@ -12,14 +13,21 @@ export type WorkspaceSource = {
 
 export type WorkspaceDestination =
   | { kind: "reading"; position: ReadingPosition }
+  | { kind: "evidence"; target: Location }
+  | { kind: "common_sample"; id: string; sample_reading?: Location["sample_reading"] }
   | { kind: "task"; id: string; questionId?: string }
   | { kind: "source"; source: WorkspaceSource }
   | { kind: "job"; id: string; resultId?: string | null }
   | { kind: "result"; original: Extract<FindingOriginal, { kind: "result" }>; preferJob?: boolean }
-  | { kind: "analysis" | "plan" | "report" | "common_sample" | "material" | "preparation" | "comparison_group"; id: string };
+  | { kind: "analysis" | "plan" | "report" | "material" | "preparation" | "comparison_group"; id: string };
 
 export function pathDestination(target: PathTarget): WorkspaceDestination {
   switch (target.kind) {
+    case "evidence":
+      if (!target.location) throw new Error("没有找到原件位置。");
+      return { kind: "evidence", target: target.location };
+    case "common_sample":
+      return {kind: target.kind, id: target.id, ...(target.sample_reading && { sample_reading: target.sample_reading })};
     case "code":
       return codeDestination(target.id, target.artifact_name, target.selection_ids, target.row_indices);
     case "visualization":
@@ -47,7 +55,7 @@ export function nodeDestination(node: PathNode): WorkspaceDestination | undefine
 }
 
 export function originalDestination(original: FindingOriginal): WorkspaceDestination {
-  if (original.kind === "common_sample") return original;
+  if (original.kind === "common_sample" || original.kind === "evidence") return original;
   if (original.kind === "visualization") return pathDestination({
     kind: original.kind, id: original.id, visualization_reading: original.reading,
   });

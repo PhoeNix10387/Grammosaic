@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from grammosaic.app.storage import (
     CodeRunRow,
+    CommonSampleRow,
     PreparationRow,
     RelationshipJobRow,
     RelationshipResultRow,
@@ -58,6 +59,18 @@ class _FrozenReads:
         self.jobs = {}
         self.results = {}
         self.code_files = {}
+        self.samples = {}
+
+    def sample(self, identity):
+        ref = identity.removesuffix("/exact_glottocode")
+        if ref not in self.samples:
+            columns = self.session.scalar(
+                select(CommonSampleRow.basis["columns"]).where(
+                    CommonSampleRow.research_id == self.research_id, CommonSampleRow.ref == ref
+                )
+            )
+            self.samples[ref] = [c["adoption"] for c in (columns or {}).values() if c.get("adoption")]
+        return self.samples[ref]
 
     @cached_property
     def store(self):
@@ -129,6 +142,16 @@ class _FrozenReads:
                 self.results[identity] = run_id
         return self.results.get(identity)
 
+    @staticmethod
+    def _run_query():
+        return select(
+            CodeRunRow.id,
+            CodeRunRow.payload["resolved_files"].label("resolved_files"),
+            CodeRunRow.payload["science_choices"].label("science_choices"),
+            CodeRunRow.payload["status"].as_string().label("status"),
+            CodeRunRow.payload["artifacts"].label("artifacts"),
+        )
+
     def preload_completed_code(self, entries):
         """Look up only the finished runs cited by findings in this projection."""
         identities = set()
@@ -136,37 +159,36 @@ class _FrozenReads:
             kind = entry.get("record_type") if isinstance(entry, dict) else entry.record_type
             if kind != "finding":
                 continue
-            targets = entry.get("targets", []) if isinstance(entry, dict) else entry.targets
+            targets = ((entry.get("evidence_objects") or entry.get("cited_locations") or [])
+                       if isinstance(entry, dict) else entry.evidence_objects)
             for target in targets:
                 target = _dict(target)
                 if target.get("kind") == "code" and target.get("id"):
                     identities.add(target["id"])
         if len(identities) < 2:
             return
-        for identity, files in self.session.execute(
-            select(CodeRunRow.id, CodeRunRow.payload["resolved_files"]).where(
+        for row in self.session.execute(
+            self._run_query().where(
                 CodeRunRow.research_id == self.research_id,
                 CodeRunRow.id.in_(identities),
                 CodeRunRow.payload["status"].as_string() == "succeeded",
             )
-        ):
-            self.code_files[identity] = files or ()
+        ).mappings():
+            self.code_files[row["id"]] = row
 
-    def code(self, identity):
-        if identity in self.code_files:
-            return self.code_files[identity]
-        row = self.session.execute(
-            select(
-                CodeRunRow.payload["resolved_files"],
-                CodeRunRow.payload["status"].as_string(),
-            ).where(CodeRunRow.id == identity, CodeRunRow.research_id == self.research_id)
-        ).first()
+    def code(self, identity, output):
+        from grammosaic.research.code_basis import declarations, used_files
+
+        row = self.code_files.get(identity)
         if row is None:
-            return ()
-        files = row[0] or ()
-        if row[1] == "succeeded":
-            self.code_files[identity] = files
-        return files
+            row = self.session.execute(self._run_query().where(
+                CodeRunRow.id == identity, CodeRunRow.research_id == self.research_id
+            )).mappings().first()
+            if not row:
+                return ()
+            if row["status"] == "succeeded":
+                self.code_files[identity] = row
+        return used_files(row["resolved_files"] or (), declarations(row), output)
 
 
 def resolve_material_dependencies(session, research, entry):
@@ -176,6 +198,10 @@ def resolve_material_dependencies(session, research, entry):
 
 def _resolve_material_dependencies(reads, entry):
     result = _validate_dependencies(entry.get("material_dependencies", []), reads.adoption)
+    # The original execution remains inspectable. Only explicit dependencies may
+    # add live conditions to an otherwise historical statement.
+    if entry.get("scope_basis") == "frozen":
+        return result
     seen = {(d["adoption"]["id"], d["adoption"]["digest"]) for d in result}
     inferred = {}
     visited = set()
@@ -216,11 +242,17 @@ def _resolve_material_dependencies(reads, entry):
         if row[2]:
             preparation(row[2])
 
-    def target(kind, identity, binding=None):
-        if not identity or (kind, identity) in visited:
+    def target(kind, identity, binding=None, output=None):
+        key = (kind, identity, output)
+        if not identity or key in visited:
             return
-        visited.add((kind, identity))
-        if kind == "preparation":
+        visited.add(key)
+        if kind == "common_sample":
+            for reference in reads.sample(identity):
+                add(reference, "判断依赖当前采用的共同样本条件。"
+                    if entry.get("scope_basis") == "current"
+                    else "样本采用条件已变。原读数仍可核对，尚需确认判断是否适用于当前范围。")
+        elif kind == "preparation":
             preparation(identity)
         elif kind == "result":
             run_id = reads.result(identity)
@@ -229,9 +261,13 @@ def _resolve_material_dependencies(reads, entry):
         elif kind == "job":
             job(identity, binding)
         elif kind == "code":
-            for item in reads.code(identity):
+            for item in reads.code(identity, output):
                 metadata = item.get("provenance", {})
-                if item.get("kind") == "preparation":
+                if item.get("kind") == "artifact":
+                    target("code", metadata.get("run_id"), output=metadata.get("artifact", {}).get("name"))
+                elif item.get("kind") == "common_sample":
+                    target("common_sample", item.get("sample_ref"))
+                elif item.get("kind") == "preparation":
                     target("preparation", metadata.get("source_preparation_id"))
                 elif item.get("kind") == "model_input":
                     target("job", metadata.get("input_job_id"))
@@ -260,11 +296,19 @@ def _resolve_material_dependencies(reads, entry):
             target("job", binding["analysis_input_job"], binding)
     for value in entry.get("targets", []):
         value = _dict(value)
-        target(value["kind"], value["id"])
+        if value["kind"] not in {"code", "common_sample"}:
+            target(value["kind"], value["id"])
+    for source in entry.get("evidence_objects") or entry.get("cited_locations") or ():
+        source = _dict(source)
+        if source["kind"] == "common_sample":
+            target("common_sample", source["id"])
+        elif source["kind"] == "code":
+            target("code", source["id"], output=source.get("artifact_name") or
+                   ("stdout" if source.get("pointer") == "/stdout" else None))
     return result
 
 
-def enrich_dependencies(session, research, entries):
+def enrich_dependencies(session, research, entries, *, live_uses=()):
     """Attach frozen provenance to projected finding dictionaries in place."""
     from grammosaic.research.memory_contracts import MaterialDependency
 
@@ -273,6 +317,8 @@ def enrich_dependencies(session, research, entries):
     for entry in entries:
         value = _dict(entry)
         if value.get("record_type") == "finding":
+            if value.get("id") in live_uses and value.get("scope_basis") == "frozen":
+                value = {**value, "scope_basis": "current"}
             try:
                 dependencies = _resolve_material_dependencies(reads, value)
             except (KeyError, ValueError) as error:

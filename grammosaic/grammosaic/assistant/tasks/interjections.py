@@ -3,12 +3,11 @@
 from typing import Literal
 
 from pydantic import Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from grammosaic.app.research.action_contracts import ActionContext
-from grammosaic.app.storage import ResearchRecord, TaskRow
+from grammosaic.app.storage import EventRow, ResearchRecord, TaskRow, TurnChangeRow
 from grammosaic.platform.contracts import Model
-
 
 InterruptionDisposition = Literal["continue", "fulfilled", "superseded", "stopped"]
 
@@ -87,6 +86,7 @@ def remaining_work(session, research_id, link):
 
 def resolve(store, session, question, disposition):
     """Apply a saved follow-up decision once, under the writer lock."""
+    from grammosaic.app.research.user_messages import bound_user_message
     from grammosaic.assistant.tasks.session import preserve_user_request
     from grammosaic.research import background_work
     from grammosaic.research.delegations import put
@@ -101,16 +101,16 @@ def resolve(store, session, question, disposition):
     waiting_on_background = original.status == "succeeded"
     fulfilled = disposition == "fulfilled"
     research = session.get(ResearchRecord, question.research_id)
-    message_id = original.payload.get("user_message_event_id")
+    message = bound_user_message(session, original)
     for delegation in list(research.payload.get("delegations", [])):
         if delegation["status"] in {"completed", "stopped"}:
             continue
         if not (
             delegation["id"] == original.payload.get("delegation_id")
             or (
-                message_id
+                message
                 and delegation.get("source_task_id") == original.id
-                and delegation.get("message_event_id") == message_id
+                and delegation.get("message_event_id") == message.event_id
             )
         ):
             continue
@@ -165,3 +165,38 @@ def resolve(store, session, question, disposition):
             "question_generation": question.generation,
         },
     )
+
+
+def take_reply(store, research_id, link, question):
+    """Mark exactly when a returning task first consumes an intervening answer."""
+    with store.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        parent = remaining_work(session, research_id, link)
+        reply = session.get(TaskRow, question["id"])
+        if (
+            not parent or parent.status != "running" or not reply
+            or reply.research_id != research_id or reply.payload.get("withdrawn")
+            or reply.generation != question["generation"]
+            or reply.payload.get("interrupted_work") != link
+        ):
+            return None
+        # A later edit keeps the original's earlier operations, including its own question.
+        parent.payload = {
+            **parent.payload,
+            "resumed_after": {
+                "task_id": reply.id,
+                "generation": reply.generation,
+                "parent_generation": parent.generation,
+                "through_event": session.scalar(select(func.max(EventRow.id))),
+                "through_change": session.scalar(select(func.max(TurnChangeRow.id))) or 0,
+            },
+        }
+        result = reply.payload.get("result") or {}
+        value = {
+            "task_id": reply.id,
+            "question": reply.payload["question"],
+            "status": reply.status,
+            "reply": result.get("text") or result.get("question"),
+        }
+        session.commit()
+        return value

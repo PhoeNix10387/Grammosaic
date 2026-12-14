@@ -17,16 +17,19 @@ const groups = [
 export function WorkPageTabs({
   pages,
   active,
+  recentPages,
   onSelect,
   onClose,
 }: {
   pages: WorkPage[];
   active: string;
+  recentPages?: React.RefObject<string[]>;
   onSelect: (id: string) => void;
   onClose: (id: string, fallback: string) => void;
 }) {
   const [menu, setMenu] = useState<string>();
-  const history = useRef<string[]>([]);
+  const localPages = useRef<string[]>([]);
+  const history = recentPages ?? localPages;
   const root = useRef<HTMLElement>(null);
   useEffect(() => {
     const open = new Set(pages.map(page => page.id));

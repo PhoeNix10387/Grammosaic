@@ -8,82 +8,15 @@ import pytest
 
 from grammosaic.app.storage import CodeRunRow
 from grammosaic.errors import ConflictError, InvalidInputError
-from grammosaic.research.code import CodeArtifact, CodeRun, _root, read_run
+from grammosaic.research.code import CodeArtifact, _root, read_run
 from grammosaic.research.code_figures import render_view_svg
-from grammosaic.research.code_views import SaveChart, read_view, save_chart
+from grammosaic.research.code_views import read_view, save_chart
 from grammosaic.research.visual_style import PLOT, category_color
 from grammosaic.research.workspace import now
-from tests.fixtures.workspace import clients, create  # noqa: F401
-
-
-@pytest.fixture
-def saved_csv(clients, request):
-    client, _, _ = clients
-    research = create(client)
-    service = client.app.state.relationships.research
-    owner = client.get("/api/auth/me").json()["id"]
-    raw = getattr(request, "param", b"category,value,group\nB,2,g1\nA,3,g2\n")
-    run = CodeRun(
-        id="saved-synthetic",
-        research_id=research["id"],
-        operation_id="fixture",
-        title="Saved synthetic data",
-        language="python",
-        code="# saved fixture",
-        status="succeeded",
-        created_at=now(),
-        artifacts=[
-            CodeArtifact(
-                name="data.csv",
-                media_type="text/csv",
-                size=len(raw),
-                sha256=hashlib.sha256(raw).hexdigest(),
-                url="/fixture",
-            )
-        ],
-    )
-    path = _root(service, run.id) / "work" / "outputs"
-    path.mkdir(parents=True)
-    (path / "data.csv").write_bytes(raw)
-    with service.database.session() as session:
-        session.add(
-            CodeRunRow(
-                id=run.id,
-                operation_id=run.operation_id,
-                research_id=research["id"],
-                payload=run.model_dump(mode="json"),
-            )
-        )
-        session.commit()
-    return client, service, owner, research["id"], run, raw
-
-
-def command(**patch):
-    return SaveChart(
-        operation_id=patch.pop("operation_id", "author-one"),
-        title="New chart",
-        chart=dict(
-            kind="bar",
-            source=dict(artifact_name="data.csv"),
-            x="category",
-            y="value",
-            category_order=["A", "B"],
-            category_labels={"A": "甲"},
-            group="group",
-            group_order=["g2", "g1"],
-            group_labels={"g2": "第二组"},
-            show_legend=False,
-        ),
-        selections=[
-            dict(
-                id="row-0",
-                label="B",
-                unit="CSV record",
-                sources=[dict(artifact_name="data.csv", row_indices=[0])],
-            )
-        ],
-        **patch,
-    )
+from tests.fixtures.saved_chart import command
+from tests.fixtures.saved_chart import saved_csv as saved_csv
+from tests.fixtures.workspace import clients as clients
+from tests.fixtures.workspace import create
 
 
 def test_independent_chart_immutable_revision_identity_and_http(saved_csv):
@@ -266,8 +199,8 @@ def test_chart_reuses_finding_comparison_with_original_count_sources(saved_csv, 
     view = read_view(service, owner, research, run.id, chart.name)
     assert view.resolved_key_comparisons == [baseline]
     assert baseline.caption == (
-        "Saved sample · Category B · Group g2 0/1 (0.0%) "
-        "− All saved records 1/2 (50.0%) = -50.0 pp"
+        "Saved sample，Category B。Group g2 0/1 (0.0%) "
+        "− All saved records 1/2 (50.0%) = -50.0 个百分点"
     )
     assert baseline.caption in render_view_svg(view)
     assert "resolved_key_comparisons" not in view.original_manifest()
@@ -363,6 +296,25 @@ def test_weighted_finding_preserves_csv_cells_in_chart_and_report(saved_csv, com
         narrative=ReportDraft(title="Weighted evidence", answer={**claim, "comparison_refs": refs}),
     )
     assert result.caption in report.html
+    url = f"/api/researches/{research}/evidence/trace"
+
+    def trace(target):
+        response = client.post(url, json=target)
+        response.raise_for_status()
+        return response.json()
+
+    record_link = {"kind":"record", "id":record.id, "pointer":"/key_comparisons/0"}
+    assert "查看比较依据" in report.html
+    declaration = trace(record_link)
+    assert declaration["original"]["comparisons"] == [result.caption]
+    groups = [link for link in declaration["inputs"] if link["role"] == "bound"]
+    assert [(link["target"]["row_indices"], link["target"]["column"]) for link in groups] == [
+        ([1], "weight"), ([1], "total"), ([0], "weight"), ([0], "total")
+    ]
+    assert all(link["detail"] == comparison["weighting"] for link in groups)
+    raw = trace(groups[-1]["target"])
+    assert raw["original"]["table"]["rows"][0][-1] == "45.25"
+    assert any(use["target"]["id"] == record.id for use in raw["uses"])
     assert "+32.7 个百分点" in result.caption and comparison["weighting"] in result.caption
     data = re.search(r'download="cited-data.csv" href="[^"]*base64,([^"]+)', report.html)[1]
     cells = list(csv.DictReader(StringIO(base64.b64decode(data).decode())))
@@ -1126,7 +1078,8 @@ def test_chart_values_cover_only_encoding_and_never_sample_a_large_chart():
 
 def test_attached_mark_and_its_original_rows_survive_correction_and_report(saved_csv):
     from grammosaic.app.report_narrative import report_evidence
-    from grammosaic.app.reports import _cited_judgment_updates
+    from grammosaic.app.report_judgments import ReportCitation, judgment_updates
+    from grammosaic.research.records import read_records
     from grammosaic.app.research.discussions import freeze_reference
     from grammosaic.app.storage import ArtifactRow, TaskRow
     from grammosaic.research.activities import read_source
@@ -1150,19 +1103,27 @@ def test_attached_mark_and_its_original_rows_survive_correction_and_report(saved
         session.commit()
     target, = cited_objects(receipt)
     assert target.selection_ids == ["row-0"]
+    from grammosaic.research.evidence_trace import read_trace
+
+    chart_reading = read_trace(service, owner, study, target)
+    rows = next(link.target for link in chart_reading.inputs if link.role == "bound")
+    assert rows.row_indices == [0]
+    origin = read_trace(service, owner, study, rows)
+    assert origin.original["table"]["rows"] == [["B", "2", "g1"]]
+    assert target in [link.target for link in origin.uses]
     row, = cited_objects(receipt, "/data/value/visual_selection/items/0/sources/0/selection/rows/0/1")
-    assert (row.artifact_name, row.row_indices) == ("data.csv", [0])
+    assert (row.artifact_name, row.row_indices, row.column) == ("data.csv", [0], snapshot["visual_selection"]["items"][0]["sources"][0]["selection"]["columns"][1])
     assert cited_objects(receipt, "/input") == []
     cmd = SaveResearchRecord(operation_id="save-mark", record_type="finding", title="Marked group",
                              summary="An observation", content="Original interpretation", basis="program_fact",
-                             evidence_refs=[ref], targets=[target])
+                             evidence_refs=[ref], targets=[target.model_dump(mode="json")])
     other = target.model_copy(update={"selection_ids": ["row:1"]})
     with pytest.raises(InvalidInputError, match="exact run"):
         save(service, owner, study, cmd.model_copy(update={"targets": [other]}))
     prior = save(service, owner, study, cmd)
     revised = save(service, owner, study, cmd.model_copy(update={
         "action": "correct", "supersedes": prior.id, "operation_id": "correct-mark",
-        "content": "Corrected interpretation", "evidence_refs": [], "targets": [],
+        "content": "Corrected interpretation", "targets": [],
     }))
     assert read(service, owner, study, prior.id).status == "superseded"
     current = read(service, owner, study, revised.id)
@@ -1171,12 +1132,150 @@ def test_attached_mark_and_its_original_rows_survive_correction_and_report(saved
     finding, = read_findings(service, owner, study, run.id, chart.name)
     assert finding.code_targets == [target] and finding.claim.text == "Corrected interpretation"
     observed = {"tool": "research.record.read", "status": "ok", "data": {"value": current.model_dump(mode="json")}}
-    assert report_evidence("result:record#/data/value/content", observed, current.content).workbench_objects == [target]
+    cited = report_evidence("result:record#/data/value/content", observed, current.content).workbench_objects
+    assert [(t.kind, t.id) for t in cited] == [("record", current.id), ("code", run.id)]
+    assert cited[1] == target
     assert report_evidence("result:record#/data/value/id", observed, current.id).workbench_objects == []
     with service.database.session() as session:
-        markup = f'<span data-cited-judgment="{prior.id}"></span>'
-        assert _cited_judgment_updates(session, study, markup) == {
-            prior.id: {"current_id": current.id, "retired": False, "summary": current.summary},
+        entries = read_records(session, service.owned(session, owner, study))
+        old = ReportCitation(claim_path="answer", record_id=prior.id)
+        new = ReportCitation(claim_path="answer", record_id=current.id)
+        note = judgment_updates([old], entries)[old.key]
+        assert (note.current_id, note.retired, note.summary) == (current.id, False, current.summary)
+        assert judgment_updates([new], entries) == {}
+        assert judgment_updates([], entries) == {}
+
+
+@pytest.mark.parametrize("saved_csv", [b"category,value,group\nB,2,g1\nA,2,g2\n"], indirect=True)
+def test_one_mark_in_reply_history_and_published_report_stays_local_on_revision(saved_csv):
+    import html
+    import json
+    import re
+
+    from grammosaic.app.report_narrative import ReportDraft, report_evidence
+    from grammosaic.app.reports import generate_report
+    from grammosaic.app.research.discussions import freeze_reference
+    from grammosaic.app.storage import ArtifactRow, ReportRow, TaskRow
+    from grammosaic.research.cited_objects import cited_objects
+    from grammosaic.research.evidence_trace import read_trace
+    from grammosaic.research.history_reading import activity_work
+    from grammosaic.research.objects import CodeReference, RecordTarget
+    from grammosaic.research.records import SaveResearchRecord, read, save, task_citation_index
+
+    client, service, owner, study, run, _ = saved_csv
+    ctx = service, owner, study
+    first = save_chart(*ctx, run.id, command())
+    revision = save_chart(*ctx, run.id, command(
+        operation_id="second-edition", replaces=dict(run_id=run.id, artifact_name=first.name)
+    ))
+    mark = read_view(*ctx, run.id, first.name).selections[-1].id
+    assert mark != "row-0"
+    artifacts, targets = {}, []
+    for name, selected in [(first.name, "row-0"), (first.name, mark), (revision.name, "row-0")]:
+        address = CodeReference(run_id=run.id, artifact_name=name, selection_ids=[selected])
+        value = freeze_reference(*ctx, address)
+        ref = "result:" + hashlib.sha256(address.model_dump_json().encode()).hexdigest()
+        artifacts[ref] = {
+            "research_id": study, "result_ref": ref, "status": "ok", "tool": "workspace.reference",
+            "data": {"value": value},
         }
-        assert _cited_judgment_updates(session, study, f'<span data-cited-judgment="{current.id}"></span>') == {}
-        assert _cited_judgment_updates(session, study, f'<span data-workbench-object="{chart.name}"></span>') == {}
+        target, = cited_objects(artifacts[ref])
+        targets.append(target)
+    a, b, c = targets
+    assert not a.overlaps(b) and not a.overlaps(c)
+    ref, alternative, _ = artifacts
+    claim = dict(text="The B group has a value of two.", basis="program_fact",
+                 evidence_refs=[ref], qualification="")
+    reply = {"text": claim["text"], "claims": [claim]}
+    with service.database.session() as session:
+        task = TaskRow(id="reply", research_id=study, kind="assistant", status="succeeded",
+                       version=1, generation=1, payload={"result": reply, "created_at":now()})
+        session.add(task)
+        session.flush()
+        for key, obj in artifacts.items():
+            session.add(ArtifactRow(task_id=task.id, ref=key, payload=obj))
+        session.flush()
+        task.payload = {**task.payload, **task_citation_index(session, study, task.id, reply)}
+        session.commit()
+    finding = SaveResearchRecord(
+        operation_id="first-claim", record_type="finding", title="The first interpretation",
+        content="Synthetic interpretation", summary="Known comparison", basis="program_fact",
+        targets=[a.model_dump(mode="json")], evidence_refs=[ref],
+    )
+    one = save(*ctx, finding)
+    two = save(*ctx, finding.model_copy(update={"operation_id": "second-claim", "title":"Independent use"}))
+    task_read = read_trace(*ctx, RecordTarget(kind="task", id="reply"))
+    assert [x.target for x in task_read.inputs if x.role == "cited"] == [a]
+    work = activity_work(*ctx).research_path
+    link, = next(f for f in work.findings if f.id == one.id).evidence
+    assert (link.target.id, link.target.artifact_name, link.target.selection_ids) == (a.id, a.artifact_name, a.selection_ids)
+    report = generate_report(
+        service, client.app.state.relationships, owner, study,
+        narrative=ReportDraft(title="Observed groups", answer=claim),
+        evidence=[report_evidence(ref, artifacts[ref], artifacts[ref]["data"])],
+    )
+    key, = re.findall('data-workbench-object="([^"]+)"', report.html)
+    assert RecordTarget.model_validate(json.loads(html.unescape(key))) == a
+
+    def uses(target):
+        return {x.target.id for x in read_trace(*ctx, target).uses if x.role == "cited"}
+
+    assert {one.id, two.id, "reply"} == uses(a)
+    assert uses(b) == uses(c) == set()
+    with service.database.session() as session:
+        row = session.get(ReportRow, report.id)
+        row.payload = {**row.payload, "publication": "published"}
+        session.commit()
+    assert {one.id, two.id, "reply", report.id} == uses(a)
+    corrected = save(*ctx, finding.model_copy(update={
+        "action": "correct", "supersedes": one.id, "operation_id": "replace-first",
+        "targets": [b], "evidence_refs": [alternative],
+    }))
+    assert uses(a) == {two.id, "reply", report.id}
+    assert uses(b) == {corrected.id}
+    assert uses(c) == set()
+    assert read(*ctx, one.id).evidence_objects == read(*ctx, two.id).evidence_objects == [a]
+    assert read(*ctx, corrected.id).evidence_objects == [b]
+    assert read_trace(*ctx, RecordTarget(kind="report", id=report.id)).inputs[0].target == a
+    for obj, expected in [(a, [0]), (b, [1]), (c, [0])]:
+        step = next(x.target for x in read_trace(*ctx, obj).inputs if x.role == "bound")
+        assert step.row_indices == expected
+        assert read_trace(*ctx, step).original["table"]["rows"][0][1] == "2"
+    other = create(client)["id"]
+    assert client.post(f"/api/researches/{other}/evidence/trace", json=a.model_dump()).status_code == 404
+
+
+def test_frozen_mount_and_declared_records_are_different_for_each_output(saved_csv):
+    from grammosaic.research.code import CodeCommand, execute
+    from grammosaic.research.evidence_trace import read_trace
+    from grammosaic.research.objects import RecordTarget
+
+    _, service, owner, research, run, _ = saved_csv
+    ctx = service, owner, research
+    origin = dict(run_id=run.id, artifact_name="data.csv", kind="artifact")
+    command = CodeCommand(
+        title="Two independent products", language="python", operation_id="declared-calculation",
+        files=[dict(name="raw", **origin)],
+        code="""import csv
+from pathlib import Path
+with open('files/raw') as table:
+    first = next(csv.DictReader(table))
+Path('outputs/chosen.csv').write_text('value\\n'+first['value']+'\\n')
+Path('outputs/control.csv').write_text('value\\n3\\n')
+""",
+        science_choices={
+            "estimand": "First recorded value", "sample_selection":"First record only",
+            "weighting":"One unit", "method":"Read value without transformation",
+            "calculation_inputs":[{"name":"raw", "output":"chosen.csv", "row_indices":[0]}],
+        },
+    )
+    result = execute(*ctx, command)
+    assert result.status == "succeeded", result.error
+    selected = RecordTarget(kind="code", id=result.id, artifact_name="chosen.csv")
+    control = selected.model_copy(update={"artifact_name":"control.csv"})
+    source = RecordTarget(kind="code", id=run.id, artifact_name="data.csv", row_indices=[0])
+    assert [(x.role, x.target) for x in read_trace(*ctx, selected).inputs] == [("declared", source)]
+    assert {x.role for x in read_trace(*ctx, control).inputs} == {"available","unknown"}
+    assert [x.target for x in read_trace(*ctx, source).uses if x.role=="declared"] == [selected]
+    other = source.model_copy(update={"row_indices":[1]})
+    assert not any(x.role=="declared" for x in read_trace(*ctx, other).uses)

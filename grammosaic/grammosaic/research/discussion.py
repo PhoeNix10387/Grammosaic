@@ -1,0 +1,383 @@
+"""The subject of a discussion is a versioned question, independent of the selected tab."""
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+from pydantic import Field
+from sqlalchemy import select
+
+from grammosaic.app import storage as db
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.platform.contracts import Model
+from grammosaic.research import inquiry
+from grammosaic.research.claims import reply_findings
+from grammosaic.research.judgment_decisions import append_decision
+from grammosaic.research.judgment_state import QuestionApplication, QuestionAssessment
+
+
+class QuestionLink(Model):
+    id: str
+    version: int
+    text: str  # Caption at delivery. Read current meaning by id, never by matching this string.
+
+
+class FindingUse(Model):
+    action: Literal["apply", "retain", "narrow", "revise", "coexist", "withdraw", "challenge"]
+    finding: str | None = Field(
+        default=None,
+        description=(
+            "Apply needs a finding. Revise and coexist need a distinct finding. Use an existing "
+            "ID or claim:1 for the first report.claims item. Otherwise null. "
+            "Narrow keeps the original finding under the conditions stated in reason."
+        ),
+    )
+    previous: str | None = Field(
+        default=None,
+        description=(
+            "Finding ID under review in the existing question (the parent when branching). "
+            "Use null for apply."
+        ),
+    )
+    reason: inquiry.Statement
+    addressed: list[str] = Field(
+        default_factory=list, description="Only review causes actually resolved."
+    )
+
+
+class DiscussionUpdate(Model):
+    action: Literal["open", "branch", "clarify", "focus"]
+    question_id: str | None = Field(
+        default=None,
+        description=(
+            "Existing question or branch parent. "
+            "Null uses the discussion focus. Open starts independently."
+        ),
+    )
+    text: inquiry.Statement | None = Field(
+        default=None,
+        description=(
+            "The research question for open/branch/clarify "
+            "in the reader's language. Null for focus."
+        ),
+    )
+    clarification: inquiry.Statement | None = Field(
+        default=None,
+        description=(
+            "For an explicit correction of intent: "
+            "explain what changed and what earlier work can still show."
+        ),
+    )
+    analysis: inquiry.AnalysisUse | None = Field(
+        default=None,
+        description=(
+            "Optional existing analysis and its purpose here. "
+            "Link only actual work. Keep other uses."
+        ),
+    )
+    judgments: list[FindingUse] = Field(
+        default_factory=list,
+        description=(
+            "Apply to the resulting question. Reassess existing uses in question_id only. "
+            "Omit for ordinary discussion."
+        ),
+    )
+
+
+@dataclass
+class DirectionReceipt:
+    """Outcome of applying individual links in the answer's transaction."""
+
+    notices: list[str] = field(default_factory=list)
+    question_changed: bool = False
+    accepted: list[int] = field(default_factory=list)
+    analysis_error: str | None = None
+    finding_errors: dict[int, str] = field(default_factory=dict)
+    unchanged: dict[int, str] = field(default_factory=dict)
+    claims: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def changed(self):
+        return self.question_changed or bool(self.accepted)
+
+    @property
+    def repairable(self):
+        return bool(self.analysis_error or self.finding_errors)
+
+    def amend(self, update: DiscussionUpdate, index: int, finding: str):
+        """A repaired link cannot take the place of a later accepted use."""
+        if index not in self.finding_errors:
+            return
+        use = update.judgments[index - 1]
+        for accepted in self.accepted:
+            other = update.judgments[accepted - 1]
+            if use.previous and use.previous == other.previous:
+                return
+            if update.action == "branch" and use.action != "apply":
+                continue  # New uses belong to the branch, reassessments to the parent.
+            if other.action == "apply" and (
+                self.claims.get(finding, finding) == self.claims.get(other.finding, other.finding)
+            ):
+                return
+        use.finding = finding
+
+
+def question_at_send(session, research_id, selected, parent):
+    """A selected question is captured on send. Following a reply carries its subject."""
+    question_id = selected
+    if not question_id and parent:
+        link = (parent.payload.get("result") or {}).get("direction") or {}
+        question_id = link.get("id") or parent.payload.get("inquiry_id")
+    if question_id:
+        row = db.InquiryRevisionRow
+        if not session.scalar(
+            select(row.id)
+            .where(
+                row.research_id == research_id,
+                row.subject_id == question_id,
+                row.payload["content"]["kind"].as_string() == "question",
+            )
+            .limit(1)
+        ):
+            raise InvalidInputError("这项研究中没有所选问题。")
+    return question_id
+
+
+def discussion_frame(session, research, task_id, entries):
+    """Compact, refreshable orientation. No duplicate evidence or graph reconstructed from prose."""
+    items = inquiry.current_items(session, research.id)
+    questions = {i.id: i for i in items if i.content.kind == "question"}
+    task = db.TaskRow
+    focus = (
+        session.scalar(
+            select(task.payload["inquiry_id"].as_string()).where(
+                task.id == task_id, task.research_id == research.id
+            )
+        )
+        if task_id
+        else None
+    )
+    if not focus and len(questions) == 1:
+        focus = next(iter(questions))
+    initial = inquiry.initial_interest(session, research.id)
+    reports = list(inquiry.published_reports(session, research.id, entries))
+    if not questions and not reports:
+        if not initial:
+            return {}
+        if task_id and initial.message_event_id and session.scalar(
+            select(db.EventRow.task_id).where(db.EventRow.id == initial.message_event_id)
+        ) == task_id:
+            return {}
+    value = {
+        "original_interest": initial.text if initial else None,
+        "focus": focus,
+        "questions": [
+            {
+                "id": i.id,
+                "version": i.version,
+                "text": i.content.text,
+                **({"clarification": i.clarification} if i.clarification else {}),
+                **({"related": i.content.related_ids} if i.content.related_ids else {}),
+            }
+            for i in questions.values()
+        ],
+    }
+    if reports:
+        value["reports"] = [
+            r.model_dump(include={"id", "title", "passages_to_review"})
+            for r in reports
+            if r.passages_to_review
+            or not focus
+            or not r.judgments
+            or any(j.question_id == focus for j in r.judgments)
+        ]
+    current = questions.get(focus)
+    if current:
+        if current.content.concept_ids:
+            value["concepts"] = [
+                {"name": i.content.name, "definition": i.content.definition}
+                for i in items
+                if i.id in current.content.concept_ids
+            ]
+        if current.content.uses:
+            value["analyses"] = [u.model_dump(exclude_none=True) for u in current.content.uses]
+        row = db.JudgmentChangeRow
+        choice = session.scalar(
+            select(row.payload)
+            .where(
+                row.research_id == research.id,
+                row.payload["decision"]["question_id"].as_string() == focus,
+                row.payload["decision"]["kind"].as_string() == "adopt",
+            )
+            .order_by(row.sequence.desc())
+            .limit(1)
+        )
+        if choice:
+            value["adopted"] = {
+                "condition": choice["decision"]["condition"],
+                "reason": choice["reason"],
+                "by": choice["origin"]["actor"],
+                "decision_id": choice["id"],
+            }
+        findings = [
+            {
+                "id": e.id,
+                "decision_id": u.decision_id,
+                "by": "user" if u.researcher_confirmed else u.origin.actor,
+                "scope": u.scope_basis,
+                **({"scope_limit": u.scope_limit} if u.scope_limit else {}),
+                "status": u.status,
+                "summary": e.summary,
+                **({"basis": e.basis} if e.basis else {}),
+                **({"comparisons": len(e.key_comparisons)} if e.key_comparisons else {}),
+                **({"qualification": e.qualification} if e.qualification else {}),
+                **(
+                    {"review": [{"id": c.id, "reason": c.reason} for c in u.causes]}
+                    if u.causes
+                    else {}
+                ),
+            }
+            for e in entries
+            for u in e.question_uses
+            if u.question_id == focus and u.status != "history"
+        ]
+        if findings:
+            value["findings"] = findings
+    return value
+
+
+def _apply_use(session, study, origin, qid, use, seen, clarified_here, claims):
+    finding = use.finding
+    if finding and finding.startswith("claim:"):
+        if finding not in claims:
+            raise InvalidInputError("答复中没有引用的判断。")
+        finding = claims[finding]
+    if use.action == "apply":
+        if not finding or use.previous or use.addressed:
+            raise InvalidInputError("请选择要用于本问题的判断。")
+        decision = QuestionApplication(kind="apply", question_id=qid, record_id=finding)
+    else:
+        if not use.previous or use.previous not in seen:
+            raise ConflictError("本次未核对该判断在这个问题下的最新状态，已保留原有记录。")
+        decision = QuestionAssessment(
+            kind=use.action,
+            question_id=qid,
+            previous_id=seen[use.previous],
+            record_id=use.previous,
+            resulting_record_id=finding,
+            addressed=use.addressed,
+        )
+    append_decision(session, study, decision, use.reason, origin, clarified_here=clarified_here)
+
+
+def deliver(
+    session, service, task, update: DiscussionUpdate | None, seen, receipt: DirectionReceipt
+):
+    """Only called after checking the live generation, in the transaction saving its answer."""
+    study = session.get(db.ResearchRecord, task.research_id)
+    chosen = task.payload.get("inquiry_id")
+    if update:
+        chosen = update.question_id or seen.get("focus")
+    if not chosen and not update:
+        return None
+    origin = service.choice_origin(session, task)
+    current = {
+        i.id: i for i in inquiry.current_items(session, study.id) if i.content.kind == "question"
+    }
+    old = current.get(chosen)
+    if not update:
+        return QuestionLink(id=old.id, version=old.version, text=old.content.text) if old else None
+    if update.action == "open":
+        old = None
+    elif old is None:
+        raise ConflictError("需要确认这次讨论对应的研究问题。")
+    if old and seen.get("versions", {}).get(old.id) != old.version:
+        raise ConflictError("研究者已修改这个问题，答复中的变更未覆盖新版本。")
+    new = update.action in {"open", "branch"}
+    if update.action != "focus" and not update.text:
+        raise InvalidInputError("问题的表述缺失。")
+    if update.action == "clarify" and (not update.clarification or not origin.message_event_id):
+        raise InvalidInputError("澄清研究意图需要研究者的原话和改变的理由。")
+    if new:
+        content = inquiry.ResearchQuestion(
+            kind="question", text=update.text, related_ids=[old.id] if old else []
+        )
+    else:
+        content = old.content.model_copy(deep=True)
+        if update.action == "clarify":
+            content.text = update.text
+    # A bad pointer to a table must not discard the researcher's change of intent.
+    original = content.model_copy(deep=True)
+    if use := update.analysis:
+        prior = next((u for u in content.uses if u.analysis_id == use.analysis_id), None)
+        if prior:
+            use = use.model_copy(
+                update={
+                    "table": use.table or prior.table,
+                    "role": use.role if "role" in use.model_fields_set else prior.role,
+                }
+            )
+            content.uses[content.uses.index(prior)] = use
+        else:
+            content.uses.append(use)
+
+    def save(question):
+        if not new and question == old.content and update.action != "clarify":
+            return QuestionLink(id=old.id, version=old.version, text=old.content.text)
+        saved = inquiry.append_revision(
+            session,
+            study,
+            inquiry.SaveInquiry(
+                operation_id=f"reply:{task.id}:{task.generation}",
+                subject_id=None if new else old.id,
+                expected_version=0 if new else old.version,
+                content=question,
+                clarification=update.clarification if update.action == "clarify" else None,
+            ),
+            origin,
+        )
+        session.flush()
+        return QuestionLink(id=saved["id"], version=saved["version"], text=question.text)
+
+    try:
+        link = save(content)
+    except (InvalidInputError, NotFoundError) as error:
+        # append_revision validates links before adding the revision to the session.
+        if content == original:
+            raise
+        link = save(original)
+        receipt.analysis_error = str(error)
+        receipt.notices.append("未关联这项分析。" + str(error))
+    receipt.question_changed = new or link.version != old.version
+    if update.judgments:
+        from grammosaic.research.records import touch
+
+        # append_decision checks each link against the state after preceding successful
+        # changes, before inserting it. Storage failures still abort the entire answer.
+        receipt.claims = {
+            f"claim:{i + 1}": f"task:{task.id}:claim:{i}"
+            for i, _ in reply_findings(task.payload.get("result") or {})
+        }
+        clarified_here = f"{link.id}@{link.version}" if update.action == "clarify" else None
+        for index, use in enumerate(update.judgments, start=1):
+            qid = old.id if update.action == "branch" and use.action != "apply" else link.id
+            try:
+                _apply_use(
+                    session, study, origin, qid, use,
+                    seen.get("decisions", {}).get(qid, {}), clarified_here, receipt.claims,
+                )
+                receipt.accepted.append(index)
+            except (ConflictError, InvalidInputError, NotFoundError) as error:
+                scope = "原问题" if qid != link.id else (
+                    "新分支" if update.action == "branch" else "本次答复"
+                )
+                receipt.notices.append(f"未更新{scope}中的第 {index} 项判断。" + str(error))
+                if not isinstance(error, ConflictError) and (
+                    use.action in {"revise", "coexist"}
+                    or (use.action == "apply" and not use.previous and not use.addressed)
+                ):
+                    receipt.finding_errors[index] = str(error)
+                else:
+                    receipt.unchanged[index] = str(error)
+        if receipt.accepted:
+            touch(session, study)
+    return link

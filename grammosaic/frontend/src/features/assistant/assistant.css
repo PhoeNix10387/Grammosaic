@@ -75,15 +75,26 @@
 }
 .assistant-output .research-markdown table {
   overflow-wrap: normal;
+  white-space: normal;
+  font-size: max(14px, .9375em);
+}
+.assistant-output .research-markdown tr > :first-child {
+  min-inline-size: 6.5em;
+  text-align: start;
+}
+.assistant-output .research-markdown tr > :not(:first-child) {
+  min-inline-size: 5.5em;
 }
 .assistant-output .research-markdown :is(th, td) {
   border: 0;
   border-bottom: 1px solid var(--color-border);
-  padding: 6px 9px;
+  padding: 6px;
+  line-height: 1.5;
   vertical-align: baseline;
   font-variant-numeric: tabular-nums;
 }
 .assistant-output .research-markdown th {
+  text-wrap: balance;
   background: var(--color-surface-soft);
   text-align: start;
   white-space: normal;
@@ -507,7 +518,6 @@
   border-radius: 999px;
 }
 .compose-shortcut {
-  margin-right: auto;
   padding-left: 4px;
   color: var(--color-text-secondary);
   font-size: 11px;
@@ -837,6 +847,8 @@
   font-size: inherit;
 }
 .assistant-message-actions {
+  /* Keep the absolute live region inside the scrollable conversation. */
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1004,3 +1016,9 @@
 .workspace-panel-host[data-question="short"] .compose-actions { grid-column: 2; align-self: end; }
 .workspace-panel-host[data-question="short"] .compose-shortcut { display: none; }
 .study-bar .study-reply { background: var(--color-selected-surface); color: var(--color-primary); }
+.assistant-web-sources { overflow-wrap:anywhere; }
+.assistant-web-sources ul { max-height:28vh; overflow:auto; padding:0; margin:0; list-style:none; }
+.assistant-web-sources li { display:flex; gap:10px; justify-content:space-between; align-items:baseline; padding:8px 0; border-top:1px solid var(--color-border); }
+.assistant-web-sources li small { flex:none; }
+.assistant-web-sources a { color:var(--color-primary); text-decoration:none; }
+.assistant-web-sources a:hover { text-decoration:underline; }

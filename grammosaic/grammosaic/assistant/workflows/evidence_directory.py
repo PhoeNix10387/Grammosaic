@@ -236,10 +236,10 @@ def evidence_reading(result, results, *, supplied_matching=None):
             ),
             "read": evidence_read(reference),
         }
-    if name in {"web.search", "web.fetch"}:
-        from grammosaic.app.evidence.references import standalone_web_reading
+    if name == "web.fetch":
+        from grammosaic.app.evidence.references import public_document_reading
 
-        reading = standalone_web_reading(original, pointer)
+        reading = public_document_reading(original, pointer)
         if reading:
             kind, answers = web_reading_purpose(reading)
             return {

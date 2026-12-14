@@ -19,6 +19,12 @@ from grammosaic.app.report_contracts import (
     ReportResearch,
     ReportSummary,
 )
+from grammosaic.app.report_judgments import (
+    ReportCitation,
+    bind_citations,
+    check_current,
+    judgment_updates,
+)
 from grammosaic.app.report_narrative import (
     ReportDraft,
     ReportEvidence,
@@ -26,7 +32,6 @@ from grammosaic.app.report_narrative import (
 )
 from grammosaic.app.report_rendering import render_report
 from grammosaic.app.storage import (
-    ResearchRecord,
     ReceiptRecord,
     RelationshipJobRow,
     RelationshipResultRow,
@@ -39,9 +44,11 @@ from grammosaic.research.memory_contracts import MemoryBinding
 
 def _report_projection(model):
     fields = [field for field in model.model_fields if field != "judgment_updates"]
+    if model is ReportPreview:
+        fields.append("judgment_citations")
     paths = [
         f"$.materials.{field}"
-        if field in {"narrative", "results", "records", "closure_record_id"}
+        if field in {"narrative", "results", "records", "closure_record_id", "judgment_citations"}
         else f"$.{field}"
         for field in fields
     ]
@@ -88,34 +95,28 @@ def read_report(researches, owner, research_id, report_id):
         return ProgressReport.model_validate(row.payload)
 
 
-def _cited_judgment_updates(session, research_id, html, *, record_ids=()):
-    """Annotate the archived text with the present disposition of each cited judgment."""
-    from grammosaic.research.records import read_records
-    from grammosaic.research.memory_contracts import record_reading
-
-    cited = {unescape(i) for i in re.findall(r'data-cited-judgment="([^"]+)"', html)}
-    cited.update(record_ids)
-    if not cited:
+def _report_changes(session, research, citations):
+    """Only locations sealed into this edition can receive a later annotation."""
+    if not citations:
         return {}
-    records = read_records(session, session.get(ResearchRecord, research_id))
-    by_id = {entry.id: entry for entry in records}
-    updates = {}
-    for original in cited:
-        entry = by_id.get(original)
-        visited = set()
-        while entry and entry.superseded_by in by_id and entry.id not in visited:
-            visited.add(entry.id)
-            entry = by_id[entry.superseded_by]
-        if entry is None:
-            continue
-        pending = record_reading(entry) == "pending"
-        if entry.id != original or pending or entry.action == "retire":
-            updates[original] = {
-                "current_id": entry.id, "retired": entry.action == "retire",
-                "summary": entry.summary or entry.content or entry.text,
-                **({"needs_review": True} if pending else {}),
-            }
-    return updates
+    from grammosaic.research.records import read_records
+
+    return judgment_updates(citations, read_records(session, research))
+
+
+def read_report_updates(researches, owner, research_id, report_id):
+    """On return to an open report, recheck only its citations and leave the edition in place."""
+    with researches.database.session() as session:
+        study = researches.owned(session, owner, research_id)
+        row = session.execute(
+            select(ReportRow.payload["materials"]["judgment_citations"]).where(
+                ReportRow.id == report_id, ReportRow.research_id == research_id, visible_report()
+            )
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError("研究中找不到这份报告。")
+        citations = [ReportCitation.model_validate(item) for item in row[0] or []]
+        return _report_changes(session, study, citations)
 
 
 def read_report_preview(
@@ -132,7 +133,7 @@ def read_report_preview(
     model = (ReportReading if include_html else ReportDiscussion) if discussion else ReportPreview
     fields, projection = _report_projection(model)
     with researches.database.session() as session:
-        researches.owned(session, owner, research_id)
+        study = researches.owned(session, owner, research_id)
         query = select(projection).where(
             ReportRow.id == report_id, ReportRow.research_id == research_id
         )
@@ -140,11 +141,11 @@ def read_report_preview(
         if row is None:
             raise NotFoundError("研究中找不到这份报告。")
         value = dict(zip(fields, row, strict=True))
-        value["judgment_updates"] = _cited_judgment_updates(
-            session, research_id, value.get("html") or "",
-            record_ids=(item["id"] for item in value.get("records") or [] if item.get("id")),
-        )
+        locations = value.pop("judgment_citations")
+        citations = [ReportCitation.model_validate(c) for c in locations or []]
+        value["judgment_updates"] = _report_changes(session, study, citations)
         if discussion:
+            value["judgment_citations"] = citations
             for field in ("results", "records"):
                 if value[field] is None:
                     value[field] = []
@@ -186,13 +187,13 @@ def collect_materials(
 
     with researches.database.session() as session:
         record = researches.owned(session, owner, research_id)
-        research = output(record, session=session)
+        research = output(record)
         research["requirements"] = [
             {**item, "record_id": f"requirement:{item['id']}:{item['version']}"}
             for item in research["requirements"]
             if item.get("status", "active") == "active"
         ]
-        records = read_records(session, record)
+        records = read_records(session, record, include_citations=bool(cited_record_ids))
         delegation = None
         delegated_tasks = set()
         if delegation_id is not None:
@@ -404,11 +405,11 @@ def _check_report_sources(materials):
         )
 
 
-def _mandate_closure_limitations(session, current, row, report, delegation_id, closure_record_id):
+def _mandate_closure_limitations(
+    session, current, row, report, delegation_id, closure_record_id, records
+):
     from grammosaic.assistant.tasks.reviewers import require_closure_covered
-    from grammosaic.research.records import read_records
 
-    records = read_records(session, current)
     review = closure_record(records, closure_record_id, complete=True)
     if report.materials.closure_record_id != closure_record_id:
         raise InvalidInputError(
@@ -497,6 +498,7 @@ def publish_saved_report(
     """Publish the exact reviewed edition and, for a mandate, close it in the same transaction."""
     from grammosaic.app.report_publication import require_report_covered
     from grammosaic.research.autoresearch import active_for_task, finalize
+    from grammosaic.research.records import read_records
 
     if task_context is None:
         raise InvalidInputError("Publishing a report requires a durable assistant task.")
@@ -532,12 +534,16 @@ def publish_saved_report(
                 )
 
         _require_latest_draft(session, row)
+        citations = report.materials.judgment_citations
+        if citations or delegation_id is not None:
+            records = read_records(session, current)
+            check_current(citations, records, report_id=report_id)
         _check_report_sources(report.materials)
         _check_report_artifacts(researches, owner, research_id, report.materials, session)
         limitations = []
         if delegation_id is not None:
             limitations = _mandate_closure_limitations(
-                session, current, row, report, delegation_id, closure_record_id
+                session, current, row, report, delegation_id, closure_record_id, records
             )
         limitations.extend(
             require_report_covered(session, current, report_id, task_context=task_context)
@@ -575,7 +581,9 @@ def checked_caption_revision(session, task, report, revision):
     ):
         return None
     original_evidence = (base.payload.get("materials") or {}).get("evidence", [])
-    if original_evidence != [item.model_dump(mode="json") for item in report.materials.evidence]:
+    if (base.payload["materials"].get("judgment_citations", []) != [
+        item.model_dump(mode="json") for item in report.materials.judgment_citations
+    ] or original_evidence != [item.model_dump(mode="json") for item in report.materials.evidence]):
         return None
     captions = rendered_caption_delta(
         base.payload["html"], base.payload["created_at"],
@@ -688,6 +696,9 @@ def generate_report(
             raise ConflictError("研究委托交付需要围绕研究问题撰写报告。")
         if plan_id is not None:
             raise ConflictError("委托报告按整个委托汇集方案，不单独切换方案范围。")
+    cited_record_ids = cited_record_ids | {
+        item.judgment_id for item in evidence or [] if item.judgment_id is not None
+    }
     materials = collect_materials(
         researches,
         relationships,
@@ -696,7 +707,8 @@ def generate_report(
         plan_id,
         delegation_id=delegation_id,
         cited_bindings=cited_bindings,
-        cited_record_ids=cited_record_ids | (narrative.comparison_record_ids() if narrative else set()),
+        cited_record_ids=cited_record_ids
+        | (narrative.judgment_record_ids() if narrative else set()),
         cited_only=bounded,
     )
     # Authored claims belong to this document. Scientific judgments enter shared
@@ -720,6 +732,7 @@ def generate_report(
 
         materials.evidence.extend(cited_method_evidence(narrative))
         report_source_issues(narrative, materials.evidence, annotate=True)
+        materials.judgment_citations = bind_citations(narrative, materials)
         materials.narrative = narrative.model_dump(mode="json")
         materials.code_artifacts = collect_artifacts(
             researches, owner, research_id, narrative, evidence=materials.evidence
@@ -737,6 +750,11 @@ def generate_report(
         session.execute(sql_text("BEGIN IMMEDIATE"))
         record = researches.owned(session, owner, research_id)
         task = researches.check_task(session, research_id, task_context)
+        if materials.judgment_citations or review is not None:
+            from grammosaic.research.records import read_records
+
+            current_records = read_records(session, record)
+            check_current(materials.judgment_citations, current_records)
         _check_report_artifacts(researches, owner, research_id, materials, session)
         if operation_id is not None:
             previous = read_receipt(session, owner, operation_id, receipt_digest)
@@ -752,7 +770,6 @@ def generate_report(
             )
         if delegation_id is not None:
             from grammosaic.research.autoresearch import active_for_task
-            from grammosaic.research.records import read_records
 
             delegation = active_for_task(record, task)
             if delegation is None or delegation["id"] != delegation_id:
@@ -760,7 +777,6 @@ def generate_report(
             if review is not None:
                 # Recheck inside the write transaction: expert correction or stop may
                 # have occurred while the report and figures were being rendered.
-                current_records = read_records(session, record)
                 current_review = closure_record(
                     current_records, closure_record_id, complete=complete
                 )

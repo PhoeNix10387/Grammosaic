@@ -1,13 +1,11 @@
 import asyncio
 import json
-
 from types import SimpleNamespace
 
 from grammosaic.assistant.skills.registry import SkillRegistry
-
 from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 from grammosaic.assistant.workflows.hosted_prompt import HostedPrompt, hosted_conversation
-from grammosaic.platform.deepseek import DeepSeekResponseError
+from grammosaic.platform.model_requests import ModelResponseError
 from tests.fixtures.assistant.advice import driver
 
 
@@ -53,6 +51,56 @@ def test_corrected_state_transmits_changed_records_removals_and_order():
     assert "unrelated" not in str(changed) and "former judgment" not in str(changed)
     assert "expert correction" not in str(prompt.state)
     assert render(prompt, make(("b", "expert correction"), ("a", "unrelated"))) == []
+
+
+def test_hosted_web_directory_defers_unread_links_but_keeps_assigned_sources():
+    prompt = HostedPrompt({}, [], SkillRegistry(), {}, EvidenceHandles())
+    hit = {
+        "tool": "literature.web",
+        "result_ref": "E1",
+        "source": {"title": "A", "url": "https://example.org/text"},
+        "reading": {"call_id": "transport", "scope": "search_snippet"},
+    }
+    opened = {**hit, "result_ref": "E2", "reading": {"scope": "citation_only"}}
+    cited = {
+        **hit,
+        "result_ref": "E3",
+        "available_for_writing": True,
+        "reading": {"scope": "page_read"},
+    }
+    retained = {**opened, "result_ref": "E4", "retained_in_workspace": True}
+    messages = prompt.messages("guidance", [], [hit, opened, cited, retained])
+    frame = json.loads(messages[1]["content"])["research_context"]
+    assert frame["saved_evidence"] == [cited, retained]
+    assert frame["source_recovery"]["tool"] == "evidence.sources"
+    render(prompt, frame)
+    follow = HostedPrompt({}, [], None, prompt.state, EvidenceHandles())
+    follow_frame = {"saved_evidence": []}
+    follow._locate_evidence(follow_frame)
+    assert follow_frame["source_recovery"] == frame["source_recovery"]
+
+
+def test_compaction_reopens_sources_without_replaying_search_results():
+    from grammosaic.assistant.workflows.hosted_prompt import HostedConversation
+
+    class Client:
+        async def respond(self, **kwargs):
+            return {}, {"codex_context_compacted": True}
+
+    handles = EvidenceHandles()
+    prompt = HostedPrompt({}, [], SkillRegistry(), {}, handles)
+    entry = {"tool": "literature.web", "result_ref": "E1", "source": {"url": "https://example.org"}}
+    messages = prompt.messages("guidance", [], [entry])
+    saved = []
+    conversation = HostedConversation(Client(), "alice", prompt, "high", None, lambda: None)
+    conversation.save_state = saved.append
+    conversation.handles = handles
+    asyncio.run(conversation.respond(messages, [], None))
+    follow = HostedPrompt({}, [], SkillRegistry(), saved[0], handles)
+    restored = follow.messages("guidance", [], [])
+    assert "evidence.sources" in str(restored)
+    assert "example.org" not in str(restored)
+    assert follow.messages("guidance", [], []) == []
 
 
 def test_hosted_tool_menu_only_promises_controls_the_thread_can_honor():
@@ -153,7 +201,7 @@ def test_missing_thread_restores_current_work_without_resubmitting_a_finished_op
         async def respond(self, **request):
             requests.append(request["input"])
             if len(requests) == 2:
-                raise DeepSeekResponseError("lost thread", code="conversation_not_found")
+                raise ModelResponseError("lost thread", code="conversation_not_found")
             return {}, {}
 
     async def drive():

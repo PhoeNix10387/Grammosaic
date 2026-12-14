@@ -574,7 +574,7 @@ def test_recorded_review_reason_follows_its_exact_judgment_change(lab, outcome, 
 
 
 def test_sample_change_projects_expert_correction_to_every_reader(lab):
-    from grammosaic.app.reports import _cited_judgment_updates
+    from grammosaic.app.report_judgments import ReportCitation, judgment_updates
     from grammosaic.assistant.tasks.memory import snapshot
     from grammosaic.research.memory_contracts import record_reading
 
@@ -591,7 +591,7 @@ def test_sample_change_projects_expert_correction_to_every_reader(lab):
     ))
     assert response.status_code == 200, response.text
     correction = next(item["id"] for item in response.json()["entries"] if item["supersedes"] == prior.id)
-    markup = f'<span data-cited-judgment="{prior.id}"></span><span data-cited-judgment="{correction}"></span>'
+    citations = [ReportCitation(claim_path="answer", record_id=k) for k in (prior.id, correction)]
 
     def check(pending):
         response = lab.client.get(lab.root + "/history/work")
@@ -608,10 +608,11 @@ def test_sample_change_projects_expert_correction_to_every_reader(lab):
         assert change["record_id"] == correction and change["needs_review"] == pending
         with lab.service.database.session() as session:
             study = session.get(ResearchRecord, lab.research_id)
-            memory = {item.id: record_reading(item) for item in snapshot(session, study).entries}
+            entries = snapshot(session, study).entries
+            memory = {item.id: record_reading(item) for item in entries}
             assert memory[prior.id] == "history"
             assert memory[correction] == ("pending" if pending else "current")
-            notes = _cited_judgment_updates(session, lab.research_id, markup)
+            notes = {n.record_id: n.model_dump() for n in judgment_updates(citations, entries).values()}
             assert notes[prior.id]["current_id"] == correction
             assert notes[prior.id].get("needs_review", False) == pending
             assert (correction in notes) == pending

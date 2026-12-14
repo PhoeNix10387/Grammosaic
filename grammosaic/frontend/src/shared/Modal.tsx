@@ -47,6 +47,9 @@ function tabStops(dialog: HTMLDialogElement) {
   );
 }
 
+/** Stored with a reading position so a round trip to another page keeps the same text width. */
+export type ModalDockPlace = { collapsed?: boolean; width?: number };
+
 export function Modal({
   title,
   headingContent,
@@ -58,7 +61,9 @@ export function Modal({
   footer,
   initialFocusRef,
   discussionReference,
+  dockPlace,
 }: {
+  dockPlace?: ModalDockPlace;
   open?: boolean;
   discussionReference?: ModalDiscussionReference;
   title: string;
@@ -81,10 +86,11 @@ export function Modal({
   const assistantCollapsed = !!recall || (compactView ? compactView === "reader" : dockCollapsed);
   const assistantAction = recall ? "收回独立助手" : assistantCollapsed ? "展开助手" : "收起助手";
   const revealAssistant = () => {
+    if (dockPlace) dockPlace.collapsed = false;
     setDockCollapsed(false);
     setCompactView(current => current && "assistant");
   };
-  const [assistantWidth, setAssistantWidth] = useState(380);
+  const [assistantWidth, setAssistantWidth] = useState(dockPlace?.width ?? 380);
   const [availableWidth, setAvailableWidth] = useState(
     () => window.innerWidth - 32,
   );
@@ -96,6 +102,7 @@ export function Modal({
     const resized = Math.max(280, Math.min(next, maximumWidth));
     if (resized === width) return;
     restoreReading.current ??= assistantDock?.preserveReading() ?? null;
+    if (dockPlace) dockPlace.width = resized;
     setAssistantWidth(resized);
   };
   useLayoutEffect(() => {
@@ -174,7 +181,11 @@ export function Modal({
     const entry = { dialog, heading: heading.current! };
     opened.push(entry);
     if (!dialog.open) dialog.showModal();
-    if (assistantDock) setDockCollapsed(assistantDock.collapsedOnOpen());
+    if (assistantDock) {
+      const collapsed = dockPlace?.collapsed ?? assistantDock.collapsedOnOpen();
+      if (dockPlace) dockPlace.collapsed = collapsed;
+      setDockCollapsed(collapsed);
+    }
     const detachAssistant = assistantDock?.attach(
       assistantSlot.current!,
       false,
@@ -241,7 +252,10 @@ export function Modal({
               if (recall) return recall();
               restoreReading.current = assistantDock.preserveReading();
               if (compactView) setCompactView(assistantCollapsed ? "assistant" : "reader");
-              else setDockCollapsed(value => !value);
+              else {
+                if (dockPlace) dockPlace.collapsed = !dockCollapsed;
+                setDockCollapsed(!dockCollapsed);
+              }
             }}
           >
             <Icon name={recall ? "contract" : compactView === "assistant" ? "book" : "chat"} size={18} />

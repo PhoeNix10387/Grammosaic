@@ -1,5 +1,5 @@
 import type { components } from "./generated";
-import { request } from "./client";
+import { readQuery } from "./readQuery";
 
 type Schema = components["schemas"];
 export type FrozenRead = Schema["FrozenRead"];
@@ -10,8 +10,6 @@ const preparationRoot = (research: string, preparation: string) =>
   `/researches/${encodeURIComponent(research)}/preparations/${encodeURIComponent(preparation)}`;
 const relationshipRoot = (research: string) =>
   `/researches/${encodeURIComponent(research)}/relationships`;
-const post = <T>(path: string, body: unknown, signal?: AbortSignal) =>
-  request<T>(path, { method: "POST", body: JSON.stringify(body), signal });
 
 export function frozenRead(preparation: Preparation): FrozenRead {
   if (preparation.status !== "ready" || !preparation.source_preparation_id)
@@ -39,7 +37,7 @@ export const frozenReviewApi = {
     body: Schema["OptionsRequest"],
     signal?: AbortSignal,
   ) =>
-    post<Schema["OwnedOptions"]>(
+    readQuery<Schema["OwnedOptions"]>(
       `${preparationRoot(research, preparation)}/options`,
       body,
       signal,
@@ -50,7 +48,7 @@ export const frozenReviewApi = {
     body: Schema["SourceLocationRequest"],
     signal?: AbortSignal,
   ) =>
-    post<Schema["OwnedSourceLocation"]>(
+    readQuery<Schema["OwnedSourceLocation"]>(
       `${preparationRoot(research, preparation)}/source-location`,
       body,
       signal,
@@ -61,7 +59,7 @@ export const frozenReviewApi = {
     body: Schema["SupportReviewRequest"],
     signal?: AbortSignal,
   ) =>
-    post<SupportReview>(
+    readQuery<SupportReview>(
       `${relationshipRoot(research)}/plans/${encodeURIComponent(plan)}/support-review`,
       body,
       signal,

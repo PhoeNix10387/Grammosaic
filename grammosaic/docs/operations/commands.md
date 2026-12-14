@@ -43,7 +43,7 @@ export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
 
 ## 助手行为验收
 
-使用替身验证联网行为时，记录实际使用的搜索服务、查询和读回内容。宿主搜索与产品接口的耗时、用量和缓存分别统计。
+网页验收使用工作台的 CLI 登录与独立研究库。分别核对首问、普通追问、中途追问、重启恢复和禁用搜索时的行为。用 CLI 完成事件检查真实检索次数，按线程用量差计入所在模型请求。手工查证、独立对照接口与工作台各自记录，不能把测试者的查证当作工作台读到的证据。[服务配置及研究许可](operations.md#模型连接)
 
 涉及上下文、证据读取或接续的改动，选一段能触发该行为的真实研究流程，优先在隔离环境复用保存材料和结果。验证跨阶段记忆时换入全新的替身，只给它系统实际装配的上下文和原生工具反馈。由替身自行选工具，测试者不额外补材料或提示读取路径。
 
@@ -56,7 +56,7 @@ export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
 
 初始化隔离研究库后，在两个终端分别运行 `bash scripts/dev/run_api.sh` 和 `npm --prefix frontend run dev`。开发 API 默认监听 **127.0.0.1:9022**，Vite 在 **127.0.0.1:5187** 提供热更新并转发同源 API 请求。修改 API 端口时，在两个终端设置相同的 `GRAMMOSAIC_API_PORT`。只调试前端时可用 `GRAMMOSAIC_API_TARGET` 显式指定现有 API。开发脚本只接受任务目录内的 SQLite 研究库。
 
-开发 API 使用当前运行根目录的 `cli-state/development`，首次启动需按模型连接说明在这个目录完成 CLI 登录。开发 API 通过已登录的 Codex CLI 使用 GPT-6.2 Sol 持续线程。集成测试通常注入受控模型响应；通过开发工作台提交真实助手任务会使用服务账户的模型额度。盲读试验可在隔离研究库显式运行 `GRAMMOSAIC_CODEX_SOL=blind bash scripts/dev/run_api.sh`，每个模型步骤使用独立会话。[模型连接](operations.md#模型连接)
+开发 API 使用当前运行根目录的 `cli-state/development`，首次启动需按模型连接说明在这个目录完成 CLI 登录。开发 API 通过已登录的 Codex CLI 使用 GPT-6.3 Astra（高推理强度） 持续线程。集成测试通常注入受控模型响应；通过开发工作台提交真实助手任务会使用服务账户的模型额度。盲读试验可在隔离研究库显式运行 `GRAMMOSAIC_CODEX_MODE=blind bash scripts/dev/run_api.sh`，每个模型步骤使用独立会话。[模型连接](operations.md#模型连接)
 
 正式内部发布使用 `python -m scripts.ops.publish_internal`，需要单独的发布请求；从开发 shell 发布前应移除本次隔离配置，检查实际目标，不能把测试库发布为正式研究库。发布与恢复说明见[运行说明](operations.md)。
 

@@ -63,6 +63,7 @@ function page(body: Record<string, unknown>) {
     offset: body.offset,
     limit: body.limit,
     total: 50,
+    coverage: { totals: { languages: 41, contributions: 50 } },
     next_offset: Number(body.offset) + Number(body.limit),
     rows: Array.from({ length: Number(body.limit) }, (_, i) => ({
       language_name: i === 0 ? "原语言" : `语言${i}`,
@@ -143,6 +144,8 @@ it("restores original filters, page size and scroll and saves the reading positi
   const savedStudy = study();
   render(reader({ position, study: savedStudy, restored: true }));
   await screen.findByText("原语言 · 原社会");
+  expect(screen.getByText("第 21–30 条，共 50 条")).toBeTruthy();
+  expect(screen.getByText(/50 条记录来自 41 种语言/)).toBeTruthy();
   expect(calls[0].body).toEqual({
     input_id: "original-input",
     offset: 20,
@@ -157,6 +160,7 @@ it("restores original filters, page size and scroll and saves the reading positi
   expect(savedStudy.saveContinuity).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   await waitFor(() => expect(calls.at(-1)?.body.offset).toBe(30));
+  expect(await screen.findByText("第 31–40 条，共 50 条")).toBeTruthy();
   const scrollBody = screen.getByRole("dialog").querySelector(".modal-body")!;
   scrollBody.scrollTop = 245;
   fireEvent.scroll(scrollBody);

@@ -16,6 +16,7 @@ import {
   assistantPhase,
   AssistantOperationHistory,
   interimActivityEvents,
+  savedWorkOnFailure,
   useAssistantEvents,
 } from "./AssistantActivity";
 import { Assistant } from "./Assistant";
@@ -109,12 +110,12 @@ it("clears the recovered question warning while keeping unrelated failed questio
 });
 
 it("shows grounded activity labels for web search, limited reads and unavailable pages", () => {
-  const search = event(1, "tool_started", { tool: "web.search" });
+  const search = event(1, "model_progress", { state: "web_active" });
   const evidence = event(2, "model_completed", {
     web_sources: [{ url: "https://wals.info/", title: "WALS Online", scope: "search_snippet" }],
   });
-  expect(assistantPhase(task, [search]).label).toBe("正在查找公开网页");
-  expect(assistantPhase(task, [search, evidence]).label).toBe("已保存网页来源");
+  expect(assistantPhase(task, [search]).label).toBe("正在查阅公开网页");
+  expect(assistantPhase(task, [search, evidence]).label).toBe("已记录网页线索");
   const fetch = event(3, "tool_completed", {
     tool: "web.fetch",
     status: "ok",
@@ -126,7 +127,7 @@ it("shows grounded activity labels for web search, limited reads and unavailable
     status: "error",
     error: { code: "page_unavailable" },
   });
-  expect(assistantPhase(task, [fetch, failure]).label).toBe("网页链接已失效，助手正在处理");
+  expect(assistantPhase(task, [fetch, failure]).label).toBe("暂时无法取得网页，助手正在处理");
 });
 
 it("uses confirmed model and research operations for current progress", () => {
@@ -135,6 +136,8 @@ it("uses confirmed model and research operations for current progress", () => {
     [event(2, "model_progress", { state: "retrying", code: "provider_overloaded" }),
       "模型服务繁忙，正在自动重试"],
     [event(3, "model_progress", { state: "resumed" }), "助手已恢复响应"],
+    [event(3, "model_progress", { state: "web_active" }), "正在查阅公开网页"],
+    [event(3, "model_progress", { state: "web_finished" }), "正在整理网页查证结果"],
     [event(4, "tool_started", { tool: "exploration.sample", arguments: { view: "formation" } }),
       "核查共同样本形成过程"],
     [event(5, "tool_started", { tool: "code.edit", arguments: { name: "analysis.py" } }),
@@ -180,10 +183,10 @@ it("shows saved source links for stopped history and distinguishes limited readi
       event(4, "stopped", {}, 2),
     ]} />,
   );
-  expect(screen.getByText("已保存的网页来源（2 条记录）")).toBeTruthy();
-  expect(screen.getByText("仅返回标题 1 次 · 未取回网页 1 次")).toBeTruthy();
-  expect(screen.getByText("· 搜索结果")).toBeTruthy();
-  expect(screen.getByText("· 仅返回标题")).toBeTruthy();
+  expect(screen.getByText("网页查阅记录（2）")).toBeTruthy();
+  expect(screen.getByText("发现 1 个网页线索，仅返回标题 1 次，未取回网页 1 次")).toBeTruthy();
+  expect(screen.getByText("搜索摘录")).toBeTruthy();
+  expect(screen.getByText("仅返回标题")).toBeTruthy();
   expect(screen.getAllByText("WALS Online")).toHaveLength(2);
   expect(screen.queryByText("Skip")).toBeNull();
 });
@@ -347,8 +350,9 @@ it("distinguishes read failures from task failure and retries inline with shared
   expect(inline().getByRole("status").textContent).toContain("上次确认的状态");
   expect(view.container.querySelector("[data-active]")).toBeNull();
   expect(inline().queryByRole("button", { name: "重试本轮" })).toBeNull();
+  expect(inline().getByRole("alert").textContent).toContain("暂时无法连接助手服务");
+  expect(inline().queryByRole("button", { name: "重试读取任务状态" })).toBeNull();
   fireEvent.click(inline().getByRole("button", { name: "重试读取进展" }));
-  fireEvent.click(inline().getByRole("button", { name: "重试读取任务状态" }));
   expect(retryEvents).toHaveBeenCalledOnce();
   expect(refreshTasks).toHaveBeenCalledOnce();
   expect(retryTask).not.toHaveBeenCalled();
@@ -997,4 +1001,18 @@ it("keeps a successful schema reading visible until computation actually starts"
   expect(assistantPhase(task, [table, done]).label).toBe("已读取 WALS 的 values 表字段定义");
   expect(assistantPhase(task, [start, {...done, data: {...done.data, status: "error"}}, accepted]).label)
     .not.toContain("已读取");
+});
+
+it("restores saved work after service interruption without a late result or a past attempt", async () => {
+  mock.mockResolvedValue([
+    event(1, "tool_completed", { tool: "chart.save", status: "ok" }),
+    event(2, "tool_completed", { tool: "research.record.save", status: "ok" }, 2),
+    event(3, "interrupted", {}, 3),
+    event(4, "late_model_completed", { messages: ["迟到"] }, 2),
+  ]);
+  const interrupted = { ...task, status: "interrupted", generation: 3 } as Task;
+  const { result } = renderHook(() => useAssistantEvents("research", interrupted));
+  await act(async () => {});
+  expect(result.current.events.map((item) => item.id)).toEqual([1, 2, 3]);
+  expect(savedWorkOnFailure(interrupted, result.current.events)).toEqual("继续时可使用本轮已保存的研究记录。");
 });

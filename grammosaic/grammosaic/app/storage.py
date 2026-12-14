@@ -43,6 +43,30 @@ class RevisionRecord(Base):
     payload: Mapped[dict] = mapped_column(JSON)
 
 
+class InquiryRevisionRow(Base):
+    __tablename__ = "workspace_inquiry_revisions"
+    __table_args__ = (UniqueConstraint("research_id", "subject_id", "version"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE")
+    )
+    subject_id: Mapped[str] = mapped_column(String)
+    version: Mapped[int] = mapped_column(Integer)
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
+class JudgmentChangeRow(Base):
+    """Append-only decisions. Sequence orders changes, never competing explanations."""
+    __tablename__ = "workspace_judgment_changes"
+    __table_args__ = (UniqueConstraint("research_id", "sequence"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE")
+    )
+    sequence: Mapped[int] = mapped_column(Integer)
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
 class ReceiptRecord(Base):
     __tablename__ = "workspace_receipts"
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
@@ -55,6 +79,8 @@ TABLES = [
     ResearchRecord.__table__,
     ProposalRecord.__table__,
     RevisionRecord.__table__,
+    InquiryRevisionRow.__table__,
+    JudgmentChangeRow.__table__,
     ReceiptRecord.__table__,
 ]
 

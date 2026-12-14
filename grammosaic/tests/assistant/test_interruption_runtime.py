@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from grammosaic.platform.codex_cli import ContinuousCodexSol
+from grammosaic.platform.codex_cli import ContinuousCodexClient
 from tests.fixtures.assistant.actions import action_lab, clients, owned, saved, start, task
 from tests.fixtures.assistant.native import response
 
@@ -67,13 +67,13 @@ def test_question_during_final_call_precedes_delivery(action_lab, disposition, h
     if hosted:
 
         class HostedClient(Client):
-            bind_research_thread = ContinuousCodexSol.bind_research_thread
-            _get_thread = ContinuousCodexSol._get_thread
-            open_prompt_state = ContinuousCodexSol.open_prompt_state
-            save_prompt_state = ContinuousCodexSol.save_prompt_state
-            release_for_interjection = ContinuousCodexSol.release_for_interjection
-            refresh_after_interjection = ContinuousCodexSol.refresh_after_interjection
-            restart_missing_thread = ContinuousCodexSol.restart_missing_thread
+            bind_research_thread = ContinuousCodexClient.bind_research_thread
+            _get_thread = ContinuousCodexClient._get_thread
+            open_prompt_state = ContinuousCodexClient.open_prompt_state
+            save_prompt_state = ContinuousCodexClient.save_prompt_state
+            release_for_interjection = ContinuousCodexClient.release_for_interjection
+            refresh_after_interjection = ContinuousCodexClient.refresh_after_interjection
+            restart_missing_thread = ContinuousCodexClient.restart_missing_thread
 
             async def respond(self, **kwargs):
                 if prompts:

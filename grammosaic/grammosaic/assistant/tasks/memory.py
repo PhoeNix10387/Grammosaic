@@ -10,7 +10,12 @@ from sqlalchemy import select, text
 from grammosaic.app.storage import TaskRow
 from grammosaic.errors import NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.memory_contracts import ResearchMemory, record_reading, study_wide_guidance
+from grammosaic.research.memory_contracts import (
+    ResearchMemory,
+    reading_status,
+    record_reading,
+    study_wide_guidance,
+)
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.records import read_record_relations, revision
 
@@ -197,6 +202,17 @@ def directory(entries, *, include_superseded_content=False):
                 for reading in item["source_readings"]
             ]
         item["reading_role"] = record_reading(value)
+        if value.get("scope_basis") in {"current", "frozen"}:
+            item["scope_basis"] = value["scope_basis"]
+        if uses := value.get("question_uses"):
+            # Keep the selected condition and interpretation discoverable without
+            # repeating every correction, row index and passage in a directory.
+            item["question_uses"] = [
+                {key: use[key] for key in ("question_id", "question", "status", "scope_basis", "decision_id")}
+                for use in uses
+            ]
+        if uses or value.get("fact_checks"):
+            item["status"] = reading_status(value)
         if (item.get("record_type") == "finding" and item["reading_role"] != "history"
                 and item.get("basis") == "source" and not item.get("evidence_scope")):
             item["evidence_scope_status"] = "not recorded; applicability to another material or sample is unverified"
@@ -464,6 +480,9 @@ def current_memory(
             targets=targets,
             discussion_target=memory_discussion_target(references),
         )
+        from grammosaic.research.discussion import discussion_frame
+
+        inquiry = discussion_frame(session, research, task_id, entries)
         if focus_ids is not None:
             record_ids.update(
                 entry.id
@@ -494,5 +513,6 @@ def current_memory(
             "updated_at": research.updated_at,
             "entries": directory(relevant, include_superseded_content=False),
             "study_record_count": len(entries),
+            **({"inquiry": inquiry} if inquiry else {}),
             **({"read": {"tool": "research.memory", "arguments": {}}} if entries else {}),
         }

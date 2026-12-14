@@ -70,6 +70,7 @@ def publication(tmp_path, monkeypatch):
         "cli_runtime_info",
         lambda *, codex_home: {
             "model": codex_surrogate.MODEL,
+            "reasoning_effort": codex_surrogate.REASONING_EFFORT,
             "cli_version": "codex-cli test",
             "codex_home": str(codex_home or tmp_path / "codex"),
         },
@@ -108,7 +109,8 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
     manifest = json.loads((release / "manifest.json").read_text())
     assert manifest["release"] == release.name
     assert manifest["assistant_runtime"] == {
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "high",
         "transport": "codex_cli",
         "cli_version": "codex-cli test",
         "codex_home": str(config.runtime_root / "cli-state/production"),
@@ -118,6 +120,7 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
         "research_task_workers": 4,
     }
     deployment = json.loads((release / "deployment.json").read_text())
+    assert deployment["web_provider"] == "codex"
     assert {
         "model_provider", "deepseek_model", "deepseek_native_web", "paratera_model",
     }.isdisjoint(deployment)
@@ -148,7 +151,7 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
     assert frontend["script"] == "caddy" and frontend["cwd"] == str(config.runtime_root / "current-release")
     launcher = (release / "launch.sh").read_text()
     assert "--host 127.0.0.1 --port 9020" in launcher
-    assert "export GRAMMOSAIC_CODEX_SOL=continuous" in launcher
+    assert "export GRAMMOSAIC_CODEX_MODE=continuous" in launcher
     assert commands[-1] == ["pm2", "save"]
     for path in (database, release / "accounts-before.sqlite3"):
         with sqlite3.connect(path) as connection:

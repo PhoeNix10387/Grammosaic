@@ -72,7 +72,9 @@ def visualization_delivery(artifact):
     ).model_dump(mode="json")
 
 
-def _code_directory(session, research_id, *, require_task=True, include_readable_files=False):
+def _code_directory(
+    session, research_id, *, require_task=True, include_readable_files=False, run_ids=None
+):
     paths = {
         "status": "status",
         "title": "title",
@@ -86,17 +88,15 @@ def _code_directory(session, research_id, *, require_task=True, include_readable
         "replacements": "artifact_replacements",
     }
     # Strip potentially large execution inputs once before inspecting output names.
-    rows = (
-        select(
-            CodeRunRow.id,
-            func.json_extract(
-                CodeRunRow.payload, *["$." + path for path in paths.values()]
-            ).label("metadata"),
-        )
-        .where(CodeRunRow.research_id == research_id)
-        .cte("code_directory")
-        .prefix_with("MATERIALIZED")
-    )
+    query = select(
+        CodeRunRow.id,
+        func.json_extract(
+            CodeRunRow.payload, *["$." + path for path in paths.values()]
+        ).label("metadata"),
+    ).where(CodeRunRow.research_id == research_id)
+    if run_ids is not None:
+        query = query.where(CodeRunRow.id.in_(run_ids))
+    rows = query.cte("code_directory").prefix_with("MATERIALIZED")
     fields = {
         key: func.json_extract(rows.c.metadata, f"$[{index}]")
         for index, key in enumerate(paths)

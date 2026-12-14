@@ -343,6 +343,17 @@ it("opens the selected checklist reply and keeps the resolved question visible o
   expect(screen.getAllByText(other.question)).toHaveLength(1);
 });
 
+it("labels the exact historical reply in the draft without changing the submitted reference", async () => {
+  const reference: DiscussionRequest = { kind: "activity", source: { kind: "message", id: "462" }, activity_id: null };
+  const attachment: ResearchAttachment = {
+    researchId: "r", intent: "ask", selectionLabel: "助手原回复　12月14日 00:04", references: [reference],
+  };
+  render(<View attachmentRequest={attachment} />);
+  await screen.findByRole("button", { name: /助手原回复.*12月14日 00:04/ });
+  expect(message().value).toBe("未发送的普通消息");
+  expect(attachment.references).toEqual([reference]);
+});
+
 it("keeps the verified pair name in the draft when a different code selection is in view", async () => {
   const pair: DiscussionRequest = { kind: "code", run_id: "r1", artifact_name: "members.csv", row_indices: [2, 5] };
   const attachment: ResearchAttachment = {
@@ -780,4 +791,26 @@ it.each([
   }
   view.rerender(<View tasks={[{ ...previous, status: "running", generation: 4, work_resolution: null }, child]} />);
   expect(screen.queryByText(label)).toBeNull();
+});
+
+it("keeps an unsent revision separate when another window replaces the message", async () => {
+  questions = [];
+  const task = (id: string, event_id: number, text: string) => ({
+    ...originalTask, id, status: "succeeded", question: text,
+    editable_message: { event_id, text, references: [] },
+  } as Task);
+  const replaceMessage = vi.fn();
+  const view = render(<View tasks={[task("before", 31, "查所有语言")]} replaceMessage={replaceMessage} />);
+  fireEvent.click(await screen.findByRole("button", { name: "修改最近一条消息" }));
+  fireEvent.change(screen.getByLabelText("修改消息"), { target: { value: "我想先看分布" } });
+  view.rerender(<View tasks={[task("after", 35, "只看有记录的语言")]} replaceMessage={replaceMessage} />);
+  expect(await screen.findByText("只看有记录的语言")).toBeTruthy();
+  expect(screen.getByLabelText("未发送的修改").textContent).toContain("我想先看分布");
+  expect(screen.queryByText("替换并重新发送")).toBeNull();
+  expect(message().value).toBe("未发送的普通消息");
+  fireEvent.click(screen.getByText("放弃草稿"));
+  expect(screen.queryByLabelText("未发送的修改")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "修改最近一条消息" }));
+  expect((screen.getByLabelText("修改消息") as HTMLTextAreaElement).value).toBe("只看有记录的语言");
+  expect(replaceMessage).not.toHaveBeenCalled();
 });

@@ -1,0 +1,22 @@
+.literature-locations {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+}
+.literature-locations > li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--color-border);
+  padding: 10px 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.literature-locations > li[draggable="true"] {
+  cursor: grab;
+}
+.literature-locations > li > a {
+  flex: 0 0 auto;
+  color: var(--color-primary);
+}

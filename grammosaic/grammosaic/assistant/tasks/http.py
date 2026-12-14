@@ -13,7 +13,15 @@ from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 from grammosaic import assistant
 from grammosaic.app.research.contracts import Model
 from grammosaic.assistant.literature import catalogue_literature
-from grammosaic.assistant.tasks.store import ACTIVE, ReplaceUserMessage, StartTask, TaskCommand, TaskEvent, TaskOut, TaskSummary
+from grammosaic.assistant.tasks.store import (
+    ACTIVE,
+    ReplaceUserMessage,
+    StartTask,
+    TaskCommand,
+    TaskEvent,
+    TaskOut,
+    TaskSummary,
+)
 from grammosaic.assistant.tools.contracts import ToolResult
 
 
@@ -103,8 +111,12 @@ def install_routes(app, runtime, user, config):
         from grammosaic.assistant.tasks.replacement import replace_message as replace
 
         value, cancelled = replace(store, current.id, research_id, body)
+        parent = value.get("interrupted_work")
         for task_id in cancelled:
-            runtime.cancel(task_id)
+            if parent and task_id == parent["task_id"]:
+                runtime.cancel(task_id, generation=parent["generation"] - 1)
+            else:
+                runtime.cancel(task_id)
         if store.live(value["id"], value["generation"]):
             runtime.submit(current.id, research_id, value)
         return value

@@ -10,7 +10,11 @@ from contextlib import asynccontextmanager, nullcontext
 from sqlalchemy import text
 
 from grammosaic.errors import ConflictError
-from grammosaic.platform.deepseek import DeepSeekResponseError, MODEL_INPUT_LIMIT_MESSAGE
+from grammosaic.platform.model_requests import MODEL_INPUT_LIMIT_MESSAGE, ModelResponseError
+
+# Research withdrawal changes visibility, never the cost of a dispatched call.
+# Both admission and the offline cost reader use this expression for event alias e.
+RECEIPT_KIND_SQL = "coalesce(json_extract(e.payload,'$.call_kind'), json_extract(e.payload,'$.kind'))"
 
 RESEARCH_TOKEN_LIMIT = 10_000_000
 OUTPUT_WEIGHT = 4
@@ -63,25 +67,36 @@ def codex_step_usage(metrics, threads):
             "output_tokens": output}
 
 
-def weighted_receipt(metrics, usage):
-    """None means the provider split is unavailable. Never infer tokens from text."""
+def input_cache_split(metrics, usage):
+    """Read the same reported counts for admission and offline audits."""
     metrics, usage = metrics or {}, usage or {}
     sent = usage.get("input_tokens", metrics.get("input_tokens"))
-    output = usage.get("output_tokens", metrics.get("output_tokens"))
     hit = (usage.get("input_tokens_details") or {}).get("cached_tokens")
     provider_hit = usage.get("prompt_cache_hit_tokens", metrics.get("cache_hit_tokens"))
     if hit is not None and provider_hit is not None and hit != provider_hit:
-        return None
+        return None, None
     if hit is None:
         hit = provider_hit
     miss = usage.get("prompt_cache_miss_tokens", metrics.get("cache_miss_tokens"))
-    if any(v is not None and (type(v) is not int or v < 0) for v in (sent, output, hit, miss)):
-        return None
-    if hit is not None and sent is not None:
-        if hit > sent or miss is not None and hit + miss != sent:
-            return None
-        miss = sent - hit
-    if miss is None or output is None or sent is not None and miss > sent:
+    if any(v is not None and (type(v) is not int or v < 0) for v in (sent, hit, miss)):
+        return None, None
+    if sent is not None:
+        if hit is not None:
+            if hit > sent or miss is not None and hit + miss != sent:
+                return None, None
+            miss = sent - hit
+        elif miss is not None:
+            if miss > sent:
+                return None, None
+            hit = sent - miss
+    return hit, miss
+
+
+def weighted_receipt(metrics, usage):
+    """None means the provider split is unavailable. Never infer tokens from text."""
+    _, miss = input_cache_split(metrics, usage)
+    output = (usage or {}).get("output_tokens", (metrics or {}).get("output_tokens"))
+    if miss is None or type(output) is not int or output < 0:
         return None
     return miss + OUTPUT_WEIGHT * output
 
@@ -104,15 +119,15 @@ class ResearchUsage:
         # Only a few scalar fields leave SQLite; never deserialize stored prompts/reports.
         with (nullcontext(session) if session is not None else self.database.session()) as session:
             rows = session.execute(
-                text("""
-                SELECT e.id, json_extract(e.payload,'$.kind') AS kind,
+                text(f"""
+                SELECT e.id, {RECEIPT_KIND_SQL} AS receipt_kind,
                     json_extract(e.payload,'$.data.call_id') AS call_id,
                     json_extract(e.payload,'$.data.outcome') AS outcome,
                     json_extract(e.payload,'$.data.metrics') AS metrics,
                     json_extract(e.payload,'$.data.response.usage') AS usage
                 FROM workspace_task_events e JOIN workspace_tasks t ON t.id=e.task_id
                 WHERE t.research_id=:research AND e.id>:cursor
-                AND json_extract(e.payload,'$.kind') IN
+                AND receipt_kind IN
                     ('model_completed','late_model_completed','model_failed','late_model_failed',
                      'external_call_unknown')
                 ORDER BY e.id
@@ -176,7 +191,7 @@ class ResearchUsage:
     def check(self, research_id, *, before=True):
         total, unknown = self.total(research_id)
         if unknown or total > RESEARCH_TOKEN_LIMIT or before and total == RESEARCH_TOKEN_LIMIT:
-            raise DeepSeekResponseError(
+            raise ModelResponseError(
                 "Incomplete provider usage" if unknown else "Research weighted token limit reached",
                 code="research_usage_unavailable" if unknown else "research_token_limit",
                 metrics={"research_weighted_tokens": total, "limit_tokens": RESEARCH_TOKEN_LIMIT},

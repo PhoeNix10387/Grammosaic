@@ -20,10 +20,11 @@ class HistoryRead(Model):
 
 
 def preserve_user_request(session, task):
-    """Keep the actual request before retiring or replacing its generation."""
+    """Carry the latest real input across a handoff, never the host's message."""
     from grammosaic.app.research.user_messages import read_user_message
 
-    if task.payload.get("user_message_event_id") and not task.payload.get("delegated_request"):
+    current = task.payload.get("user_message_event_id")
+    if current and current != (task.payload.get("delegated_request") or {}).get("event_id"):
         task.payload = {
             **task.payload,
             "delegated_request": read_user_message(session, task).model_dump(mode="json"),
@@ -302,6 +303,10 @@ def event_view(event, wording=None):
     elif kind == "result":
         value.update(source="assistant", text=data.get("text") or data.get("question") or "")
         value["status"] = data.get("status")
+        if data.get("direction"):
+            value["direction"] = {k: data["direction"][k] for k in ("id", "version")}
+        if data.get("direction_notice"):
+            value["direction_notice"] = data["direction_notice"]
         if data.get("next_steps"):
             value["next_steps"] = data["next_steps"]
         from grammosaic.assistant.workflows.contracts import PENDING_SCREENING_GAP
@@ -672,7 +677,9 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                 active.get(key, False) or event.id == adjacent_reply or failed
             ) and not successful_tool
             native_user_event_id = None
-            native_output = native_web_output(event)
+            # A restored CLI thread needs the conversation and source locations.
+            # Only stateless Responses clients replay native calls in wire order.
+            native_output = [] if branch_only else native_web_output(event)
             if kind == "model_completed" and key in web_turns:
                 native_output = [
                     item
@@ -704,12 +711,22 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                             if sample:
                                 item.setdefault("common_samples", []).append(sample)
                         elif attached["kind"] == "literature" and attached["request"].get("source_ref"):
-                            item.setdefault("selected_passages", []).append({
-                                "title": attached["value"]["title"],
-                                "read": {"tool": "literature.read", "arguments": {
-                                    "source_ref": attached["request"]["source_ref"]}},
-                            })
-                if kind == "model_completed" and event.payload["data"].get("saved_web_sources"):
+                            item.setdefault("selected_passages", []).append(
+                                {
+                                    "title": attached["value"]["title"],
+                                    "read": {
+                                        "tool": "literature.read",
+                                        "arguments": {
+                                            "source_ref": attached["request"]["source_ref"]
+                                        },
+                                    },
+                                }
+                            )
+                if (
+                    not branch_only
+                    and kind == "model_completed"
+                    and event.payload["data"].get("saved_web_sources")
+                ):
                     item["saved_web_sources"] = event.payload["data"]["saved_web_sources"]
                 if native_output:
                     item["native_web_output"] = native_output

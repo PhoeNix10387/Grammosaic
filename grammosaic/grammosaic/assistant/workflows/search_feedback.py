@@ -6,7 +6,7 @@ from hashlib import sha256
 from grammosaic.app.evidence.references import reading_target
 
 
-_SEARCHES = {"web.search", "literature.keyword", "literature.hybrid"}
+_SEARCHES = {"literature.keyword", "literature.hybrid"}
 
 
 class SearchOverlap:
@@ -31,7 +31,7 @@ class SearchOverlap:
         if tool not in _SEARCHES:
             return
         for index, row in enumerate(data.get("items") or []):
-            field = "snippet" if tool == "web.search" else "excerpt"
+            field = "excerpt"
             text = row.get(field)
             if not isinstance(text, str) or not text:
                 continue
@@ -42,25 +42,19 @@ class SearchOverlap:
                 "rank",
                 "score",
                 "ranking",
-                "summary_ref",
                 "same_excerpt_as",
                 "hit_ref",
                 "passage_previously_read",
             }
             identity = {key: value for key, value in row.items() if key not in ignored}
-            if tool == "web.search":
-                if not row.get("url"):
-                    continue
-                identity["kind"] = "web"
-            else:
-                sources = data.get("sources") or []
-                source_index = row.get("source_index")
-                if type(source_index) is not int or not 0 <= source_index < len(sources):
-                    continue
-                source = sources[source_index]
-                if not source.get("document_id"):
-                    continue  # A work alone does not establish the digital edition.
-                identity.update(kind="literature", source=source)
+            sources = data.get("sources") or []
+            source_index = row.get("source_index")
+            if type(source_index) is not int or not 0 <= source_index < len(sources):
+                continue
+            source = sources[source_index]
+            if not source.get("document_id"):
+                continue  # A work alone does not establish the digital edition.
+            identity.update(kind="literature", source=source)
             key = sha256(json.dumps([identity, text], ensure_ascii=False, sort_keys=True).encode()).digest()
             ref = row.get("hit_ref") or row.get("source_ref") or result["result_ref"] + f"#/data/items/{index}"
             yield index, row, field, text, key, ref

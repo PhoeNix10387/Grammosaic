@@ -36,6 +36,17 @@ it("renders original prose and code without adding a technical inspection drawer
   expect(container.querySelector("details")).toBeNull();
   expect(container.querySelector("pre")?.textContent).toContain('"draws":300');
 });
+it("allows line breaks before parenthetical table details without changing copied values", () => {
+  const { container } = render(
+    <ResearchMarkdown text={"|组别|比例|注释|\n|---|---:|---|\n|甲|**83.3%**（5/6）|a (b)|"} />,
+  );
+  const cells = container.querySelectorAll("td");
+  expect(cells[1].textContent).toBe("83.3%（5/6）");
+  expect(cells[1].querySelector("strong + wbr")).toBeTruthy();
+  expect(cells[1].style.textAlign).toBe("right");
+  expect(cells[2].querySelector("wbr")).toBeTruthy();
+});
+
 it("does not execute HTML or code, load images, or activate unsafe links", () => {
   const { container } = render(
     <ResearchMarkdown

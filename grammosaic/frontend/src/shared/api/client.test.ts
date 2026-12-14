@@ -1,7 +1,48 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { operationId, request } from "./client";
+import { workspaceApi } from "./workspace";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("lets a researcher retry a map query without implying a change to the study", async () => {
+  const fetch = vi.fn()
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce(new Response(null, { status: 502 }))
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  vi.stubGlobal("fetch", fetch);
+  const query = { variables: ["a", "b"], offset: 0, limit: 100 };
+  const { signal } = new AbortController();
+  await expect(workspaceApi.exploreMap("r", query, signal)).rejects.toMatchObject({
+    message: "网络连接中断，请检查连接后重试。",
+  });
+  expect(fetch.mock.calls[0][1]).toMatchObject({ method: "POST", body: JSON.stringify(query) });
+  expect(fetch.mock.calls[0][1].signal).toBe(signal);
+  await expect(workspaceApi.explore("r", query)).rejects.toMatchObject({
+    message: "暂时无法连接服务，请稍后重试。",
+  });
+  await expect(workspaceApi.saveExploration("r", query)).rejects.toMatchObject({
+    message: expect.stringContaining("尚未确认请求结果"),
+  });
+});
+
+it("distinguishes failed reads from unconfirmed writes through an unavailable proxy", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () =>
+    new Response("Bad Gateway", {status: 502, statusText: "Bad Gateway"})));
+  await expect(request("/researches")).rejects.toMatchObject({
+    status: 502, message: "暂时无法连接服务，请稍后重试。",
+  });
+  await expect(request("/researches", {method: "POST"})).rejects.toMatchObject({
+    status: 502, message: expect.stringContaining("操作结果尚未确认"),
+  });
+});
+
+it("keeps a specific service explanation even on a 503", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () =>
+    Response.json({detail: "工作台正在维护。", code: "maintenance"}, {status: 503})));
+  await expect(request("/researches")).rejects.toMatchObject({
+    status: 503, code: "maintenance", message: "工作台正在维护。",
+  });
+});
 
 it("explains native request timeouts without exposing the browser message", async () => {
   vi.stubGlobal(

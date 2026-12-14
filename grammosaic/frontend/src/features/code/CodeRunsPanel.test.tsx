@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { CodeRunReading, CodeRunsPanel } from "./CodeRunsPanel";
+import { CodeRunReading, CodeRunsPanel, SavedCodeArtifact } from "./CodeRunsPanel";
 import { useCodeRuns } from "./useCodeRuns";
 import { codeApi, type CodeRun } from "../../shared/api/code";
 vi.mock("../../shared/api/code", () => ({
@@ -23,6 +23,7 @@ vi.mock("../../shared/api/code", () => ({
   },
 }));
 vi.mock("./NativeCodeView", () => ({
+  NativeChartPreview: () => null,
   NativeCodeView: ({ artifact, navigation }: {
     artifact: { view?: { title: string } };
     navigation?: import("react").ReactNode;
@@ -58,6 +59,23 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
 });
+it("allows plotting only after the table can be parsed, keeping a malformed source downloadable", async () => {
+  vi.mocked(codeApi.text).mockResolvedValueOnce('language,value\n"unfinished');
+  render(<SavedCodeArtifact artifact={run.artifacts![0]} researchId="study-1" runId={run.id}
+    onChartSaved={vi.fn()} />);
+  expect((await screen.findByRole("alert")).textContent).toContain("CSV 引号未闭合");
+  expect(screen.queryByRole("button", {name: "从数表创建图形"})).toBeNull();
+  expect(screen.getByRole("link", {name: "下载 table.csv"})).toBeTruthy();
+});
+
+it("opens the chart editor from a parsed table without requesting the original again", async () => {
+  render(<SavedCodeArtifact artifact={run.artifacts![0]} researchId="study-1" runId={run.id}
+    onChartSaved={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", {name: "从数表创建图形"}));
+  expect(screen.getByLabelText("原生图形设置")).toBeTruthy();
+  expect(codeApi.text).toHaveBeenCalledOnce();
+});
+
 it("reads the selected original table inline and sends artifact navigation to the display", async () => {
   const onOpen = vi.fn();
   render(

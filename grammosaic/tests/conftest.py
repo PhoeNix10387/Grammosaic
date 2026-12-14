@@ -4,17 +4,17 @@ import pytest
 @pytest.fixture(autouse=True)
 def offline_cli(monkeypatch):
     """Ordinary tests must not submit model requests using the host's CLI login."""
-    from grammosaic.platform.codex_cli import CodexSol
+    from grammosaic.platform.codex_cli import CodexClient
 
     monkeypatch.setenv("GRAMMOSAIC_ENVIRONMENT", "test")
-    initialize = CodexSol.__init__
+    initialize = CodexClient.__init__
 
     def disconnected(self, **kwargs):
         initialize(self, **kwargs)
         self.executable = None
         self.available = False
 
-    monkeypatch.setattr(CodexSol, "__init__", disconnected)
+    monkeypatch.setattr(CodexClient, "__init__", disconnected)
 
 
 @pytest.fixture

@@ -33,7 +33,7 @@ function SampleHistory({ study, snapshot }: {
   const columns = Object.entries(sample.columns);
   return <>
     <button className="text-button" onClick={() => setOpen(true)}>查看讨论时的共同样本 · {sample.count}</button>
-    {open && <CommonSampleDialog research={study} sampleRef={sample.sample_ref}
+    {open && <CommonSampleDialog research={study} sampleRef={sample.sample_ref} focus={snapshot.request.sample_reading}
       axes={columns.length === 2 && columns.every(([, col]) => col.kind !== "continuous") ? columns.map(([key]) => key) : undefined}
       paired={sample.unit === "language_society_pair"} close={() => setOpen(false)} />}
   </>;
@@ -297,7 +297,7 @@ function FullDiscussionContext({
               <>
                 {" "}
                 {snapshot.kind === "activity"
-                  ? (snapshot.value.activity?.title ?? snapshot.value.source_title ?? "研究历程")
+                  ? (snapshot.value.activity?.title ?? snapshot.value.source_title ?? "研究记录")
                   : snapshot.kind === "research_path"
                   ? (snapshot.value.node?.title ??
                     snapshot.value.edge?.label ??
@@ -380,7 +380,7 @@ export function DiscussionContext(props: DiscussionProps) {
 
 function discussionLabel(kind: string) {
   const labels: Record<string, string> = {
-    activity: "研究历程",
+    activity: "研究记录",
     research_path: "研究图",
     report: "研究报告",
     comparison: "模型比较",

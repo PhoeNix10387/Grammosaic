@@ -38,14 +38,11 @@ class ResourceConfig(BaseSettings):
     registration_invite_code: SecretStr | None = Field(default=None, exclude=True, repr=False)
     extra_browser_origins: tuple[str, ...] = ()
     database_url_override: str | None = None
-    deepseek_api_key: SecretStr | None = Field(
-        default=None,
-        validation_alias="DEEPSEEK_API_KEY",
-        exclude=True,
-        repr=False,
-    )
-    standalone_web_enabled: bool = False
-    assistant_reasoning_effort: Literal["none", "high"] = "high"
+    web_provider: Literal["codex", "disabled"] = "codex"
+
+    @property
+    def web_available(self) -> bool:
+        return self.web_provider == "codex"
 
     @property
     def codex_home(self) -> Path:

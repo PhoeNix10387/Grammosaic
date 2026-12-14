@@ -49,6 +49,7 @@ function Active({
         study={study}
         data={data}
         username={user.username}
+        webSearchAvailable={user.web_search_available}
         initialOriginal={original}
         choose={() => guard(choose)}
         logout={() => guard(logout)}
@@ -90,6 +91,13 @@ export function App() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const deletePending = React.useRef(new Map<string, string>());
+  // The authentication dialog handles a rejected read. Keep an unresolved
+  // write or a save conflict visible independently of signing back in.
+  const showReadError = (cause: unknown) => {
+    if (cause instanceof ApiError && cause.status === 401) return;
+    if (cause instanceof Error && cause.name === "AbortError") return;
+    setError(cause instanceof Error ? cause.message : "暂时无法读取研究。");
+  };
   useEffect(() => {
     request<User>("/auth/me")
       .then(setUser)
@@ -105,7 +113,7 @@ export function App() {
       setItems(await request<ResearchSummary[]>("/researches"));
       setPicker(true);
     } catch (e) {
-      setError((e as Error).message);
+      showReadError(e);
     }
   };
   const select = async (r: ResearchSummary) => {
@@ -116,7 +124,7 @@ export function App() {
       sessionStorage.setItem("research:" + user!.id, current.id);
       setPicker(false);
     } catch (e) {
-      setError((e as Error).message);
+      showReadError(e);
     }
   };
   useEffect(() => {
@@ -156,9 +164,10 @@ export function App() {
   const createPending = React.useRef<{
     operation_id: string;
     question: string;
+    web_search_enabled: boolean;
     start_discussion: boolean;
   } | null>(null);
-  const create = async (question: string) => {
+  const create = async (question: string, allowWeb: boolean) => {
     if (busy) return;
     setBusy(true);
     setError("");
@@ -172,6 +181,7 @@ export function App() {
         createPending.current = {
           operation_id: operationId(),
           question: question.trim(),
+          web_search_enabled: allowWeb,
           start_discussion: true,
         };
       const r = await request<Research>("/researches", {
@@ -300,6 +310,8 @@ export function App() {
           clearError={() => setError("")}
           busy={busy}
           pendingQuestion={createPending.current?.question}
+          pendingWebSearch={createPending.current?.web_search_enabled}
+          webSearchAvailable={user.web_search_available}
           close={research ? () => setPicker(false) : undefined}
         />
       )}

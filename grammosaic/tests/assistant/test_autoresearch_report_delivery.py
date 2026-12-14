@@ -980,7 +980,7 @@ def test_failed_job_is_operational_evidence_for_a_report_without_results(deliver
     receipt = host.workspace_generate_report(ctx, final_report(delivery, report=draft(claim)))
     report = reports.read_report(host.service, f.owner, ctx.research_id, receipt["value"]["id"])
     saved_claim = report.materials.narrative["answer"]
-    assert {field: saved_claim[field] for field in Claim.model_fields} == {
+    assert {k: v for k, v in saved_claim.items() if k in Claim.model_fields} == {
         **claim.model_dump(mode="json"), "citation_status": "resolved",
     }
     assert claim.text in report.html

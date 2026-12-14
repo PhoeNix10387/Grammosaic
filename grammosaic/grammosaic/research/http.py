@@ -12,6 +12,8 @@ from grammosaic.data.exploration import ExplorationResult
 from grammosaic.data.exploration.sample_comparison import SampleComparison
 from grammosaic.data.exploration.types import ReductionFit, TransformComparison, TransformProduct
 from grammosaic.platform.contracts import Model
+from grammosaic.research import inquiry, judgment_decisions, judgment_evolution
+from grammosaic.research.judgment_state import DecideJudgment, JudgmentReading, QuestionChange
 from grammosaic.research.activities import Activity, AssociateSources, HistoryOverview, SaveActivity
 from grammosaic.research.analyses import ResearchAnalysis, SaveAnalysis
 from grammosaic.research.choices import (
@@ -29,7 +31,11 @@ from grammosaic.research.pairing_review import PairingReview, read_pairing
 from grammosaic.research.pairing_scenarios import PairingScenarioEvaluate, evaluate_scenario
 from grammosaic.research.delegations import StartResearchDelegation, start_research
 from grammosaic.research.delivery import ReportDelivery
+from grammosaic.research.evidence_trace import EvidenceTrace, read_trace
+from grammosaic.research.objects import RecordTarget
+from grammosaic.research.web_readings import WebDocument, web_documents
 from grammosaic.research.history_reading import ActivityWorkCatalog, HistoryReading, activity_work
+from grammosaic.research.history_turns import HistoryTurns, read_turns
 from grammosaic.research.material_scope import MaterialScopeOptions, research_scope_options
 from grammosaic.research.measurement_interpretations import (
     MeasurementReading,
@@ -97,6 +103,14 @@ class ReductionMaterialsOut(Model):
 def install_routes(app, research, user):
     CurrentUser = Annotated[object, Depends(user)]
     base = "/api/researches/{research_id}"
+
+    @app.get(base + "/evidence/web-readings", response_model=list[WebDocument])
+    def web_readings(research_id: str, current: CurrentUser, task_id: str | None = None):
+        return web_documents(research, current.id, research_id, task_id)
+
+    @app.post(base + "/evidence/trace", response_model=EvidenceTrace)
+    def trace_evidence(research_id: str, body: RecordTarget, current: CurrentUser):
+        return read_trace(research, current.id, research_id, body)
 
     @app.post(base + "/data-connections/read")
     def data_connections(research_id: str, body: ConnectionQuery, current: CurrentUser):
@@ -211,6 +225,16 @@ def install_routes(app, research, user):
             limit=limit,
         )
 
+    @app.get(base + "/history/turns", response_model=HistoryTurns, response_model_exclude_none=True)
+    def research_history_turns(
+        research_id: str, current: CurrentUser, query: str | None = None,
+        after: str | None = None, before: str | None = None, offset: int = 0, limit: int = 30,
+    ):
+        return read_turns(
+            research, current.id, research_id, query=query,
+            after=after, before=before, offset=offset, limit=limit,
+        )
+
     @app.get(base + "/history/messages/{event_id}")
     def research_history_message(research_id: str, event_id: int, current: CurrentUser):
         from grammosaic.research.history_reading import read_message
@@ -234,6 +258,23 @@ def install_routes(app, research, user):
         from grammosaic.research.activities import read_source
 
         return read_source(research, current.id, research_id, kind, source_id)
+
+    @app.get(base + "/inquiry/{question_id}/judgments", response_model=JudgmentReading)
+    def question_judgments(research_id: str, question_id: str, current: CurrentUser,
+                           mode: judgment_evolution.Mode = "current"):
+        return judgment_evolution.read(research, current.id, research_id, question_id, mode)
+
+    @app.post(base + "/judgments", response_model=QuestionChange)
+    def decide_judgment(research_id: str, body: DecideJudgment, current: CurrentUser):
+        return judgment_decisions.save(research, current.id, research_id, body)
+
+    @app.post(base + "/inquiry", response_model=inquiry.InquiryItem)
+    def save_inquiry(research_id: str, body: inquiry.SaveInquiry, current: CurrentUser):
+        return inquiry.save(research, current.id, research_id, body)
+
+    @app.get(base + "/inquiry/{subject_id}/versions", response_model=list[inquiry.InquiryItem])
+    def inquiry_versions(research_id: str, subject_id: str, current: CurrentUser):
+        return inquiry.versions(research, current.id, research_id, subject_id)
 
     @app.get(base + "/analyses", response_model=list[ResearchAnalysis])
     def list_analyses(research_id: str, current: CurrentUser):

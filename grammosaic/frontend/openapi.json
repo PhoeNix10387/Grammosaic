@@ -4214,6 +4214,58 @@
         }
       }
     },
+    "/api/researches/{research_id}/reports/{report_id}/judgments": {
+      "get": {
+        "summary": "Judgment Updates",
+        "operationId": "judgment_updates_api_researches__research_id__reports__report_id__judgments_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/ReportJudgmentUpdate"
+                  },
+                  "title": "Response Judgment Updates Api Researches  Research Id  Reports  Report Id  Judgments Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/actions/context": {
       "post": {
         "summary": "Context",
@@ -6656,6 +6708,114 @@
         }
       }
     },
+    "/api/researches/{research_id}/evidence/web-readings": {
+      "get": {
+        "summary": "Web Readings",
+        "operationId": "web_readings_api_researches__research_id__evidence_web_readings_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WebDocument"
+                  },
+                  "title": "Response Web Readings Api Researches  Research Id  Evidence Web Readings Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/evidence/trace": {
+      "post": {
+        "summary": "Trace Evidence",
+        "operationId": "trace_evidence_api_researches__research_id__evidence_trace_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordTarget"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceTrace"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/data-connections/read": {
       "post": {
         "summary": "Data Connections",
@@ -7361,6 +7521,113 @@
         }
       }
     },
+    "/api/researches/{research_id}/history/turns": {
+      "get": {
+        "summary": "Research History Turns",
+        "operationId": "research_history_turns_api_researches__research_id__history_turns_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Query"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 30,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryTurns"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/history/messages/{event_id}": {
       "get": {
         "summary": "Research History Message",
@@ -7495,6 +7762,219 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/inquiry/{question_id}/judgments": {
+      "get": {
+        "summary": "Question Judgments",
+        "operationId": "question_judgments_api_researches__research_id__inquiry__question_id__judgments_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "question_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Question Id"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "current",
+                "history",
+                "changes"
+              ],
+              "type": "string",
+              "default": "current",
+              "title": "Mode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JudgmentReading"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/judgments": {
+      "post": {
+        "summary": "Decide Judgment",
+        "operationId": "decide_judgment_api_researches__research_id__judgments_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideJudgment"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionChange"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/inquiry": {
+      "post": {
+        "summary": "Save Inquiry",
+        "operationId": "save_inquiry_api_researches__research_id__inquiry_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveInquiry"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiryItem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/inquiry/{subject_id}/versions": {
+      "get": {
+        "summary": "Inquiry Versions",
+        "operationId": "inquiry_versions_api_researches__research_id__inquiry__subject_id__versions_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "subject_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Subject Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InquiryItem"
+                  },
+                  "title": "Response Inquiry Versions Api Researches  Research Id  Inquiry  Subject Id  Versions Get"
+                }
               }
             }
           },
@@ -10708,6 +11188,16 @@
       },
       "ActivityWorkCatalog": {
         "properties": {
+          "inquiry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InquiryOverview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "activities": {
             "items": {
               "$ref": "#/components/schemas/Activity"
@@ -10778,6 +11268,22 @@
             },
             "type": "array",
             "title": "Activity Ids"
+          },
+          "artifact_category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "figure",
+                  "table",
+                  "work"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Category"
           },
           "method_id": {
             "anyOf": [
@@ -10874,6 +11380,67 @@
               }
             ],
             "title": "Source Ref"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BibliographicFields"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set or correct fields of the cited work, not its container."
+          },
+          "locator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CitationLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "other_readings": {
+            "items": {
+              "$ref": "#/components/schemas/OtherReading"
+            },
+            "type": "array",
+            "title": "Other Readings",
+            "description": "Other exact selections of this same work only."
+          },
+          "same_work_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Same Work As",
+            "description": "Retained work_id or retained source_ref for the same work."
+          },
+          "basis_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Basis Refs",
+            "description": "Additional saved sources supporting the attribution."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Basis for correcting metadata or identifying the same work."
           }
         },
         "additionalProperties": false,
@@ -11081,6 +11648,25 @@
         ],
         "title": "AffineMethod"
       },
+      "AnalysisFile": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "title": "Artifact Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "artifact_name"
+        ],
+        "title": "AnalysisFile"
+      },
       "AnalysisProgress": {
         "properties": {
           "id": {
@@ -11125,6 +11711,55 @@
           "status"
         ],
         "title": "AnalysisProgress"
+      },
+      "AnalysisUse": {
+        "properties": {
+          "analysis_id": {
+            "type": "string",
+            "title": "Analysis Id"
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Purpose"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "support",
+                  "check",
+                  "limit",
+                  "reference",
+                  "challenge"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role",
+            "description": "Optional role of this work in this question only. Omit if undetermined."
+          },
+          "table": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisFile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_id",
+          "purpose"
+        ],
+        "title": "AnalysisUse"
       },
       "ArtifactInput": {
         "properties": {
@@ -11346,6 +11981,94 @@
         ],
         "title": "BackgroundWork"
       },
+      "BibliographicFields": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "authors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authors"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "doi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doi"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          },
+          "chapter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter"
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BibliographicFields"
+      },
       "BinMethod": {
         "properties": {
           "kind": {
@@ -11507,6 +12230,45 @@
           "tree_sha256"
         ],
         "title": "Bindings"
+      },
+      "CalculationInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name",
+            "description": "Exact file mount used, including inherited mounts."
+          },
+          "output": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Output",
+            "description": "One output file name or stdout."
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices",
+            "description": "Only when known, zero-based records used from a saved CSV table. No header."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "output"
+        ],
+        "title": "CalculationInput"
       },
       "Candidate": {
         "properties": {
@@ -12729,6 +13491,28 @@
         ],
         "title": "CenteredPrior"
       },
+      "ChangedBasis": {
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/RecordTarget"
+          },
+          "extent": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "uncertain"
+            ],
+            "title": "Extent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "extent"
+        ],
+        "title": "ChangedBasis"
+      },
       "ChartMembersInput": {
         "properties": {
           "name": {
@@ -13103,6 +13887,59 @@
         ],
         "title": "ChoiceOut"
       },
+      "CitationLocation": {
+        "properties": {
+          "page_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Label",
+            "description": "Printed page or page range."
+          },
+          "section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table"
+          },
+          "example": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Example"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CitationLocation",
+        "description": "A reported position in a publication, separate from the acquired text range."
+      },
       "CitedQuantity": {
         "properties": {
           "reference": {
@@ -13186,6 +14023,17 @@
             },
             "type": "array",
             "title": "Analysis Fact Refs"
+          },
+          "scope_basis": {
+            "type": "string",
+            "enum": [
+              "current",
+              "frozen",
+              "unspecified"
+            ],
+            "title": "Scope Basis",
+            "description": "Whether this claim follows current adoption or describes only the cited frozen evidence.",
+            "default": "unspecified"
           },
           "text": {
             "type": "string",
@@ -14994,6 +15842,21 @@
       },
       "CodeScienceChoices": {
         "properties": {
+          "calculation_inputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CalculationInput"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calculation Inputs",
+            "description": "Only known input-to-output uses. Available files alone do not establish use."
+          },
           "estimand": {
             "type": "string",
             "maxLength": 600,
@@ -15547,6 +16410,28 @@
             "title": "Column Ids",
             "description": "Row and column for a categorical table. Optional for a two-column sample."
           },
+          "cell": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cell",
+            "description": "Row and column codes. Read the cell or its members with original weights."
+          },
           "exact_only": {
             "type": "boolean",
             "title": "Exact Only",
@@ -15665,6 +16550,16 @@
       },
       "CommonSampleReference": {
         "properties": {
+          "sample_reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "kind": {
             "type": "string",
             "const": "common_sample",
@@ -15802,6 +16697,55 @@
             "type": "object",
             "title": "Columns"
           },
+          "total_weight": {
+            "type": "number",
+            "title": "Total Weight"
+          },
+          "selected_cell": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectedCell"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "member_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Indices"
+          },
+          "selected_axes": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Axes"
+          },
           "levels": {
             "anyOf": [
               {
@@ -15895,7 +16839,8 @@
           "language_count",
           "society_count",
           "weighting",
-          "columns"
+          "columns",
+          "total_weight"
         ],
         "title": "CommonSampleView"
       },
@@ -18766,6 +19711,11 @@
             "minLength": 8,
             "title": "Operation Id"
           },
+          "web_search_enabled": {
+            "type": "boolean",
+            "title": "Web Search Enabled",
+            "default": true
+          },
           "template": {
             "type": "string",
             "const": "blank",
@@ -19127,6 +20077,61 @@
           "request"
         ],
         "title": "DataPosition"
+      },
+      "DecideJudgment": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "decision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QuestionAdoption"
+              },
+              {
+                "$ref": "#/components/schemas/QuestionApplication"
+              },
+              {
+                "$ref": "#/components/schemas/QuestionAssessment"
+              },
+              {
+                "$ref": "#/components/schemas/FactCorrection"
+              }
+            ],
+            "title": "Decision",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "adopt": "#/components/schemas/QuestionAdoption",
+                "apply": "#/components/schemas/QuestionApplication",
+                "challenge": "#/components/schemas/QuestionAssessment",
+                "coexist": "#/components/schemas/QuestionAssessment",
+                "correct_fact": "#/components/schemas/FactCorrection",
+                "narrow": "#/components/schemas/QuestionAssessment",
+                "retain": "#/components/schemas/QuestionAssessment",
+                "revise": "#/components/schemas/QuestionAssessment",
+                "withdraw": "#/components/schemas/QuestionAssessment"
+              }
+            }
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Why this changes the interpretation, or why it can be retained."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "decision",
+          "reason"
+        ],
+        "title": "DecideJudgment"
       },
       "DecompositionContrast": {
         "properties": {
@@ -20907,6 +21912,17 @@
             "minLength": 8,
             "title": "Operation Id"
           },
+          "web_search_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Search Enabled"
+          },
           "expected_version": {
             "type": "integer",
             "minimum": 1.0,
@@ -21160,6 +22176,93 @@
           "wide_exclusions"
         ],
         "title": "Eligibility"
+      },
+      "EvidenceLink": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "available",
+              "declared",
+              "bound",
+              "cited",
+              "discusses",
+              "unknown"
+            ],
+            "title": "Role"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role",
+          "label"
+        ],
+        "title": "EvidenceLink"
+      },
+      "EvidenceTrace": {
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/RecordTarget"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "original": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Original"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceLink"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "uses": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceLink"
+            },
+            "type": "array",
+            "title": "Uses"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "title"
+        ],
+        "title": "EvidenceTrace"
       },
       "ExcludeResearchObject": {
         "properties": {
@@ -22805,6 +23908,36 @@
         ],
         "title": "ExplorationVariable"
       },
+      "FactCorrection": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "correct_fact",
+            "title": "Kind"
+          },
+          "source": {
+            "$ref": "#/components/schemas/RecordTarget",
+            "description": "Exact erroneous original or selected part, across questions."
+          },
+          "replacement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "source"
+        ],
+        "title": "FactCorrection"
+      },
       "FactExplanation": {
         "properties": {
           "fact_refs": {
@@ -23822,6 +24955,236 @@
         ],
         "title": "GaussianPrior"
       },
+      "GraphComparison": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "outcome": {
+            "type": "string",
+            "title": "Outcome"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "weighting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weighting"
+          },
+          "focal": {
+            "$ref": "#/components/schemas/GraphRate"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphRate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difference"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "index",
+          "outcome",
+          "scope",
+          "focal"
+        ],
+        "title": "GraphComparison"
+      },
+      "GraphFinding": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "statement": {
+            "type": "string",
+            "title": "Statement"
+          },
+          "qualification": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qualification"
+          },
+          "judgment_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "hypothesis",
+                  "observation",
+                  "interpretation"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgment Kind"
+          },
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/GraphPosition"
+            },
+            "type": "array",
+            "title": "Positions"
+          },
+          "analysis_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Analysis Ids"
+          },
+          "cited_analysis_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cited Analysis Ids"
+          },
+          "cited_records": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cited Records"
+          },
+          "cited_files": {
+            "items": {
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array",
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "type": "array",
+            "title": "Cited Files"
+          },
+          "comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/GraphComparison"
+            },
+            "type": "array",
+            "title": "Comparisons"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "statement",
+          "positions",
+          "analysis_ids",
+          "cited_analysis_ids",
+          "cited_records",
+          "cited_files"
+        ],
+        "title": "GraphFinding"
+      },
+      "GraphPosition": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "current",
+              "pending"
+            ],
+            "title": "Status"
+          },
+          "decision": {
+            "type": "string",
+            "title": "Decision"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question_id",
+          "status",
+          "decision",
+          "reason"
+        ],
+        "title": "GraphPosition"
+      },
+      "GraphRate": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "numerator": {
+            "type": "string",
+            "title": "Numerator"
+          },
+          "denominator": {
+            "type": "string",
+            "title": "Denominator"
+          },
+          "rate": {
+            "type": "number",
+            "title": "Rate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "numerator",
+          "denominator",
+          "rate"
+        ],
+        "title": "GraphRate"
+      },
       "GroupOption": {
         "properties": {
           "key": {
@@ -24269,6 +25632,106 @@
           "read"
         ],
         "title": "HistorySource"
+      },
+      "HistoryTurn": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "question_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Question Ids"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryReadingSource"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryArtifact"
+            },
+            "type": "array",
+            "title": "Views"
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/components/schemas/TurnNote"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "later": {
+            "items": {
+              "$ref": "#/components/schemas/TurnNote"
+            },
+            "type": "array",
+            "title": "Later"
+          },
+          "matches": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Matches"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "HistoryTurn"
+      },
+      "HistoryTurns": {
+        "properties": {
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryTurn"
+            },
+            "type": "array",
+            "title": "Turns"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "turns",
+          "total"
+        ],
+        "title": "HistoryTurns"
       },
       "IdentityUpdate": {
         "properties": {
@@ -26276,6 +27739,31 @@
         ],
         "title": "IndexTermView"
       },
+      "InitialInterest": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "message_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Event Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "InitialInterest"
+      },
       "InputObservationSource": {
         "properties": {
           "bindings": {
@@ -26510,6 +27998,265 @@
           "limitations"
         ],
         "title": "InputView"
+      },
+      "InquiryAnalysis": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/AnalysisFile"
+            },
+            "type": "array",
+            "title": "Tables"
+          },
+          "figures": {
+            "items": {
+              "$ref": "#/components/schemas/InquiryFigure"
+            },
+            "type": "array",
+            "title": "Figures"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "tables"
+        ],
+        "title": "InquiryAnalysis"
+      },
+      "InquiryFigure": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "title": "Artifact Name"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "artifact_name",
+          "title"
+        ],
+        "title": "InquiryFigure"
+      },
+      "InquiryItem": {
+        "properties": {
+          "clarification": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clarification"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "content": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResearchQuestion"
+              },
+              {
+                "$ref": "#/components/schemas/ResearchConcept"
+              }
+            ],
+            "title": "Content",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "concept": "#/components/schemas/ResearchConcept",
+                "question": "#/components/schemas/ResearchQuestion"
+              }
+            }
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ChoiceOrigin"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "content",
+          "origin",
+          "updated_at"
+        ],
+        "title": "InquiryItem"
+      },
+      "InquiryMeasurement": {
+        "properties": {
+          "measurement": {
+            "$ref": "#/components/schemas/ContentReference"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "measurement",
+          "name"
+        ],
+        "title": "InquiryMeasurement"
+      },
+      "InquiryOverview": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "interest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InitialInterest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InquiryItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "analyses": {
+            "items": {
+              "$ref": "#/components/schemas/InquiryAnalysis"
+            },
+            "type": "array",
+            "title": "Analyses"
+          },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/InquiryReport"
+            },
+            "type": "array",
+            "title": "Reports"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/GraphFinding"
+            },
+            "type": "array",
+            "title": "Findings"
+          },
+          "measurements": {
+            "items": {
+              "$ref": "#/components/schemas/InquiryMeasurement"
+            },
+            "type": "array",
+            "title": "Measurements"
+          },
+          "judgment_questions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Judgment Questions"
+          },
+          "pending_questions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pending Questions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "interest",
+          "items",
+          "analyses",
+          "measurements"
+        ],
+        "title": "InquiryOverview"
+      },
+      "InquiryReport": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "judgments": {
+            "items": {
+              "$ref": "#/components/schemas/PublishedUse"
+            },
+            "type": "array",
+            "title": "Judgments"
+          },
+          "passages_to_review": {
+            "type": "integer",
+            "title": "Passages To Review",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "InquiryReport"
       },
       "InterceptUpdate-Input": {
         "properties": {
@@ -27034,6 +28781,67 @@
         ],
         "title": "JudgmentImpact"
       },
+      "JudgmentReading": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "adoption": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuestionChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionAnswer"
+            },
+            "type": "array",
+            "title": "Answers"
+          },
+          "has_comparison": {
+            "type": "boolean",
+            "title": "Has Comparison",
+            "default": false
+          },
+          "transitions": {
+            "items": {
+              "$ref": "#/components/schemas/JudgmentTransition"
+            },
+            "type": "array",
+            "title": "Transitions"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionChange"
+            },
+            "type": "array",
+            "title": "Changes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question_id",
+          "question",
+          "version",
+          "answers"
+        ],
+        "title": "JudgmentReading"
+      },
       "JudgmentReview": {
         "properties": {
           "reviewed_record_id": {
@@ -27093,6 +28901,41 @@
           "reason"
         ],
         "title": "JudgmentReview"
+      },
+      "JudgmentTransition": {
+        "properties": {
+          "change_id": {
+            "type": "string",
+            "title": "Change Id"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "change_id"
+        ],
+        "title": "JudgmentTransition",
+        "description": "Addresses on either side of a decision, never copies of the underlying evidence."
       },
       "KeyComparison": {
         "properties": {
@@ -27556,7 +29399,8 @@
             "type": "string",
             "enum": [
               "library",
-              "web"
+              "web",
+              "upload"
             ],
             "title": "Origin",
             "default": "library"
@@ -27575,13 +29419,7 @@
           "reading_scope": {
             "anyOf": [
               {
-                "type": "string",
-                "enum": [
-                  "search_snippet",
-                  "page_read",
-                  "title_only",
-                  "citation_only"
-                ]
+                "type": "string"
               },
               {
                 "type": "null"
@@ -27645,6 +29483,53 @@
           "readable": {
             "type": "boolean",
             "title": "Readable"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          },
+          "chapter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter"
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages"
+          },
+          "readings": {
+            "items": {
+              "$ref": "#/components/schemas/LiteratureReading"
+            },
+            "type": "array",
+            "title": "Readings"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/LiteratureRevision"
+            },
+            "type": "array",
+            "title": "Revisions"
           }
         },
         "additionalProperties": false,
@@ -27656,6 +29541,126 @@
           "readable"
         ],
         "title": "LiteratureMaterial"
+      },
+      "LiteratureReading": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "title": "Source Id"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "library",
+              "web",
+              "upload"
+            ],
+            "title": "Origin"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "release": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          },
+          "upload_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Id"
+          },
+          "library_work_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Work Id"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "received": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Received"
+          },
+          "location": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Location"
+          },
+          "locator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CitationLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "origin",
+          "scope",
+          "received"
+        ],
+        "title": "LiteratureReading"
       },
       "LiteratureReference": {
         "properties": {
@@ -27705,6 +29710,49 @@
         "additionalProperties": false,
         "type": "object",
         "title": "LiteratureReference"
+      },
+      "LiteratureRevision": {
+        "properties": {
+          "basis_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Basis Refs"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Fields"
+          },
+          "positions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CitationLocation"
+            },
+            "type": "object",
+            "title": "Positions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "basis_refs",
+          "fields"
+        ],
+        "title": "LiteratureRevision"
       },
       "LiteratureSnapshot": {
         "properties": {
@@ -28585,6 +30633,43 @@
         ],
         "title": "MeasurementReading"
       },
+      "MeasurementUse": {
+        "properties": {
+          "measurement": {
+            "$ref": "#/components/schemas/ContentReference"
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Rationale"
+          },
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Scope"
+          },
+          "limitation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limitation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "measurement",
+          "rationale",
+          "scope"
+        ],
+        "title": "MeasurementUse"
+      },
       "Member": {
         "properties": {
           "language_object_key": {
@@ -29045,6 +31130,30 @@
               }
             ],
             "title": "Evidence Scope"
+          },
+          "scope_basis": {
+            "type": "string",
+            "enum": [
+              "current",
+              "frozen",
+              "unspecified"
+            ],
+            "title": "Scope Basis",
+            "default": "unspecified"
+          },
+          "question_uses": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionUse"
+            },
+            "type": "array",
+            "title": "Question Uses"
+          },
+          "fact_checks": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewCause"
+            },
+            "type": "array",
+            "title": "Fact Checks"
           },
           "key_comparisons": {
             "items": {
@@ -29941,7 +32050,19 @@
             "type": "string",
             "minLength": 1,
             "title": "Reason",
-            "description": "Why this choice is useful now and how its outcome could change the interpretation or subsequent research decision"
+            "description": "What uncertainty in the current evidence motivates this choice, in plain language."
+          },
+          "consequence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consequence",
+            "description": "When consequential, say how possible outcomes would affect the explanation or where this route stops. Make a change of phenomenon visible here. Avoid repeating the reason."
           },
           "message": {
             "type": "string",
@@ -30404,6 +32525,31 @@
           "variable_ids"
         ],
         "title": "OptionsRequest"
+      },
+      "OtherReading": {
+        "properties": {
+          "source_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source Ref"
+          },
+          "locator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CitationLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_ref"
+        ],
+        "title": "OtherReading"
       },
       "OutputsUpdate-Input": {
         "properties": {
@@ -31934,7 +34080,10 @@
               "basis",
               "motivates",
               "revises",
-              "challenges"
+              "challenges",
+              "available",
+              "declared",
+              "discusses"
             ],
             "title": "Kind"
           },
@@ -32217,6 +34366,52 @@
       },
       "PathTarget": {
         "properties": {
+          "sample_reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "pointer": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pointer"
+          },
           "kind": {
             "type": "string",
             "enum": [
@@ -32230,9 +34425,20 @@
               "job",
               "preparation",
               "comparison_group",
-              "common_sample"
+              "common_sample",
+              "evidence"
             ],
             "title": "Kind"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "id": {
             "type": "string",
@@ -35415,6 +37621,40 @@
         ],
         "title": "PublishQuestion"
       },
+      "PublishedUse": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id"
+          },
+          "use": {
+            "type": "string",
+            "enum": [
+              "current",
+              "historical"
+            ],
+            "title": "Use"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "record_id",
+          "use"
+        ],
+        "title": "PublishedUse"
+      },
       "QueryBranch": {
         "properties": {
           "id": {
@@ -35447,6 +37687,448 @@
           "queries"
         ],
         "title": "QueryBranch"
+      },
+      "QuestionAdoption": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "adopt",
+            "title": "Kind"
+          },
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "condition": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Condition"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/RecordTarget"
+          },
+          "analysis_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Id",
+            "description": "Select a leading analysis only if decided."
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id",
+            "description": "Decision being replaced in this question."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "question_id",
+          "condition",
+          "basis"
+        ],
+        "title": "QuestionAdoption"
+      },
+      "QuestionAnswer": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question",
+            "default": ""
+          },
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "scope_basis": {
+            "type": "string",
+            "enum": [
+              "current",
+              "frozen",
+              "unspecified"
+            ],
+            "title": "Scope Basis"
+          },
+          "scope_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Limit"
+          },
+          "decision_id": {
+            "type": "string",
+            "title": "Decision Id"
+          },
+          "researcher_confirmed": {
+            "type": "boolean",
+            "title": "Researcher Confirmed",
+            "default": false
+          },
+          "decision": {
+            "type": "string",
+            "title": "Decision"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ChoiceOrigin"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "current",
+              "pending",
+              "history"
+            ],
+            "title": "Status",
+            "default": "current"
+          },
+          "causes": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewCause"
+            },
+            "type": "array",
+            "title": "Causes"
+          },
+          "predecessor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predecessor"
+          },
+          "successor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Successor"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "judgment_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "hypothesis",
+                  "observation",
+                  "interpretation"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgment Kind"
+          },
+          "evidence_scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Scope"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          },
+          "statement": {
+            "type": "string",
+            "title": "Statement"
+          },
+          "qualification": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qualification"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/RecordTarget"
+            },
+            "type": "array",
+            "title": "Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question_id",
+          "record_id",
+          "scope_basis",
+          "decision_id",
+          "decision",
+          "reason",
+          "origin",
+          "title",
+          "statement"
+        ],
+        "title": "QuestionAnswer"
+      },
+      "QuestionApplication": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "apply",
+            "title": "Kind"
+          },
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "scope_basis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "current",
+                  "frozen",
+                  "unspecified"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Basis",
+            "description": "Override the finding's default only for this question."
+          },
+          "concept_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concept Ids",
+            "description": "Question concepts used for interpretation. [] for a purely descriptive claim."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "question_id",
+          "record_id"
+        ],
+        "title": "QuestionApplication"
+      },
+      "QuestionAssessment": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "retain",
+              "narrow",
+              "revise",
+              "coexist",
+              "withdraw",
+              "challenge"
+            ],
+            "title": "Kind"
+          },
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "previous_id": {
+            "type": "string",
+            "title": "Previous Id",
+            "description": "Current use's last decision in this question."
+          },
+          "resulting_record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resulting Record Id",
+            "description": "Use a distinct finding for revise/coexist only. Otherwise null. Narrow keeps the original finding under the conditions stated in reason."
+          },
+          "addressed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Addressed",
+            "description": "Only the specific outstanding changes examined in this assessment."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "question_id",
+          "record_id",
+          "previous_id"
+        ],
+        "title": "QuestionAssessment"
+      },
+      "QuestionChange": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "decision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QuestionAdoption"
+              },
+              {
+                "$ref": "#/components/schemas/QuestionApplication"
+              },
+              {
+                "$ref": "#/components/schemas/QuestionAssessment"
+              },
+              {
+                "$ref": "#/components/schemas/FactCorrection"
+              }
+            ],
+            "title": "Decision",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "adopt": "#/components/schemas/QuestionAdoption",
+                "apply": "#/components/schemas/QuestionApplication",
+                "challenge": "#/components/schemas/QuestionAssessment",
+                "coexist": "#/components/schemas/QuestionAssessment",
+                "correct_fact": "#/components/schemas/FactCorrection",
+                "narrow": "#/components/schemas/QuestionAssessment",
+                "retain": "#/components/schemas/QuestionAssessment",
+                "revise": "#/components/schemas/QuestionAssessment",
+                "withdraw": "#/components/schemas/QuestionAssessment"
+              }
+            }
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ChoiceOrigin"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "question_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Version"
+          },
+          "concept_versions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Concept Versions"
+          },
+          "adoption_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adoption Id"
+          },
+          "reviewed": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewCause"
+            },
+            "type": "array",
+            "title": "Reviewed"
+          },
+          "affected": {
+            "items": {
+              "$ref": "#/components/schemas/ChangedBasis"
+            },
+            "type": "array",
+            "title": "Affected"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "decision",
+          "reason",
+          "origin",
+          "created_at"
+        ],
+        "title": "QuestionChange"
       },
       "QuestionFindings": {
         "properties": {
@@ -35488,6 +38170,30 @@
           "findings"
         ],
         "title": "QuestionFindings"
+      },
+      "QuestionLink": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "text"
+        ],
+        "title": "QuestionLink"
       },
       "QuestionOut": {
         "properties": {
@@ -35625,6 +38331,114 @@
         ],
         "title": "QuestionOut"
       },
+      "QuestionUse": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question",
+            "default": ""
+          },
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "scope_basis": {
+            "type": "string",
+            "enum": [
+              "current",
+              "frozen",
+              "unspecified"
+            ],
+            "title": "Scope Basis"
+          },
+          "scope_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Limit"
+          },
+          "decision_id": {
+            "type": "string",
+            "title": "Decision Id"
+          },
+          "researcher_confirmed": {
+            "type": "boolean",
+            "title": "Researcher Confirmed",
+            "default": false
+          },
+          "decision": {
+            "type": "string",
+            "title": "Decision"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ChoiceOrigin"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "current",
+              "pending",
+              "history"
+            ],
+            "title": "Status",
+            "default": "current"
+          },
+          "causes": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewCause"
+            },
+            "type": "array",
+            "title": "Causes"
+          },
+          "predecessor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predecessor"
+          },
+          "successor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Successor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question_id",
+          "record_id",
+          "scope_basis",
+          "decision_id",
+          "decision",
+          "reason",
+          "origin"
+        ],
+        "title": "QuestionUse"
+      },
       "RawFieldFilter": {
         "properties": {
           "column": {
@@ -35716,22 +38530,84 @@
       },
       "RecordTarget": {
         "properties": {
+          "sample_reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "pointer": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pointer"
+          },
           "kind": {
-            "type": "string",
-            "enum": [
-              "code",
-              "visualization",
-              "result",
-              "plan",
-              "analysis",
-              "material",
-              "trial",
-              "task",
-              "report",
-              "job",
-              "preparation",
-              "reduction",
-              "common_sample"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "code",
+                  "visualization",
+                  "result",
+                  "plan",
+                  "analysis",
+                  "material",
+                  "trial",
+                  "task",
+                  "report",
+                  "job",
+                  "preparation",
+                  "reduction",
+                  "common_sample"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "record",
+                  "message",
+                  "measurement",
+                  "passage",
+                  "observation",
+                  "input",
+                  "inquiry"
+                ]
+              }
             ],
             "title": "Kind"
           },
@@ -36810,6 +39686,147 @@
         ],
         "title": "ReplaceUserMessage"
       },
+      "ReplyClaim": {
+        "properties": {
+          "citation_status": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "unresolved",
+              "not_applicable"
+            ],
+            "title": "Citation Status",
+            "default": "not_applicable",
+            "readOnly": true
+          },
+          "citation_issues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Citation Issues",
+            "readOnly": true
+          },
+          "analysis_fact_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Analysis Fact Refs"
+          },
+          "scope_basis": {
+            "type": "string",
+            "enum": [
+              "current",
+              "frozen",
+              "unspecified"
+            ],
+            "title": "Scope Basis",
+            "description": "Whether this claim follows current adoption or describes only the cited frozen evidence.",
+            "default": "unspecified"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Text"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "source",
+              "program_fact",
+              "researcher_decision",
+              "inference",
+              "unknown",
+              "operation"
+            ],
+            "title": "Basis",
+            "description": "A program_fact is a result about the research subject. Use operation for a notice about work performed or a display change. It cannot support a judgment."
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          },
+          "qualification": {
+            "type": "string",
+            "title": "Qualification",
+            "description": "Substantive conditions on this claim that are not already explained in text. Use an empty string when no additional condition is needed. Do not repeat report-wide limitations or execution status here."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text",
+          "basis",
+          "evidence_refs",
+          "qualification"
+        ],
+        "title": "ReplyClaim",
+        "description": "Only a turn can carry a notice about an operation alongside findings."
+      },
+      "ReportCitation": {
+        "properties": {
+          "claim_path": {
+            "type": "string",
+            "title": "Claim Path"
+          },
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id"
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Id"
+          },
+          "scope_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Limit"
+          },
+          "use": {
+            "type": "string",
+            "enum": [
+              "current",
+              "historical"
+            ],
+            "title": "Use",
+            "default": "current"
+          }
+        },
+        "type": "object",
+        "required": [
+          "claim_path",
+          "record_id"
+        ],
+        "title": "ReportCitation"
+      },
       "ReportDelivery": {
         "properties": {
           "research_id": {
@@ -36996,6 +40013,13 @@
             "type": "array",
             "title": "Final Review Limitations"
           },
+          "judgment_citations": {
+            "items": {
+              "$ref": "#/components/schemas/ReportCitation"
+            },
+            "type": "array",
+            "title": "Judgment Citations"
+          },
           "judgment_updates": {
             "additionalProperties": {
               "$ref": "#/components/schemas/ReportJudgmentUpdate"
@@ -37055,28 +40079,76 @@
       },
       "ReportJudgmentUpdate": {
         "properties": {
-          "needs_review": {
-            "type": "boolean",
-            "title": "Needs Review",
-            "default": false
+          "claim_path": {
+            "type": "string",
+            "title": "Claim Path"
+          },
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
           },
           "current_id": {
             "type": "string",
             "title": "Current Id"
           },
+          "needs_review": {
+            "type": "boolean",
+            "title": "Needs Review",
+            "default": false
+          },
           "retired": {
             "type": "boolean",
-            "title": "Retired"
+            "title": "Retired",
+            "default": false
+          },
+          "historical": {
+            "type": "boolean",
+            "title": "Historical",
+            "default": false
           },
           "summary": {
             "type": "string",
             "title": "Summary"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           }
         },
         "type": "object",
         "required": [
+          "claim_path",
+          "record_id",
           "current_id",
-          "retired",
           "summary"
         ],
         "title": "ReportJudgmentUpdate"
@@ -37648,6 +40720,40 @@
           "action"
         ],
         "title": "ResearchChoiceOption"
+      },
+      "ResearchConcept": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "concept",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          },
+          "definition": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Definition"
+          },
+          "readings": {
+            "items": {
+              "$ref": "#/components/schemas/MeasurementUse"
+            },
+            "type": "array",
+            "title": "Readings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "definition"
+        ],
+        "title": "ResearchConcept"
       },
       "ResearchContinuity-Input": {
         "properties": {
@@ -38326,6 +41432,20 @@
             ],
             "title": "Status"
           },
+          "question_uses": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionUse"
+            },
+            "type": "array",
+            "title": "Question Uses"
+          },
+          "fact_checks": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewCause"
+            },
+            "type": "array",
+            "title": "Fact Checks"
+          },
           "corrected": {
             "type": "boolean",
             "title": "Corrected",
@@ -38567,6 +41687,11 @@
       },
       "ResearchOut": {
         "properties": {
+          "web_search_enabled": {
+            "type": "boolean",
+            "title": "Web Search Enabled",
+            "default": false
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -38853,6 +41978,48 @@
           "value"
         ],
         "title": "ResearchPathSnapshot"
+      },
+      "ResearchQuestion": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "question",
+            "title": "Kind"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Text"
+          },
+          "related_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Related Ids"
+          },
+          "concept_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Concept Ids"
+          },
+          "uses": {
+            "items": {
+              "$ref": "#/components/schemas/AnalysisUse"
+            },
+            "type": "array",
+            "title": "Uses"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "ResearchQuestion"
       },
       "ResearchRequirement": {
         "properties": {
@@ -40097,6 +43264,50 @@
         ],
         "title": "RetryPredictiveCheck"
       },
+      "ReviewCause": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "condition",
+              "concept",
+              "intent",
+              "fact",
+              "uncertain",
+              "objection",
+              "support",
+              "material"
+            ],
+            "title": "Kind"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "reason"
+        ],
+        "title": "ReviewCause"
+      },
       "ReviewedChange": {
         "properties": {
           "record_id": {
@@ -40961,6 +44172,87 @@
         ],
         "title": "SampleMembershipPage"
       },
+      "SampleReading": {
+        "properties": {
+          "weighting": {
+            "type": "string",
+            "enum": [
+              "members",
+              "equal_language"
+            ],
+            "title": "Weighting",
+            "default": "members"
+          },
+          "axes": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Axes"
+          },
+          "cell": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cell"
+          },
+          "member_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Index"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SampleReading"
+      },
       "SampleSupport": {
         "properties": {
           "read_assets_id": {
@@ -41308,6 +44600,71 @@
         ],
         "title": "SaveExploration"
       },
+      "SaveInquiry": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "subject_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Id"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version",
+            "default": 0
+          },
+          "content": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResearchQuestion"
+              },
+              {
+                "$ref": "#/components/schemas/ResearchConcept"
+              }
+            ],
+            "title": "Content",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "concept": "#/components/schemas/ResearchConcept",
+                "question": "#/components/schemas/ResearchQuestion"
+              }
+            }
+          },
+          "clarification": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clarification",
+            "description": "Reason only when correcting the intended question, not for wording or layout."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "content"
+        ],
+        "title": "SaveInquiry"
+      },
       "SaveMeasurementInterpretation": {
         "properties": {
           "operation_basis": {
@@ -41541,6 +44898,17 @@
             ],
             "title": "Basis"
           },
+          "scope_basis": {
+            "type": "string",
+            "enum": [
+              "current",
+              "frozen",
+              "unspecified"
+            ],
+            "title": "Scope Basis",
+            "description": "Current follows the adopted conditions. Frozen describes only the cited version. If unspecified, a change to a cited sample's conditions asks whether the claim still applies. Corrections to a fact can affect either scope.",
+            "default": "unspecified"
+          },
           "evidence_scope": {
             "anyOf": [
               {
@@ -41588,15 +44956,16 @@
               "type": "string"
             },
             "type": "array",
-            "title": "Evidence Refs"
+            "title": "Evidence Refs",
+            "description": "Citations for this record. On correction omit to retain, [] to clear."
           },
           "targets": {
             "items": {
-              "$ref": "#/components/schemas/RecordTarget"
+              "$ref": "#/components/schemas/WorkTarget"
             },
             "type": "array",
             "title": "Targets",
-            "description": "Exact existing research objects this judgment is about; not the next work."
+            "description": "Existing work this judgment is about. Cite source material and original messages through evidence_refs. Link other findings through related_record_ids."
           },
           "related_record_ids": {
             "items": {
@@ -41645,7 +45014,7 @@
           },
           "motivates": {
             "items": {
-              "$ref": "#/components/schemas/RecordTarget"
+              "$ref": "#/components/schemas/WorkTarget"
             },
             "type": "array",
             "title": "Motivates",
@@ -42257,6 +45626,86 @@
           "components"
         ],
         "title": "SelectMaterialReductionComponents"
+      },
+      "SelectedCell": {
+        "properties": {
+          "row": {
+            "type": "string",
+            "title": "Row"
+          },
+          "column": {
+            "type": "string",
+            "title": "Column"
+          },
+          "weight": {
+            "type": "number",
+            "title": "Weight"
+          },
+          "joint_proportion": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Joint Proportion"
+          },
+          "row_proportion": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Proportion"
+          },
+          "column_proportion": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Proportion"
+          },
+          "members": {
+            "type": "integer",
+            "title": "Members"
+          },
+          "row_total": {
+            "type": "number",
+            "title": "Row Total"
+          },
+          "column_total": {
+            "type": "number",
+            "title": "Column Total"
+          },
+          "total": {
+            "type": "number",
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "row",
+          "column",
+          "weight",
+          "joint_proportion",
+          "row_proportion",
+          "column_proportion",
+          "members",
+          "row_total",
+          "column_total",
+          "total"
+        ],
+        "title": "SelectedCell"
       },
       "SelectedCodeRun": {
         "properties": {
@@ -43590,6 +47039,19 @@
             "minLength": 8,
             "title": "Operation Id"
           },
+          "inquiry_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inquiry Id",
+            "description": "Research question selected at send time, independent of the assistant's pending questions."
+          },
           "requested_output": {
             "anyOf": [
               {
@@ -44517,6 +47979,17 @@
       },
       "TaskOut": {
         "properties": {
+          "has_citations": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Citations"
+          },
           "requested_output": {
             "anyOf": [
               {
@@ -45066,6 +48539,27 @@
       },
       "TaskResult": {
         "properties": {
+          "direction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuestionLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "direction_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction Notice"
+          },
           "interrupted_work_disposition": {
             "anyOf": [
               {
@@ -45286,7 +48780,7 @@
           },
           "claims": {
             "items": {
-              "$ref": "#/components/schemas/Claim"
+              "$ref": "#/components/schemas/ReplyClaim"
             },
             "type": "array",
             "title": "Claims"
@@ -45325,6 +48819,17 @@
       },
       "TaskSummary": {
         "properties": {
+          "has_citations": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Citations"
+          },
           "requested_output": {
             "anyOf": [
               {
@@ -47121,6 +50626,262 @@
         ],
         "title": "TrialSnapshot"
       },
+      "TurnNote": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "question",
+              "clarify",
+              "adopt",
+              "apply",
+              "correct_fact",
+              "challenge",
+              "retain",
+              "narrow",
+              "revise",
+              "coexist",
+              "withdraw",
+              "finding",
+              "reason",
+              "expert_guidance"
+            ],
+            "title": "Kind"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "assistant",
+                  "user"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt"
+          },
+          "question_at_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question At Time"
+          },
+          "qualification": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qualification"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "replacement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "analysis_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Id"
+          },
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Id"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/TurnScope"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "current",
+                  "pending",
+                  "history",
+                  "context",
+                  "closure"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "text"
+        ],
+        "title": "TurnNote"
+      },
+      "TurnScope": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "current",
+              "pending",
+              "history"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "successor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Successor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question_id",
+          "status"
+        ],
+        "title": "TurnScope"
+      },
       "UploadInput": {
         "properties": {
           "name": {
@@ -47457,6 +51218,11 @@
           "username": {
             "type": "string",
             "title": "Username"
+          },
+          "web_search_available": {
+            "type": "boolean",
+            "title": "Web Search Available",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -50001,6 +53767,85 @@
         ],
         "title": "VisualizationSummary"
       },
+      "WebDocument": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/WebPosition"
+            },
+            "type": "array",
+            "title": "Positions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "url",
+          "positions"
+        ],
+        "title": "WebDocument"
+      },
+      "WebPosition": {
+        "properties": {
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section"
+          },
+          "hit": {
+            "type": "boolean",
+            "title": "Hit",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reference"
+        ],
+        "title": "WebPosition"
+      },
       "WeightedSD": {
         "properties": {
           "kind": {
@@ -50738,6 +54583,132 @@
           "by"
         ],
         "title": "WorkResolution"
+      },
+      "WorkTarget": {
+        "properties": {
+          "sample_reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "pointer": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pointer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "code",
+              "visualization",
+              "result",
+              "plan",
+              "analysis",
+              "material",
+              "trial",
+              "task",
+              "report",
+              "job",
+              "preparation",
+              "reduction",
+              "common_sample"
+            ],
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          },
+          "artifact_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Name"
+          },
+          "selection_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Ids",
+            "description": "Optional exact mark IDs in this original native chart, from code.artifact(mark_query)."
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "WorkTarget",
+        "description": "Saved work a record discusses or motivates. Its sources are cited separately."
       },
       "WorkspacePlan": {
         "properties": {

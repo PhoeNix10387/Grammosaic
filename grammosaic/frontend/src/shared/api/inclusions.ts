@@ -1,11 +1,9 @@
 import type { components } from "./generated";
-import { request } from "./client";
+import { readQuery } from "./readQuery";
 
 type S = components["schemas"];
 const base = (research: string) =>
   `/researches/${encodeURIComponent(research)}/inclusions`;
-const post = <T>(path: string, body: unknown, signal?: AbortSignal) =>
-  request<T>(path, { method: "POST", body: JSON.stringify(body), signal });
 
 export const inclusions = {
   result: (
@@ -14,7 +12,7 @@ export const inclusions = {
     body: S["InclusionRead"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedInclusion"]>(
+    readQuery<S["OwnedInclusion"]>(
       `${base(research)}/${encodeURIComponent(job)}/result`,
       body,
       signal,
@@ -25,7 +23,7 @@ export const inclusions = {
     body: S["InclusionMembersRequest"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedInclusionMembers"]>(
+    readQuery<S["OwnedInclusionMembers"]>(
       `${base(research)}/${encodeURIComponent(job)}/members`,
       body,
       signal,
@@ -36,7 +34,7 @@ export const inclusions = {
     body: S["InclusionSourceRequest"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedInclusionSource"]>(
+    readQuery<S["OwnedInclusionSource"]>(
       `${base(research)}/${encodeURIComponent(job)}/source`,
       body,
       signal,
@@ -47,7 +45,7 @@ export const inclusions = {
     body: S["InclusionPredictiveRequest"],
     signal?: AbortSignal,
   ) =>
-    post<S["OwnedInclusionPredictive"]>(
+    readQuery<S["OwnedInclusionPredictive"]>(
       `${base(research)}/${encodeURIComponent(job)}/predictive`,
       body,
       signal,

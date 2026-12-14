@@ -261,13 +261,16 @@ it("retains an ordinary follow-up draft after submission to a waiting discussion
   view.unmount();
 });
 
-it("clears a transient polling failure when connectivity recovers", async () => {
+it.each([
+  [new TypeError("Failed to fetch"), "正在重连"],
+  [new ApiError(401, "Authentication required"), "正在重新确认助手进度"],
+] as const)("clears a transient polling failure after %s", async (error, message) => {
   mock
-    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockRejectedValueOnce(error)
     .mockResolvedValue([]);
   const { result, unmount } = renderHook(() => useAssistant(study));
   await act(async () => {});
-  expect(result.current.connectionError).toContain("正在重连");
+  expect(result.current.connectionError).toContain(message);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(3000);
   });
@@ -1344,7 +1347,7 @@ it("opens committed products in their own discussion rounds and ignores an empty
   expect(openCandidates).toHaveBeenCalledWith(older);
   expect(openCoverage).toHaveBeenCalledWith(older.id);
   expect(open.mock.calls).toEqual([[olderReport], [report], [code]]);
-  expect(screen.queryByRole("button", {name: "研究历程"})).toBeNull();
+  expect(screen.queryByRole("button", {name: "研究记录"})).toBeNull();
   expect(within(screen.getByLabelText("消息引用")).queryByRole("button")).toBeNull();
   await act(async () => fireEvent.submit(screen.getByLabelText("助手消息").closest("form")!));
   expect(send.mock.calls[0][1].references).toEqual([]);
@@ -1441,4 +1444,57 @@ it("skips an unchanged running workspace and publishes a subsequent completion",
   expect(view.result.current.tasks[0].status).toBe("succeeded");
   expect(study.refresh).toHaveBeenCalledTimes(2);
   view.unmount();
+});
+
+it.each(["before", "during"])("recognizes another window continuing the same attempt %s submit", async (when) => {
+  const previous = { id: "same", research_id: "r", generation: 2, version: 2,
+    question: "查看记录", status: "interrupted", created_at: "1" } as Task;
+  const completed = { ...previous, generation: 3, version: 4, status: "succeeded" } as Task;
+  let current = when === "before" ? completed : previous;
+  let writes = 0;
+  mock.mockImplementation(async (path, options) => {
+    if (path.endsWith("?view=workbench")) return [current];
+    if (!options) return current;
+    writes++;
+    current = completed;
+    throw new ApiError(409, "任务状态已变化。");
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {
+    await expect(result.current.command(previous, "continue")).resolves.toEqual(completed);
+  });
+  expect(result.current.error).toBeFalsy();
+  expect(writes).toBe(when === "before" ? 0 : 1);
+  current = { ...completed, question: "另一个问题" };
+  await act(async () => {
+    await expect(result.current.command(previous, "continue")).rejects.toThrow("原讨论已变化");
+  });
+  unmount();
+});
+
+it("does not restore a withdrawn discussion when its delayed command arrives", async () => {
+  const original = { id: "old", generation: 1, status: "running", version: 1,
+    created_at: "1", research_id: "r" } as Task;
+  const revised = { ...original, id: "new", created_at: "2" };
+  let items = [original];
+  let done!: (value: Task) => void;
+  const requestInFlight = new Promise<Task>(resolve => { done = resolve; });
+  mock.mockImplementation(async (path, options) => {
+    if (path.endsWith("?view=workbench")) return items;
+    if (!options) return original;
+    return requestInFlight;
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  let pending!: Promise<Task>;
+  await act(async () => { pending = result.current.command(original, "stop"); });
+  items = [revised];
+  await act(async () => { await result.current.refresh(); });
+  mock.mockImplementation(async () => { throw new Error("暂时离线"); });
+  await act(async () => {
+    done({ ...original, generation: 2, status: "stopped" });
+    await pending;
+  });
+  expect(result.current.tasks.map(t => t.id)).toEqual(["new"]);
+  unmount();
 });

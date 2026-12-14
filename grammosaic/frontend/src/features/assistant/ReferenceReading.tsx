@@ -27,6 +27,7 @@ import { SavedPrediction } from "../results/PredictiveChecks";
 import { savedPredictionGroupLabels } from "../results/PredictiveGroups";
 import { availabilityLabel } from "../samples/sampleReasons";
 import { literatureAuthors, webReadingLabel } from "../../shared/literature";
+import { LiteratureLocations } from "../../shared/LiteratureLocations";
 import "./reference-reading.css";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 
@@ -642,7 +643,7 @@ export function ReferenceReading({
         </button>
       )}
       {snapshot.kind === "activity" && (
-        <section aria-label="讨论时的研究历程">
+        <section aria-label="讨论时的研究记录">
           {snapshot.value.activity?.title && <h4>{snapshot.value.activity.title}</h4>}
           {activityText && <MarkdownReading text={activityText} />}
         </section>
@@ -842,7 +843,9 @@ export function ReferenceReading({
           <p>{literatureAuthors(snapshot.value.authors)}</p>
           {snapshot.value.year && <p>{snapshot.value.year}</p>}
           {snapshot.value.doi && <p>DOI: {snapshot.value.doi}</p>}
-          {snapshot.value.origin === "web" ? (
+          {snapshot.value.readings?.length ? (
+            <LiteratureLocations researchId={research} readings={snapshot.value.readings} openSource={openSource} />
+          ) : snapshot.value.origin === "web" ? (
             <>
               <p>
                 {webReadingLabel(snapshot.value.reading_scope)}

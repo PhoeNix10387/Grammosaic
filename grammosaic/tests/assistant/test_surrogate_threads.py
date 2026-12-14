@@ -290,3 +290,26 @@ def test_surrogate_thread_does_not_transfer_to_retry_before_first_model_request(
     followup = start(store, "alice", study, parent)
     set_status(store, followup, "running")
     assert binding(store, "alice", followup).claim() == "parent"
+
+
+def test_waiting_branch_cannot_take_parent_cursor_from_a_later_attempt(store):
+    study = create_research(store, "alice")
+    original = start(store, "alice", study)
+    set_status(store, original, "waiting_for_input")
+    child = start(store, "alice", study, original)
+    # A different window continues the parent while the child is still queued.
+    successor = store.command(
+        "alice", study, "continue",
+        TaskCommand(operation_id=str(uuid4()), expected_version=original["version"]),
+        original["id"],
+    )
+    set_status(store, successor, "running")
+    resumed = binding(store, "alice", successor)
+    assert resumed.claim() is None
+    resumed.save("private-to-resumed-question")
+    set_status(store, successor, "succeeded")
+    set_status(store, child, "running")
+    assert binding(store, "alice", child).claim() is None
+    current = start(store, "alice", study, successor)
+    set_status(store, current, "running")
+    assert binding(store, "alice", current).claim() == "private-to-resumed-question"

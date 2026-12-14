@@ -1407,7 +1407,7 @@ def test_persisted_native_web_items_replay_outside_next_turn_summary(tools, anno
     runtime = AssistantRuntime(tools.service, tools.config)
     web = {
         "type": "web_search_call",
-        "kind": "deepseek_web_search",
+        "kind": "search",
         "id": "web-1",
         "signature": "unchanged-signature",
         "page": {"text": "large-source-marker"},

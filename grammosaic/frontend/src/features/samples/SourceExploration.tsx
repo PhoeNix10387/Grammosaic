@@ -136,6 +136,8 @@ export function SourceExploration({
     selectedMaterials.find((item) => item.measurement.id === id);
   const [sampleDialog, setSampleDialog] = useState<{ ref: string; axes?: string[]; paired: boolean; formation: boolean }>();
   const [page, setPage] = useState<{ focus: string; offset: number }>();
+  // The matrix unmounts while the same sample is being inspected on the map.
+  const [matrixBase, setMatrixBase] = useState<{ focus: string; value: string }>();
   const [recordSearch, setRecordSearch] = useState("");
   const [selectedOnly, setSelectedOnly] = useState(false);
   const recordScroll = useRef<HTMLDivElement>(null);
@@ -709,6 +711,10 @@ export function SourceExploration({
         <ExplorationDescription
           key={JSON.stringify(query?.variables)}
           value={overview.descriptive}
+          matrixBase={{
+            value: matrixBase?.focus === focusIdentity ? matrixBase.value : "joint",
+            onChange: (value) => setMatrixBase({ focus: focusIdentity, value }),
+          }}
           mode={mode}
           name={name}
           selectedPattern={selectedPattern ?? null}

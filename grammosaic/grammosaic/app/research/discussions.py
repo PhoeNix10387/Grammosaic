@@ -625,9 +625,9 @@ def freeze_reference(researches, owner, research_id, request):
 
     if request.kind == "common_sample":
         from grammosaic.app.research.discussion_contracts import CommonSampleSnapshot
-        from grammosaic.research.common_samples import CommonSampleRead, read_sample
+        from grammosaic.research.common_samples import read_sample_location
 
-        value = read_sample(researches, owner, research_id, CommonSampleRead(sample_ref=request.sample_ref))
+        value = read_sample_location(researches, owner, research_id, request.sample_ref, request.sample_reading)
         return CommonSampleSnapshot(request=request, value=value).model_dump(mode="json")
 
     if request.kind == "activity":
@@ -856,16 +856,21 @@ def freeze_reference(researches, owner, research_id, request):
         from grammosaic.app.research.discussion_contracts import LiteratureSnapshot
         from grammosaic.research.objects import AddLiterature
 
-        return LiteratureSnapshot(
-            request=request,
-            value=researches.read_literature(
-                owner,
-                research_id,
-                AddLiterature(
-                    work_id=request.work_id, release=request.release, source_ref=request.source_ref
-                ),
-            ),
-        ).model_dump(mode="json")
+        from grammosaic.research.bibliography import selected_work
+
+        reading = researches.read_literature(
+            owner, research_id,
+            AddLiterature(work_id=request.work_id, release=request.release, source_ref=request.source_ref),
+        )
+        works = researches.get(owner, research_id).get("literature", [])
+        selected = next(iter(reading.get("readings", [])), {})
+        if matched := selected_work(works, reading.get("source_ref"), source=selected,
+                                    location=selected.get("location")):
+            reading = matched[0]
+        elif request.work_id:
+            reading = next((work for work in works if work["work_id"] == request.work_id
+                            and work.get("release") == request.release), reading)
+        return LiteratureSnapshot(request=request, value=reading).model_dump(mode="json")
     if request.kind == "input":
         return InputSnapshot(
             request=request,

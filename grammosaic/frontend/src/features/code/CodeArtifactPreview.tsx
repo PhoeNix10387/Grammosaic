@@ -1,7 +1,8 @@
+import { TraceButton } from "../evidence/EvidenceReader";
 import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import { formatNumericText } from "../../shared/formatNumber";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ResearchElement,
   askAboutSelection,
@@ -28,7 +29,9 @@ export function CodeArtifactPreview({
   glottocodeColumn = "glottocode",
   memberUnit,
   pairingCounts,
+  renderTableActions,
 }: {
+  renderTableActions?: (columns: string[], rows: string[][]) => ReactNode;
   pairingCounts?: Record<string, number> | null;
   name: string;
   mediaType: string;
@@ -48,6 +51,11 @@ export function CodeArtifactPreview({
 }) {
   const [selected, setSelected] = useState<number[]>(rowIndices ?? []);
   const [distribution, setDistribution] = useState<{path: string; rows?: number[]; subset: boolean}>();
+  const toggleRow = useCallback((index: number, checked: boolean) => {
+    setSelected(current => checked
+      ? [...current, index].sort((a, b) => a - b)
+      : current.filter(value => value !== index));
+  }, []);
   const [filter, setFilter] = useState("");
   const table = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => setFilter(""), [researchId, runId, name, url]);
@@ -104,6 +112,7 @@ export function CodeArtifactPreview({
     const visibleRows = visibleRowIndices && new Set(visibleRowIndices);
     return (
       <>
+        {renderTableActions?.(columns, rows)}
         {pairingCounts && <div className="code-table-selection" aria-label="配对范围">
           <button aria-pressed={!filter} onClick={() => setFilter("")}>全部 {rows.length}</button>
           {Object.entries(pairingCounts).filter(([,n]) => n > 0).map(([key,n]) =>
@@ -129,6 +138,9 @@ export function CodeArtifactPreview({
                 {chosen.length ? "探索所选分布" : visibleRows ? "探索成员分布" : "探索整表分布"}
               </button>
             )}
+            {!invalidSelection && <TraceButton research={researchId!} target={{
+              kind:"code", id:runId!, artifact_name:name, ...(chosen.length ? {row_indices:chosen} : {}),
+            }} />}
             {!locateSelection && (
               <ResearchElement
                 researchId={researchId!}
@@ -189,49 +201,9 @@ export function CodeArtifactPreview({
             <tbody>
               {rows.map((row, index) => (visibleRows && !visibleRows.has(index)) ||
                   (pairingCounts && filter && row[columns.indexOf("pairing_status")] !== filter) ? null : (
-                <tr
-                  key={index}
-                  data-row-index={index}
-                  className={
-                    chosenRows.has(index)
-                      ? "code-table-row-selected"
-                      : undefined
-                  }
-                  aria-selected={
-                    selectable ? chosenRows.has(index) : undefined
-                  }
-                >
-                  {selectable && (
-                    <td className="code-table-select-column">
-                      <label>
-                        <input
-                          type="checkbox"
-                          disabled={invalidSelection}
-                          aria-label={`选择第 ${index + 1} 条记录`}
-                          checked={chosenRows.has(index)}
-                          onChange={(event) =>
-                            setSelected(
-                              event.target.checked
-                                ? [...chosen, index].sort((a, b) => a - b)
-                                : chosen.filter((value) => value !== index),
-                            )
-                          }
-                        />
-                        <span>{index + 1}</span>
-                      </label>
-                    </td>
-                  )}
-                  {row.map((cell, column) => (
-                    <td key={column}>
-                      <span
-                        className="code-table-cell-value"
-                        title={displayCell(cell, columns[column])}
-                      >
-                        {(pairingCounts && pairingCell(cell, columns[column])) ?? displayCell(cell, columns[column])}
-                      </span>
-                    </td>
-                  ))}
-                </tr>
+                <SourceRow key={index} index={index} row={row} columns={columns}
+                  selected={chosenRows.has(index)} disabled={invalidSelection}
+                  pairing={!!pairingCounts} onToggle={selectable ? toggleRow : undefined} />
               ))}
             </tbody>
           </table>
@@ -242,6 +214,44 @@ export function CodeArtifactPreview({
   if (text != null) return <pre className="code-artifact-text">{text}</pre>;
   return <p>此文件可下载后查看。</p>;
 }
+
+// Stable parsed rows keep a checkbox change local even in a full source table.
+const SourceRow = memo(function SourceRow({
+  index, row, columns, selected, disabled, pairing, onToggle,
+}: {
+  index: number;
+  row: string[];
+  columns: string[];
+  selected: boolean;
+  disabled: boolean;
+  pairing: boolean;
+  onToggle?: (index: number, checked: boolean) => void;
+}) {
+  return (
+    <tr data-row-index={index} className={selected ? "code-table-row-selected" : undefined}
+      aria-selected={onToggle ? selected : undefined}>
+      {onToggle && (
+        <td className="code-table-select-column">
+          <label>
+            <input type="checkbox" disabled={disabled} aria-label={`选择第 ${index + 1} 条记录`}
+              checked={selected} onChange={event => onToggle(index, event.target.checked)} />
+            <span>{index + 1}</span>
+          </label>
+        </td>
+      )}
+      {row.map((cell, column) => {
+        const text = displayCell(cell, columns[column]);
+        return (
+          <td key={column}>
+            <span className="code-table-cell-value" title={text}>
+              {pairing ? pairingCell(cell, columns[column]) ?? text : text}
+            </span>
+          </td>
+        );
+      })}
+    </tr>
+  );
+});
 
 function pairingCell(value: string, column: string) {
   if (column === "pairing_status") return pairingLabels[value];

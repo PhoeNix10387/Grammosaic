@@ -12,10 +12,10 @@ dependencies = [
   "research-literature>=0.1,<0.2",
   "research-methods>=0.1,<0.2",
   "fastapi>=0.135,<1",
+  "httpx>=0.28,<0.29",
   "uvicorn>=0.41,<1",
   "pycldf>=1.43,<2",
   "PyYAML>=6,<7",
-  "openai>=3.6,<4",
   "jsonschema>=4.23,<5",
   "PyMuPDF>=1.24,<2",
   "openpyxl>=3.1,<4",
@@ -36,7 +36,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-  "httpx>=0.28,<0.29",
   "pytest>=9.1,<10",
   "ruff>=0.16,<0.17",
 ]

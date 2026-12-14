@@ -9,8 +9,10 @@ from grammosaic.app.relationships.comparison import FixedObservationRead as Fixe
 from grammosaic.app.relationships.comparison import FreezeObservations as FreezeObservations
 from grammosaic.app.relationships.comparison import StartCommonSample
 from grammosaic.app.report_narrative import (
+    ReportClaim,
     ReportContentError,
     ReportDraft,
+    ReportJudgmentUse,
     report_evidence,
     report_source_issues,
 )
@@ -33,6 +35,9 @@ from grammosaic.research.choices import (
     SaveRequirement,
 )
 from grammosaic.research.delegations import StartResearchDelegation
+from grammosaic.research.inquiry import SaveInquiry as SaveInquiry
+from grammosaic.research.judgment_state import DecideJudgment
+from grammosaic.research.key_comparisons import ComparisonRef
 from grammosaic.research.measurement_interpretations import SaveMeasurementInterpretation
 from grammosaic.research.objects import (
     AddBagVariables,
@@ -41,6 +46,7 @@ from grammosaic.research.objects import (
     Measurement,
     Operation,
     PrepareWorkspacePlan,
+    RecordTarget,
     RenameMaterial,
     ResearchExplorationQuery,
     SaveResearchGoal,
@@ -113,6 +119,13 @@ class ProposalResolve(ResolveProposal):
     proposal_id: str
 
 
+class WorkspaceRead(Model):
+    part: Literal["overview", "inquiry", "evidence", "judgments"] = "overview"
+    question_id: str | None = None
+    mode: Literal["current", "history", "changes"] = "current"
+    target: RecordTarget | None = Field(default=None, description="For evidence, use one exact saved location.")
+
+
 class AnalysisSave(Operation):
     analysis_id: str = Field(min_length=1)
     title: str = Field(min_length=1, max_length=200)
@@ -175,8 +188,13 @@ class DelegationStart(StartResearchDelegation):
 
 
 class ReportTextEdit(Model):
+    claim_path: str | None = Field(
+        default=None, description="Restrict a repeated excerpt to this passage or caption."
+    )
     before: str = Field(min_length=1, description="A unique literal excerpt of saved report prose.")
-    after: str = Field(description="Replacement prose; existing source and figure identities stay bound.")
+    after: str = Field(
+        description="Replacement prose; existing source and figure identities stay bound."
+    )
 
 
 def edit_report_text(document, edits):
@@ -187,15 +205,27 @@ def edit_report_text(document, edits):
         fields.extend([(claim, "text"), (claim, "qualification")])
     for finding in draft.findings:
         fields.append((finding, "title"))
-        fields.extend((item, "caption") for item in [
-            *finding.figures, *finding.artifacts, *finding.visualizations,
-        ])
+        fields.extend(
+            (item, "caption")
+            for item in [
+                *finding.figures,
+                *finding.artifacts,
+                *finding.visualizations,
+            ]
+        )
     caption_change = None
+    paths = dict(draft.located_parts())
     for edit in edits:
-        matches = [(obj, key, value) for obj, key in fields
-                   if edit.before in (value := getattr(obj, key))]
+        matches = [
+            (obj, key, value)
+            for obj, key in fields
+            if (edit.claim_path is None or paths.get(edit.claim_path) is obj)
+            and edit.before in (value := getattr(obj, key))
+        ]
         if len(matches) != 1 or matches[0][2].count(edit.before) != 1:
-            raise ToolFailure("invalid_input", "Each before excerpt must occur exactly once in authored prose.")
+            raise ToolFailure(
+                "invalid_input", "Each before excerpt must occur exactly once in authored prose."
+            )
         obj, key, value = matches[0]
         replacement = value.replace(edit.before, edit.after, 1)
         if not replacement and key in {"title", "text"}:
@@ -207,14 +237,24 @@ def edit_report_text(document, edits):
 
 
 class ReportCitationEdit(Model):
-    claim_path: str = Field(min_length=1, description="Claim path supplied by the saved document or citation issue.")
-    source_refs: list[str] | None = Field(default=None, description="Replace this claim's source readings. Omit to retain.")
-    method_references: list[str] | None = Field(default=None, description="Replace this claim's method citation URLs. Omit to retain.")
+    claim_path: str = Field(
+        min_length=1, description="Local passage or caption path issued by the report reader."
+    )
+    evidence_refs: list[str] | None = None
+    analysis_fact_refs: list[str] | None = None
+    comparison_refs: list[ComparisonRef] | None = None
+    judgment_uses: list[ReportJudgmentUse] | None = None
+    source_refs: list[str] | None = Field(
+        default=None, description="Replace this claim's source readings. Omit to retain."
+    )
+    method_references: list[str] | None = Field(
+        default=None, description="Replace this claim's method citation URLs. Omit to retain."
+    )
 
 
 class ReportGenerate(Model):
     citation_edits: list[ReportCitationEdit] | None = Field(default=None, min_length=1,
-        description="With report_id and complete=false, replace the cited sources of selected claims. Can accompany text_edits.")
+        description="With report_id and complete=false, replace only the specified reference lists on selected passages. Can accompany text_edits.")
     report: ReportDraft | None = None
     text_edits: list[ReportTextEdit] | None = Field(default=None, min_length=1,
         description="With report_id and complete=false, revise only these passages of the saved "
@@ -552,7 +592,10 @@ class WorkspaceTools:
 
             value = reader_report(value)
         if args.reading in {"body", "details"}:
-            from grammosaic.assistant.workflows.report_reading import report_body, report_source_links
+            from grammosaic.assistant.workflows.report_reading import (
+                report_body,
+                report_source_links,
+            )
 
             html = value.pop("html", None)
             value.pop("narrative", None)
@@ -565,7 +608,10 @@ class WorkspaceTools:
                 value["body"] = report_body(html, include_details=args.reading == "details")
                 value["source_links"] = report_source_links(html)
         elif args.reading == "figures":
-            from grammosaic.assistant.workflows.report_reading import report_figures, report_source_links
+            from grammosaic.assistant.workflows.report_reading import (
+                report_figures,
+                report_source_links,
+            )
 
             value = {
                 key: part
@@ -642,6 +688,27 @@ class WorkspaceTools:
             value["removed"] = removed
         return {"value": value}
 
+    def workspace_judgment_save(self, ctx, args: DecideJudgment):
+        from grammosaic.research.judgment_decisions import save
+
+        value = save(
+            self.service, ctx.owner, ctx.research_id, args,
+            task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
+        )
+        return {"value": value.model_dump(mode="json", exclude_none=True)}
+
+    def workspace_inquiry_save(self, ctx, args: SaveInquiry):
+        from grammosaic.research.inquiry import save
+
+        value = save(
+            self.service,
+            ctx.owner,
+            ctx.research_id,
+            args,
+            task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
+        )
+        return {"value": value}
+
     def workspace_analysis_save(self, ctx, args: AnalysisSave):
         from grammosaic.research.analyses import SaveAnalysis, save
 
@@ -712,9 +779,31 @@ class WorkspaceTools:
             }
         }
 
-    def workspace_read(self, ctx, _):
+    def workspace_read(self, ctx, args):
         from grammosaic.app.reports import list_reports
         from grammosaic.research.visualizations import list_visualizations
+
+        if args and args.part == "judgments":
+            from grammosaic.research.judgment_evolution import read
+            if not args.question_id:
+                raise ToolFailure("invalid_input", "Choose the question_id from workspace.read(part='inquiry').")
+            view = read(self.service, ctx.owner, ctx.research_id, args.question_id, args.mode)
+            return {"judgments": view.model_dump(mode="json", exclude_none=True)}
+
+        if args and args.part == "evidence":
+            from grammosaic.research.evidence_trace import read_trace
+
+            if not args.target:
+                raise ToolFailure("invalid_input", "Choose one saved evidence target.")
+            trace = read_trace(self.service, ctx.owner, ctx.research_id, args.target)
+            return {"evidence": trace.model_dump(mode="json", exclude_none=True)}
+
+        if args and args.part == "inquiry":
+            from grammosaic.research.inquiry import overview
+
+            with self.service.database.session() as session:
+                record = self.service.owned(session, ctx.owner, ctx.research_id)
+                return {"inquiry": overview(session, record).model_dump(mode="json")}
 
         research = self.service.assistant_state(ctx.owner, ctx.research_id)
         return {
@@ -799,30 +888,62 @@ class WorkspaceTools:
                 raise ToolFailure("invalid_input", str(error)) from error
             raise
 
-    def _report_evidence(self, ctx, reference):
+    def _report_evidence(self, ctx, reference, *, record_sources=None):
         """Follow the same original and fragment as research records and the generic reader."""
-        from grammosaic.app.evidence.references import original_evidence_location, resolve, resolve_owned
+        from grammosaic.app.evidence.references import (
+            citation_location,
+            resolve,
+            resolve_owned,
+        )
 
         original = ctx.results[reference.partition("#")[0]]
-        artifact, source_reference = original_evidence_location(
+        artifact, source_reference = citation_location(
             original, lambda root: self.saved_result(ctx, root), reference
         )
         if artifact["tool"].startswith("literature.") or artifact["tool"] in {
-            "code.artifact", "variables.read", "variables.source", "research.files", "web.search", "web.fetch",
-            "analysis.model_comparison", "analysis.result", "workspace.reference", "research.record.read",
-            "exploration.sample", "data.connections", "research.record.save",
+            "code.artifact",
+            "variables.read",
+            "variables.source",
+            "research.files",
+            "web.fetch",
+            "analysis.model_comparison",
+            "analysis.result",
+            "workspace.reference",
+            "research.record.read",
+            "exploration.sample",
+            "data.connections",
+            "research.record.save",
+            "workspace.read",
+            "research.history",
+            "data.read",
+            "exploration.read",
+            "code.read",
+            "analysis.input",
         }:
             projected = report_evidence(
                 source_reference,
                 artifact,
                 resolve({source_reference.partition("#")[0]: artifact}, source_reference),
+                literature=getattr(ctx, "research", {}).get("literature", []),
             )
+            if record_sources is not None and artifact["tool"] in {
+                "research.record.read",
+                "research.record.save",
+            }:
+                value = artifact["data"]["value"]
+                if projected.judgment_id or value.get("record_type") != "finding":
+                    record_id = artifact.get("input", {}).get("record_id") or value["id"]
+                    record_sources[reference] = (record_id, value)
             if reference != source_reference:
                 return projected.model_copy(
                     update={"reference": reference, "source_reference": source_reference}
                 )
             return projected
-        return report_evidence(reference, original, resolve_owned(self.service, ctx.owner, ctx.research_id, original, reference))
+        return report_evidence(
+            reference,
+            original,
+            resolve_owned(self.service, ctx.owner, ctx.research_id, original, reference),
+        )
 
     def workspace_generate_report(self, ctx, args):
         from grammosaic.app.reports import generate_report
@@ -886,24 +1007,43 @@ class WorkspaceTools:
 
             if args.report_id is None or args.report is not None:
                 raise ToolFailure(
-                    "invalid_input", "Revise a saved report with its report_id and edits. Leave report prose unset."
+                    "invalid_input",
+                    "Revise a saved report with its report_id and edits. Leave report prose unset.",
                 )
             base = read_report_preview(
-                self.service, ctx.owner, ctx.research_id, args.report_id,
-                discussion=True, include_html=False, include_drafts=True,
+                self.service,
+                ctx.owner,
+                ctx.research_id,
+                args.report_id,
+                discussion=True,
+                include_html=False,
+                include_drafts=True,
             )
             if base.narrative is None:
                 raise ToolFailure("invalid_input", "The selected report has no authored narrative.")
             draft, caption_change = edit_report_text(base.narrative, args.text_edits or [])
-            claims_by_path = dict(draft.located_claims())
+            claims_by_path = dict(draft.located_parts())
             for edit in args.citation_edits or []:
                 claim = claims_by_path.get(edit.claim_path)
                 if claim is None:
-                    raise ToolFailure("invalid_input", f"Unknown claim_path {edit.claim_path!r}. Available: {', '.join(claims_by_path)}")
-                if edit.source_refs is not None:
-                    claim.source_refs = list(dict.fromkeys(edit.source_refs))
-                if edit.method_references is not None:
-                    claim.method_references = list(dict.fromkeys(edit.method_references))
+                    raise ToolFailure(
+                        "invalid_input",
+                        f"Unknown claim_path {edit.claim_path!r}. Available: {', '.join(claims_by_path)}",
+                    )
+                for field in (
+                    "source_refs",
+                    "method_references",
+                    "evidence_refs",
+                    "analysis_fact_refs",
+                ):
+                    if (values := getattr(edit, field)) is not None:
+                        if not isinstance(claim, ReportClaim):
+                            raise ToolFailure("invalid_input", f"{field} belongs on report prose.")
+                        setattr(claim, field, list(dict.fromkeys(values)))
+                if edit.comparison_refs is not None:
+                    claim.comparison_refs = edit.comparison_refs
+                if edit.judgment_uses is not None:
+                    claim.judgment_uses = edit.judgment_uses
             if caption_change is not None and not args.citation_edits:
                 caption_revision = (base.id, *caption_change)
             args = args.model_copy(update={"report": draft, "report_id": None})
@@ -915,24 +1055,49 @@ class WorkspaceTools:
         if claims:
             from grammosaic.app.research.discussions import artifact_binding
             from grammosaic.app.storage import RelationshipJobRow, RelationshipResultRow
+            from grammosaic.assistant.tasks.web_sources import observed_reference
             from grammosaic.research.memory_contracts import MemoryBinding
-
             from grammosaic.research.records import read_selected_records
 
-            all_refs = list(dict.fromkeys(
-                ref for claim in claims for ref in (*claim.evidence_refs, *claim.analysis_fact_refs, *claim.source_refs)
-            ))
+            for claim in claims:
+                if claim.source_refs:
+                    claim.source_refs = list(dict.fromkeys(
+                        observed_reference(ctx.results, ref) for ref in claim.source_refs
+                    ))
+            all_refs = list(
+                dict.fromkeys(
+                    ref
+                    for claim in claims
+                    for ref in (*claim.evidence_refs, *claim.analysis_fact_refs, *claim.source_refs)
+                )
+            )
             if all_refs:
                 self.references(ctx, all_refs)
-            record_ids = {
-                read["input"]["record_id"] for ref in all_refs
-                if (read := ctx.results[ref.partition("#")[0]]).get("tool") == "research.record.read"
-            }
-            shared_records = {}
-            if record_ids:
+            record_sources = {}
+            for reference in all_refs:
+                evidence[reference] = self._report_evidence(
+                    ctx, reference, record_sources=record_sources
+                )
+            cited_record_ids = {identity for identity, _ in record_sources.values()}
+            cited_record_ids.update(args.report.judgment_record_ids())
+            cited_record_ids.update(
+                item.judgment_id for item in evidence.values() if item.judgment_id
+            )
+            if cited_record_ids:
+                from grammosaic.app.report_judgments import same_original
+
                 with self.service.database.session() as session:
                     research = self.service.owned(session, ctx.owner, ctx.research_id)
-                    shared_records = read_selected_records(session, research, record_ids)
+                    shared_records = read_selected_records(session, research, cited_record_ids)
+                for identity, observed in record_sources.values():
+                    if not same_original(shared_records.get(identity), observed):
+                        raise ToolFailure(
+                            "invalid_reference", "Original research record identity changed."
+                        )
+                for record in shared_records.values():
+                    for binding in record.bindings:
+                        if binding not in cited_bindings:
+                            cited_bindings.append(binding)
             seen_claims = set()
             for claim in claims:
                 references = list(dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs]))
@@ -941,43 +1106,13 @@ class WorkspaceTools:
                 if identity in seen_claims:
                     continue
                 seen_claims.add(identity)
-                for reference in dict.fromkeys([*references, *claim.source_refs]):
-                    if reference not in evidence:
-                        evidence[reference] = self._report_evidence(ctx, reference)
                 bindings = []
-                for root in dict.fromkeys(reference.partition("#")[0] for reference in references):
+                for root in dict.fromkeys(reference.partition("#")[0] for reference in references
+                                          if reference not in record_sources):
                     artifact = ctx.results[root]
-                    binding = (
-                        {}
-                        if artifact["tool"] == "research.record.read"
-                        else artifact_binding(artifact)
-                    )
+                    binding = artifact_binding(artifact)
                     if binding and binding not in bindings:
                         bindings.append(binding)
-                    if artifact["tool"] == "research.record.read":
-                        value = artifact.get("data", {}).get("value")
-                        record = shared_records.get(artifact.get("input", {}).get("record_id"))
-                        if (
-                            record is None
-                            or not isinstance(value, dict)
-                            or value != record.model_dump(mode="json")
-                        ):
-                            recovery = ""
-                            if record is not None:
-                                identity = record.superseded_by or record.id
-                                recovery = (
-                                    f" Cited record {record.id} is {record.status}. Use "
-                                    f"research.record.read(record_id='{identity}') and cite the "
-                                    "current content if it supports this claim."
-                                )
-                            raise ToolFailure(
-                                "invalid_reference", "Original research record identity changed." + recovery
-                            )
-                        cited_record_ids.add(record.id)
-                        for original in record.bindings:
-                            original = original.model_dump(mode="json")
-                            if original not in bindings:
-                                bindings.append(original)
                     # Comparison and selected derived readers preserve result references,
                     # rather than the analysis.result envelope's binding.
                     if artifact["tool"] == "analysis.model_comparison":
@@ -1255,12 +1390,34 @@ class WorkspaceTools:
         return {"value": value}
 
     def literature_add(self, ctx, args: AddLiterature):
+        from grammosaic.assistant.tasks.web_sources import observed_reference
+        from grammosaic.research.bibliography import source_fields
+
+        def observed(ref):
+            return observed_reference(ctx.results, ref) if ref else ref
+
+        args = args.model_copy(update={
+            "source_ref": observed(args.source_ref),
+            "other_readings": [r.model_copy(update={"source_ref": observed(r.source_ref)})
+                               for r in args.other_readings],
+            "basis_refs": [observed(ref) for ref in args.basis_refs],
+            "same_work_as": observed(args.same_work_as),
+        })
         retained = []
         result = self._workspace_write(ctx, "add_literature", args, retained=retained)
         source = {"kind": "literature", "id": retained[0]["work_id"]}
         result["value"]["retained_source"] = {
-            "title": retained[0]["title"],
+            **source_fields(retained[0]),
             "release": retained[0]["release"],
+            "work_id": retained[0]["work_id"],
+            "readings": [
+                {"source_ref": item["source_ref"], "scope": item["scope"],
+                 **({"location": item["location"]} if item.get("location") else {}),
+                 **({"locator": {k: v for k, v in item["locator"].items() if v}}
+                    if item.get("locator") else {}),
+                 "read": {"tool": "literature.read", "arguments": {"source_ref": item["source_ref"]}}}
+                for item in retained[0].get("readings", []) if item.get("source_ref")
+            ],
             "activity_source": source,
             "read": {"tool": "workspace.activity.source", "arguments": source},
         }

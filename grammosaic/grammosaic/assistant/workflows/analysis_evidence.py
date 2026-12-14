@@ -21,7 +21,7 @@ class EvidenceHandles(SharedHandles):
 
     def register_history(self, value):
         """Short aliases for owned history locators; original bodies remain on demand."""
-        if isinstance(value, str) and value.startswith("result:"):
+        if isinstance(value, str) and value.startswith(("result:", "web-result:")):
             if value not in self.locations.values():
                 self.locations[f"H{sum(key.startswith('H') for key in self.locations) + 1}"] = value
         elif isinstance(value, dict):
