@@ -14,11 +14,12 @@ from tests.fixtures.workspace import create
 def record_invocation(service, run):
     import sys
 
-    from grammosaic.research.code_environment import record
+    from grammosaic.research.code_environment import freeze_invocation, record
 
     root = _root(service, run.research_id, run.id)
     (root / "files.json").write_text("[]")
-    run.environment = record(root, run, sys.executable, {}, "{}")
+    run.environment = freeze_invocation(root, run, {}, "{}")
+    run.environment = record(root, run, sys.executable)
 
 
 @pytest.fixture
