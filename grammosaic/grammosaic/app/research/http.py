@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import BackgroundTasks, Depends
 
 from grammosaic.app.research.contracts import (
     CreateResearch,
@@ -78,8 +78,10 @@ def install_routes(app, auth, researches, evidence, runtime, config, user):
         return researches.command(current.id, "edit", body, identity)
 
     @app.delete("/api/researches/{identity}", response_model=DeletedResearch)
-    def delete(identity: str, body: DeleteResearch, current: CurrentUser):
-        return researches.command(current.id, "delete", body, identity)
+    def delete(identity: str, body: DeleteResearch, current: CurrentUser, tasks: BackgroundTasks):
+        return researches.command(
+            current.id, "delete", body, identity, defer_cleanup=tasks.add_task
+        )
 
     @app.put("/api/researches/{identity}/view", response_model=ResearchOut)
     def view(identity: str, body: SaveView, current: CurrentUser):

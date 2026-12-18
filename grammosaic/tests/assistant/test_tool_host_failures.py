@@ -48,13 +48,16 @@ def test_input_and_host_contract_errors_are_different():
 
 
 @pytest.mark.parametrize("error", [ValueError, RuntimeError, KeyError, OSError])
-def test_unclassified_host_failure_is_not_a_model_reference_error(error):
+def test_unclassified_host_failure_is_not_a_model_reference_error(error, caplog):
     def fail(*args):
         raise error("private runtime path")
 
     result = dispatch(fail, {"number": 1})
     assert result.error.code == "internal_error"
     assert "private runtime path" not in result.error.message
+    assert "private runtime path" not in caplog.text
+    assert error.__name__ in caplog.text and "grammosaic.assistant.tools.dispatcher" in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 @pytest.mark.parametrize("error", [AssetChangedError, FrozenAssetChangedError])

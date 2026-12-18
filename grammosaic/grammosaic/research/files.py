@@ -17,7 +17,7 @@ from sqlalchemy import text
 from grammosaic.data.sources.record_files import delimited_rows, read_record_json, text_encoding
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.private_files import private_directory
+from grammosaic.research.private_files import private_directory, writing
 
 MAX_FILE_SIZE = 50 * 1024 * 1024
 MEDIA_TYPES = {
@@ -400,7 +400,7 @@ def _register_original(root, name, data, purpose, archive, targets):
         archive=ArchiveMember(**archive, path=name) if archive else None,
     )
     target = root / item.id
-    target.mkdir(parents=True)
+    target.mkdir()
     targets.append(target)
     (target / "original").write_bytes(data)
     (target / "original").chmod(0o444)
@@ -411,15 +411,22 @@ def save_upload(
     service, owner, research_id, staged, filename, purpose, operation_id, *, archive=False
 ):
     """Commit all selected originals and one idempotent receipt in one research revision."""
+    validate_upload(filename, purpose, operation_id, archive=archive)
+    if not 0 < staged.seek(0, io.SEEK_END) <= MAX_FILE_SIZE:
+        raise InvalidInputError("文件不能为空，且不能超过 50 MiB。")
+    staged.seek(0)
+    with writing(service, research_id, "uploads", owner=owner):
+        return _save_upload(
+            service, owner, research_id, staged, filename, purpose, operation_id, archive=archive
+        )
+
+
+def _save_upload(service, owner, research_id, staged, filename, purpose, operation_id, *, archive):
     from grammosaic.app.storage import ReceiptRecord
     from grammosaic.research import archives
     from grammosaic.research.operation_receipts import read_receipt, request_digest
     from grammosaic.research.workspace import now
 
-    validate_upload(filename, purpose, operation_id, archive=archive)
-    if not 0 < staged.seek(0, io.SEEK_END) <= MAX_FILE_SIZE:
-        raise InvalidInputError("文件不能为空，且不能超过 50 MiB。")
-    staged.seek(0)
     digest = hashlib.file_digest(staged, "sha256").hexdigest()
     staged.seek(0)
     key = "archive" if archive else "file"
@@ -430,7 +437,6 @@ def save_upload(
         {"filename": filename, "purpose": purpose, "sha256": digest},
     )
     with service.database.session() as session:
-        service.owned(session, owner, research_id)
         previous = read_receipt(session, owner, operation_id, request_hash)
         if previous is not None:
             return previous[key]

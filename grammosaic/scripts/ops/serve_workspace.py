@@ -4,10 +4,12 @@ import json
 import logging
 import os
 import platform
+import socket
 import sqlite3
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from grammosaic.app.http import create_app
 from grammosaic.config import PROJECT_ROOT, ResourceConfig, variable_search_root
@@ -51,12 +53,29 @@ def create_published_app():
     return _workbench(config, development=False, release_id=release.name)
 
 
+def check_proxy():
+    """Test the configured first hop without sending requests, credentials or model input."""
+    value = os.environ.get("GRAMMOSAIC_CODEX_PROXY_URL", "").strip()
+    if not value:
+        return False
+    try:
+        proxy = urlsplit(value)
+        port = proxy.port or {"http": 80, "https": 443}.get(proxy.scheme)
+        if not proxy.hostname or not port:
+            raise ValueError
+        with socket.create_connection((proxy.hostname, port), timeout=3):
+            return True
+    except (OSError, ValueError, OverflowError):
+        raise RuntimeError("CLI proxy configuration or first hop is unavailable") from None
+
+
 def preflight():
     """Inspect the exact launch environment without opening a research store or sending a turn."""
     from grammosaic.data.sources.foundation import FoundationData
 
     config, _ = deployment()
     cli = cli_runtime_info(codex_home=config.codex_home, check_login=True)
+    proxy_configured = check_proxy()
 
     def pointer(root):
         current = root / "current.json"
@@ -70,7 +89,8 @@ def preflight():
         "foundation": FoundationData(config.research_data_root).id,
         "variable_index": pointer(variable_search_root(config)),
         "library_index": pointer(config.literature_root),
-        "cli_proxy_configured": bool(os.environ.get("GRAMMOSAIC_CODEX_PROXY_URL", "").strip()),
+        "cli_proxy_configured": proxy_configured,
+        "write_barrier": True,
         "registration_enabled": bool(
             config.registration_invite_code and config.registration_invite_code.get_secret_value()
         ),

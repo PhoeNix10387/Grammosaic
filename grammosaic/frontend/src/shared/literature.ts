@@ -20,6 +20,8 @@ export function webReadingLabel(scope?: string | null): string {
   switch (scope) {
     case "page_read":
       return "已读取网页";
+    case "abstract_only":
+      return "仅核读摘要";
     case "title_only":
       return "仅取得网页标题";
     case "search_snippet":

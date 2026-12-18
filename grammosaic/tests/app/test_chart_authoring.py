@@ -290,6 +290,26 @@ def test_weighted_finding_preserves_csv_cells_in_chart_and_report(saved_csv, com
     view = read_view(service, owner, research, run.id, chart.name)
     assert view.resolved_key_comparisons == [result]
     assert "7.0/45.25" in render_view_svg(view)
+    from grammosaic.research.chart_reading import ChartMeasure
+    from grammosaic.research.code_views import read_visual_selection
+    from grammosaic.research.quantity_readings import cited_quantities, quantity_text
+
+    explicit = command(operation_id="weighted-rate", comparison_refs=refs)
+    explicit.chart.measure = ChartMeasure(unit="percent")
+    explicit.chart.denominator_columns = ["total"]
+    rate = save_chart(service, owner, research, run.id, explicit)
+    selected = read_visual_selection(service, owner, research, run.id, rate.name, ["row-0"])
+    receipt = {"tool": "code.artifact", "data": {"value": {
+        "run_id": run.id, "name": rate.name, "visual_selection": selected.model_dump(mode="json"),
+    }}}
+    (q,) = cited_quantities("rate", receipt, "/data/value/visual_selection/items/0")
+    assert q.values == {"point": "15.47", "numerator_weight": "7.0", "denominator_weight": "45.25"}
+    assert q.semantics["weighting"] == comparison["weighting"] and q.semantics["rounded"]
+    assert q.context["target"]["selection_ids"] == ["row-0"]
+    assert q.context["original"]["sha256"] == run.artifacts[0].sha256
+    assert q.context["original"]["row_indices"] == [0]
+    assert "7.0/45.25" in quantity_text(q)
+    assert "23.0" not in quantity_text(q)
     claim = dict(
         text="The rates vary across groups.", basis="inference", qualification="", evidence_refs=[]
     )
@@ -1244,6 +1264,15 @@ def test_one_mark_in_reply_history_and_published_report_stays_local_on_revision(
         targets=[a.model_dump(mode="json")], evidence_refs=[ref],
     )
     one = save(*ctx, finding)
+    (quantity,) = one.quantity_readings
+    assert quantity.values == {"point": "2"}
+    assert quantity.context["target"] == a.model_dump(mode="json", exclude_none=True)
+    trace = read_trace(*ctx, RecordTarget(kind="record", id=one.id))
+    assert "为 2" in trace.original["quantities"][0]
+    (source,) = [
+        link.target for link in trace.inputs if link.target and link.target.column == "value"
+    ]
+    assert source.row_indices == [0] and source.artifact_name == "data.csv"
     two = save(*ctx, finding.model_copy(update={"operation_id": "second-claim", "title":"Independent use"}))
     task_read = read_trace(*ctx, RecordTarget(kind="task", id="reply"))
     assert [x.target for x in task_read.inputs if x.role == "cited"] == [a]
@@ -1262,6 +1291,8 @@ def test_one_mark_in_reply_history_and_published_report_stays_local_on_revision(
         for key in re.findall('data-workbench-object="([^"]+)"', report.html)
     ]
     assert [target for target in links if target.artifact_name] == [a]
+    assert report.html.count("核对数值和范围") == 1
+    assert trace.original["quantities"][0] in report.html
     assert [target.id for target in links if not target.artifact_name] == [a.id]
 
     def uses(target):

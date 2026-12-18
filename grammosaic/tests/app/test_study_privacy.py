@@ -33,7 +33,7 @@ from grammosaic.platform.codex_cli import cli_environment
 from grammosaic.research import code, code_workspace, privacy, private_files
 from scripts.ops.initialize_workspace import backup_sqlite
 from scripts.ops.maintain_privacy import maintain
-from scripts.ops.restore_workspace import restore, restore_runtime
+from scripts.ops.restore_workspace import restore, restore_runtime, snapshot_runtime
 from tests.fixtures.workspace import ORIGIN, create, op
 from tests.fixtures.workspace import clients as clients
 
@@ -86,6 +86,80 @@ def snapshot(config, target):
     for name in ("uploads", "code-runs", "privacy"):
         if (source / name).exists():
             shutil.copytree(source / name, target / name, symlinks=True)
+
+
+def test_verified_snapshot_replays_only_retained_work_and_requires_a_new_login(clients, tmp_path):
+    a, b, cfg = clients
+    erased = create(a)["id"]
+    kept, file_id, run = save_study(b, "verified")
+    old_token = dict(b.cookies)
+    root = cfg.runtime_root
+    storage = tmp_path.with_name(tmp_path.name + "-offline")
+    target = tmp_path.with_name(tmp_path.name + "-restored")
+    (root / "uploads" / kept / file_id / "unregistered").write_text("temporary")
+    info = snapshot_runtime(root, storage, foundation="release-1")
+    assert info["foundation"] == "release-1"
+    assert not (storage / "uploads" / kept / file_id / "unregistered").exists()
+    assert not (storage / "cli-state").exists()
+    assert b.get("/api/auth/me").status_code == 200
+    assert delete(a, erased, deletion(a, erased)).status_code == 200
+    with pytest.raises(ValueError, match="own current deletion decisions"):
+        restore_runtime(storage, target, current=storage)
+    with pytest.raises(ValueError, match="own current deletion decisions"):
+        restore(storage / "state/accounts.sqlite3", target, current=privacy.journal_path(storage))
+    prior = tmp_path.with_name(tmp_path.name + "-also-offline")
+    shutil.copytree(storage, prior)
+    for archived in (prior, privacy.journal_path(prior)):
+        with pytest.raises(ValueError, match="backup cannot certify"):
+            restore_runtime(storage, target, current=archived)
+    with pytest.raises(ValueError, match="Public sources"):
+        restore_runtime(storage, target, current=root, foundation="release-2")
+    assert not target.exists()
+    script = storage / "code-runs" / kept / run.id / "script"
+    program = script.read_bytes()
+    script.write_bytes(b"changed program")
+    with pytest.raises(ValueError, match="differs"):
+        restore_runtime(storage, target, current=root)
+    assert not target.exists()
+    script.write_bytes(program)
+    restore_runtime(storage, target, current=privacy.journal_path(root), foundation="release-1")
+    assert set(privacy.read_decisions(privacy.journal_path(target))[1]) == {erased}
+    recovered = create_app(cfg.model_copy(update={"runtime_root": target}))
+    with TestClient(recovered, headers=ORIGIN) as client:
+        client.cookies.update(old_token)
+        assert client.get("/api/auth/me").status_code == 401
+        client.cookies.clear()
+        login = {"username": "user_b", "password": "password123"}
+        assert client.post("/api/auth/login", json=login).is_success
+        assert client.get(run.artifacts[0].url).content == b"word\nverified\n"
+        result = code.execute(
+            client.app.state.research, "user_b", kept,
+            code.CodeCommand(**op(title="Repeat", language="python", repeat_run_id=run.id)),
+        )
+        assert result.status == "succeeded"
+        assert client.get(result.artifacts[0].url).content == b"word\nverified\n"
+    with closing(sqlite3.connect(storage / "state/accounts.sqlite3")) as db:
+        db.execute("PRAGMA user_version=7")
+    with pytest.raises(ValueError, match="Snapshot database differs"):
+        restore_runtime(storage, target.with_name("changed"), current=root)
+
+
+def test_snapshot_does_not_publish_a_copy_if_the_store_changes(clients, tmp_path, monkeypatch):
+    from scripts.ops import restore_workspace
+
+    a, _, cfg = clients
+    create(a)
+    dest = tmp_path.with_name(tmp_path.name + "-invalidated")
+    copy = restore_workspace._copy_assets
+
+    def during_copy(*args):
+        copy(*args)
+        create(a)
+
+    monkeypatch.setattr(restore_workspace, "_copy_assets", during_copy)
+    with pytest.raises(ValueError, match="installation changed"):
+        snapshot_runtime(cfg.runtime_root, dest)
+    assert not dest.exists()
 
 
 def test_standalone_restore_needs_no_running_api_or_preloaded_account_models(clients, tmp_path):
@@ -286,7 +360,11 @@ def test_inaccessible_while_unlink_is_pending(clients, monkeypatch, recover):
         assert delete(client, study, body).status_code == 200
     assert client.get(f"/api/researches/{study}").status_code == 404
     assert locked.exists() and not target.exists() and not home.exists()
-    assert maintain(cfg)["pending"] == 1
+    report = maintain(cfg)
+    assert report["revoked"] == report["pending"] == 1
+    assert report["completed"] == 0
+    assert report["pending_cleanup"] == [{"research_id": study, "areas": ["code-runs"]}]
+    assert locked.exists()  # A status check must not start removal.
     if recover == "retry":
         assert delete(client, study, body).status_code == 200
     elif recover == "maintenance":
@@ -305,10 +383,13 @@ def test_inaccessible_while_unlink_is_pending(clients, monkeypatch, recover):
         monkeypatch.setattr(app.state.assets, "warmup", lambda: None)
         with TestClient(app):
             assert not locked.exists()
-    assert not locked.exists() and maintain(cfg)["pending"] == 0
+    report = maintain(cfg)
+    assert not locked.exists() and report["pending"] == 0
+    assert report["revoked"] == report["completed"] == 1
+    assert not report["pending_cleanup"]
 
 
-def test_rollback_and_restart_between_database_and_files(clients, monkeypatch, tmp_path):
+def test_rollback_and_restart_between_database_and_files(clients, monkeypatch, tmp_path, caplog):
     client, _, cfg = clients
     study = create(client)["id"]
     body = deletion(client, study)
@@ -332,7 +413,10 @@ def test_rollback_and_restart_between_database_and_files(clients, monkeypatch, t
         )
         assert delete(client, study, body).status_code == 200
     assert client.get(f"/api/researches/{study}").status_code == 404
-    assert maintain(cfg)["pending"] == 1
+    assert "OSError" in caplog.text and "disk full" not in caplog.text
+    assert maintain(cfg)["pending_cleanup"] == [
+        {"research_id": study, "areas": ["assistant", "journal"]}
+    ]
     # A restore using current DB state is safe even before the independent mirror catches up.
     recovered = tmp_path.with_name(tmp_path.name + "-recovered")
     restore_runtime(older, recovered, current=root)

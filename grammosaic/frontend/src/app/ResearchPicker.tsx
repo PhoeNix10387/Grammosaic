@@ -21,6 +21,12 @@ type Action = { kind: "create" | "delete" } | { kind: "select"; id: string };
 
 const normalize = (s: string) => s.normalize("NFKC").trim().toLocaleLowerCase();
 
+function availabilityNote(research: ResearchSummary) {
+  if (research.available) return;
+  if (research.unavailable_reason) return research.unavailable_reason;
+  return research.available === false ? "当前版本无法打开。" : "暂时未能确认，点击研究重试。";
+}
+
 function searchStudies(items: ResearchSummary[], query: string) {
   const words = normalize(query).split(/\s+/).filter(Boolean);
   return items.flatMap((research) => {
@@ -52,6 +58,8 @@ function ResearchChoice({
   opening,
   current,
   first,
+  notice,
+  sharedNoticeId,
 }: {
   research: ResearchSummary;
   matches: string[];
@@ -61,6 +69,8 @@ function ResearchChoice({
   opening: boolean;
   current: boolean;
   first?: RefObject<HTMLButtonElement | null>;
+  notice?: string;
+  sharedNoticeId?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
@@ -87,12 +97,13 @@ function ResearchChoice({
     };
   }, [label, expanded]);
   return (
-    <article className="picker-row">
+    <article className="picker-row" data-unreadable={research.available === false || undefined}>
       <button
         className="research-choice"
         aria-current={current || undefined}
+        aria-describedby={notice ? id + "-notice" : sharedNoticeId}
         title={label}
-        disabled={disabled || !research.available}
+        disabled={disabled || research.available === false}
         onClick={select}
         ref={first}
       >
@@ -115,11 +126,7 @@ function ResearchChoice({
               : ""}
         </small>
       </button>
-      {!research.available && (
-        <p className="picker-unavailable" role="note">
-          {research.unavailable_reason || "此研究目前无法打开。"}
-        </p>
-      )}
+      {notice && <p id={id + "-notice"} className="picker-unavailable" role="note">{notice}</p>}
       <div className="picker-row-actions">
         {overflowing && (
           <button
@@ -153,6 +160,7 @@ export function ResearchPicker({
   items,
   currentId,
   unsentMessage,
+  removedElsewhere,
   select,
   create,
   close,
@@ -171,6 +179,7 @@ export function ResearchPicker({
   items: ResearchSummary[];
   currentId?: string;
   unsentMessage?: boolean;
+  removedElsewhere?: boolean;
   select: (research: ResearchSummary) => Promise<void>;
   create: (question: string, allowWeb: boolean, files?: StagedFile[]) => Promise<void>;
   plan?: ResearchStart;
@@ -193,6 +202,7 @@ export function ResearchPicker({
   const saved = files.some(f => !!f.saved);
   const ready = !files.some(f => !f.file && !f.saved);
   const planned = !!plan || !!pendingQuestion;
+  const hadPlan = useRef(planned);
   const [creating, setCreating] = useState(
     planned || items.length === 0,
   );
@@ -221,13 +231,38 @@ export function ResearchPicker({
   const errorRef = useRef<HTMLParagraphElement>(null);
   const id = useId();
   const locked = busy || !!action;
+  useLayoutEffect(() => {
+    // Another window may have removed the study behind either dialog.
+    if (deleting && !items.some((item) => item.id === deleting.id)) {
+      restoreDeletionFocus.current = true;
+      setDeleting(undefined);
+      setLocalError("");
+    }
+    if (hadPlan.current && !planned) {
+      edited.current = false;
+      setQuestion("");
+      setStaged([]);
+      setAllowWeb(webSearchAvailable);
+    }
+    hadPlan.current = planned;
+  }, [deleting, items, planned, webSearchAvailable]);
   const problem = locked ? "" : error || localError;
   const visible = searchStudies(items, query);
+  // Keep each group's source order. An unconfirmed study can still be retried.
+  const selectable = visible.filter(({ research }) => research.available !== false);
+  const unavailable = visible.filter(({ research }) => research.available === false);
+  const firstReason = unavailable.length ? availabilityNote(unavailable[0].research) : undefined;
+  const commonNotice = unavailable.length > 1 && unavailable.every(
+    ({ research }) => availabilityNote(research) === firstReason,
+  ) ? firstReason : undefined;
   const searchable = items.length > 4 || items.some((item) =>
     item.file_names?.length || item.report_titles?.length ||
     item.questions?.some((text) => text !== item.title));
-  const focusList = () =>
-    (search.current ?? firstChoice.current ?? newButton.current)?.focus();
+  const focusList = () => {
+    const onlyUnreadable = !selectable.length && unavailable.length > 0;
+    const target = onlyUnreadable ? newButton.current : search.current ?? firstChoice.current;
+    (target ?? newButton.current)?.focus();
+  };
 
   useEffect(() => {
     if (searchable) setSearchShown(true);
@@ -267,7 +302,7 @@ export function ResearchPicker({
     }
   };
   const feedback = problem && (
-    <p className="picker-error" role="alert" tabIndex={-1} ref={errorRef}>
+    <p className="picker-error" id={id + "-error"} role="alert" tabIndex={-1} ref={errorRef}>
       {problem}
     </p>
   );
@@ -291,13 +326,46 @@ export function ResearchPicker({
     restoreDeletionFocus.current = true;
     setDeleting(undefined);
   };
+  const renderChoice = (item: (typeof visible)[number]) => {
+    const { research, matches } = item;
+    const reason = availabilityNote(research);
+    const sharedNoticeId = reason && reason === problem
+      ? id + "-error"
+      : commonNotice && research.available === false ? id + "-unavailable" : undefined;
+    return (
+      <ResearchChoice
+        key={research.id}
+        matches={matches}
+        research={research}
+        current={research.id === currentId}
+        notice={sharedNoticeId ? undefined : reason}
+        sharedNoticeId={sharedNoticeId}
+        first={item === selectable[0] ? firstChoice : undefined}
+        disabled={locked}
+        opening={action?.kind === "select" && action.id === research.id}
+        select={() => {
+          if (close && research.id === currentId) return close();
+          void run({ kind: "select", id: research.id }, () => select(research));
+        }}
+        remove={remove ? (button) => {
+          if (pending.current || busy) return;
+          deleteOrigin.current = button;
+          setLocalError("");
+          clearError?.();
+          setDeleting(research);
+        } : undefined}
+      />
+    );
+  };
   return (
     <>
       <Modal
         className={close ? "research-picker-dialog" : "research-picker-dialog picker-home"}
         title={creating ? "新研究" : "我的研究"}
         headingContent={<>
-          {unsentMessage && close ? (
+          {removedElsewhere ? (
+            <span className="picker-unsent" role="status">刚才打开的研究已在其他窗口或设备删除。</span>
+          ) : unsentMessage && close ? (
             <div className="picker-unsent" role="status">
               {storage==="enabled" ? "未发送的消息保留在本机。" : "切换或新建研究会清除未发送的消息。"}
               <button type="button" className="text-button" disabled={locked} onClick={close}>返回继续写</button>
@@ -432,35 +500,13 @@ export function ResearchPicker({
             <div className="picker-scroll">
               {!deleting && feedback}
               <div className="picker-list">
-                {visible.map(({ research, matches }, index) => (
-                  <ResearchChoice
-                    key={research.id}
-                    matches={matches}
-                    research={research}
-                    current={research.id === currentId}
-                    first={index === 0 ? firstChoice : undefined}
-                    disabled={locked}
-                    opening={
-                      action?.kind === "select" && action.id === research.id
-                    }
-                    select={() => {
-                      if (close && research.id === currentId) return close();
-                      void run({ kind: "select", id: research.id }, () => select(research));
-                    }}
-                    remove={
-                      remove
-                        ? (button) => {
-                            if (!pending.current && !busy) {
-                              deleteOrigin.current = button;
-                              setLocalError("");
-                              clearError?.();
-                              setDeleting(research);
-                            }
-                          }
-                        : undefined
-                    }
-                  />
-                ))}
+                {selectable.map(renderChoice)}
+                {commonNotice && commonNotice !== problem && (
+                  <p className="picker-unavailable" role="note" id={id + "-unavailable"}>
+                    以下 {unavailable.length} 项研究<span>{commonNotice}</span>
+                  </p>
+                )}
+                {unavailable.map(renderChoice)}
               </div>
               {visible.length === 0 && (
                 <div className="picker-no-match" role="status">
@@ -497,11 +543,13 @@ export function ResearchPicker({
           <div className="picker-confirm" aria-busy={locked}>
             <div className="picker-scroll">
               {feedback}
-              <p>
-                删除后，你将无法在工作台中恢复这项研究及其任务、分析计划、结果和报告。
-              </p>
               <blockquote>{deleting.title}</blockquote>
-              <p>系统会清理本研究的上传文件、计算文件和本地助手记录。备份按期清理，恢复备份时仍会排除这项研究。</p>
+              <p>对话、上传资料、分析结果和报告将一并删除，无法在工作台中恢复。</p>
+              <details>
+                <summary>哪些副本会保留？</summary>
+                <p>删除成功后，原链接失效。系统会清理解压文件、索引、脚本、计算文件和本地助手记录，同时清除本浏览器里的研究草稿。</p>
+                <p>已下载或另存的文件仍会保留。其他设备须联网并刷新工作台才能清除草稿。已发送给模型或外部服务的内容无法撤回。已有备份可能含有副本，恢复时仍会排除这项研究。</p>
+              </details>
             </div>
             <footer className="picker-footer">
               <button

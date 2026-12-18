@@ -5,6 +5,7 @@ from itertools import batched
 from typing import Literal
 
 from pydantic import Field
+from research_methods.holdouts import Holdout
 from research_methods.imputation import multiple_imputation
 from research_methods.imputation_validation import validate_imputation
 from research_methods.method_references import method_references
@@ -52,7 +53,7 @@ class ImputationRequest(Model):
     variance_cluster: Group = Field(
         default="none",
         description="Separate dependence assumption for variance. None of the groups means "
-        "independent societies, regardless of donor restrictions."
+        "independent societies, regardless of donor restrictions.",
     )
     imputations: int = Field(default=30, ge=2)
     seed: int = Field(default=0, ge=0)
@@ -76,7 +77,7 @@ def _protocol_overview(protocol):
     summary = {
         k: v
         for k, v in protocol.items()
-        if k not in ("folds", "groups", "excluded_unknown_group_unit_ids")
+        if k not in ("folds", "groups", "excluded_unknown_group_unit_ids", "unknown_links")
     }
     for name in ("baseline_on_all_supported", "paired_baseline", "paired_donor"):
         if summary[name]:
@@ -144,9 +145,7 @@ def imputation(service, owner, study, args):
         from .prediction_frames import support_for
 
         support_profile = support_for(pop)
-        details["profile_by_unit"] = {
-            row["unit_id"]: row for row in support_profile.pop("units")
-        }
+        details["profile_by_unit"] = {row["unit_id"]: row for row in support_profile.pop("units")}
         # The existing coverage includes provenance and unavailability reasons.
         support_profile.pop("coverage")
         result["profile_support"] = support_profile
@@ -193,12 +192,16 @@ def imputation(service, owner, study, args):
             "code": query.event,
             "label": categories.get(str(query.event), query.event),
         }
+    links = [k for k, n in pop.summary["validation_links"].items() if n]
     options = dict(
         target_kind=kind(pop.target),
         predictor_kinds={k: kind(k) for k in pop.predictors},
         event=query.event,
         donor_group=query.donor_group,
         selection=query.selection,
+        selection_design=Holdout(name="training", purge_links=links, folds=3)
+        if links and query.selection == "training_ranked"
+        else None,
         required_predictors=[resolve_column(pop, k) for k in query.required_predictors],
         seed=query.seed,
     )
@@ -211,7 +214,7 @@ def imputation(service, owner, study, args):
             sensitivity_shift=query.sensitivity_shift,
             sensitivity_log_odds=query.sensitivity_log_odds,
         )
-        validation = validate_imputation(pop.rows, **options)
+        validation = validate_imputation(pop.rows, purge_links=links, **options)
     except ValueError as error:
         raise InvalidInputError(str(error)) from error
     support = analysis["support"]
@@ -219,15 +222,22 @@ def imputation(service, owner, study, args):
     result.update({k: v for k, v in analysis.items() if k not in ("scenarios", "support", "event")})
     result.update(
         method_references=method_references(
-            "hot-deck", "blocked-validation",
+            "hot-deck",
+            "blocked-validation",
+            *(["nested-selection"] if query.selection == "training_ranked" else []),
             *(["mixed-distance", "prediction-leakage"] if pop.predictors else []),
             *(["probability-score"] if kind(pop.target) == "categorical" else []),
             *(["bayesian-bootstrap"] if supported else []),
             *(["imputation-shift"] if supported and query.sensitivity_shift else []),
             *(["delta-adjustment"] if supported and query.sensitivity_log_odds else []),
-            *(["cluster-variance", "rubin-pooling", "finite-mi-df"] if any(
-                s["pooled"].get("uncertainty_status") == "estimated" for s in analysis["scenarios"]
-            ) else []),
+            *(
+                ["cluster-variance", "rubin-pooling", "finite-mi-df"]
+                if any(
+                    s["pooled"].get("uncertainty_status") == "estimated"
+                    for s in analysis["scenarios"]
+                )
+                else []
+            ),
         ),
         seed=query.seed,
         requested_imputations=query.imputations,
@@ -263,7 +273,9 @@ def imputation(service, owner, study, args):
         ],
         prediction_check={
             "scope": "Conditional on the nominated pool. "
-            "Exploratory when full outcomes informed nominations.",
+            "Exploratory when full outcomes informed nominations. Only listed frozen links "
+            "are blocked. Unknown links on these axes cannot certify a disjoint test.",
+            "purge_links": validation["purge_links"],
             "tested_procedure": "reselect_within_each_outer_training_fold"
             if query.selection == "training_ranked"
             else "fixed_prespecified_auxiliaries",

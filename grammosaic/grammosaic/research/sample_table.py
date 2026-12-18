@@ -58,6 +58,9 @@ class SampleTable(Model):
     axes: list[str]
     row_labels: dict[str, str]
     column_labels: dict[str, str]
+    row_totals: dict[str, float]
+    column_totals: dict[str, float]
+    total: float
     cells: list[SampleCell]
 
 
@@ -88,6 +91,9 @@ def tabulate(columns, members, query: SampleSelection, *, expand):
             "axes": axes,
             "row_labels": rows,
             "column_labels": cols,
+            "row_totals": grid.row_totals,
+            "column_totals": grid.column_totals,
+            "total": grid.total,
             "cells": [
                 {**grid.cell(x, y), "members": len(grid.indices(row=x, column=y))}
                 for x in rows

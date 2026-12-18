@@ -134,6 +134,7 @@ const variable = (id: string): DiscussionRequest => ({
   concept: null,
 });
 function View({
+  workStatusManaged,
   discussion,
   attachmentRequest,
   tasks = [originalTask],
@@ -149,6 +150,7 @@ function View({
   openPair,
   resume,
 }: {
+  workStatusManaged?: boolean;
   openPair?: React.ComponentProps<typeof Assistant>["onOpenDelivery"];
   resume?: React.ComponentProps<typeof Assistant>["onResumePosition"];
   discussion?: DiscussionRequest;
@@ -169,6 +171,7 @@ function View({
   return (
     <ModalDiscussionContext.Provider value={implicit ?? null}>
       <Assistant
+        workStatusManaged={workStatusManaged}
         onOpenDelivery={openPair}
         onResumePosition={resume}
         requestedTask={requestedTask}
@@ -845,6 +848,27 @@ it("keeps an early draft attached to the restored discussion when the task list 
   ));
 });
 
+it("cancels the selected queued message only, even after its original attempt ends", async () => {
+  questions = [];
+  const original = { ...originalTask, status: "running", result: null } as Task;
+  const child = {
+    ...original, id: "waiting", parent_id: original.id, question: "原来那张表能先看吗？",
+    interrupted_work: { task_id: original.id, generation: original.generation },
+    origin: "user", status: "queued",
+  } as Task;
+  const stop = vi.mocked(assistance.command).mockResolvedValue({ ...child, status: "stopped" });
+  const view = render(<View workStatusManaged tasks={[original, child]} />);
+  fireEvent.click(await screen.findByRole("button", { name: "停止这条追问" }));
+  expect(stop).toHaveBeenCalledExactlyOnceWith(child, "stop");
+  view.rerender(<View workStatusManaged tasks={[
+    { ...original, generation: original.generation + 1 }, child,
+  ]} />);
+  expect(screen.queryByRole("button", { name: "停止这条追问" })).toBeNull();
+  expect(screen.queryByText(/等助手处理完/)).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "取消排队" }));
+  expect(stop).toHaveBeenLastCalledWith(child, "stop");
+});
+
 it("sends a follow-up from an early artifact and links back to the resumed work", async () => {
   questions = [];
   const original = { ...originalTask, status: "running", result: null } as Task;
@@ -862,7 +886,7 @@ it("sends a follow-up from an early artifact and links back to the resumed work"
     references: [attached], viewing: chart, parentTaskId: original.id,
   }));
   view.rerender(<View tasks={[original, child]} />);
-  await screen.findByText("已收到，当前这一步保存后先回答你");
+  await screen.findByText("追问已排队，等助手处理完当前这一步");
   const answer = { ...child, status: "succeeded", result: { text: "南北两组。" } } as Task;
   view.rerender(<View tasks={[original, answer]} />);
   await screen.findByRole("button", { name: "原任务正在继续" });

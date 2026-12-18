@@ -46,6 +46,7 @@ from grammosaic.errors import (
     InvalidInputError,
     NotFoundError,
     StaleVersionError,
+    diagnostic,
 )
 
 # These tools read pinned sources without depending on the submitted research selection.
@@ -486,7 +487,7 @@ class ResearchTools(
             )
         except (KeyError, ValueError, RuntimeError, OSError) as exc:
             # Only explicit domain errors above identify bad references or resources.
-            logging.getLogger(__name__).exception("Host tool %s failed", name)
+            logging.getLogger(__name__).error("Host tool %s failed (%s)", name, diagnostic(exc))
             result = c.ToolResult(
                 **base,
                 status="error",

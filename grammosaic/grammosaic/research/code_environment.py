@@ -125,15 +125,8 @@ def _store(directory, manifest):
     return identity
 
 
-def record(root, run, executable, scripts, serialized):
-    manifest = _manifest(run.language, executable)
-    if run.assessment:
-        helper = "prediction_worker.R" if run.language == "r" else "prediction_worker.py"
-        for name in ("assessment.py", "assessment_views.py", helper):
-            manifest["methods"]["workbench/" + name] = _digest(
-                Path(__file__).with_name(name).read_bytes()
-            )
-    key = _store(root.parent.parent / "environments", manifest)
+def freeze_invocation(root, run, scripts, serialized):
+    """Seal the actual inputs before queue admission, independent of worker availability."""
     invoked = {
         "entry": run.workspace_snapshot.entry if run.workspace_snapshot else None,
         "scripts": {name: _digest(text.encode()) for name, text in scripts.items()}
@@ -152,13 +145,25 @@ def record(root, run, executable, scripts, serialized):
         "assessment": run.assessment.model_dump(mode="json") if run.assessment else None,
     }
     (root / "invocation.json").write_bytes(_json(invoked))
+    return {"invocation_sha256": _digest(_json(invoked))}
+
+
+def record(root, run, executable):
+    manifest = _manifest(run.language, executable)
+    if run.assessment:
+        helper = "prediction_worker.R" if run.language == "r" else "prediction_worker.py"
+        for name in ("assessment.py", "assessment_views.py", helper):
+            manifest["methods"]["workbench/" + name] = _digest(
+                Path(__file__).with_name(name).read_bytes()
+            )
+    key = _store(root.parent.parent / "environments", manifest)
     return {
         "executable": executable,
         "sandbox": "bubblewrap",
         "network": False,
         f"{run.language}_version": manifest["version"],
         "runtime_sha256": key,
-        "invocation_sha256": _digest(_json(invoked)),
+        "invocation_sha256": run.environment["invocation_sha256"],
     }
 
 
@@ -240,7 +245,7 @@ def execution_record(service, owner, research_id, run_id):
     )
     if previous_id := here["inherit_inputs_from_run_id"]:
         fields = read_run_fields(service, owner, research_id, previous_id, "title", "environment")
-        if not (fields["environment"] or {}).get("invocation_sha256"):
+        if not (fields["environment"] or {}).get("runtime_sha256"):
             return record
         original = describe(service, owner, research_id, previous_id)
         a, b = original["invocation"], here["invocation"]
@@ -282,14 +287,25 @@ def compare(service, owner, research_id, run_id, previous_id):
     }
 
 
+def repeat_basis(service, owner, research_id, run_id):
+    """An interrupted queue item has verified inputs but no observed interpreter."""
+    from grammosaic.research.code import _root, read_run_fields
+
+    original = read_run_fields(service, owner, research_id, run_id, "environment", "interrupted_at")
+    env = original["environment"]
+    if original["interrupted_at"] == "queued" and not env.get("runtime_sha256"):
+        path = _root(service, research_id, run_id) / "invocation.json"
+        return {"invocation": _checked(path, env["invocation_sha256"]), "environment": env}
+    return describe(service, owner, research_id, run_id)
+
+
 def check_repeat(service, owner, research_id, root, run):
-    previous = describe(service, owner, research_id, run.repeat_run_id)
+    previous = repeat_basis(service, owner, research_id, run.repeat_run_id)
     saved = previous["invocation"]
     current = _checked(root / "invocation.json", run.environment["invocation_sha256"])
     if saved != current:
         raise ConflictError(
             "Exact repeat blocked by a change in " + ", ".join(_changes(saved, current))
         )
-    run.environment["runtime_matches_original"] = (
-        previous["environment"]["runtime_sha256"] == run.environment["runtime_sha256"]
-    )
+    if original := previous["environment"].get("runtime_sha256"):
+        run.environment["runtime_matches_original"] = original == run.environment["runtime_sha256"]

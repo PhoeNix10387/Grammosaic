@@ -5,6 +5,7 @@ import zlib
 from scripts.check.assistant_cost import (
     canonical_json,
     canonical_request,
+    compaction_receipts,
     read_tasks,
     request_carryover,
     saved_request,
@@ -256,11 +257,39 @@ def test_wire_counts_cli_tool_changes_without_replaying_restored_definitions():
 def test_wire_rejects_unreadable_tool_changes_instead_of_counting_object_keys():
     for invalid in [
         {"upsert": [], "remove": [], "restore": "source"},
+        {"upsert": [], "remove": [], "restore": [{"name": "read", "fields": [1]}]},
         {"upsert": ["source"], "remove": []},
         {"upsert": [], "remove": [{}]},
         {"other": []},
     ]:
         assert saved_request(None, json.dumps({"input": [], "tools": invalid})) is None
+
+
+def test_check_compaction_usage_only_for_selected_matched_and_unambiguous_receipts(tmp_path):
+    def event(id, n, thread="thread"):
+        return {"type": "compacted", "payload": {
+            "compaction_response_id": id,
+            "latest_token_usage_record": {
+                "thread_id": thread, "response_id": id,
+                "usage": {"input_tokens": n, "cached_input_tokens": 60, "output_tokens": 4},
+            },
+            "replacement_history": ["not for the report"],
+        }}
+    stale = event("wrong", 100)
+    stale["payload"]["compaction_response_id"] = "different"
+    rows = [
+        event("once", 100), event("once", 100), event("conflict", 500), event("conflict", 800),
+        event("other", 2000, thread="not-selected"), stale, event("invalid", 1),
+        {"type": "compacted", "payload": {}}, {"type": "event_msg", "payload": {}},
+    ]
+    path = tmp_path / "example.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)))
+    assert compaction_receipts([path], {"thread"}) == {
+        "included_in_totals": False,
+        "observations": {"confirmed": 1, "input_tokens": 100, "cache_hit_tokens": 60,
+                         "cache_miss_tokens": 40, "output_tokens": 4, "conflicting": 1,
+                         "unconfirmed": 2, "unidentified": 1},
+    }
 
 
 def test_wire_counts_sent_requests_after_rewrite_but_keeps_generations_separate():

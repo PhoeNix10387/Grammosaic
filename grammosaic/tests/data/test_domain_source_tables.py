@@ -141,6 +141,34 @@ def test_unknown_sources_tables_fields_and_ids_are_explicit(assets):
             read_source_table(assets, "grambank", table="observations", record_ids=ids)
 
 
+def test_schema_does_not_hash_all_rows_but_still_pins_the_installation(tmp_path, monkeypatch):
+    from research_data import snapshot
+
+    assets, _ = make_sources(tmp_path)
+    active = FoundationData(assets.root)
+    pending = FoundationData(assets.root)
+    calls = []
+    digest = snapshot.prepared_digest
+
+    def observe(path):
+        calls.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(snapshot, "prepared_digest", observe)
+    for reader in (active, pending):
+        assert source_schema(reader, "grambank")["tables"]
+    assert not calls
+    assert read_source_table(active, "grambank")["read_assets_id"] == assets.id
+    assert calls
+    path = assets.root / "databases" / "grambank" / "prepared" / "data.sqlite"
+    with path.open("ab") as stream:
+        stream.write(b"changed")
+    with pytest.raises(FrozenAssetChangedError):
+        _ = pending.id
+    with pytest.raises(FrozenAssetChangedError):
+        active.check()
+
+
 @pytest.mark.parametrize("when", ["before", "during"])
 def test_dependency_modification_invalidates_live_reader(tmp_path, monkeypatch, when):
     assets, _ = make_sources(tmp_path)

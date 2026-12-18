@@ -54,7 +54,10 @@ class ResearchSummary(Model):
     title: str
     version: int
     updated_at: str
-    available: bool
+    available: bool | None = Field(
+        description="True after a successful read, false for unreadable saved content, "
+        "null if the check was interrupted and can be retried."
+    )
     unavailable_reason: str | None = None
     questions: list[str] = Field(default_factory=list)
     file_names: list[str] = Field(default_factory=list)

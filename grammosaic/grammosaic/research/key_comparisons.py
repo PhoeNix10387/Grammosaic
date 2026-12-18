@@ -64,7 +64,59 @@ class ComparisonGroup(Model):
         return self
 
 
+class ComparisonMemberSource(Model):
+    """One saved row per observational unit in this comparison's eligible set."""
+
+    run_id: Label
+    artifact_name: str = Field(pattern=r"(?i:.+\.csv)$")
+    target: Label = Field(
+        description=(
+            "Stable estimand definition: population, measurement versions, coding and reference "
+            "direction. Retain only while those are unchanged, independent of the chart title."
+        )
+    )
+    unit: Label = Field(
+        description="Observation unit and identifier namespace, across both editions."
+    )
+    keys: list[Label] = Field(
+        min_length=1,
+        description=(
+            "Original columns jointly identifying one stable unit. Include both IDs for pair units."
+        ),
+    )
+    event: ComparisonCondition = Field(description="Exact code counted in the numerator.")
+    focal: ComparisonCondition | None = Field(
+        default=None, description="Filter defining the focal subset."
+    )
+    reference: ComparisonCondition | None = Field(
+        default=None, description="Other group. Omit for a contrast with the overall baseline."
+    )
+    weight_column: Label | None = Field(default=None, description="Original contribution per unit.")
+    assignment_column: Label | None = Field(
+        default=None, description="Optional assignment for a stable unit, independent of identity."
+    )
+
+    def definition(self):
+        return (
+            self.target,
+            self.unit,
+            tuple(self.keys),
+            self.assignment_column,
+            *(
+                (term.column, term.value) if term else None
+                for term in (self.event, self.focal, self.reference)
+            ),
+        )
+
+
 class KeyComparison(Model):
+    member_source: ComparisonMemberSource | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "Optional saved unit table for checking membership, contributions and revisions."
+        ),
+    )
     kind: Literal["proportion", "baseline_shift", "group_contrast"] = Field(
         description="A single proportion, a focal group versus the overall baseline, "
         "or a focal group versus another explicitly named reference group."
@@ -174,11 +226,13 @@ def select_key_comparison(reference, record):
     return record.key_comparisons[reference.comparison_index]
 
 
-def resolve_key_comparisons(comparisons, read_table):
+def resolve_key_comparisons(comparisons, read_table, *, verify_members=True):
     """Read each table once. A None row selection requests all original records."""
     comparisons = list(comparisons)
     requests = {}
     for comparison in comparisons:
+        if verify_members and (source := comparison.member_source):
+            requests[(source.run_id, source.artifact_name)] = None
         for group in (comparison.focal, comparison.reference):
             if group is not None:
                 for count_source in (group.numerator, group.denominator):
@@ -333,6 +387,7 @@ def resolve_key_comparisons(comparisons, read_table):
                 caption += f" − {reference.rate_text()} {op}{change} 个百分点"
         resolved.append(
             ResolvedKeyComparison(
+                member_source=comparison.member_source,
                 kind=comparison.kind,
                 outcome=comparison.outcome,
                 scope=comparison.scope,
@@ -343,6 +398,10 @@ def resolve_key_comparisons(comparisons, read_table):
                 caption=caption,
             )
         )
+        if verify_members and (source := comparison.member_source):
+            from grammosaic.research.comparison_members import checked_units
+
+            checked_units(resolved[-1], *tables[(source.run_id, source.artifact_name)])
     return resolved
 
 

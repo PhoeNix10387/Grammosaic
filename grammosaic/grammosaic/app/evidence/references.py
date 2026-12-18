@@ -79,7 +79,7 @@ def web_observation(value):
     if scope == "search_snippet":
         origins = reading.get("text_origins") or {}
         return {"scope": scope, **({"text_origins": origins} if origins else {})}
-    if scope == "page_read":
+    if scope in {"page_read", "abstract_only"}:
         title = (value.get("source") or {}).get("title")
         wording = []
         if isinstance(content, dict):
@@ -127,6 +127,8 @@ def web_scope_purpose(scope):
             "the summary comes from the retrieval service. Direct wording or coverage "
             "requires the original passage.",
         )
+    if scope == "abstract_only":
+        return "web_source", "Abstract wording only. No methods or results beyond that abstract."
     if scope == "undetermined_source_text":
         return "located_receipt", "The receipt contains wording; its acquisition is undocumented."
     return "web_source", "Text actually returned by the page reader, at its recorded scope."
@@ -158,7 +160,7 @@ def public_document_reading(artifact, pointer):
         return None
     if scope != "title_only":
         content = {"passages": [selected_text(passages[int(match[2])], span)] if match[2] else passages}
-        scope = "page_read"
+        scope = "abstract_only" if scope == "abstract_only" else "page_read"
     address = web_source(row.get("url"), row.get("title"))
     if not address:
         return None
@@ -167,6 +169,8 @@ def public_document_reading(artifact, pointer):
         reading["location"] = {"passage_index": index}
         if row.get("locations"):
             reading["location"].update(row["locations"][index])
+            if scope == "page_read" and reading["location"].get("part") == "abstract":
+                scope = "abstract_only"
         if span:
             reading["location"].update(span_location(artifact, pointer, span))
     value = {

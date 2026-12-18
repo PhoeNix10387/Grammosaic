@@ -1,4 +1,4 @@
-import { useBrowserDrafts } from "../shared/browserDrafts";
+import { followingKey, useBrowserDrafts } from "../shared/browserDrafts";
 import { readComposer } from "../features/assistant/composerDraft";
 import { interruptedOriginal, pairedReadings } from "../features/assistant/pairedReadings";
 import type { ReadingCaption, ShowReference } from "../shared/ResearchElement";
@@ -197,7 +197,7 @@ export function Workspace({
   const [requestedCandidateGroup, setRequestedCandidateGroup] = useState<{
     id: string;
   }>();
-  const followPreference = `grammosaic:following:${study.server.id}`;
+  const followPreference = followingKey(book?.owner, study.server.id);
   const [reviewingOverview, setReviewingOverview] = useState(false);
   const [following, setFollowing] = useState(
     () => {
@@ -1316,13 +1316,13 @@ export function Workspace({
     (!progressProduct ||
       productMatchesPresentation(progressProduct.target, progressTarget)));
   const [displayedDiscussion, setDisplayedDiscussion] = useState<string>();
-  const discussionVisible =
+  const visibleDiscussionId =
     !quick &&
     !history.isOpen &&
     returnReader !== "records" &&
-    (assistantOpen || detached) &&
-    !!currentTask && displayedDiscussion === currentTask.id;
-  const replyVisible = !manualReading && discussionVisible && displayedDiscussion === latestTurn?.id;
+    (assistantOpen || detached) ? displayedDiscussion : undefined;
+  const replyVisible = !manualReading && !!currentTask &&
+    visibleDiscussionId === currentTask.id && visibleDiscussionId === latestTurn?.id;
   useEffect(() => {
     if (replyKey && (newProduct ? alreadyShown : replyVisible))
       setReadReply(replyKey);
@@ -1975,7 +1975,7 @@ export function Workspace({
         workStatus={
           <ResearchWorkStatus
             study={study}
-            discussionVisible={discussionVisible}
+            visibleDiscussionId={visibleDiscussionId}
             task={currentTask}
             tasks={assistance.tasks}
             workerTasks={assistance.workerTasks}

@@ -27,7 +27,13 @@ The same original is completed once before expansion to keyed `members`. Set `we
 
 For logistic contrasts the implementation checks complete and quasi-complete separation, solves the weighted score equations with their analytic derivative and checks the remaining correction on the linear predictor scale. It reports the cluster sandwich variance on the link scale. If aggregation within groups cancels all influence up to floating-point precision, a finite point estimate can remain usable but its interval is unavailable. This can occur when standardization strata are also used as the variance clusters. Reconsider what is sampled and which groups can vary independently before interpreting an interval.
 
+### Crossed dependence
+
+For a single cluster field, one original must stay together. With `cluster=("language", "society")` the two columns address dependence along either dimension. [Score aggregation and limits](dependence.md#score-aggregation) apply to each completed estimate before pooling. The original response must remain together along at least one dimension. When estimating response rates, adjustments are defined on originals. Both labels must then be unambiguous per original. Failures retain a finite point if available and give `point_only` with the specific problem on the affected set. Crossed clusters do not adjust for spatial correlation across groups or a mechanism producing missing records.
+
 ## Method references
+
+Crossed score aggregation follows [Cameron, Gelbach & Miller (2011)](https://doi.org/10.1198/jbes.2010.07136).
 
 - [Observation weighting](https://doi.org/10.1177/0962280210395740)
 - [Posterior simulation and prediction](https://sites.stat.columbia.edu/gelman/book/)

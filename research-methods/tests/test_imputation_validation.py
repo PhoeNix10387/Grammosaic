@@ -131,3 +131,45 @@ def test_ranked_auxiliaries_are_selected_from_each_outer_training_fold():
             "a": ["z"],
             "b": ["x"],
         }
+
+
+def test_link_purge_respects_shared_work_in_all_outer_and_inner_donor_checks():
+    rows = [
+        dict(
+            _row(str(i), i % 2, f"f{i // 6}", f"z{i % 3}", x=i % 2),
+            works=[f"local{i}", f"replica{i % 12}"],
+            langs=[str(i % 18)],
+        )
+        for i in range(24)
+    ]
+    rows += [
+        dict(_row("unknown", 1, "f0", "z1", x=1), works=[], langs=["a"]),
+        _row("missing", None, "f1", "z2", x=1),
+    ]
+    options = dict(
+        target_kind="binary",
+        predictor_kinds={"x": "categorical"},
+        selection="training_ranked",
+        purge_links=["works", "langs"],
+    )
+    result = validate_imputation(iter(rows), **options)
+    assert result["known_target_units"] == 25 and result["missing_target_units"] == 1
+    for name, p in result["protocols"].items():
+        assert p["known_target_units"] == 25 and p["masked_units"] == 24
+        assert p["unknown_links"] == {"unknown": ["works"]}
+        assert p["excluded_unknown_link_units"] == 1
+        for fold in p["folds"]:
+            assert fold["selection"]["design"]["purge_links"] == ["works", "langs"]
+            assert fold["selection"]["held_out_count"] == fold["train_units"]
+            if name == "held_out_family":
+                held = {int(k) for k in fold["test_unit_ids"]}
+                expected = {
+                    str(j)
+                    for i in held
+                    for j in range(24)
+                    if i != j and (i % 12 == j % 12 or i % 18 == j % 18)
+                }
+                assert set(fold["purged_unit_ids"]) == expected
+                assert fold["train_units"] == 24 - len(held) - len(expected)
+    with pytest.raises(ValueError, match="respect all outer links"):
+        validate_imputation(rows, **options, selection_design={"name": "unblocked", "folds": 2})

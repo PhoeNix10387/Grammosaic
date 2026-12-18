@@ -6,6 +6,7 @@ import type { Study } from "../../shared/study";
 import { Modal } from "../../shared/Modal";
 import { ModalAssistantContext } from "../../shared/ModalAssistant";
 import { formatPoints } from "../../shared/formatNumber";
+import { ContributionChanges } from "./ContributionChanges";
 import "./reading-changes.css";
 
 type Pair = NonNullable<ReadingUpdate["matched"]>[number];
@@ -28,11 +29,9 @@ function ResultCell({ rate, weighted }: { rate: Rate; weighted: boolean }) {
     <td>
       <div className="reading-rate">
         <b>{percent(rate)}</b>
-        {!weighted && (
-          <span>
-            {rate.numerator} / {rate.denominator}
-          </span>
-        )}
+        <span>
+          {weighted && "权重和 "}{rate.numerator} / {rate.denominator}
+        </span>
       </div>
       <div aria-hidden="true" className="reading-rate-track">
         <div style={{ width: 100 * rate.rate + "%" }} />
@@ -41,21 +40,23 @@ function ResultCell({ rate, weighted }: { rate: Rate; weighted: boolean }) {
   );
 }
 
-function MatchedRates({ pair, read }: { pair: Pair; read: (row: CitedRow) => void }) {
+function MatchedRates({ pair, read, research }: { pair: Pair; read: (row: CitedRow) => void; research: string }) {
   const { before, after, members } = pair;
   return (
     <section className="reading-rates">
       <h3>{before.outcome}</h3>
-      {before.weighting && <p>{before.weighting}</p>}
+      {before.weighting && before.weighting === after.weighting && <p>{before.weighting}</p>}
       <table>
         <thead>
           <tr>
             <th>比较对象</th>
             <th>
               原来的范围<span>{before.scope}</span>
+              {before.weighting !== after.weighting && <span>{before.weighting || "每条记录等权"}</span>}
             </th>
             <th>
               后来的范围<span>{after.scope}</span>
+              {before.weighting !== after.weighting && <span>{after.weighting || "每条记录等权"}</span>}
             </th>
           </tr>
         </thead>
@@ -66,7 +67,7 @@ function MatchedRates({ pair, read }: { pair: Pair; read: (row: CitedRow) => voi
             if (!a || !b) return null;
             return (
               <tr key={side}>
-                <th scope="row">{a.label}</th>
+                <th scope="row">{a.label}{a.label !== b.label && <span>现名为{b.label}</span>}</th>
                 <ResultCell rate={a} weighted={!!before.weighting} />
                 <ResultCell rate={b} weighted={!!after.weighting} />
               </tr>
@@ -83,6 +84,8 @@ function MatchedRates({ pair, read }: { pair: Pair; read: (row: CitedRow) => voi
           )}
         </tbody>
       </table>
+      {pair.limitation && <p className="reading-scope">{pair.limitation}</p>}
+      {pair.contributions && <ContributionChanges pair={pair} research={research} />}
       {members && members.length > 0 && (
         <details className="reading-members">
           <summary>查看分母里变动的 {members.length} 条记录</summary>
@@ -127,7 +130,7 @@ function MatchedRates({ pair, read }: { pair: Pair; read: (row: CitedRow) => voi
         </details>
       )}
       {members?.length === 0 && <p>两次分母对应的原始记录完全相同。</p>}
-      {!members && !before.weighting && (
+      {!members && !pair.contributions && !pair.limitation && (
         <p className="reading-scope">没有能逐条对应的成员清单，可打开原图查阅各自的分母。</p>
       )}
     </section>
@@ -330,7 +333,7 @@ export function ReadingChanges({ study, target, revision, openEdition, openChart
               ) : (
                 <>
                   {shown.matched?.map((pair) => (
-                    <MatchedRates key={pair.before.index} pair={pair} read={setRow} />
+                    <MatchedRates key={pair.before.index} pair={pair} read={setRow} research={id} />
                   ))}
                   {row && !file && <p role="alert">找不到当时那份原表。仍可核对当时保存的结果。</p>}
                   {(!shown.matched?.length ||
@@ -340,7 +343,7 @@ export function ReadingChanges({ study, target, revision, openEdition, openChart
                       <summary>
                         {shown.matched?.length ? "分别查看其他计算及权重" : "分别查看两项结果"}
                       </summary>
-                      <p>比较对象或计数规则未能一一对应，各项按原有口径列出。</p>
+                      <p>{shown.separate_reason ?? "比较对象或计数规则未能一一对应，各项按原有口径列出。"}</p>
                       <IndependentScope
                         label="原来的比较"
                         edition={shown.before}

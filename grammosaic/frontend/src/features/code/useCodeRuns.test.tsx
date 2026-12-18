@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { codeApi, type CodeRunSummary } from "../../shared/api/code";
 import { useCodeRuns } from "./useCodeRuns";
+import { SessionPaused } from "../../shared/session";
 
 vi.mock("../../shared/api/code", () => ({ codeApi: { list: vi.fn() } }));
 afterEach(() => {
@@ -24,6 +25,29 @@ it("recovers a failed list read and clears its local error", async () => {
   });
   expect(codeApi.list).toHaveBeenCalledTimes(2);
   expect(result.current.error).toBe("");
+});
+
+it("keeps the last run while signed out and notices a completion on reauthentication", async () => {
+  vi.useFakeTimers();
+  const settled = vi.fn();
+  let paused = false;
+  const run = { id: "1", research_id: "r", status: "running" } as CodeRunSummary;
+  vi.mocked(codeApi.list).mockResolvedValueOnce([run]).mockResolvedValue([{...run, status: "succeeded"}]);
+  const reader = renderHook(() => useCodeRuns("r", "1", true, settled), {
+    wrapper: ({children}) => <SessionPaused.Provider value={paused}>{children}</SessionPaused.Provider>,
+  });
+  await act(async () => {});
+  paused = true;
+  reader.rerender();
+  await act(async () => { await vi.advanceTimersByTimeAsync(90000); });
+  expect(codeApi.list).toHaveBeenCalledTimes(1);
+  expect(reader.result.current.runs).toEqual([run]);
+  paused = false;
+  reader.rerender();
+  await act(async () => {});
+  expect(reader.result.current.runs[0].status).toBe("succeeded");
+  await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+  expect(settled).toHaveBeenCalledTimes(1);
 });
 
 it("does not scan completed code runs every 2.5 seconds while visible", async () => {

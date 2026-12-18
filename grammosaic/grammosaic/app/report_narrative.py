@@ -1,6 +1,7 @@
 """Question-led report content; prose cites observations, figures use saved numbers."""
 
 import re
+from collections import Counter
 from functools import partial
 from html import escape
 from typing import Literal
@@ -8,7 +9,7 @@ from typing import Literal
 from markdown_it import MarkdownIt
 from pydantic import Field, JsonValue, model_validator
 
-from grammosaic.app.report_comparisons import render_comparison
+from grammosaic.app.report_comparisons import render_comparisons
 from grammosaic.platform.contracts import Model
 from grammosaic.research.bibliography import attribution
 from grammosaic.research.bibliography import doi as normalized_doi
@@ -17,6 +18,7 @@ from grammosaic.research.claims import Claim
 from grammosaic.research.judgment_state import JudgmentKind
 from grammosaic.research.key_comparisons import ComparisonRef, ResolvedKeyComparison
 from grammosaic.research.objects import RecordTarget, VisualizationReference, VisualizationView
+from grammosaic.research.quantity_readings import CitedQuantity, cited_quantities
 
 PROSE = MarkdownIt("commonmark", {"html": False}).enable("table")
 BIBLIOGRAPHY_FIELDS = (
@@ -172,6 +174,7 @@ class ReportDraft(Model):
 
 
 class ReportEvidence(Model):
+    quantities: list[CitedQuantity] = Field(default_factory=list, exclude_if=lambda v: not v)
     judgment_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
     judgment_question_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
     workbench_objects: list[RecordTarget] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -426,6 +429,10 @@ def report_evidence(reference, artifact, resolved, *, literature=()):
         judgment_id=judgment_id,
         judgment_question_id=question_id,
         workbench_objects=objects,
+        quantities=[
+            q for q in cited_quantities(reference, artifact, base_path)
+            if q.kind in {"sample_rate", "plotted_value", "table_cell"}
+        ],
         reference=reference,
         tool=tool,
         reading_scope=reading_scope,
@@ -542,42 +549,80 @@ def research_limits(materials):
     return "".join(parts)
 
 
-def judgment_limits(citations, records):
-    """Attach qualifications to their own use even when two questions cite one finding."""
-    notes = {}
-    for cite in citations:
-        if not (record := records.get(cite.record_id)):
+def _citation_scope(cite):
+    # One edition freezes the underlying record. A different application of
+    # that record is still a different argument, even with identical wording.
+    return cite.record_id, cite.question_id, cite.decision_id, cite.scope_limit, cite.use
+
+
+def _local_limits(cite, record, records):
+    if cite.use == "historical":
+        return
+    if cite.scope_limit:
+        yield "适用范围", cite.scope_limit
+    use = next((v for v in record.question_uses if v.question_id == cite.question_id), None)
+    for cause in use.causes if use else record.fact_checks:
+        yield "待复核", cause.reason
+    for other in records.values():
+        concern = other.concern
+        if (
+            not concern
+            or concern.status not in {"open", "unavailable"}
+            or other.status == "superseded"
+            or other.action == "retire"
+            or record.id not in other.challenges_record_ids
+            or challenge_handled(other, records.values(), identity=record.id)
+        ):
             continue
-        if cite.scope_limit and cite.use == "current":
-            notes.setdefault(cite.scope_limit, "适用范围")
-        if record.qualification:
-            notes.setdefault(record.qualification, "条件")
-        for limit in record.limitations:
-            notes.setdefault(limit, "限制")
-        if cite.use == "historical":
-            continue
-        use = next((v for v in record.question_uses if v.question_id == cite.question_id), None)
-        for cause in use.causes if use else record.fact_checks:
-            notes.setdefault(cause.reason, "待复核")
-        for other in records.values():
-            concern = other.concern
-            if (
-                not concern
-                or concern.status not in {"open", "unavailable"}
-                or other.status == "superseded"
-                or other.action == "retire"
-                or record.id not in other.challenges_record_ids
-                or challenge_handled(other, records.values(), identity=record.id)
-            ):
+        yield "尚有异议", f"{concern.question}　{concern.conclusion_impact}"
+
+
+class _JudgmentNotes:
+    """Number recurring conditions in reading order, within this edition only."""
+
+    def __init__(self, citations, records):
+        self.records = records
+        self.uses = Counter(map(_citation_scope, citations))
+        self.numbers = {}
+
+    def render(self, citations):
+        paragraphs, references = [], []
+        for cite in citations:
+            if not (record := self.records.get(cite.record_id)):
                 continue
-            notes.setdefault(f"{concern.question}　{concern.conclusion_impact}", "尚有异议")
-    paragraphs = []
-    for text, label in notes.items():
-        # Ordinary constraints read as part of the argument. A change in
-        # applicability or an objection still needs its explicit status.
-        prefix = "" if label in {"限制", "条件"} else f"{label}　"
-        paragraphs.append(f'<p class="qualification judgment-limit">{prefix}{escape(text)}</p>')
-    return "".join(paragraphs)
+            # An open objection or a narrowed scope must remain at this use,
+            # even if its wording happens to match an ordinary condition.
+            local = dict.fromkeys(_local_limits(cite, record, self.records))
+            paragraphs.extend(
+                f'<p class="qualification judgment-limit">{label}　{escape(text)}</p>'
+                for label, text in local
+            )
+            excluded = {text for _, text in local}
+            notes = [
+                text for text in dict.fromkeys([record.qualification, *record.limitations])
+                if text and text not in excluded
+            ]
+            if not notes:
+                continue
+            key = _citation_scope(cite)
+            if number := self.numbers.get(key):
+                references.append(f'<a href="#report-basis-{number}">说明 {number}</a>')
+                continue
+            label = ""
+            if self.uses[key] > 1:
+                number = self.numbers[key] = len(self.numbers) + 1
+                label = f'<span class="basis-number">说明 {number}</span>　'
+                paragraphs.append(f'<div id="report-basis-{number}" class="judgment-basis">')
+            for text in notes:
+                paragraphs.append(
+                    f'<p class="qualification judgment-limit">{label}{escape(text)}</p>'
+                )
+                label = ""
+            if key in self.numbers:
+                paragraphs.append("</div>")
+        if references:
+            paragraphs.append('<p class="basis-links">参见' + "、".join(references) + "</p>")
+        return "".join(paragraphs)
 
 
 def challenge_handled(challenge, records, *, identity=None):
@@ -1018,6 +1063,8 @@ def render_narrative(materials, created):
                 label = author
             if item.reading_scope in {"citation_only", "title_only"}:
                 label += "（仅书目信息）"
+            if item.reading_scope == "abstract_only":
+                label += "（仅核读摘要）"
             if item.reading_scope == "search_snippet":
                 origins = (item.value or {}).get("text_origins", {}).values()
                 label += (
@@ -1084,28 +1131,62 @@ def render_narrative(materials, created):
                 kind="record", id=ref.record_id, pointer=f"/key_comparisons/{ref.comparison_index}"
             )
 
-    def comparisons_at(item, *, chart=None, claim=None):
+    claim_comparisons = {}
+    comparison_number = 0
+
+    def comparisons_at(item, *, chart=None, is_claim=False):
         selected = list(selected_comparisons(item))
+        references = {}
+
+        def identity(comparison):
+            # All source cells, scope, weighting, membership and group roles
+            # matter. Only the derived caption may vary.
+            return comparison.model_dump_json(exclude={"caption"})
+
+        def identify(items):
+            nonlocal comparison_number
+            comparison_number += 1
+            anchor = f"report-comparison-{comparison_number}"
+            # A link to a combined table brings every row into a standalone
+            # figure reading. Use it only when the plot covers the whole set.
+            members = frozenset(identity(comparison) for comparison, _ in items)
+            for key in members:
+                claim_comparisons[key] = (anchor, members)
+            return anchor
+
+        if is_claim:
+            # Only the claim beside this plot can already account for it.
+            claim_comparisons.clear()
         if chart and chart.get("chart_comparisons"):
-            # Only a declaration with the same source cells, scope, weighting
-            # and groups can account for the chart at this point of use.
-            # The derived caption is presentation. Every other field,
-            # including the original input addresses, must match.
-            shown = [c.model_dump(exclude={"caption"}) for c, _ in selected]
-            shown.extend(c.model_dump(exclude={"caption"}) for c, _ in selected_comparisons(claim))
+            shown = {identity(c) for c, _ in selected}
+            plotted = {}
             for value in chart["chart_comparisons"]:
                 comparison = ResolvedKeyComparison.model_validate(value)
-                if comparison.model_dump(exclude={"caption"}) not in shown:
+                key = identity(comparison)
+                if key not in shown:
+                    plotted.setdefault(key, comparison)
+            for key, comparison in plotted.items():
+                shared = claim_comparisons.get(key)
+                if shared and shared[1] <= plotted.keys():
+                    references.setdefault(shared[0], []).append(escape(comparison.outcome))
+                else:
                     selected.append((comparison, None))
-        return "".join(
-            render_comparison(
-                c, charts=charts, link=workbench_link, attachments=attachments, record=target
-            )
-            for c, target in selected
+        html = render_comparisons(
+            selected, charts=charts, link=workbench_link, attachments=attachments,
+            identify=identify if is_claim else None,
         )
+        if references:
+            links = "、".join(
+                f'<a href="#{anchor}">{"、".join(names)}</a>'
+                for anchor, names in references.items()
+            )
+            html += f'<p class="basis-links">参见上文的比较　{links}</p>'
+        return html
 
     judgment_locations = {}
-    for citation in getattr(materials, "judgment_citations", ()):
+    uses = getattr(materials, "judgment_citations", ())
+    notes = _JudgmentNotes(uses, frozen_records)
+    for citation in uses:
         judgment_locations.setdefault(citation.claim_path, []).append(citation)
 
     def judgment_markers(path):
@@ -1113,7 +1194,7 @@ def render_narrative(materials, created):
             f'<span data-cited-judgment="{escape(cite.record_id, quote=True)}" '
             f'data-citation-key="{escape(cite.key, quote=True)}"></span>'
             for cite in judgment_locations.get(path, ())
-        ) + judgment_limits(judgment_locations.get(path, ()), frozen_records)
+        ) + notes.render(judgment_locations.get(path, ()))
 
     def history_label(path):
         historical = [
@@ -1195,7 +1276,7 @@ def render_narrative(materials, created):
         title = run_titles.get(target.id)
         return f"查看分析《{title}》" if title else "查看代码运行"
 
-    from grammosaic.app.report_science import at_use, calculation_list
+    from grammosaic.app.report_science import at_use, calculation_list, cited_values
 
     scientific = getattr(materials, "science", None)
 
@@ -1243,21 +1324,29 @@ def render_narrative(materials, created):
         body = history_label(path) + claim_html(claim, citations, workbench_links=links)
         return (
             body
-            + comparisons_at(claim)
+            + comparisons_at(claim, is_claim=True)
             + judgment_markers(path)
+            + cited_values(claim, evidence_by_ref, frozen_records, workbench_link, objects)
             + at_use(scientific, path, workbench_link)
         )
 
-    def caption_links(selection, path):
+    def caption_reading(selection, path, origin, chart=None):
+        links = [origin]
         for choice in selection.judgment_uses:
             target = RecordTarget(kind="record", id=choice.record_id)
-            pieces.append(workbench_link(target, link_label(target)))
+            links.append(workbench_link(target, link_label(target)))
         for comparison in selection.comparison_refs:
-            target = RecordTarget(kind="record", id=comparison.record_id,
-                                  pointer=f"/key_comparisons/{comparison.comparison_index}")
-            pieces.append(workbench_link(target, link_label(target)))
-        pieces.append(judgment_markers(path))
-        pieces.append(at_use(scientific, path, workbench_link))
+            target = RecordTarget(
+                kind="record", id=comparison.record_id,
+                pointer=f"/key_comparisons/{comparison.comparison_index}",
+            )
+            links.append(workbench_link(target, link_label(target)))
+        return (
+            "".join(links)
+            + comparisons_at(selection, chart=chart)
+            + judgment_markers(path)
+            + at_use(scientific, path, workbench_link)
+        )
 
     if draft.introduction:
         pieces.append('<section id="research-introduction"><h2>研究问题与背景</h2>')
@@ -1278,26 +1367,27 @@ def render_narrative(materials, created):
     rendered_chart_tables = set()
     attached = set()
 
-    def add_figure(key, render, *, source="", caption="", subsequent_caption=""):
+    def add_figure(key, render, reading, history):
         if key in figures:
             number = figures[key]
-            pieces.append(f'<p>参见<a href="#report-figure-{number}">图 {number}</a>。</p>')
-            if subsequent_caption:
-                pieces.append(f'<p class="figure-caption">{escape(subsequent_caption)}</p>')
+            pieces.append(
+                history + f'<p>参见<a href="#report-figure-{number}">图 {number}</a>。</p>'
+            )
+            pieces.append(reading)
             return
+        number = len(figures) + 1
+        description = f"figure-reading-{number}"
         try:
-            figure = render()
+            figure = render(described_by=description)
         except ValueError as error:
             raise ReportContentError(str(error)) from error
-        number = len(figures) + 1
         figures[key] = number
         pieces.append(
             f'<div id="report-figure-{number}" class="report-figure">'
             f'<p class="figure-number">图 {number}</p>'
+            + history
             + figure
-            + (f'<p class="figure-caption">{escape(caption)}</p>' if caption else "")
-            + (f'<p class="figure-source">{escape(source)}</p>' if source else "")
-            + "</div>"
+            + f'<div id="{description}" class="figure-reading">{reading}</div></div>'
         )
 
     for n, finding in enumerate(draft.findings):
@@ -1307,7 +1397,6 @@ def render_narrative(materials, created):
         ]
         for i, selected in enumerate(finding.artifacts):
             path = f"findings[{n}].artifacts[{i}]"
-            pieces.append(history_label(path))
             saved = next(
                 (
                     item
@@ -1326,22 +1415,26 @@ def render_narrative(materials, created):
                 rendered_chart_tables=rendered_chart_tables,
             )
 
-            if saved["media_type"] in FIGURE_MEDIA_TYPES:
-                add_figure(("code", selected.model_dump_json()), render_artifact)
+            is_figure = saved["media_type"] in FIGURE_MEDIA_TYPES
+            origin = workbench_link(
+                RecordTarget(kind="code", id=selected.run_id, artifact_name=selected.name),
+                "打开工作台原图" if is_figure else "打开工作台原件",
+            )
+            reading = caption_reading(selected, path, origin, saved)
+            if is_figure:
+                add_figure(
+                    ("code", selected.model_dump_json()),
+                    render_artifact, reading, history_label(path)
+                )
             else:
                 key = (selected.run_id, selected.name)
                 anchor = attachments[key] if key not in attached else None
                 attached.add(key)
+                pieces.append(history_label(path))
                 pieces.append(render_artifact(anchor=anchor))
-            pieces.append(workbench_link(
-                RecordTarget(kind="code", id=selected.run_id, artifact_name=selected.name),
-                "打开工作台原图" if saved["media_type"] in FIGURE_MEDIA_TYPES else "打开工作台原件",
-            ))
-            pieces.append(comparisons_at(selected, chart=saved, claim=finding.claim))
-            caption_links(selected, path)
+                pieces.append(reading)
         for i, selected in enumerate(finding.visualizations):
             path = f"findings[{n}].visualizations[{i}]"
-            pieces.append(history_label(path))
             key = selected.saved_view_key()
             saved = next(
                 (item for item in materials.code_artifacts if item.get("visualization_key") == key),
@@ -1349,16 +1442,16 @@ def render_narrative(materials, created):
             )
             if saved is None:
                 raise ReportContentError("领域图必须引用本研究已保存的原视图。")
+            origin = workbench_link(VisualizationReference(
+                visualization_id=selected.visualization_id, reading=selected.reading,
+                object_keys=selected.object_keys or None,
+            ), "打开原探索视图")
             add_figure(
                 ("visualization", selected.model_dump_json()),
                 partial(render_saved_artifact, saved, selected.caption),
+                caption_reading(selected, path, origin),
+                history_label(path),
             )
-            pieces.append(workbench_link(VisualizationReference(
-                visualization_id=selected.visualization_id, reading=selected.reading,
-                object_keys=selected.object_keys or None,
-            ), "打开原探索视图"))
-            pieces.append(comparisons_at(selected))
-            caption_links(selected, path)
         pieces.append("</article>")
     if draft.findings:
         pieces.append("</section>")

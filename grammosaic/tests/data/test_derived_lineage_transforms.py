@@ -78,3 +78,45 @@ def test_direct_dependencies_require_exact_saved_inputs(code_foundation, change)
         read_observations(
             assets, variables, {"variables": [transformed.variable_id]}, products=products
         )
+
+
+def test_saved_products_survive_relocation_but_not_a_changed_pair(code_foundation, tmp_path):
+    import os
+    import shutil
+    import sqlite3
+
+    from grammosaic.data.sources.foundation import FoundationData
+    from grammosaic.data.sources.frozen import FrozenAssetChangedError
+    from grammosaic.data.variables.catalog import FoundationCatalog
+    from grammosaic.errors import InvalidInputError
+
+    assets, variables = code_foundation
+    original, transformed = chain(assets, variables)
+    products = {p.variable_id: p for p in (original, transformed)}
+    query = {"variables": [transformed.variable_id]}
+    before = read_observations(assets, variables, query, products=products)
+    root = shutil.copytree(assets.root, tmp_path / "recovered", copy_function=shutil.copyfile)
+    restored = FoundationCatalog(root)
+    assert restored.data.id == assets.id
+    assert read_observations(restored.data, restored, query, products=products) == before
+    pairs = root / "associations/language-society/prepared/data.sqlite"
+    stamp = pairs.stat()
+    # A time-only change invalidates the live reader, but the same content can
+    # be opened again. A different assignment must not pass even at the same size.
+    os.utime(pairs, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 10_000_000))
+    with pytest.raises(FrozenAssetChangedError):
+        restored.data.check()
+    reloaded = FoundationData(root)
+    assert reloaded.id == assets.id
+    with sqlite3.connect(pairs) as db:
+        key, old = db.execute("SELECT rowid, language_object_id FROM matches LIMIT 1").fetchone()
+        new = old[:-1] + ("2" if old[-1] != "2" else "1")
+        db.execute("UPDATE matches SET language_object_id=? WHERE rowid=?", (new, key))
+    os.utime(pairs, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert pairs.stat().st_size == stamp.st_size
+    with pytest.raises(FrozenAssetChangedError):
+        reloaded.check()
+    changed = FoundationData(root)
+    assert changed.id != assets.id
+    with pytest.raises(InvalidInputError, match="different read assets"):
+        read_observations(changed, restored, query, products=products)

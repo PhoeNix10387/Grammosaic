@@ -145,14 +145,14 @@ def test_followups_do_not_occupy_other_study_slots(clients, monkeypatch):
 
 
 @pytest.mark.parametrize("slots", [1, 2])
-@pytest.mark.parametrize("seconds,assessment", [(121, None), (30, {})])
-def test_short_calculations_can_pass_a_long_run_when_capacity_allows(slots, seconds, assessment):
+@pytest.mark.parametrize("background,assessment", [(True, None), (False, {}), (False, None)])
+def test_short_calculations_can_pass_a_long_run_when_capacity_allows(slots, background, assessment):
     scheduler = CalculationScheduler(slots)
     ready, release = threading.Event(), threading.Event()
     long_run = SimpleNamespace(
-        id="1", research_id="a", timeout_seconds=seconds, assessment=assessment
+        id="1", research_id="a", background=background, assessment=assessment
     )
-    short_run = SimpleNamespace(id="2", research_id="b", timeout_seconds=120, assessment=None)
+    short_run = SimpleNamespace(id="2", research_id="b", background=False, assessment=None)
 
     def held():
         ready.set()
@@ -196,7 +196,10 @@ def test_stop_unblocks_a_queued_interactive_run_without_waiting_for_a_worker(
     ))
     with ThreadPoolExecutor(1) as caller:
         try:
-            gate = scheduler.short.submit("another-study", release.wait, 20)
+            gates = [
+                lane.submit("another-study", release.wait, 20)
+                for lane in {scheduler.short, scheduler.long}
+            ]
             result = caller.submit(code.execute, *scope, cmd)
             assert queued.wait(10)
             run, = code.list_runs(*scope)
@@ -208,7 +211,7 @@ def test_stop_unblocks_a_queued_interactive_run_without_waiting_for_a_worker(
             saved = result.result(5)
             assert saved.status == "stopped" and not saved.started_at and saved.finished_at
             assert saved.interrupted_at == ("queued" if interrupt == "service_exit" else None)
-            assert not gate.done()
+            assert all(not gate.done() for gate in gates)
         finally:
             release.set()
             scheduler.shutdown()

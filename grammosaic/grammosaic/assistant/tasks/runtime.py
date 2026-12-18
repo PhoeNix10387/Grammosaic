@@ -234,7 +234,8 @@ class AssistantRuntime:
             return accepted
 
         if not self.store.write(
-            row["id"], generation, "progress", {"text": "查看研究记录"}, status="running"
+            row["id"], generation, "progress",
+            {"text": "已收到请求，正在查看研究记录"}, status="running",
         ):
             return
         try:
@@ -462,7 +463,8 @@ class AssistantRuntime:
                         if code == "no_progress"
                         else "模型接口未满足 JSON Schema 约定；已有证据已保留。这是接口兼容问题。"
                         if code in {"schema_incompatible", "provider_schema_violation"}
-                        else "操作结果未知；请核对原 operation 回执，不自动重新提交。"
+                        else ("尚未确认上次操作是否成功。请先查看已保存的记录，"
+                              "系统不会自动重复操作。")
                         if code == "action_outcome_unknown"
                         else getattr(
                             exc, "message", "本次任务未完成，已保存读取记录，可检查后继续。"
@@ -488,12 +490,23 @@ class AssistantRuntime:
                 worker_after_turn(self, owner, research_id, row["id"], generation)
 
     async def _assist(self, tools, ctx, row, emit):
-        from grammosaic.research.private_files import cli_home, private_directory
+        from grammosaic.research.private_files import cli_home, writing
 
         client = self.client_factory()
         if isinstance(client, CodexClient):
-            client.codex_home = cli_home(self.config, ctx.research_id)
-            client.native_web = tools.web_provider == "codex"
+            scope = self.config.cli_scope or self.config.environment
+            with writing(
+                self.store.service, ctx.research_id, "codex-surrogate",
+                f"cli-state/{scope}/researches", owner=ctx.owner,
+            ):
+                client.codex_home = cli_home(self.config, ctx.research_id)
+                client.native_web = tools.web_provider == "codex"
+                return await self._assist_with_client(client, tools, ctx, row, emit)
+        return await self._assist_with_client(client, tools, ctx, row, emit)
+
+    async def _assist_with_client(self, client, tools, ctx, row, emit):
+        from grammosaic.research.private_files import private_directory
+
         logged = LoggedClient(
             client,
             emit,

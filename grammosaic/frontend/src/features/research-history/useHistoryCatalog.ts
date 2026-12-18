@@ -1,4 +1,4 @@
-import type { Catalog } from "./activityWork";
+import { withAnalysisRunLabels, type Catalog } from "./activityWork";
 import { useEffect, useRef, useState } from "react";
 import { workspaceApi, type InquiryItem } from "../../shared/api/workspace";
 
@@ -46,7 +46,8 @@ function useCatalogRead(research: string, version: string, active: boolean, chec
       .activityWork(research, controller.signal)
       .then(
         (value) => {
-          if (!controller.signal.aborted) setState({ research, value, busy: false, error: "" });
+          if (!controller.signal.aborted)
+            setState({ research, value: withAnalysisRunLabels(value), busy: false, error: "" });
         },
         (error) => {
           if (!controller.signal.aborted)

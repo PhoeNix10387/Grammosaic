@@ -60,11 +60,9 @@ Grambank 原目录 2,467 个对象，参与配对 2,463 个；WALS 原语言目�
 
 ### 与旧十份保存配对的核对
 
-旧资料 `grammosaic/runtime/data/retained-foundation/connections/language-society/data/profiles.sqlite` 原样保留。按原社会和语言 ID 对照 3,700 条决定，获选对象和未配状态全部一致；2,618 条获选对应的关系类型一致，距离在 `1e-9 km` 容差内一致。旧状态名 `missing_society_code` 对应新 `missing_glottocode`。
+2026 年 11 月 13 日的迁移核对覆盖十组已保存的配对。按原社会和语言 ID 对照 3,700 条决定，获选对象和未配状态全部一致；2,618 条获选对应的关系类型一致，距离在 `1e-9 km` 容差内一致。旧状态名 `missing_society_code` 对应新 `missing_glottocode`。
 
 旧 WALS 每组目录把 911 个 family／genus 背景节点计入 3,573 个对象，获选结果中没有这些背景节点。新实现修正语言总体口径。Binford／CCMC 为新增四组，旧库没有可对比 profile。
-
-实际核对摘要保存在 `runtime/language-society-20261113/comparison.json`，读取检查在 `runtime/language-society-20261113/consumer-checks.json`。新资产约 9.30 MiB，原库约 29.09 MiB；两者覆盖组数不同，该数值用于说明产物规模。
 
 ## 5. Python 与 Agent 取用
 
@@ -100,4 +98,4 @@ Agent／CLI 复用 `data_catalog`、`data_describe`、`data_read`，资源名为
 
 真实核对覆盖全部 14 组 Python 与工具的配对读取、候选引用、单社会明细，以及 SCCS 对象／配对／候选的 JSONL 和 CSV 导出。生成前后六份准备源的大小和修改时间不变。没有调用研究模型、重新拟合或启动服务。
 
-Grammosaic 已接通来源、配对、Area、谱系与正式准备，开发环境安装本包。旧研究继续读取原保存绑定。
+配对规则与来源读取的可执行检查见[语言与社会配对测试](../tests/test_language_society.py)和[配对工具测试](../tests/test_pairing_tools.py)。

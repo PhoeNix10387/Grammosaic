@@ -7,9 +7,7 @@
 .graph-activities,
 .inquiry-map {
   --ink: #203333;
-  --graph-font:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
-    sans-serif;
+  --graph-font: -apple-system, BlinkMacSystemFont, var(--font-workbench);
   font-family: var(--graph-font);
   --leaf: #186a62;
   --muted: #56655e;

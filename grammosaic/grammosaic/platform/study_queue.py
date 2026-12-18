@@ -19,6 +19,10 @@ class StudyQueue:
         self._studies = {}
         self.closed = False
 
+    def busy(self):
+        with self._lock:
+            return bool(self._studies)
+
     def submit(self, study, fn, /, *args):
         future = Future()
         with self._lock:

@@ -74,7 +74,7 @@
   gap: 2px;
 }
 .exploration-material-caption small {
-  font: normal var(--text-small)/1.4 system-ui, sans-serif;
+  font: normal var(--text-small)/1.4 var(--font-workbench);
   color: var(--color-text-secondary);
 }
 .exploration-material-chip .research-element {
@@ -82,7 +82,7 @@
   padding: 0;
 }
 .exploration-material-chip .research-element-grip {
-  font: 12px system-ui;
+  font: 12px var(--font-workbench);
 }
 .exploration-material-chip .research-element-label {
   display: -webkit-box;

@@ -88,6 +88,25 @@ def _tool_fingerprints(tools):
     }
 
 
+def _fields(tool):
+    return sorted(tool.get("parameters", {}).get("properties", {}))
+
+
+def _profiles(catalog, tools, fingerprints):
+    """Index only unambiguous menus the model actually received on this thread."""
+    profiles = dict((catalog or {}).get("profiles", {}))
+    for tool in tools or ():
+        if tool.get("type") != "function" or not (fields := _fields(tool)):
+            continue
+        name = tool["name"]
+        key = json.dumps([name, fields], separators=(",", ":"))
+        # A changed definition with the same field names cannot be identified by
+        # its fields. Never ask the model to choose between those two versions.
+        if profiles.setdefault(key, fingerprints[name]) != fingerprints[name]:
+            profiles[key] = None
+    return profiles
+
+
 def cli_environment(codex_home=None):
     """Allow CLI login and networking without exposing application API credentials."""
     # Standalone evaluations have no workbench config. Keep them in the test store.
@@ -156,8 +175,13 @@ class CodexClient:
         instructions = self._instructions(schema)
         if self.web.enabled and (opening or not self.persistent or not self.tool_catalog):
             instructions += " " + _WEB_INSTRUCTIONS
-        if isinstance(request_tools, dict) and request_tools.get("restore"):
+        if isinstance(request_tools, dict) and (restore := request_tools.get("restore")):
             instructions += " Restore re-enables the named tools with their earlier definitions."
+            if any(isinstance(item, dict) for item in restore):
+                instructions += (
+                    " For a restore entry with fields, switch to the previously supplied "
+                    "definition with exactly those top-level parameters, including its constraints."
+                )
         if opening:
             instructions += " " + _OPENING_INSTRUCTIONS
         prompt = instructions + "\n\nGrammosaic request:\n" + json.dumps(
@@ -366,9 +390,14 @@ class ContinuousCodexClient(CodexClient):
         # Once sent, a failed turn may have changed the CLI context or its tool menu.
         receipt = self.failure_metrics()
         if receipt.get("codex_thread_id") and not receipt.get("codex_not_sent"):
-            self.binding.save(receipt["codex_thread_id"], tool_catalog={})
+            # The CLI may have compacted after our last confirmed response.
+            # Preserve addresses, but reissue current evidence and instructions.
+            state = {**self.prompt_state, "compacted": True}
+            state.pop("seen_refs", None)
+            self.binding.save(receipt["codex_thread_id"], tool_catalog={}, prompt_state=state)
             self.thread_id = receipt["codex_thread_id"]
             self.tool_catalog = {}
+            self.prompt_state = state
         await self.close()
 
     def failure_metrics(self):
@@ -435,13 +464,23 @@ class ContinuousCodexClient(CodexClient):
         current = _tool_fingerprints(tools)
         known = self.tool_catalog["definitions"]
         available = set(self.tool_catalog["available"])
-        upsert = [
-            tool for tool in tools or ()
-            if tool.get("type") == "function" and known.get(tool["name"]) != current[tool["name"]]
-        ]
         restore = sorted(
             name for name in current.keys() - available if known.get(name) == current[name]
         )
+        profiles = self.tool_catalog.get("profiles", {})
+        upsert = []
+        for tool in tools or ():
+            if tool.get("type") != "function":
+                continue
+            name = tool["name"]
+            if known.get(name) == current[name]:
+                continue
+            fields = _fields(tool)
+            key = json.dumps([name, fields], separators=(",", ":"))
+            if fields and profiles.get(key) == current[name]:
+                restore.append({"name": name, "fields": fields})
+            else:
+                upsert.append(tool)
         remove = sorted(available - current.keys())
         if upsert or restore or remove:
             return {"upsert": upsert, "remove": remove, **({"restore": restore} if restore else {})}
@@ -463,7 +502,10 @@ class ContinuousCodexClient(CodexClient):
         elif schema is None:
             active = _tool_fingerprints(tools)
             known = (catalog or {}).get("definitions", {})
-            catalog = {"definitions": {**known, **active}, "available": sorted(active)}
+            catalog = {
+                "definitions": {**known, **active}, "available": sorted(active),
+                "profiles": _profiles(catalog, tools, active),
+            }
         if thread_id != self.thread_id or catalog != self.tool_catalog:
             self.binding.save(thread_id, tool_catalog=catalog)
             self.thread_id = thread_id

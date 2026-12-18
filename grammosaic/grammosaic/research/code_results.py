@@ -63,6 +63,9 @@ class ScientificItem(Model):
     unit: str | None = None
     target: str | None = None
     contrast: str | None = None
+    focal: str | None = None
+    reference: str | None = None
+    weighting: str | None = None
     scope: str | None = None
     method: str | None = None
     interval_method: str | None = None
@@ -492,7 +495,8 @@ def assistant_reading(reading, *, detailed):
                 for i, d in enumerate(item.diagnostics)
             ]
             row.update(
-                original=_link(item.source, "original", reading, prefix + "/source"),
+                original=_link(item.source, "original", reading, prefix + "/source")
+                | {"sha256": item.source.sha256},
                 relations=[
                     _link(r, f"related_{i}", reading, f"{prefix}/relations/{i}/source")
                     for i, r in enumerate(item.relations)
@@ -545,6 +549,9 @@ def difference(previous, current):
                 "kind",
                 "target",
                 "contrast",
+                "focal",
+                "reference",
+                "weighting",
                 "unit",
                 "scope",
                 "method",

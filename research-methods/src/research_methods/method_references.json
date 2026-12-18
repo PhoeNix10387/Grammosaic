@@ -1,4 +1,9 @@
 {
+  "value-of-information": {
+    "citation": "Jackson, Presanis, Conti & De Angelis (2019). Value of Information: Sensitivity Analysis and Research Design in Bayesian Evidence Synthesis. Journal of the American Statistical Association 114, 1436–1449.",
+    "url": "https://doi.org/10.1080/01621459.2018.1562932",
+    "supports": "Compare future data sources through expected loss reduction under an explicit probability model. The joint prior, retrieval probabilities, source error law and costs are study assumptions."
+  },
   "sampling-diversity": {
     "citation": "Miestamo, Bakker & Arppe (2016). Sampling for variety.",
     "url": "https://doi.org/10.1515/lingty-2016-0006",
@@ -213,6 +218,16 @@
     "citation": "Statistics Canada. Probability sampling.",
     "url": "https://www150.statcan.gc.ca/n1/edu/power-pouvoir/ch13/prob/5214899-eng.htm",
     "supports": "Stratifying a probability sample and selecting units within strata. The sampling frame and allocation determine representation."
+  },
+  "multiway-clustering": {
+    "citation": "Cameron, Gelbach & Miller (2011). Robust Inference With Multiway Clustering.",
+    "url": "https://doi.org/10.1198/jbes.2010.07136",
+    "supports": "Combine one-way score variances by inclusion and exclusion for crossed clusters. The finite-sample scaling and t reference used here are approximations."
+  },
+  "spherical-exponential": {
+    "citation": "Gneiting (2013). Strictly and non-strictly positive definite functions on spheres.",
+    "url": "https://doi.org/10.3150/12-BEJSP06",
+    "supports": "An exponential function of great-circle distance is an admissible correlation on a sphere. The spatial scale and variance require separate justification."
   },
   "cluster-variance": {
     "citation": "Cameron & Miller (2015). A Practitioner’s Guide to Cluster-Robust Inference.",

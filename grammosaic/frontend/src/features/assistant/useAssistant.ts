@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { SessionPaused } from "../../shared/session";
 import { useBrowserDrafts } from "../../shared/browserDrafts";
 import { ApiError, operationId, request } from "../../shared/api/client";
 
@@ -20,6 +21,7 @@ export function useAssistant(
   beforeSend?: (references: ResearchObjectReference[]) => Promise<void>,
 ) {
   const id = study.server.id;
+  const paused = useContext(SessionPaused);
   const {book} = useBrowserDrafts();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [error, setError] = useState("");
@@ -123,6 +125,12 @@ export function useAssistant(
       }
       tag = response.headers.get("ETag");
       return response.json();
+    }).catch((error: unknown) => {
+      // Only this study-scoped poll establishes loss of the study. A missing
+      // task, report or artifact does not invalidate other work.
+      if (live.current && ownerScope.current === id && error instanceof ApiError &&
+          error.status === 404 && error.code === "not_found") book?.removeResearch(id);
+      throw error;
     });
     if (
       live.current &&
@@ -177,7 +185,7 @@ export function useAssistant(
       setConnectionError("");
     }
     return values;
-  }, [id]);
+  }, [id, book]);
   const acceptTask = (value: Task) => {
     if (!live.current || ownerScope.current !== id || retired.current.has(value.id)) return;
     listed.current.add(value.id);
@@ -218,6 +226,14 @@ export function useAssistant(
     };
     setAcceptedMessage(undefined);
     commands.current.clear();
+    return () => {
+      live.current = false;
+    };
+  }, [refresh]);
+  // Reauthentication only restarts the timer. The task list, outstanding
+  // submission and its operation ID still belong to this research.
+  useEffect(() => {
+    if (paused) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
@@ -242,7 +258,7 @@ export function useAssistant(
           setConnectionError(
             e instanceof ApiError && e.status === 401
               ? "正在重新确认助手进度。"
-              : "暂时无法连接助手服务，正在重连。当前输入已保留。",
+              : "暂时无法读取工作台进度，正在重连。当前输入已保留。",
           );
       }
       if (!stopped)
@@ -266,10 +282,9 @@ export function useAssistant(
       stopped = true;
       wakePolling.current = undefined;
       window.removeEventListener("online", reconnect);
-      live.current = false;
       clearTimeout(timer);
     };
-  }, [refresh]);
+  }, [refresh, paused]);
   useEffect(() => {
     if (running) wakePolling.current?.();
   }, [running, id]);
@@ -331,7 +346,7 @@ export function useAssistant(
       acceptTask(value);
       return value;
     } catch (e) {
-      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408) {
         commands.current.delete(key);
         if (action === "reply") sending.current = undefined;
         if (action === "continue" && e.status === 409) {

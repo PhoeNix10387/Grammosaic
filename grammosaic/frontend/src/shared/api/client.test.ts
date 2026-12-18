@@ -4,6 +4,27 @@ import { workspaceApi } from "./workspace";
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("distinguishes an expired workbench from a rejected login without replaying a write", async () => {
+  const dispatchEvent = vi.fn();
+  vi.stubGlobal("window", { dispatchEvent });
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({detail: "Authentication required"}, {status: 401}))
+    .mockResolvedValueOnce(Response.json({detail: "Authentication required"}, {status: 401}))
+    .mockResolvedValueOnce(Response.json({detail: "用户名或密码不正确"}, {status: 401}));
+  vi.stubGlobal("fetch", fetch);
+  await expect(request("/researches/r/tasks")).rejects.toMatchObject({
+    status: 401, message: "会话已过期，请重新登录。",
+  });
+  await expect(request("/researches/r", {method: "PATCH"})).rejects.toMatchObject({
+    status: 401, message: expect.stringContaining("核对操作结果"),
+  });
+  await expect(request("/auth/login", {method: "POST"})).rejects.toMatchObject({
+    status: 401, message: "用户名或密码不正确",
+  });
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(dispatchEvent.mock.calls.map(([e]) => e.type)).toEqual(["session-expired", "session-expired"]);
+});
+
 it("lets a researcher retry a map query without implying a change to the study", async () => {
   const fetch = vi.fn()
     .mockRejectedValueOnce(new TypeError("Failed to fetch"))

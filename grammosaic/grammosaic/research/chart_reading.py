@@ -49,6 +49,10 @@ class ChartMeasure(Model):
     scope: str | None = Field(
         default=None, description="Population over which this quantity was summarized."
     )
+    weighting: str | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="Contribution rule of the displayed estimate, distinct from its unit.",
+    )
     estimate: str | None = Field(
         default=None,
         description="Point statistic, e.g. posterior median of within-draw differences.",
@@ -232,6 +236,9 @@ def _checked_rates(chart, columns, rows, counts, *, unit=None, partition=False):
     """Keep a single scale and the plotted row order, regardless of the count source."""
     if not rows or set(counts) != set(range(len(rows))):
         return None
+    if chart.measure and chart.measure.weighting:
+        # Member counts cannot verify a weighted rate, even when the numbers happen to agree.
+        return None
     scales = {1, 100}
     if chart.measure:
         scales &= {"percent": {100}, "fraction": {1}}.get(chart.measure.unit, set())
@@ -335,3 +342,69 @@ def group_rates(chart, columns, rows, selections, *, comparisons=(), contributio
         for index, (positive, denominator) in by_row.items()
     }
     return _checked_rates(chart, columns, rows, counts, unit=identity[2], partition=partition)
+
+
+def plotted_support(view, index):
+    """Carry a validated rate to the mark. Never attach other groups from the same chart."""
+    chart = view.chart
+    if rates := view.group_rates:
+        cell = rates.cells[index]
+        return {
+            "row_index": index,
+            "numerator": cell.count,
+            "denominator": cell.total,
+            "unit": "percent" if rates.scale == 100 else "fraction",
+            **({"count_unit": rates.unit} if rates.unit else {}),
+        }
+    measure = chart.measure
+    if (
+        not measure
+        or measure.unit not in {"fraction", "percent"}
+        or len(chart.denominator_columns) != 1
+    ):
+        return {}
+    # A displayed percentage and a member count do not identify a weight sum.
+    # Require both original weight cells on this row, the exact denominator
+    # column and agreement on the declared scale. Ambiguous bindings stay separate.
+    source = (chart.source.run_id, chart.source.artifact_name, index)
+    stored = Decimal(view.rows[index][view.columns.index(chart.y)])
+    value = float(stored)
+    scale = 100 if measure.unit == "percent" else 1
+    matches = []
+    for comparison in view.resolved_key_comparisons:
+        if not comparison.weighting or (
+            measure.weighting and measure.weighting != comparison.weighting
+        ):
+            continue
+        for group in (comparison.focal, comparison.reference):
+            if not group or len(group.numerator) != 1 or len(group.denominator) != 1:
+                continue
+            num, den = group.numerator[0], group.denominator[0]
+            if num.identity()[:3] != source or den.identity() != (
+                *source,
+                chart.denominator_columns[0],
+            ):
+                continue
+            exact = isclose(value, scale * group.rate, rel_tol=1e-10, abs_tol=1e-10)
+            if not exact:
+                # A rounded display may be associated with a checked comparison
+                # only at the precision actually stored, never a UI precision.
+                quantum = stored.as_tuple().exponent
+                if quantum >= 0 or abs(Decimal(str(group.rate)) * scale - stored) > Decimal(
+                    5
+                ).scaleb(quantum - 1):
+                    continue
+            matches.append(
+                {
+                    "rounded": not exact,
+                    "row_index": index,
+                    "weighting": comparison.weighting,
+                    "unit": measure.unit,
+                    "numerator_weight": str(group.numerator_weight),
+                    "denominator_weight": str(group.denominator_weight),
+                    "fields": {"numerator_weight": num.column, "denominator_weight": den.column},
+                    "scope": comparison.scope,
+                    "outcome": comparison.outcome,
+                }
+            )
+    return matches[0] if matches and all(m == matches[0] for m in matches) else {}

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { SessionPaused } from "../../shared/session";
 import { codeApi, type CodeRunSummary } from "../../shared/api/code";
 
 /** One workspace reader; task feedback refreshes even an empty or completed list. */
@@ -8,18 +9,21 @@ export function useCodeRuns(
   visible = false,
   onSettled?: () => void,
 ) {
+  const paused = useContext(SessionPaused);
+  const pending = useRef(new Set<string>());
   const [runs, setRuns] = useState<CodeRunSummary[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
+    pending.current.clear();
     setRuns([]);
     setError("");
   }, [research]);
   useEffect(() => {
+    if (paused) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let pending = new Set<string>();
     async function refresh() {
       setBusy(true);
       try {
@@ -32,10 +36,10 @@ export function useCodeRuns(
         const active = new Set(values
           .filter(run => run.status === "running" || run.status === "queued")
           .map(run => run.id));
-        if (values.some(run => pending.has(run.id) && !active.has(run.id)))
+        if (values.some(run => pending.current.has(run.id) && !active.has(run.id)))
           onSettled?.();
-        pending = active;
-        if (pending.size)
+        pending.current = active;
+        if (active.size)
           timer = setTimeout(() => void refresh(), 2500);
         else if (visible) timer = setTimeout(() => void refresh(), 30000);
       } catch (cause) {
@@ -52,7 +56,7 @@ export function useCodeRuns(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [research, taskVersion, retry, visible, onSettled]);
+  }, [research, taskVersion, retry, visible, onSettled, paused]);
   return {
     runs: runs.filter((run) => run.research_id === research),
     error,

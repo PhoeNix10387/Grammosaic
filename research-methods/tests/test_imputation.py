@@ -187,7 +187,7 @@ def test_training_ranked_prefers_informative_predictor_and_audits_support():
     assert model.selection["held_out_count"] == 10
     scores = {row["predictor"]: row for row in model.selection["candidate_scores"]}
     assert scores["good"]["loss"] == 0
-    assert scores["unique"]["loss"] == model.selection["baseline_loss"]
+    assert scores["unique"]["loss"] is None  # an unsupported candidate made no forecast
     assert scores["unique"]["supported_count"] == 0
     result = multiple_imputation(
         [*rows, {"unit_id": "new", "predictors": {"good": 1}}],
@@ -218,3 +218,65 @@ def test_extreme_odds_tilt_is_finite_and_audits_when_event_can_move():
         [draw["value"] for draw in dataset["draws"]] == ["no", "yes"]
         for dataset in result["scenarios"][1]["datasets"]
     )
+
+
+def test_ranked_inner_folds_remove_duplicate_sources_and_never_inspect_recipients():
+    from research_methods.holdouts import Holdout
+
+    rows = [
+        dict(
+            unit_id=str(i),
+            target=i % 2,
+            family=f"f{i // 4}",
+            refs=[f"work-{i}", f"duplicate-{i % 8}"],
+            predictors=dict(base=1, related=i % 2, rare=99 if i == 5 else i % 2),
+        )
+        for i in range(16)
+    ]
+    options = dict(
+        target_kind="numeric",
+        predictor_kinds=dict.fromkeys(("base", "rare", "related"), "categorical"),
+        required_predictors=["base"],
+        selection="training_ranked",
+        selection_design=Holdout(name="family", blocks=["family"], purge_links=["refs"]),
+    )
+    selected = fit_donor_model(rows, **options).selection
+    assert selected["folds"] == [dict(train=8, held_out=4, purged=4)] * 4
+    assert selected["baseline_supported_count"] == 16 and selected["baseline_loss"] == 0.5
+    assert selected["selected_predictors"] == ["base", "related"]
+    rare, signal = selected["candidate_scores"]
+    assert signal["loss"] == signal["paired_loss"] == 0
+    assert rare["supported_count"] == 15 and rare["loss"] is None
+    assert rare["paired_loss"] == 0 and rare["paired_baseline"] == pytest.approx(7 / 15)
+    recipient = dict(unit_id="unobserved", predictors=dict(base=1, related=0, rare=100))
+    assert fit_donor_model([recipient, *reversed(rows)], **options).selection == selected
+    assert multiple_imputation([*rows, recipient], **options)["selection"] == selected
+    with pytest.raises(ValueError, match="inner holdout"):
+        fit_donor_model(rows, **(options | {"selection": "prespecified"}))
+
+
+def test_ranked_inner_folds_require_training_support_and_fit_numeric_hulls_locally():
+    rows = [
+        dict(
+            unit_id=str(i),
+            target=i,
+            family=f"group-{i // 4}",
+            refs=[f"src-{i}"],
+            predictors=dict(ordered=i),
+        )
+        for i in range(12)
+    ]
+    options = dict(
+        target_kind="numeric",
+        predictor_kinds={"ordered": "numeric"},
+        selection="training_ranked",
+        selection_design=dict(name="family", blocks=["family"], purge_links=["refs"]),
+    )
+    selected = fit_donor_model(rows, **options).selection
+    assert selected["held_out_count"] == 12
+    assert selected["candidate_scores"][0]["supported_count"] <= 4
+    assert selected["selected_predictors"] == []
+    # No baseline predictions are possible when every label comes from one book.
+    stranded = fit_donor_model([r | dict(refs=["single"]) for r in rows], **options).selection
+    assert stranded["baseline_supported_count"] == 0
+    assert stranded["baseline_loss"] is None and stranded["selected_predictors"] == []

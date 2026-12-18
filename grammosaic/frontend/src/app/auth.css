@@ -180,6 +180,11 @@ body.auth-page-active {
   color: var(--color-text);
 }
 
+.auth-dialog::backdrop {
+  background: var(--color-page);
+  backdrop-filter: none;
+}
+
 .auth-dialog .modal-heading {
   padding: 24px 24px 0;
   border-bottom: 0;

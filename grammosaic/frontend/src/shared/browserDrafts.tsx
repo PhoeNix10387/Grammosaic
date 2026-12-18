@@ -19,6 +19,11 @@ export const sessionValue = (key: string, value?: string | null) => {
 type Slot = "interest" | "creating" | "question" | "delivery" | "choice" | "reader";
 type Status = "enabled" | "off" | "unavailable";
 
+export function followingKey(owner: string | undefined, research = "") {
+  const scope = owner ? encodeURIComponent(owner) + ":" : "";
+  return "grammosaic:following:" + scope + research;
+}
+
 export class BrowserDrafts {
   readonly owner: string;
   private readonly prefix: string;
@@ -27,6 +32,8 @@ export class BrowserDrafts {
   private listeners = new Set<() => void>();
   private blockWrites = false;
   private recent = new Map<string, string>();
+  private deleted = new Set<string>();
+  private onDeleted?: (research: string) => void;
 
   constructor(owner: string) {
     this.owner = owner;
@@ -67,7 +74,8 @@ export class BrowserDrafts {
     return this.prefix + "page:" + this.tab + ":" + JSON.stringify([slot, research]);
   }
 
-  connect(expire?: () => void) {
+  connect(expire?: () => void, onDeleted?: (research: string) => void) {
+    this.onDeleted = onDeleted;
     const leave = () => {
       if (this.state !== "enabled" || this.blockWrites) return;
       try {
@@ -78,6 +86,8 @@ export class BrowserDrafts {
       }
     };
     const changed = (event: StorageEvent) => {
+      if (event.key === this.prefix + "deleted" && event.newValue)
+        this.removeResearch(event.newValue, false);
       if (event.key === this.prefix + "disabled") this.change(event.newValue ? "off" : "enabled");
       if (event.key === this.prefix + "clear" || !event.key) this.recent.clear();
       if (event.key === this.prefix + "logout") {
@@ -88,13 +98,14 @@ export class BrowserDrafts {
     window.addEventListener("pagehide", leave);
     window.addEventListener("storage", changed);
     return () => {
+      this.onDeleted = undefined;
       window.removeEventListener("pagehide", leave);
       window.removeEventListener("storage", changed);
     };
   }
 
   read<T>(slot: Slot, research = ""): T | undefined {
-    if (this.blockWrites || this.state !== "enabled") return;
+    if (this.blockWrites || this.state !== "enabled" || this.wasDeleted(research)) return;
     const key = this.key(slot, research);
     try {
       const bytes = localStorage.getItem(key);
@@ -109,7 +120,9 @@ export class BrowserDrafts {
   }
 
   write(slot: Slot, research: string, value: object | undefined) {
-    if (this.blockWrites || this.state !== "enabled") return;
+    if (this.blockWrites || this.state !== "enabled" || this.wasDeleted(research)) return;
+    if (slot === "creating" && value && "id" in value &&
+        typeof value.id === "string" && this.wasDeleted(value.id)) return;
     const key = this.key(slot, research);
     try {
       if (!value) {
@@ -131,11 +144,11 @@ export class BrowserDrafts {
     }
   }
 
-  private keys() {
+  private keys(prefix = this.prefix + "page:") {
     const keys: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key?.startsWith(this.prefix + "page:")) keys.push(key);
+      if (key?.startsWith(prefix)) keys.push(key);
     }
     return keys;
   }
@@ -146,21 +159,71 @@ export class BrowserDrafts {
       return false;
     }
   }
-  clear(research?: string) {
+  wasDeleted(research: string) {
+    return this.deleted.has(research);
+  }
+  private researchOf(key: string): string | undefined {
+    try {
+      const [slot, id] = JSON.parse(key.slice(key.indexOf('["')));
+      const identity = slot === "creating"
+        ? JSON.parse(localStorage.getItem(key) || "{}")?.id
+        : id;
+      return typeof identity === "string" && identity ? identity : undefined;
+    } catch {
+      // One damaged draft must not prevent removing other drafts.
+      return undefined;
+    }
+  }
+  /** Capture before requesting a full directory. A new draft started during the read is unrelated. */
+  savedResearches() {
+    const ids = new Set<string>();
+    const previous = sessionValue("research:" + this.owner);
+    if (previous) ids.add(previous);
     try {
       for (const key of this.keys()) {
-        if (
-          !research ||
-          key.endsWith("," + JSON.stringify(research) + "]") ||
-          (key.endsWith(':["creating",""]') &&
-            JSON.parse(localStorage.getItem(key) || "{}").id === research)
-        ) {
+        const id = this.researchOf(key);
+        if (id) ids.add(id);
+      }
+      const prefix = followingKey(this.owner);
+      for (const key of this.keys(prefix)) ids.add(key.slice(prefix.length));
+    } catch {
+      this.change("unavailable");
+    }
+    return ids;
+  }
+  removeResearch(research: string, notify = true) {
+    if (!research || this.deleted.has(research)) return;
+    this.deleted.add(research);
+    const last = "research:" + this.owner;
+    if (sessionValue(last) === research) sessionValue(last, null);
+    this.clear(research);
+    try {
+      localStorage.removeItem(followingKey(this.owner, research));
+      if (notify) {
+        // Share only an identity, and leave no persistent history of deleted studies.
+        const signal = this.prefix + "deleted";
+        localStorage.setItem(signal, research);
+        localStorage.removeItem(signal);
+      }
+    } catch {
+      this.change("unavailable");
+    }
+    this.onDeleted?.(research);
+  }
+  clear(research?: string) {
+    // Another window can have removed the storage keys before notifying us.
+    // The in-memory write cache must drop its copies, too.
+    this.recent.clear();
+    try {
+      for (const key of this.keys()) {
+        if (!research || this.researchOf(key) === research) {
           localStorage.removeItem(key);
-          this.recent.delete(key);
         }
       }
-      if (!research) localStorage.removeItem(this.prefix + "last");
-      localStorage.setItem(this.prefix + "clear", operationId());
+      if (!research) {
+        localStorage.removeItem(this.prefix + "last");
+        localStorage.setItem(this.prefix + "clear", operationId());
+      }
     } catch {
       this.change("unavailable");
     }

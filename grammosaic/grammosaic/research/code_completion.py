@@ -6,7 +6,7 @@ import logging
 from sqlalchemy import delete, select, text
 
 from grammosaic.app.storage import CodeExitRow, CodeRunRow, ResearchRecord
-from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.errors import ConflictError, NotFoundError, diagnostic
 
 log = logging.getLogger(__name__)
 
@@ -95,7 +95,9 @@ def restore(service):
             run.error = proof["error"]
             _publish(service, proof["owner"], run.research_id, run, proof["task_context"],
                      notify=False)
-        except (ConflictError, NotFoundError, OSError, ValueError, KeyError, TypeError):
-            log.warning("Cannot confirm files for saved execution %s", run_id, exc_info=True)
+        except (ConflictError, NotFoundError, OSError, ValueError, KeyError, TypeError) as error:
+            log.warning(
+                "Cannot confirm files for saved execution %s (%s)", run_id, diagnostic(error)
+            )
             unresolved.add(run_id)
     return unresolved

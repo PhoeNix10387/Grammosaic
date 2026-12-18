@@ -44,15 +44,20 @@ export function PassageNavigator({content,active,changes,unplaced,inset,resume,r
     const marker = reveal(content, target?.path);
     if (!marker) return;
     setPath(target.path);
-    remember(target.path);
     const edge = inset(content)+16;
     const start = passageStart(marker).getBoundingClientRect().top;
-    const top = marker.getBoundingClientRect().top;
-    // Keep the prose that prompted the check and the first explanation in
-    // view. A long caption or a long paragraph remains scrollable above it.
-    const delta = Math.max(start-edge,top - Math.max(edge,view.innerHeight*.43));
+    // A figure can have several comparisons between its caption and the note.
+    // Keep the passage at the top when both fit. For longer passages, reserve
+    // space for the first explanation without scrolling past the toggle.
+    const box = marker.getBoundingClientRect();
+    const bottom = view.innerHeight - 16;
+    const first = marker.querySelector(".change-reason, .change-current, .change-title");
+    const end = first?.getBoundingClientRect().bottom ?? box.bottom;
+    const visibleEnd = Math.min(end, box.top + Math.max(0, bottom - edge) / 2);
+    const delta = Math.max(start - edge, visibleEnd - bottom);
     view.scrollBy({top:delta,behavior:"instant"});
     marker.querySelector<HTMLButtonElement>(".change-toggle")?.focus({preventScroll:true});
+    remember(target.path);
   }
 
   function close(keepTrigger=false) {

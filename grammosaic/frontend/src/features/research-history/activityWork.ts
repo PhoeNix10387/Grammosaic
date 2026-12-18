@@ -31,6 +31,41 @@ export function savedWork(
 
 export const ungroupedId = "history:unassigned-work";
 
+function runLabels(runs: Catalog["runs"]) {
+  const counts = new Map<string, number>();
+  for (const run of runs)
+    counts.set(run.title, (counts.get(run.title) ?? 0) + 1);
+  return runs.map((run) => {
+    const when = (counts.get(run.title) ?? 0) > 1 && run.run_at
+      ? new Date(run.run_at).toLocaleString("zh-CN", {
+          month: "numeric",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        })
+      : "";
+    return {run, label: when ? run.title + "　" + when : run.title};
+  });
+}
+
+// A single operation may label an otherwise anonymous card. It never renames
+// the analysis or stands in for a group of operations.
+export function withAnalysisRunLabels(catalog: Catalog): Catalog {
+  const { inquiry, runs } = catalog;
+  if (!inquiry?.analyses.length || !runs.length) return catalog;
+  const single = new Map<string, string | undefined>();
+  for (const { run, label } of runLabels(runs)) {
+    const id = run.analysis_id;
+    if (id) single.set(id, single.has(id) ? undefined : label);
+  }
+  const analyses = inquiry.analyses.map((analysis) => {
+    const runLabel = single.get(analysis.id);
+    return runLabel ? { ...analysis, runLabel } : analysis;
+  });
+  return { ...catalog, inquiry: { ...inquiry, analyses } };
+}
+
 // The graph and the chronological reader must lead to the same run and artifact.
 // An activity can own work independently of any question that uses it.
 export function activityWork(catalog?: Catalog) {
@@ -47,26 +82,11 @@ export function activityWork(catalog?: Catalog) {
 
   // A run remains addressable even while running or after an interruption.
   // Each individual artifact gets its own target, including selections.
-  const counts = new Map<string, number>();
-  for (const run of catalog?.runs ?? [])
-    counts.set(run.title, (counts.get(run.title) ?? 0) + 1);
-  for (const run of catalog?.runs ?? []) {
-    const showTime = (counts.get(run.title) ?? 0) > 1 && run.run_at;
-    const when = showTime
-      ? new Date(showTime).toLocaleString("zh-CN", {
-          month: "numeric",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        })
-      : "";
+  for (const {run, label} of runLabels(catalog?.runs ?? [])) {
     const status = runStatus[run.status as keyof typeof runStatus];
-    const label = [run.title, when, run.status === "succeeded" ? "" : status]
-      .filter(Boolean)
-      .join("　");
+    const title = run.status === "succeeded" || !status ? label : label + "　" + status;
     place(
-      { ...savedWork(run.target, label), status: run.status },
+      { ...savedWork(run.target, title), status: run.status },
       run.activity_ids,
     );
   }

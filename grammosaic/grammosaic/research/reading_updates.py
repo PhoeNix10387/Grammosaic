@@ -3,14 +3,16 @@
 import hashlib
 import json
 from collections import defaultdict
+from functools import cache
 
 from pydantic import Field
 from sqlalchemy import select
 
 from grammosaic.app.storage import InquiryRevisionRow, ReportRow
-from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.errors import ConflictError, GrammosaicError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research import inquiry, judgment_evolution
+from grammosaic.research.comparison_members import ContributionChange, contribution_change
 from grammosaic.research.inquiry_graph import GraphComparison, comparison_reading
 from grammosaic.research.member_changes import MembershipChange, compare_members
 from grammosaic.research.records import read_records
@@ -19,6 +21,8 @@ from grammosaic.research.records import read_records
 class MatchedComparison(Model):
     before: GraphComparison
     after: GraphComparison
+    contributions: ContributionChange | None = Field(default=None, exclude_if=lambda v: not v)
+    limitation: str | None = Field(default=None, exclude_if=lambda v: not v)
     members: list[MembershipChange] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
@@ -39,6 +43,7 @@ class ReadingUpdate(Model):
     before: ComparisonEdition
     after: ComparisonEdition
     matched: list[MatchedComparison] = Field(default_factory=list)
+    separate_reason: str | None = Field(default=None, exclude_if=lambda v: not v)
 
 
 def _chart(record):
@@ -66,6 +71,11 @@ def _edition(record, report_id):
 def _groups(record):
     groups = defaultdict(list)
     for index, comparison in enumerate(record.key_comparisons):
+        if source := getattr(comparison, "member_source", None):
+            # A declared definition survives a new heading or weight rule. A new
+            # unit, coding or reference direction does not.
+            groups["declared", comparison.kind, source.definition()].append(index)
+            continue
         key = (
             comparison.kind,
             comparison.outcome,
@@ -77,25 +87,48 @@ def _groups(record):
     return groups
 
 
-def compare(update, before, after, members):
-    """Do not compare different weights, reversed contrasts or ambiguous pairs.
+def _measurement_versions(record):
+    return {
+        (target.id, target.version)
+        for target in (*record.targets, *record.evidence_objects)
+        if target.kind == "measurement"
+    }
 
-    No new difference between editions is calculated. Each point estimate
-    and within-edition difference comes from its own frozen table.
-    """
+
+def compare(update, before, after, members, load=None):
+    """Allow side-by-side reading with less evidence than quantitative attribution."""
     left, right = _groups(before), _groups(after)
     aligned = [key for key in left if len(left[key]) == len(right.get(key, ())) == 1]
+    if _measurement_versions(before) != _measurement_versions(after):
+        aligned = []
+        update.separate_reason = "两版所引测量或定义版本不同，需分别核对所问的现象。"
+    elif len(aligned) < max(sum(map(len, left.values())), sum(map(len, right.values()))):
+        update.separate_reason = (
+            "同一口径下有多项结果，无法唯一对应。"
+            if any(len(v) > 1 for v in [*left.values(), *right.values()])
+            else "未确认两版采用相同定义、观察单位和参照，分别保留原结果。"
+        )
     for key in aligned:
         i, j = left[key][0], right[key][0]
         old, new = before.key_comparisons[i], after.key_comparisons[j]
         rows = None
-        if not old.weighting and update.before.chart and update.after.chart:
+        changes = warning = None
+        if old.member_source and new.member_source and load:
+            try:
+                changes = contribution_change(old, new, load)
+            except (GrammosaicError, ValueError, KeyError, IndexError, OSError, ArithmeticError):
+                warning = "无法用原表核实两版的逐项贡献。这里只列出各自保存的结果。"
+        elif not old.weighting and update.before.chart and update.after.chart:
             rows = members(old, new, update.before.chart, update.after.chart)
+        if not changes and not warning and old.scope != new.scope:
+            warning = "两版描述的范围不同。成员进出可单独核对，不能据此判定数值变化的原因。"
         update.matched.append(
             MatchedComparison(
                 before=comparison_reading(i, old),
                 after=comparison_reading(j, new),
                 members=rows,
+                contributions=changes,
+                limitation=warning,
             )
         )
     for edition, record, groups in ((update.before, before, left), (update.after, after, right)):
@@ -251,6 +284,23 @@ def reading_updates(
         return [item for item, _, _ in results]
     for item, old, new in results:
         if detail == item.id:
-            compare(item, old, new, lambda *args: compare_members(service, owner, rid, *args))
+            from grammosaic.research.code import read_artifact, read_table_selection
+
+            @cache
+            def original(run, filename):
+                path, _ = read_artifact(service, owner, rid, run, filename)
+                table = read_table_selection(path, None)
+                return (
+                    {name: i for i, name in enumerate(table.columns)},
+                    dict(zip(table.row_indices, table.rows, strict=True)),
+                )
+
+            compare(
+                item,
+                old,
+                new,
+                lambda *args: compare_members(service, owner, rid, *args),
+                lambda source: original(source.run_id, source.artifact_name),
+            )
             return [item]
     raise ConflictError("这项判断的依据已有变化，请重新查看。")

@@ -11,7 +11,7 @@ body {
   padding: clamp(20px, 3vw, 38px) clamp(24px, 4vw, 54px);
   background: #fffdf8;
   color: #203532;
-  font-family: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  font-family: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "DejaVu Sans", "Noto Serif SC", system-ui, sans-serif;
   font-size: clamp(16px, 1.4vw, 17px);
   line-height: 1.85;
   overflow-wrap: anywhere;
@@ -136,8 +136,31 @@ body > section:target > h2 { color: #14695f; }
 .report-figure figcaption { color: #425954; margin-top: .5rem; }
 .report-figure figure details { margin: .6rem 0 0; overflow-x: auto; }
 .report-figure summary, .comparison-reading summary { cursor: pointer; color: #14695f; }
+.figure-tools {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .5rem 1.3rem;
+  margin-block: .5rem 1rem;
+}
+.figure-checks { max-width: 100%; font-size: .91rem; color: #415953; }
+.figure-checks[open] { flex: 1 0 100%; }
+.figure-tools .figure-checks summary { font-size: .88rem; }
+.figure-checks h4 { margin: .75rem 0 .2rem; color: #24443f; font-size: .94rem; }
+.figure-checks p { margin-block: .35rem; }
+.figure-checks ul { padding-inline-start: 1.35em; }
+.figure-checks .workbench-evidence-link { margin-inline-end: .5rem; }
+.figure-checks .chart-data-table { margin-bottom: .7rem; }
+.figure-reading > .comparison-reading { margin-block: .75rem .45rem; padding-block: .45rem; }
+.figure-reading > .comparison-reading > .comparison-scope { margin-block: .2rem; }
 summary:hover { text-decoration: underline; text-underline-offset: .18em; }
 summary:focus-visible { outline: 2px solid #e69821; outline-offset: 2px; }
+.source-access {
+  display: block;
+  margin-block-start: .35rem;
+  color: #53625f;
+  font-size: .86rem;
+}
 .qualification, .research-record, dl { border: 0; }
 .report-claim .qualification, .judgment-limit {
   padding: 0;
@@ -147,6 +170,28 @@ summary:focus-visible { outline: 2px solid #e69821; outline-offset: 2px; }
   margin-block: .45em;
 }
 .judgment-limit + .judgment-limit { margin-block-start: .2em; }
+.judgment-basis { margin-block: .6rem; }
+.basis-links, .basis-number {
+  font-size: .875rem;
+  line-height: 1.65;
+  color: #536862;
+}
+.basis-links { margin: .35rem 0 .65rem; }
+.basis-links a, .basis-number { color: #14695f; font-weight: 600; }
+.basis-links a { text-decoration-thickness: 1px; text-underline-offset: .18em; }
+.basis-number { white-space: nowrap; }
+.citation-location { display: block; height: 0; scroll-margin-block-start: 2rem; }
+.citation-return { display: none; }
+@media screen {
+  .citation-location:target + .citation-return {
+    display: inline; float: right; margin-inline-start: 1rem; font-size: .86rem;
+  }
+  :is(.judgment-basis, .source-position, li, div):has(> .citation-location:target) {
+    background: #fff5e4;
+    outline: 2px solid #c47a18;
+    outline-offset: .3rem;
+  }
+}
 .comparison-reading {
   margin-block: 1.05rem;
   padding-block: .8rem;
@@ -178,7 +223,27 @@ summary:focus-visible { outline: 2px solid #e69821; outline-offset: 2px; }
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
 }
-.comparison-reading dd small { color: #536560; font-size: .92rem; font-weight: normal; }
+.comparison-results {
+  width: 100%;
+  border-collapse: collapse;
+  margin: .6rem 0;
+  font-variant-numeric: tabular-nums;
+}
+.comparison-results :is(th, td) {
+  border: 0;
+  border-bottom: 1px solid #e0e7e2;
+  padding: .48rem .68rem;
+  line-height: 1.45;
+  text-align: right;
+  vertical-align: middle;
+}
+.comparison-results tr > :first-child { padding-inline-start: 0; text-align: left; }
+.comparison-results tr > :last-child { padding-inline-end: 0; }
+.comparison-results thead th { background: transparent; color: #536862; font-weight: 500; font-size: .9rem; }
+.comparison-results tbody th { color: #23403b; font-size: .97rem; font-weight: 600; }
+.comparison-results td { color: #164f47; font-size: 1.08rem; font-weight: 600; }
+.comparison-results td small { display: block; }
+.comparison-reading :is(dd, td) small { color: #536560; font-size: .92rem; font-weight: normal; }
 .comparison-reading .comparison-scope { margin: .65em 0 .25em; color: #354d48; font-size: .94rem; line-height: 1.75; }
 .comparison-reading details { font-size: .875rem; line-height: 1.7; margin: .4rem 0 0; }
 .comparison-reading details ul { padding-inline-start: 1.5em; margin-block: .5em 0; }

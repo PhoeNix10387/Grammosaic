@@ -1,22 +1,16 @@
-# 本地运行资料
+# Grammosaic 运行目录
 
-## 按用途查找
+正式工作台、发布软件与开发验收使用独立的目录。工作台的研究列表来自所选运行根目录的 `state/accounts.sqlite3`。查找在线版本时核对实际进程和 `current-release` 指向，目录时间不能说明发布状态。
 
-| 用途 | 目录 | 内容 |
+| 用途 | 位置 | 维护边界 |
 |---|---|---|
-| 当前账户与研究 | `state/` | 主研究数据库；不要用检查数据覆盖 |
-| 当前研究产物 | `preparations/`、`relationships/`、`code-runs/`、`analyses/` | 准备表、模型输入与结果、开放代码及图表，按研究对象绑定 |
-| 安装资源 | `data/` | 应用检索索引；当前六源准备库与三类固定关联由相邻 `research-data/` 提供 |
-| 文献解析环境 | `../../research-literature/.venvs/mineru/` | 文献子项目的 MinerU 4.0.7 独立环境，不放在 runtime 缓存中 |
-| 保存的研究与方法实验 | `research/`、`modeling-foundation/` | 实际研究、独立研究库、科学输入、数值结果及所需资料 |
-| 文献生产与评价 | `../../research-literature/runtime/production/`、`evaluations/` | 文献专属生产记录与评测由文献子项目维护；应用中的知识采用和研究记录留在本项目 |
-| 数据库恢复 | `backups/`、`releases/` | 当前与上一版部署保留完整软件；更早的恢复库及来源说明集中在 `backups/deployments/` |
-| 开发检查 | `development/<task>/` | 任务隔离输出；完成后清理测试缓存、构建副本、浏览器配置和重复 HTTP 响应 |
-| 需保留的项目核查依据 | `development/project-records/` | 用户试用、研究对照、原验收与发布基线的本机索引。保留被引用的原证据，区别于可再生成的开发缓存。 |
-| 设计素材 | `design/` | 独立设计图与生成源码 |
+| 账户与研究 | `state/` | 账号、登录会话、研究对象、任务与成果登记。研究清空后仍须保留账号。 |
+| 研究文件 | `uploads/`、`code-runs/`、`codex-surrogate/` | 原件、脚本运行与助手工作目录。按本库的研究登记处理。 |
+| CLI 环境 | `cli-state/{development,test,production}/` | 各环境独立登录，研究线程保存在环境内的 `researches/<研究标识>/`。授权文件与研究记录分开管理。 |
+| 删除记录 | `privacy/` | 与当前数据库属于同一安装，供清理重试和恢复核对使用。 |
+| 变量检索 | `data/foundation-search/` | 由当前资料目录和索引清单选择。六个来源数据库及其关联资产由 `research-data` 管理。 |
+| 正式服务 | `releases/`、`current-release`、`internal-service.json`、`services/`、`web-assets/` | 发布包、服务指针、进程参数和浏览器资源。只有正式发布才切换运行版本。 |
+| 恢复资料 | `backups/` 及发布目录中的数据库快照 | 可能含研究资料。适用范围和恢复检查见[运行说明](../docs/operations/operations.md)。 |
+| 开发与验收 | `development/<任务>/` | 使用独立数据库。用 `bash scripts/dev/new_experiment.sh NAME` 创建。按需在 `development/project-records/README.md` 登记可复核的结果。 |
 
-开发实验从应用目录运行 `bash scripts/dev/new_experiment.sh NAME`，将输出目录用于本次任务。需要长期复核的实验，在本机 development/project-records/checks 的索引中登记研究问题、输入来源、执行脚本、结果及其结论或限制，链接到实验目录的原件。一次性测试输出留在本次任务目录。正式准备从 research-data 读取当前资料，将所用对象、分类与谱系冻结到该次准备的上下文中。工作台与模型随后按准备标识读取同一份上下文。
-
-`data/retained-foundation/`、`data/read-assets/`、`data/catalog-context/` 和 `data/area-baseline/` 保存旧式冻结索引、科学快照与采用记录。现行准备从相邻的 `research-data/` 读取。保留这些记录供旧版恢复与历史检查。旧 Area 的失效链接保留原指向以记录快照身份，复核该快照需要找回对应原件。
-
-开发环境配置见[常用命令](../docs/operations/commands.md)，科学资源见[资产位置](../data/README.md)，服务管理见[运行说明](../docs/operations/operations.md)。
+目录按需生成。离线验收使用 `--verification-root` 指定新的空目录，避免读取正式研究。独立构建通过后，按[发布步骤](../docs/operations/operations.md)上线。当前资料入口见[数据说明](../data/README.md)。共享馆藏位于 [research-literature](../../research-literature/README.md) 的 `library/`，与文献生产的临时工作目录分开。

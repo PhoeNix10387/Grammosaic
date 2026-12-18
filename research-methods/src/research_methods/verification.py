@@ -3,10 +3,12 @@
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
-from math import fsum, isfinite
+from itertools import product
+from math import fsum, isfinite, prod
 from typing import Literal
 
-from .identification import RangeResult, Value
+from .identification import Case, RangeResult, Unknown, Value
+from .method_references import method_references
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,23 @@ class Verification:
 
     domain: RangeResult
     history: tuple[Finding, ...] = ()
+
+    def uncertain(self, *, model: str, weight: Callable):
+        """Start a hypothetical plan with explicit joint masses on the surviving cases."""
+        if not model.strip():
+            raise ValueError("Name the assumptions behind the joint probabilities")
+        positions, cases, _ = self._remaining()
+        if any(c.state != "evaluated" for c in cases):
+            raise ValueError("Squared loss needs a defined value in every feasible case")
+        masses = [float(weight(dict(zip(positions, c.options, strict=True)))) for c in cases]
+        return InformationPlan(
+            self.domain.target,
+            self.domain.assumptions,
+            model,
+            tuple(self.domain.unknowns),
+            tuple(cases),
+            _probabilities(masses),
+        )
 
     def revise(self, finding: Finding):
         if (
@@ -224,3 +243,142 @@ class Verification:
             model=model or None,
             expected_gain=expected,
         )
+
+
+def _probabilities(masses):
+    if any(m < 0 or not isfinite(m) for m in masses):
+        raise ValueError("Use nonnegative finite joint weights")
+    scale = max(masses)
+    if not scale:
+        raise ValueError("No feasible case supports this assumption or answer")
+    total = fsum(m / scale for m in masses)
+    return tuple((m / scale) / total for m in masses)
+
+
+@dataclass(frozen=True)
+class SourceModel:
+    """Independent retrieval and conditional correctness of a whole joint answer."""
+
+    check: Check
+    availability: float
+    accuracy: float
+
+    def __post_init__(self):
+        if not (0 <= self.availability <= 1 and 0 <= self.accuracy <= 1):
+            raise ValueError("Use probabilities in [0, 1] for retrieval and correctness")
+
+
+@dataclass(frozen=True)
+class InformationPlan:
+    """Hypothetical source answers affect conditional risk, never adopted facts."""
+
+    target: str
+    assumptions: str
+    model: str
+    unknowns: tuple[Unknown, ...]
+    cases: tuple[Case, ...]
+    masses: tuple[float, ...]
+    attempts: tuple[tuple[SourceModel, tuple[Value, ...] | None], ...] = ()
+
+    @property
+    def estimate(self):
+        return fsum(p * float(c.value) for p, c in zip(self.masses, self.cases, strict=True))
+
+    @property
+    def risk(self):
+        mu = self.estimate
+        return fsum(
+            p * (float(c.value) - mu) ** 2 for p, c in zip(self.masses, self.cases, strict=True)
+        )
+
+    def _answers(self, source):
+        if any(s.check.name == source.check.name for s, _ in self.attempts):
+            raise ValueError("A source reply cannot be counted twice")
+        positions = {u.key: i for i, u in enumerate(self.unknowns)}
+        keys = source.check.keys
+        if set(keys) - positions.keys():
+            raise ValueError("Resolve original fact keys before comparing checks")
+        columns = [positions[k] for k in keys]
+        levels = [self.unknowns[j].options for j in columns]
+        n = prod(map(len, levels))
+        if n == 1 and source.accuracy < 1 and source.availability:
+            raise ValueError("An incorrect reply requires an alternative answer")
+        wrong = (1 - source.accuracy) / (n - 1) if n > 1 else 0
+        latent = [tuple(c.options[j] for j in columns) for c in self.cases]
+        return levels, latent, wrong
+
+    def assess(self, source: SourceModel):
+        """Expected reduction in squared loss, including paid retrieval failures."""
+        levels, latent, wrong = self._answers(source)
+        before = self.estimate
+        groups = defaultdict(list)
+        for key, p, case in zip(latent, self.masses, self.cases, strict=True):
+            if p:
+                groups[key].append((p, float(case.value)))
+        mass = {k: fsum(p for p, _ in g) for k, g in groups.items()}
+        moment = {k: fsum(p * (x - before) for p, x in g) for k, g in groups.items()}
+        outcomes = []
+        if source.availability:
+            for answer in product(*levels):
+                # An error may report an impossible joint truth. Keep all declared answers.
+                right = mass.get(answer, 0.0)
+                others = (
+                    1 - right if right <= 0.5 else fsum(m for k, m in mass.items() if k != answer)
+                )
+                pr = source.accuracy * right + wrong * others
+                if pr:
+                    movement = (
+                        (source.accuracy - wrong) * moment.get(answer, 0.0) / pr if others else 0.0
+                    )
+                    outcomes.append(
+                        dict(
+                            answer=dict(zip(source.check.keys, answer, strict=True)),
+                            probability=pr * source.availability,
+                            estimate=before + movement,
+                        )
+                    )
+        if source.availability < 1:
+            outcomes.append(dict(answer=None, probability=1 - source.availability, estimate=before))
+        gain = fsum(o["probability"] * (o["estimate"] - before) ** 2 for o in outcomes)
+        return dict(
+            target=self.target,
+            assumptions=self.assumptions,
+            model=self.model,
+            previous=[
+                dict(
+                    source=asdict(s),
+                    answer=None if a is None else dict(zip(s.check.keys, a, strict=True)),
+                )
+                for s, a in self.attempts
+            ],
+            source=asdict(source),
+            estimate=before,
+            risk=self.risk,
+            outcomes=outcomes,
+            expected_reduction=gain,
+            per_cost=gain / source.check.cost if source.check.cost else None,
+            references=method_references("value-of-information"),
+        )
+
+    def suppose(self, source: SourceModel, answer: Mapping[str, Value] | None):
+        """Reweight a hypothetical plan, without modifying the verification record."""
+        levels, latent, wrong = self._answers(source)
+        values = None
+        masses = self.masses
+        if answer is None:
+            if source.availability == 1:
+                raise ValueError("Missing reply impossible under this retrieval model")
+        else:
+            if not source.availability or set(answer) != set(source.check.keys):
+                raise ValueError("Supply a possible joint reply for exactly the checked keys")
+            values = tuple(answer[k] for k in source.check.keys)
+            for value, choices in zip(values, levels, strict=True):
+                if not any(type(x) is type(value) and x == value for x in choices):
+                    raise ValueError("Outside the declared alternatives for this source")
+            masses = _probabilities(
+                [
+                    p * (source.accuracy if key == values else wrong)
+                    for p, key in zip(self.masses, latent, strict=True)
+                ]
+            )
+        return replace(self, masses=masses, attempts=(*self.attempts, (source, values)))

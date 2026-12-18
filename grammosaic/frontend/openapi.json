@@ -9713,6 +9713,50 @@
         ],
         "title": "CategoryScoreMethod"
       },
+      "ChangeParts": {
+        "properties": {
+          "removed": {
+            "type": "number",
+            "title": "Removed"
+          },
+          "added": {
+            "type": "number",
+            "title": "Added"
+          },
+          "observations_first": {
+            "type": "number",
+            "title": "Observations First"
+          },
+          "weights_second": {
+            "type": "number",
+            "title": "Weights Second"
+          },
+          "weights_first": {
+            "type": "number",
+            "title": "Weights First"
+          },
+          "observations_second": {
+            "type": "number",
+            "title": "Observations Second"
+          },
+          "interaction": {
+            "type": "number",
+            "title": "Interaction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "removed",
+          "added",
+          "observations_first",
+          "weights_second",
+          "weights_first",
+          "observations_second",
+          "interaction"
+        ],
+        "title": "ChangeParts"
+      },
       "ChangedBasis": {
         "properties": {
           "target": {
@@ -9831,6 +9875,18 @@
             ],
             "title": "Scope",
             "description": "Population over which this quantity was summarized."
+          },
+          "weighting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weighting",
+            "description": "Contribution rule of the displayed estimate, distinct from its unit."
           },
           "estimate": {
             "anyOf": [
@@ -10937,11 +10993,16 @@
             "default": false
           },
           "timeout_seconds": {
-            "type": "integer",
-            "maximum": 3600.0,
-            "minimum": 1.0,
-            "title": "Timeout Seconds",
-            "default": 30
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout Seconds"
           },
           "code": {
             "anyOf": [
@@ -11868,11 +11929,21 @@
             "default": false
           },
           "timeout_seconds": {
-            "type": "integer",
-            "maximum": 3600.0,
-            "minimum": 1.0,
-            "title": "Timeout Seconds",
-            "default": 30
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout Seconds"
+          },
+          "auto_background": {
+            "type": "boolean",
+            "title": "Auto Background",
+            "default": false
           },
           "code": {
             "type": "string",
@@ -12429,6 +12500,17 @@
           "title": {
             "type": "string",
             "title": "Title"
+          },
+          "source_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Sha256"
           },
           "encoding": {
             "additionalProperties": {
@@ -13636,6 +13718,106 @@
         ],
         "title": "ComparisonGroup"
       },
+      "ComparisonMemberSource": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "pattern": "(?i:.+\\.csv)$",
+            "title": "Artifact Name"
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Target",
+            "description": "Stable estimand definition: population, measurement versions, coding and reference direction. Retain only while those are unchanged, independent of the chart title."
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Unit",
+            "description": "Observation unit and identifier namespace, across both editions."
+          },
+          "keys": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Keys",
+            "description": "Original columns jointly identifying one stable unit. Include both IDs for pair units."
+          },
+          "event": {
+            "$ref": "#/components/schemas/ComparisonCondition",
+            "description": "Exact code counted in the numerator."
+          },
+          "focal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonCondition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Filter defining the focal subset."
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonCondition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Other group. Omit for a contrast with the overall baseline."
+          },
+          "weight_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight Column",
+            "description": "Original contribution per unit."
+          },
+          "assignment_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Column",
+            "description": "Optional assignment for a stable unit, independent of identity."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "artifact_name",
+          "target",
+          "unit",
+          "keys",
+          "event"
+        ],
+        "title": "ComparisonMemberSource",
+        "description": "One saved row per observational unit in this comparison's eligible set."
+      },
       "ComparisonObservation": {
         "properties": {
           "observation_id": {
@@ -14398,6 +14580,102 @@
           "value"
         ],
         "title": "ContinuityOut"
+      },
+      "ContributionChange": {
+        "properties": {
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Keys"
+          },
+          "shared": {
+            "type": "integer",
+            "title": "Shared"
+          },
+          "before_table": {
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Before Table"
+          },
+          "after_table": {
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "After Table"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/UnitChange"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "delta": {
+            "type": "number",
+            "title": "Delta"
+          },
+          "parts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChangeParts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limitation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limitation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "unit",
+          "target",
+          "keys",
+          "shared",
+          "before_table",
+          "after_table",
+          "changes",
+          "delta"
+        ],
+        "title": "ContributionChange"
       },
       "ContributionReading": {
         "properties": {
@@ -19302,6 +19580,14 @@
             "type": "array",
             "title": "Within"
           },
+          "purge_links": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Purge Links",
+            "description": "Host-only fields containing lists of shared identifiers, e.g. original sources. Purge training units sharing any listed ID with test units. Empty lists are unresolved."
+          },
           "folds": {
             "anyOf": [
               {
@@ -20079,6 +20365,17 @@
       },
       "KeyComparison": {
         "properties": {
+          "member_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonMemberSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional saved unit table for checking membership, contributions and revisions."
+          },
           "kind": {
             "type": "string",
             "enum": [
@@ -20849,6 +21146,27 @@
           },
           "after": {
             "$ref": "#/components/schemas/GraphComparison"
+          },
+          "contributions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContributionChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limitation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limitation"
           },
           "members": {
             "anyOf": [
@@ -25554,6 +25872,17 @@
             },
             "type": "array",
             "title": "Matched"
+          },
+          "separate_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Separate Reason"
           }
         },
         "additionalProperties": false,
@@ -28619,8 +28948,16 @@
             "title": "Updated At"
           },
           "available": {
-            "type": "boolean",
-            "title": "Available"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available",
+            "description": "True after a successful read, false for unreadable saved content, null if the check was interrupted and can be retried."
           },
           "unavailable_reason": {
             "anyOf": [
@@ -29080,6 +29417,17 @@
       },
       "ResolvedKeyComparison": {
         "properties": {
+          "member_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonMemberSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional saved unit table for checking membership, contributions and revisions."
+          },
           "kind": {
             "type": "string",
             "enum": [
@@ -30459,6 +30807,24 @@
             "type": "object",
             "title": "Column Labels"
           },
+          "row_totals": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Row Totals"
+          },
+          "column_totals": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Column Totals"
+          },
+          "total": {
+            "type": "number",
+            "title": "Total"
+          },
           "cells": {
             "items": {
               "$ref": "#/components/schemas/SampleCell"
@@ -30473,6 +30839,9 @@
           "axes",
           "row_labels",
           "column_labels",
+          "row_totals",
+          "column_totals",
+          "total",
           "cells"
         ],
         "title": "SampleTable"
@@ -31498,6 +31867,39 @@
               }
             ],
             "title": "Contrast"
+          },
+          "focal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Focal"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "weighting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weighting"
           },
           "scope": {
             "anyOf": [
@@ -36276,6 +36678,104 @@
         ],
         "title": "TurnScope"
       },
+      "UnitChange": {
+        "properties": {
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Keys"
+          },
+          "changes": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "joined",
+                "left",
+                "value",
+                "weight",
+                "group",
+                "assignment"
+              ]
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnitReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnitReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "keys",
+          "changes"
+        ],
+        "title": "UnitChange"
+      },
+      "UnitReading": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "weight": {
+            "type": "string",
+            "title": "Weight"
+          },
+          "assignment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment"
+          },
+          "group": {
+            "type": "string",
+            "enum": [
+              "focal",
+              "reference",
+              "other"
+            ],
+            "title": "Group"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "index",
+          "value",
+          "weight",
+          "group"
+        ],
+        "title": "UnitReading"
+      },
       "UploadInput": {
         "properties": {
           "name": {
@@ -37684,6 +38184,13 @@
       },
       "VisualObjectSnapshot": {
         "properties": {
+          "support": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Support"
+          },
           "id": {
             "type": "string",
             "title": "Id"

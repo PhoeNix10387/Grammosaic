@@ -5,7 +5,6 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import AliasChoices, Field, StrictInt, ValidationError
-
 from research_methods.blind_prediction import PredictionStudy
 
 from grammosaic.app.evidence.references import original_evidence_location, resolve
@@ -15,7 +14,6 @@ from grammosaic.errors import GrammosaicError, InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.code import (
-    SYNC_TIMEOUT_SECONDS,
     CodeCommand,
     CodeScienceChoices,
     ReplaceArtifact,
@@ -120,9 +118,11 @@ class CodeExecute(Model):
         description="Declare consequential choices for substantive calculations. Reuse the same "
         "declaration when the science is unchanged. Null means undeclared, not verified.",
     )
-    timeout_seconds: int = Field(default=30, ge=1, le=3600,
-        description="Wall time; requests above the synchronous limit run in the background.")
-    background: bool = False
+    background: bool = Field(
+        default=False,
+        description="Return immediately for independent work. Otherwise wait briefly; "
+        "unfinished runs continue automatically with the same ID.",
+    )
     return_stdout: bool = Field(
         default=False,
         description="Show concise printed output on return. Longer output stays saved "
@@ -482,8 +482,7 @@ class CodeTools:
                 files=args.files,
                 science_choices=args.science_choices,
                 assessment=args.assessment,
-                timeout_seconds=args.timeout_seconds,
-                background=args.background or args.timeout_seconds > SYNC_TIMEOUT_SECONDS,
+                background=args.background,
             )
         except ValidationError as error:
             raise ToolFailure(
@@ -655,8 +654,8 @@ class CodeTools:
     def code_artifact_read(self, ctx, args):
         from grammosaic.research.code import (
             artifact_replacements,
-            read_artifact,
             read_table_selection,
+            verified_artifact,
         )
 
         if args.source_pointer is not None:
@@ -689,11 +688,13 @@ class CodeTools:
             row_indices=args.row_indices,
             selection_ids=args.selection_ids,
         )
-        path, media = read_artifact(
+        path, artifact = verified_artifact(
             self.service, ctx.owner, ctx.research_id, args.run_id, args.name
         )
+        media = artifact.media_type
         value = {
             "run_id": args.run_id, "name": args.name, "media_type": media,
+            "sha256": artifact.sha256,
             "run_read": {"tool": "code.read", "arguments": {"run_id": args.run_id}},
         }
         replacement = artifact_replacements(

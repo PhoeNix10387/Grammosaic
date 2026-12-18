@@ -13,7 +13,8 @@ from uuid import UUID
 from sqlalchemy import select, text, update
 
 from grammosaic.app.storage import PrivacyDomain, ResearchDeletion, ResearchRecord
-from grammosaic.research.deletion import erase_rows
+from grammosaic.errors import diagnostic
+from grammosaic.research.deletion import deletion_records, erase_rows
 from grammosaic.research.private_files import erase_private_files
 
 log = logging.getLogger(__name__)
@@ -73,7 +74,7 @@ def apply_decisions(session, domain, decisions):
     if known:
         session.flush()
         for record in session.scalars(
-            select(ResearchRecord).join(
+            deletion_records().join(
                 ResearchDeletion, ResearchRecord.id == ResearchDeletion.research_id
             )
         ):
@@ -134,13 +135,40 @@ def cleanup(database, root, research_id=None, *, recheck=False):
     return remaining
 
 
-def finish_deletion(service, rid):
-    """Access is already revoked. Keep I/O failures retryable under the same decision."""
+def _remove_after_commit(database, root, rid):
     try:
-        synchronize(service.database, service.config.runtime_root)
-        cleanup(service.database, service.config.runtime_root, rid, recheck=True)
-    except Exception:
-        log.exception("Deletion committed. Retry journal and file cleanup for research %s", rid)
+        cleanup(database, root, rid, recheck=True)
+    except Exception as error:
+        log.warning("Research %s inaccessible; file cleanup pending (%s)", rid, diagnostic(error))
+
+
+def finish_deletion(service, rid, *, defer_cleanup=None):
+    """Mirror the committed decision before handing off slow file removal.
+
+    The pending row is durable even if the response or its background task is lost.
+    Only the database, installation root and identity outlive the request.
+    """
+    database, root = service.database, service.config.runtime_root
+    try:
+        synchronize(database, root)
+        if defer_cleanup is None:
+            _remove_after_commit(database, root, rid)
+        else:
+            defer_cleanup(_remove_after_commit, database, root, rid)
+    except Exception as error:
+        log.warning("Research %s inaccessible; cleanup pending (%s)", rid, diagnostic(error))
+
+
+def finish_pending(service, rid):
+    """The last private writer can complete cleanup without waiting for the next sweep."""
+    try:
+        with service.database.session() as session:
+            pending = session.scalar(select(ResearchDeletion.pending).filter_by(research_id=rid))
+        if pending:
+            finish_deletion(service, rid)
+    except Exception as error:
+        # A maintenance failure must not replace the operation result or leak its content.
+        log.warning("Cannot recheck research cleanup %s (%s)", rid, diagnostic(error))
 
 
 def before_recovery(database, root):
@@ -169,8 +197,8 @@ async def retry_during_service(database, root, *, interval=300):
             except TimeoutError:
                 try:
                     await asyncio.to_thread(retry_pending, database, root)
-                except Exception:
-                    log.exception("Cannot complete pending research cleanup")
+                except Exception as error:
+                    log.warning("Cannot complete pending research cleanup (%s)", diagnostic(error))
 
     task = asyncio.create_task(worker())
     try:

@@ -171,6 +171,7 @@ def test_restart_does_not_execute_unknown_effects_and_allows_explicit_repeat(exe
     assert executor.run().interrupted_at == "queued"
     assert code.read_run(*scope, run.id).status == "stopped"
     repeated = call(title="repeat", repeat_run_id=run.id)
+    assert "runtime_matches_original" not in repeated["environment"]
     assert repeated["stdout"].strip() == "a\n3"
     assert code.read_run(*scope, run.id).stdout == ""
 

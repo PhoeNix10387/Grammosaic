@@ -75,6 +75,36 @@ def test_exact_vector_and_bm25_share_source_rows(tmp_path):
         verify_release(tmp_path)
 
 
+def test_scoped_search_reaches_late_ties_and_only_looks_up_actual_hits(tmp_path):
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"status": "complete_not_selected", "profile": "qwen3-4b-v1"})
+    )
+    with sqlite3.connect(tmp_path / "index.sqlite") as db:
+        _schema(db)
+        for i in range(197):
+            text = "subject verb 亲属制度"
+            db.execute(
+                "INSERT INTO passages VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (i, f"chunk:{i}", f"d:{i}", "b" if i >= 194 else "a",
+                 "hash", "shard", "digest", "[]", "[]", text),
+            )
+            for channel in ("fts_words", "fts_trigrams"):
+                db.execute(f"INSERT INTO {channel}(rowid,text) VALUES (?,?)", (i, text))
+    with LiteratureSearchIndex(tmp_path) as index:
+        for query in ["verb", "亲属制度"]:
+            expected = index.lexical(query, 197)[194:]
+            assert len(expected) == 3
+            assert index.lexical(query, 2, work_ids=["b"]) == expected[:2]
+            assert index.lexical(query, 10, work_ids=["b", "b"]) == expected
+        assert [i for i, _ in index.lexical("verb 亲属制度", 2, work_ids=["b"])] == [194, 195]
+        statements = []
+        index.db.set_trace_callback(statements.append)
+        assert not index.lexical("unattested", work_ids=["a"])
+        assert all("FROM passages" not in s for s in statements)
+        assert index.lexical("verb", 1, work_ids=["a"])
+        assert sum("SELECT ordinal,work_id FROM passages" in s for s in statements) == 1
+
+
 def test_lexical_uses_all_han_phrases(tmp_path):
     (tmp_path / "manifest.json").write_text(
         json.dumps({"status": "complete_not_selected", "profile": "qwen3-4b-v1"})

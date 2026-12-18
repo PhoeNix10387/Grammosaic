@@ -140,6 +140,10 @@
   color: var(--color-text);
   font-weight: 600;
 }
+.research-work-summary .assistant-confirmation {
+  display: block;
+  line-height: 1.5;
+}
 .research-work-name {
   min-width: 0;
   max-width: 13rem;

@@ -8,7 +8,7 @@ const axisLine = { lineStyle: { color: plotColors.axis } };
 const splitLine = { lineStyle: { color: plotColors.grid } };
 const plotStyle = {
   backgroundColor: plotColors.surface,
-  textStyle: { fontFamily: "system-ui, sans-serif", color: plotColors.text },
+  textStyle: { color: plotColors.text },
 };
 const tooltip = {
   trigger: "item" as const,
@@ -18,10 +18,7 @@ const tooltip = {
     typeof value === "number" ? formatNumber(value) : String(value),
   backgroundColor: plotColors.surface,
   borderColor: plotColors.grid,
-  textStyle: {
-    color: plotColors.text,
-    fontFamily: plotStyle.textStyle.fontFamily,
-  },
+  textStyle: { color: plotColors.text },
 };
 export function countBarOption(
   count: number,

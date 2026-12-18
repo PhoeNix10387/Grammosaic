@@ -51,7 +51,7 @@ def workspace_failure(value, snapshot):
                 ]
     retry = {
         key: value[key]
-        for key in ("title", "language", "analysis_id", "science_choices", "timeout_seconds", "background")
+        for key in ("title", "language", "analysis_id", "science_choices", "background")
         if value.get(key) is not None
     }
     if analysis_id := (value.get("analysis") or {}).get("id"):

@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import json
+import math
 import mimetypes
 import os
 import shutil
@@ -32,7 +33,13 @@ from grammosaic.app.storage import (
     ReceiptRecord,
     TaskRow,
 )
-from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError, StaleVersionError
+from grammosaic.errors import (
+    ConflictError,
+    InvalidInputError,
+    NotFoundError,
+    StaleVersionError,
+    diagnostic,
+)
 from grammosaic.platform.contracts import Model
 from grammosaic.research import code_basis, code_completion
 from grammosaic.research.code_inputs import (
@@ -44,11 +51,12 @@ from grammosaic.research.code_inputs import (
     value_manifest,
 )
 from grammosaic.research.code_results import ScienceSummary
-from grammosaic.research.code_scheduling import SYNC_TIMEOUT_SECONDS, cancel_after_commit
+from grammosaic.research.code_scheduling import cancel_after_commit
 from grammosaic.research.code_views import CodeViewSummary
 from grammosaic.research.code_workspace import WorkspaceSnapshot, mounted_script, resolve_snapshot
 from grammosaic.research.objects import ChoiceOrigin, Operation
 from grammosaic.research.operation_basis import OperationBasis, record_operation, resolve_basis
+from grammosaic.research.private_files import private_directory, writing
 from grammosaic.research.workspace import now
 
 ChoiceText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
@@ -78,6 +86,9 @@ class CodeScienceChoices(Model):
     )
 
 
+FOREGROUND_WAIT_SECONDS = 30
+
+
 class CodeSettings(Model):
     operation_basis: OperationBasis | None = None
     analysis_id: str | None = None
@@ -97,12 +108,10 @@ class CodeSettings(Model):
         description="Author-declared scientific choices for this execution. Null means undeclared.",
     )
     background: bool = False
-    timeout_seconds: int = Field(default=30, ge=1, le=3600)
+    timeout_seconds: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def unique_file_names(self):
-        if not self.background and self.timeout_seconds > SYNC_TIMEOUT_SECONDS:
-            raise ValueError("Synchronous code execution is limited to 120 seconds; use background")
         if len({item.name for item in self.files}) != len(self.files):
             raise ValueError("Code input file names must be unique")
         return self
@@ -174,6 +183,7 @@ class ReplaceArtifact(Operation):
 
 
 class CodeRun(CodeSettings):
+    auto_background: bool = False
     code: str
     resolved_operation_basis: dict = Field(default_factory=dict)
     execution_origin: ChoiceOrigin | None = None
@@ -220,8 +230,6 @@ class CodeRunSummary(Model):
 
 
 def _root(service, research_id, identity):
-    from grammosaic.research.private_files import private_directory
-
     return private_directory(service.config.runtime_root, "code-runs", research_id) / identity
 
 
@@ -539,7 +547,7 @@ def stop(service, owner, research_id, run_id):
     return read_run(service, owner, research_id, run_id)
 
 
-def _sandbox(root, language, timeout_seconds=120, entry=None):
+def _sandbox(root, language, timeout_seconds=None, entry=None):
     executable = sys.executable if language == "python" else shutil.which("Rscript")
     if not executable:
         raise InvalidInputError("The maintained R runtime is unavailable")
@@ -640,7 +648,7 @@ def _sandbox(root, language, timeout_seconds=120, entry=None):
         "/usr/bin/prlimit",
         "--fsize=16777216",
         "--nofile=1024",
-        f"--cpu={timeout_seconds}",
+        *([f"--cpu={timeout_seconds}"] if timeout_seconds is not None else []),
         "--",
         executable,
     ]
@@ -705,7 +713,7 @@ def _execution_source(service, owner, research_id, command):
     origin = command.inherit_inputs_from_run_id
     snapshot = command.workspace_snapshot
     if command.repeat_run_id:
-        from grammosaic.research.code_environment import describe
+        from grammosaic.research.code_environment import repeat_basis
 
         origin = command.repeat_run_id
         original = read_run_fields(
@@ -718,18 +726,22 @@ def _execution_source(service, owner, research_id, command):
             "code",
             "science_choices",
             "status",
+            "interrupted_at",
             "environment",
         )
         if original["language"] != command.language:
             raise InvalidInputError("Repeat a saved run in its original language.")
         if original["status"] in {"running", "queued"}:
             raise ConflictError("This calculation is still active.")
-        if not (original["environment"] or {}).get("invocation_sha256"):
+        env = original["environment"] or {}
+        if not env.get("invocation_sha256") or (
+            not env.get("runtime_sha256") and original["interrupted_at"] != "queued"
+        ):
             raise InvalidInputError(
                 "Preparation did not finish. There is no verified execution to repeat. "
                 "Run the saved script as a new calculation with its original inputs."
             )
-        saved = describe(service, owner, research_id, origin)
+        saved = repeat_basis(service, owner, research_id, origin)
         fields.update(
             workspace_snapshot=original["workspace_snapshot"],
             code=original["code"],
@@ -790,6 +802,11 @@ def _execution_source(service, owner, research_id, command):
 
 def execute(service, owner, research_id, command, task_context=None):
     command = CodeCommand.model_validate(command)
+    with writing(service, research_id, "code-runs", owner=owner):
+        return _execute(service, owner, research_id, command, task_context)
+
+
+def _execute(service, owner, research_id, command, task_context):
     fields, scripts = _execution_source(service, owner, research_id, command)
     # JSON is the explicit input boundary; never expose host files as inputs.
     try:
@@ -821,6 +838,8 @@ def execute(service, owner, research_id, command, task_context=None):
                 }
             )
             saved = result.model_dump()
+            if result.auto_background:
+                saved["background"] = False
             if any(saved[key] != value for key, value in fields.items()):
                 raise ConflictError("Operation ID already used for different code")
             return _output(record, previous.payload)
@@ -895,18 +914,9 @@ def execute(service, owner, research_id, command, task_context=None):
         if run.assessment:
             # The host frame must never be mounted into either of the fold sandboxes.
             args = None
-        from grammosaic.research import code_environment
+        from grammosaic.research.code_environment import freeze_invocation
 
-        try:
-            run.environment = code_environment.record(root, run, executable, scripts, serialized)
-        except subprocess.TimeoutExpired as error:
-            raise RuntimeError(
-                "Environment inventory timed out before the program started. "
-                "Use a new execution with the same script and inputs, not repeat_run_id."
-            ) from error
-        if run.repeat_run_id:
-            code_environment.check_repeat(service, owner, research_id, root, run)
-        (root / "environment.json").write_text(json.dumps(run.environment), encoding="utf-8")
+        run.environment = freeze_invocation(root, run, scripts, serialized)
         (root / "command.json").write_text(command.model_dump_json(), encoding="utf-8")
     except Exception as error:
         run.status, run.error = "failed", f"{type(error).__name__}: {error}"
@@ -930,7 +940,8 @@ def execute(service, owner, research_id, command, task_context=None):
         return _finish(service, owner, research_id, run, task_context)
     try:
         future = service.numerical_executor.submit_run(
-            run, _work, service, owner, research_id, run, args, task_context
+            run, _work, service, owner, research_id, run, args, task_context,
+            executable,
         )
     except RuntimeError as error:
         run.status, run.error = "failed", str(error)
@@ -938,9 +949,37 @@ def execute(service, owner, research_id, command, task_context=None):
     if command.background:
         return read_run(service, owner, research_id, run.id)
     try:
-        return future.result()
+        result = future.result(timeout=FOREGROUND_WAIT_SECONDS)
     except CancelledError:
         return read_run(service, owner, research_id, run.id)
+    except TimeoutError:
+        if not future.done() or future.cancelled():
+            return _continue_in_background(service, owner, run)
+        # Completion won the race, or the worker itself raised TimeoutError.
+        result = future.result()
+    if result is None:
+        raise NotFoundError
+    return result
+
+
+def _continue_in_background(service, owner, run):
+    """Serialize handoff with stop, worker start and publication. Never resubmit."""
+    with service.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        record = service.owned(session, owner, run.research_id)
+        row = _row(session, run.research_id, run.id)
+        if row.payload["status"] in {"queued", "running"} and not row.payload["background"]:
+            row.payload = {**row.payload, "background": True, "auto_background": True}
+            _record_code_work(session, row)
+        result = _output(record, row.payload)
+        session.commit()
+        return result
+
+
+def _delivery_mode(run, row):
+    # The scheduler's in-memory command can predate the foreground handoff.
+    run.background = row.payload["background"]
+    run.auto_background = row.payload.get("auto_background", False)
 
 
 def _check_execution_task(service, session, research_id, context, background):
@@ -1025,7 +1064,17 @@ def _invoke(args, stdout, stderr, active, deadline):
     raise _CodeTimeout(process.returncode)
 
 
-def _work(service, owner, research_id, run, args, task_context):
+def _work(service, owner, research_id, run, args, task_context, executable):
+    try:
+        with writing(service, research_id, "code-runs", owner=owner):
+            return _run_calculation(
+                service, owner, research_id, run, args, task_context, executable
+            )
+    except NotFoundError:
+        return None
+
+
+def _run_calculation(service, owner, research_id, run, args, task_context, executable):
     root = _root(service, run.research_id, run.id)
 
     def active():
@@ -1034,15 +1083,31 @@ def _work(service, owner, research_id, run, args, task_context):
             current = _row(session, research_id, run.id)
             if current.payload["status"] == "stopped":
                 raise ConflictError(current.payload["error"] or "Code execution stopped")
-            _check_execution_task(service, session, research_id, task_context, run.background)
+            _check_execution_task(
+                service, session, research_id, task_context, current.payload["background"]
+            )
 
     try:
+        active()
+        from grammosaic.research import code_environment
+
+        try:
+            run.environment = code_environment.record(root, run, executable)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                "Environment inventory timed out before the program started. "
+                "Use a new execution with the same script and inputs, not repeat_run_id."
+            ) from error
+        if run.repeat_run_id:
+            code_environment.check_repeat(service, owner, research_id, root, run)
+        (root / "environment.json").write_text(json.dumps(run.environment), encoding="utf-8")
         with service.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             service.require_owner(session, owner, research_id)
             row = _row(session, research_id, run.id)
             if not _accepts_result(row, run, task_context):
                 return _output(service.owned(session, owner, research_id), row.payload)
+            _delivery_mode(run, row)
             _check_execution_task(service, session, research_id, task_context, run.background)
             previous = row.payload["status"]
             run.status = "running"
@@ -1052,7 +1117,7 @@ def _work(service, owner, research_id, run, args, task_context):
                 _record_code_work(session, row)
             session.commit()
         with (root / "stdout.txt").open("wb") as stdout, (root / "stderr.txt").open("wb") as stderr:
-            deadline = time.monotonic() + run.timeout_seconds
+            deadline = time.monotonic() + run.timeout_seconds if run.timeout_seconds else math.inf
             if run.assessment:
                 from .assessment import evaluate
 
@@ -1105,6 +1170,7 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
         record = service.owned(session, owner, research_id)
         if not _accepts_result(row, run, task_context):
             return _output(record, row.payload)
+        _delivery_mode(run, row)
         previous = row.payload["status"]
         try:
             _check_execution_task(service, session, research_id, task_context, run.background)
@@ -1153,10 +1219,12 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
     if notify and run.background and run.status != "stopped" and callback is not None:
         try:
             callback(owner, research_id, run.id, task_context)
-        except Exception:
+        except Exception as error:
             import logging
 
-            logging.getLogger(__name__).exception("Code completion delivery failed for %s", run.id)
+            logging.getLogger(__name__).error(
+                "Code completion delivery failed for %s (%s)", run.id, diagnostic(error)
+            )
     return result
 
 
@@ -1172,7 +1240,9 @@ def recover(service, *, shutting_down=False):
                 CodeRunRow.id.not_in(select(CodeExitRow.run_id)) if shutting_down else True,
             )
         ):
-            stage = row.payload["status"] if row.payload.get("environment") else "preparation"
+            # Input freezing ends at admission. The worker inventories the
+            # interpreter later, so an empty manifest cannot identify this stage.
+            stage = row.payload["status"] if row.payload.get("queued_at") else "preparation"
             cancel_after_commit(session, service, row)
             notice = {
                 "preparation": "服务中断时仍在准备输入，脚本尚未开始。请核对输入后重新提交。",
@@ -1257,6 +1327,11 @@ def _artifacts(root, research_id, run_id):
 
 
 def read_artifact(service, owner, research_id, run_id, name):
+    path, artifact = verified_artifact(service, owner, research_id, run_id, name)
+    return path, artifact.media_type
+
+
+def verified_artifact(service, owner, research_id, run_id, name):
     # File identity does not depend on the run's input data, script or execution log.
     catalog = read_run_fields(service, owner, research_id, run_id, "artifacts")
     item = next((a for a in catalog["artifacts"] or [] if a["name"] == name), None)
@@ -1268,7 +1343,7 @@ def read_artifact(service, owner, research_id, run_id, name):
     path = _safe_file(directory, name)
     if hashlib.sha256(path.read_bytes()).hexdigest() != artifact.sha256:
         raise ConflictError("Saved code artifact changed")
-    return path, artifact.media_type
+    return path, artifact
 
 
 def _bound_assignment_summary(payload, run_id, name):

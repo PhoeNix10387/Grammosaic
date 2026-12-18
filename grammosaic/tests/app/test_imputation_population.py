@@ -237,3 +237,27 @@ def test_exclusions_and_disagreeing_paired_auxiliaries(monkeypatch):
     assert result.summary["auxiliary_coverage"]["x"]["observed"]["reasons"] == {
         "derives_from_target_observation": 1
     }
+
+
+def test_reference_overlap_is_by_original_work_not_locator_or_list_order():
+    from types import SimpleNamespace
+
+    from grammosaic.data.exploration.formation import _observation_metadata
+    from grammosaic.research.sample_validation_data import source_work_keys
+
+    a = _observation_metadata(
+        SimpleNamespace(
+            source="dplace", raw_record={"source": "alpha[20-30]; beta; alpha[45]", "year": "1910"}
+        )
+    )
+    b = _observation_metadata(
+        SimpleNamespace(source="dplace", raw_record={"source": "gamma;alpha[1]"})
+    )
+    assert a["source_works"] == ["alpha", "beta"]
+    assert a["observation_time"]["year"] == 1910
+    assert set(a["source_works"]) & set(b["source_works"]) == {"alpha"}
+    assert source_work_keys([a, dict(inputs=[b])]) == ["alpha", "beta", "gamma"]
+    assert source_work_keys([a, dict(source_works=[])]) == []
+    assert (
+        _observation_metadata(SimpleNamespace(source="other", raw_record={"source": "alpha"})) == {}
+    )

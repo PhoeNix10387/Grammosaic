@@ -22,10 +22,13 @@
   "missingness": [
     "missing-mechanism",
     "partial-identification",
-    "fractional-optimization"
+    "fractional-optimization",
+    "value-of-information"
   ],
   "imputation": [
     "hot-deck",
+    "nested-selection",
+    "prediction-leakage",
     "bayesian-bootstrap",
     "imputation-practice",
     "observation-weighting",

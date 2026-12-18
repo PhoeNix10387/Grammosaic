@@ -4,7 +4,6 @@
 from uuid import uuid4
 
 import pytest
-from pydantic import ValidationError
 from sqlalchemy import select
 
 from grammosaic.app.storage import CodeExitRow, CodeRunRow, EventRow, TaskRow
@@ -196,10 +195,10 @@ def test_wall_and_cpu_limits_are_consistent(background):
     request = command().model_copy(update={"timeout_seconds": 3600})
     args, _ = code._sandbox(service.config.runtime_root, request.language, request.timeout_seconds)
     assert "--cpu=3600" in args
-    with pytest.raises(ValidationError):
-        code.CodeCommand(
-            operation_id="sync", title="sync", language="python", code="pass", timeout_seconds=121
-        )
+    default = code.CodeCommand(operation_id="sync", title="sync", language="python", code="pass")
+    assert default.timeout_seconds is None
+    args, _ = code._sandbox(service.config.runtime_root, default.language)
+    assert not any(arg.startswith("--cpu=") for arg in args)
 
 
 def test_direct_task_bound_code_reports_only_actual_execution_events(background):

@@ -24,6 +24,53 @@ function arrangeOriginals(note: HTMLElement) {
   }
 }
 
+/** A plot and the readings it describes share one provenance disclosure.
+ * Move existing controls only. Rates, scopes and all review markers stay in place. */
+function arrangeFigure(figure: Element) {
+  const doc = figure.ownerDocument;
+  const reading = figure.querySelector(":scope > .figure-reading");
+  if (!reading || reading.querySelector(".figure-tools")) return false;
+  const plot = figure.querySelector(":scope > figure > .plot-origin");
+  const data = figure.querySelector(":scope > figure > details");
+  const calculations = reading.querySelectorAll(":scope > .comparison-reading > details");
+  // The first link is the figure's own origin. Other direct links address
+  // the saved judgments. Numeric links are nested in the comparison.
+  const [origin, ...related] = reading.querySelectorAll(":scope > a.workbench-evidence-link");
+  const tools = doc.createElement("div");
+  tools.className = "figure-tools";
+  if (origin) tools.append(origin);
+  if (data || calculations.length || related.length) {
+    const checks = doc.createElement("details");
+    checks.className = "figure-checks";
+    const summary = doc.createElement("summary");
+    summary.textContent = data ? "核对绘图数据与依据" : "核对依据";
+    checks.append(summary);
+    if (plot) checks.append(plot);
+    // Flatten the inner disclosures without losing fragment targets, downloads
+    // or the specific outcome each calculation verifies.
+    for (const disclosure of [...(data ? [data] : []), ...calculations]) {
+      const block = doc.createElement("div");
+      if (disclosure.id) block.id = disclosure.id;
+      block.className = disclosure === data ? "plot-check" : "comparison-check";
+      const heading = disclosure.querySelector(":scope > summary");
+      if (heading) {
+        const title = doc.createElement("h4");
+        title.append(...heading.childNodes);
+        heading.replaceWith(title);
+      }
+      block.append(...disclosure.childNodes);
+      disclosure.remove();
+      checks.append(block);
+    }
+    checks.append(...related);
+    arrangeOriginals(checks);
+    tools.append(checks);
+  }
+  if (!tools.hasChildNodes()) return false;
+  reading.append(tools);
+  return true;
+}
+
 /**
  * Arrange the reading copy after resolving original positions. Never renumber
  * workbench objects or change the reviewed source stored with the research.
@@ -50,6 +97,9 @@ export function arrangeReportNotes(doc: Document) {
   // Classification belongs to the saved claim. The reading copy uses the
   // author's prose for attribution. Keep source and review warnings visible.
   let changed = false;
+  for (const figure of doc.querySelectorAll(".report-figure")) {
+    if (arrangeFigure(figure)) changed = true;
+  }
   for (const claim of claims) {
     const purpose = claim.querySelector(":scope > .claim-purpose");
     if (purpose) {

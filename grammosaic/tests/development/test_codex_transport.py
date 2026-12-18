@@ -280,23 +280,39 @@ def test_catalog_restores_names_and_reissues_changed_or_compacted_definitions(tm
     client.bind_research_thread(cursor)
     changed = {**fit, "description": "Changed operation"}
     assert send([base, read, changed]) == {"upsert": [changed], "restore": ["read"], "remove": []}
+    short = {**base, "parameters": {"properties": {"text": {"type": "string"}}}}
+    extended = {**base, "parameters": {"properties": {"text": {}, "details": {}}}}
+    assert send([short, read, changed])["upsert"] == [short]
+    assert send([extended, read, changed])["upsert"] == [extended]
+    client.bind_research_thread(cursor)
+    assert send([short, read, changed]) == {
+        "upsert": [], "restore": [{"name": "finish", "fields": ["text"]}], "remove": []
+    }
+    # Same visible field names, different semantics. Both must be sent in full.
+    revised = {**short, "description": "Changed meaning"}
+    assert send([revised, read, changed])["upsert"] == [revised]
+    assert send([short, read, changed])["upsert"] == [short]
     assert send([base])["remove"] == ["fit", "read"]
     compacted = True
     send([], schema={"type": "object"})
     compacted = False
     client.bind_research_thread(cursor)
     assert send([base]) == [base]
+    assert client.project_tools([short])["upsert"] == [short]
     assert send([base, read]) == {"upsert": [read], "remove": []}
     assert send([base, read]) is None
 
     # A transport error after dispatch can hide compaction or a menu change.
+    client.save_prompt_state({"seen_refs": ["E1"], "addresses": {"E1": "source"}})
     client.session.receipt = {"codex_thread_id": thread, "codex_not_sent": True}
     asyncio.run(client._close_failed_step())
     assert client.project_tools([base, read]) is None
+    assert client.open_prompt_state()["seen_refs"] == ["E1"]
     client.session.receipt.pop("codex_not_sent")
     asyncio.run(client._close_failed_step())
     client.bind_research_thread(cursor)
     assert client.project_tools([base, read]) == [base, read]
+    assert client.open_prompt_state() == {"addresses": {"E1": "source"}, "compacted": True}
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -524,6 +540,8 @@ def test_resident_session_retries_only_the_current_turn_and_keeps_terminal_usage
             on_progress=lambda *step: progress.append(step),
         ))
     assert progress == [("accepted",), ("retrying", "provider_overloaded"), ("resumed",)]
+    assert session.receipt["codex_retry_notices"] == 2
+    assert session.receipt["codex_prompt_characters"] == len("question")
     assert caught.value.code == "provider_usage_limit"
     assert session.receipt["codex_thread_usage"] == {
         "input_tokens": 20, "cached_input_tokens": 4, "output_tokens": 2,
@@ -546,24 +564,28 @@ def test_quiet_accepted_turn_checks_liveness_without_resubmission(monkeypatch, p
             return notices.popleft()
         await asyncio.sleep(60)
 
-    async def probe(method, params, *, early):
-        assert method == "thread/read" and params == {"threadId": session.thread, "includeTurns": False}
-        probes.append(method)
+    async def probe(request):
+        assert request["method"] == "thread/read"
+        assert request["params"] == {"threadId": session.thread, "includeTurns": False}
+        probes.append(request)
         if probe_state == "no_reply":
-            await asyncio.sleep(60)
+            return
         if probe_state == "cancel":
             raise asyncio.CancelledError
+        notices.append({"id": request["id"], "result": {"thread": {
+            "id": "wrong" if probe_state == "wrong_thread" else session.thread,
+            "status": {"type": probe_state},
+        }}})
         if probe_state == "active" and len(probes) == 2:
-            early.append({"method": "item/completed", "params": {
-                "threadId": session.thread, "turnId": "t", "item": {"type": "agentMessage", "text": '{"ok":true}'},
+            notices.append({"method": "item/completed", "params": {
+                "threadId": session.thread, "turnId": "t",
+                "item": {"type": "agentMessage", "text": '{"ok":true}'},
             }})
             notices.append({"method": "turn/completed", "params": {
                 "threadId": session.thread, "turn": {"id": "t", "status": "completed"},
             }})
-        return {"thread": {"id": "wrong" if probe_state == "wrong_thread" else session.thread,
-                           "status": {"type": probe_state}}}
 
-    monkeypatch.setattr(session, "_rpc", probe)
+    monkeypatch.setattr(session, "_send", probe)
     monkeypatch.setattr(session, "_read", read)
     run = session._completion("t", deque(), 0.01)
     if probe_state == "active":
@@ -573,6 +595,121 @@ def test_quiet_accepted_turn_checks_liveness_without_resubmission(monkeypatch, p
         with pytest.raises(error.get(probe_state, ModelResponseError)):
             asyncio.run(run)
         assert len(probes) == 1
+
+
+@pytest.mark.parametrize(
+    "late", ["missing", "after_completion", "during_output", "idle_before_completion"]
+)
+def test_confirmed_turn_overtakes_health_check_without_losing_the_next_reply(monkeypatch, late):
+    from collections import deque
+
+    from grammosaic.platform.codex_session import CodexSession
+
+    session = CodexSession()
+    session.thread = "here"
+    incoming, calls = deque(), []
+
+    async def read():
+        if not incoming:
+            raise TimeoutError
+        return incoming.popleft()
+
+    async def send(request):
+        calls.append(request["method"])
+        if request["method"] == "turn/start":
+            incoming.append({"id": request["id"], "result": {"turn": {"id": "second"}}})
+            return
+        assert calls == ["thread/read"]
+        thread = {"id": "here", "status": {"type": "idle"}}
+        reply = {"id": request["id"], "result": {"thread": thread}}
+        if late == "idle_before_completion":
+            incoming.append(reply)
+        incoming.append({"method": "item/agentMessage/delta", "params": {
+            "threadId": "here", "turnId": "first", "delta": "private",
+        }})
+        if late == "during_output":
+            incoming.append(reply)
+        incoming.append({"method": "item/completed", "params": {
+            "threadId": "here", "turnId": "first",
+            "item": {"type": "agentMessage", "text": '{"ok":true}'},
+        }})
+        incoming.append({"method": "turn/completed", "params": {
+            "threadId": "here", "turn": {"id": "first", "status": "completed"},
+        }})
+        if late == "after_completion":
+            incoming.append(reply)
+
+    monkeypatch.setattr(session, "_read", read)
+    monkeypatch.setattr(session, "_send", send)
+    assert asyncio.run(session._completion("first", deque(), 300))[0] == {"ok": True}
+    assert calls == ["thread/read"]
+    assert asyncio.run(session._rpc("turn/start", {})) == {"turn": {"id": "second"}}
+    assert calls == ["thread/read", "turn/start"]
+
+
+def test_waits_for_current_output_not_receipts_or_repeated_retries(monkeypatch):
+    """Replay measured gaps on a virtual clock. Status reads must not start turns."""
+    from collections import deque
+
+    import grammosaic.platform.codex_session as transport
+
+    session = transport.CodexSession()
+    session.thread = "thread"
+    progress, probes = [], []
+    clock = 0
+    monkeypatch.setattr(transport, "monotonic", lambda: clock)
+
+    def event(method, **params):
+        return {"method": method, "params": {"threadId": "thread", "turnId": "t", **params}}
+
+    retry = event("error", willRetry=True, error={"codexErrorInfo": "responseStreamDisconnected"})
+    started = event("item/started", item={"type": "reasoning", "id": "one"})
+    response = event("item/agentMessage/delta", delta="private fragment")
+    events = iter([
+        (0, started),
+        (1, retry),
+        (2, started),  # duplicate boundary before the retry
+        (3, event("item/agentMessage/delta", delta="")),
+        (4, event("item/agentMessage/delta", turnId="past", delta="other turn")),
+        (5, event("item/agentMessage/delta", threadId="sibling", delta="other study")),
+        (6, event("thread/tokenUsage/updated", tokenUsage=None)),
+        *((x, retry) for x in range(10, 1190, 10)),
+        (1188.96, response),
+        *((1190 + x, event("item/reasoning/summaryTextDelta", delta="private"))
+          for x in range(605)),
+        (1795, event("item/completed", item={
+            "type": "agentMessage", "id": "two", "text": '{"ok": true}',
+        })),
+        (1796, event("turn/completed", turn={"id": "t", "status": "completed"})),
+    ])
+
+    replies = deque()
+
+    async def read():
+        nonlocal clock
+        if replies:
+            return replies.popleft()
+        clock, item = next(events)
+        return item
+
+    async def probe(request):
+        assert request["method"] == "thread/read"
+        assert request["params"] == {"threadId": "thread", "includeTurns": False}
+        probes.append(clock)
+        replies.append({"id": request["id"], "result": {
+            "thread": {"id": "thread", "status": {"type": "active"}},
+        }})
+
+    monkeypatch.setattr(session, "_read", read)
+    monkeypatch.setattr(session, "_send", probe)
+    result = asyncio.run(session._completion(
+        "t", deque(), 300, on_progress=lambda *step: progress.append((clock, *step))
+    ))
+    assert result[0] == {"ok": True}
+    assert probes == list(range(60, 1189, 60))
+    assert progress[:2] == [(1, "retrying", "provider_connection"), (1188.96, "resumed")]
+    assert progress[2:] == [(n, "responding") for n in range(1219, 1795, 30)]
+    assert "private" not in json.dumps(progress)
 
 
 @pytest.mark.parametrize("update", [None, {}, {"total": None}, {"total": {"inputTokens": -1}}])

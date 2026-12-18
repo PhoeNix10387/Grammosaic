@@ -2,6 +2,7 @@
 import { expect, it } from "vitest";
 import type { ProgressReport } from "../../shared/api/report";
 import { arrangeReportNotes } from "./reportNotes";
+import { passageStart } from "./reportMargins";
 import { linkReportOriginals, reportOriginal } from "./reportOriginals";
 import { standaloneReportHtml } from "./SavedReportPreview";
 
@@ -111,5 +112,40 @@ it("preserves the authored uncertainty and review warning without a footnote", (
   expect(doc.querySelector("#report-notes")).toBeNull();
   expect(doc.body.textContent).toContain("这种关系仍需验证。");
   expect(doc.body.textContent).toContain("来源引用待核对。");
+  expect(arrangeReportNotes(doc)).toBe(false);
+});
+
+it("groups chart checks without folding the visible sample, numbers or review status", () => {
+  const doc = new DOMParser().parseFromString(
+    '<section><div class="report-claim"><p>结果</p></div>' +
+    '<div class="report-figure"><figure><figcaption>比例</figcaption>' +
+    '<p class="plot-origin">绘图原表　计数表</p>' +
+    '<details id="report-chart-data-a"><summary>来源</summary><a download="a.csv">下载</a></details>' +
+    '</figure><div class="figure-reading"><a class="workbench-evidence-link">打开原图</a>' +
+    '<a class="workbench-evidence-link">返回判断</a>' +
+    '<div class="comparison-reading"><p class="comparison-scope">只含同时有记录的 37 种语言</p>' +
+    '<a class="workbench-evidence-link comparison-value">13/19</a>' +
+    '<details><summary>组内比较</summary><p>计算式</p></details></div>' +
+    '<span data-cited-judgment="a">待核查</span><p class="qualification">不可外推</p>' +
+    '</div></div></section>', "text/html",
+  );
+  expect(arrangeReportNotes(doc)).toBe(true);
+  const checks = doc.querySelector(".figure-checks")!;
+  expect(doc.querySelectorAll("details")).toHaveLength(1);
+  expect(checks.querySelector("#report-chart-data-a a[download]")).not.toBeNull();
+  expect(checks.textContent).toContain("返回判断");
+  // A changed judgment belongs to the caption above these readings. The
+  // preceding figure, collapsed evidence and nearest paragraph are not it.
+  const marker = doc.querySelector<HTMLElement>(".figure-reading [data-cited-judgment]")!;
+  const caption = doc.querySelector("figcaption");
+  doc.querySelector(".report-figure")!.insertAdjacentHTML(
+    "beforebegin", "<figure><figcaption>上一张图</figcaption></figure>",
+  );
+  expect(passageStart(marker)).toBe(caption);
+  expect(checks.textContent).toContain("组内比较");
+  expect(checks.textContent).toContain("计算式");
+  expect(checks.textContent).not.toMatch(/37 种语言|13\/19|待核查|不可外推|打开原图/);
+  expect(doc.body.textContent).toContain("13/19");
+  expect(doc.querySelector(".figure-tools > a")?.textContent).toBe("打开原图");
   expect(arrangeReportNotes(doc)).toBe(false);
 });

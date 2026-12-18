@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import chain
+from math import isfinite
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -24,13 +26,21 @@ class Holdout(BaseModel):
     name: str = Field(min_length=1)
     blocks: list[str] = Field(default_factory=list)
     within: list[str] = Field(default_factory=list)
+    purge_links: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Host-only fields containing lists of shared identifiers, e.g. original sources. "
+            "Purge training units sharing any listed ID with test units. "
+            "Empty lists are unresolved."
+        ),
+    )
     folds: int | None = Field(
         default=None, ge=2, description="Omit for one fold per primary block."
     )
 
     @model_validator(mode="after")
     def check_axes(self) -> Self:
-        fields = self.blocks + self.within
+        fields = self.blocks + self.within + self.purge_links
         if any(not f.strip() for f in fields) or len(set(fields)) != len(fields):
             raise ValueError("Use different variables for blocking and shared support.")
         return self
@@ -59,10 +69,39 @@ def _identity(value):
     if (
         not isinstance(value, (int, float, str, bool))
         or isinstance(value, float)
-        and value != value
+        and not isfinite(value)
     ):
         raise ValueError("Use a stable scalar identity for each grouping variable.")
     return type(value).__name__, value
+
+
+def _links(value):
+    """A list of related endpoints is an overlap set, never a single group label."""
+    if isinstance(value, str) and value.strip():
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Use a list of link IDs, encoded as a JSON array in CSV") from exc
+    if not _present(value):
+        return None
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("Use a list of link IDs, encoded as a JSON array in CSV")
+    if not value or any(not _present(x) or (isinstance(x, str) and not x.strip()) for x in value):
+        return None
+    return frozenset(_identity(x) for x in value)
+
+
+def link_membership(row, fields):
+    """Separate key namespaces. An unresolved key list does not certify disjointness."""
+    keys, missing = set(), []
+    for field in fields:
+        if field not in row:
+            raise ValueError(f"Missing link column {field}")
+        if endpoints := _links(row[field]):
+            keys.update((field, endpoint) for endpoint in endpoints)
+        else:
+            missing.append(field)
+    return frozenset(keys), missing
 
 
 def split_records(
@@ -80,9 +119,12 @@ def split_records(
     accounted for separately. Missing grouping keys never act as a group.
     """
     identifiers = set()
+    linked = {}
     axes = tuple(dict.fromkeys(chain(design.blocks, design.within, audit)))
     if target in axes or unit == target:
         raise ValueError("Do not partition on the target itself.")
+    if set(design.purge_links).intersection([target, unit, *audit]):
+        raise ValueError("Keep link fields separate from the target, unit and audit fields.")
     unavailable = {}
     valid = []
     values = {k: {} for k in axes}
@@ -103,6 +145,8 @@ def split_records(
                 values[field][i] = _identity(r[field])
             elif field in design.blocks or field in design.within:
                 missing.append(field)
+        linked[i], unknown = link_membership(r, design.purge_links)
+        missing.extend(unknown)
         if missing:
             unavailable[i] = "unresolved_group:" + ",".join(missing)
             continue
@@ -129,11 +173,14 @@ def split_records(
         if not test:
             continue
         excluded = {k: {values[k][i] for i in test} for k in design.blocks}
+        held_links = set().union(*(linked[i] for i in test))
         train = []
         purged = []
         for i in valid:
             if i not in test:
-                if any(values[k][i] in levels for k, levels in excluded.items()):
+                if not linked[i].isdisjoint(held_links) or any(
+                    values[k][i] in levels for k, levels in excluded.items()
+                ):
                     purged.append(i)
                 else:
                     train.append(i)

@@ -101,7 +101,7 @@ def project_access(session, events):
         tool = data.get("tool")
         if tool not in {"web.fetch", "literature.read", "literature.contents", "literature.quote"}:
             continue
-        key = event.task_id, event.generation
+        key = event.task_id, event.generation, data.get("web_attempt")
         if kind == "tool_started" and tool == "web.fetch":
             # Without a call identity, overlapping starts cannot be paired reliably.
             outstanding = pending[key]
@@ -121,7 +121,7 @@ def project_access(session, events):
             code = error.get("code")
             msg = error.get("message", "")
             # Earlier releases classified a fetch HTTP 404 as invalid_input.
-            outcome = (
+            outcome = data.get("web_failure") or (
                 "page_unavailable"
                 if code == "page_unavailable" or "HTTP 404" in msg or "HTTP 410" in msg
                 else "temporary_failure"

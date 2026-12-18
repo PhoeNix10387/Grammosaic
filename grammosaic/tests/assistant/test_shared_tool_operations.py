@@ -90,7 +90,7 @@ def test_native_strict_surface_exposes_shared_operations_and_saved_science(synth
     assert code["properties"]["background"]["type"] == "boolean"
     encoded = json.dumps(code)
     assert '"const": "run_input"' in encoded and '"const": "artifact"' in encoded
-    assert code["properties"]["timeout_seconds"]["maximum"] == 3600
+    assert "timeout_seconds" not in code["properties"]
     assert {"run_id", "result_keys"} <= native["code__artifact"]["parameters"]["properties"].keys()
 
 

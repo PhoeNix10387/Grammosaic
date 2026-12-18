@@ -1185,6 +1185,13 @@ export function Assistant({
                 connectionError={assistance.connectionError}
                 onRefreshStatus={() => { void assistance.refresh().catch(() => {}); }}
                 onRetry={activity.retry}
+                waitingOnOriginal={task.status === "queued" && !!originalWork &&
+                  ["running", "queued"].includes(originalWork.status)}
+                onStop={workStatusManaged && !matchingActivity &&
+                  (task.status === "queued" || task.status === "running") ? () => {
+                  void assistance.command(task, "stop").catch(() => {});
+                } : undefined}
+                stopDisabled={busy}
                 onRetryTask={task.status === "failed" ? () => assistance.command(task, "continue") : undefined}
                 retryTaskDisabled={busy || !!assistance.connectionError}
                 names={{

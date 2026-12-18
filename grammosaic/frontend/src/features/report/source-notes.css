@@ -1,6 +1,6 @@
 /* Read a citation without losing the paragraph that gives it meaning. */
 .report-note-call[aria-expanded] {
-  display:inline-block; font:600 .82em/1.2 Inter,system-ui,sans-serif; color:#15645d;
+  display:inline-block; font:inherit; font-size:.82em; font-weight:600; line-height:1.2; color:#15645d;
   margin-inline:.08em; padding:.12em .3em; border-radius:.3em;
   background:#e8f3ee; text-decoration:none; vertical-align:.18em;
 }

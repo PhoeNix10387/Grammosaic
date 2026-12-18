@@ -6,6 +6,7 @@ from dataclasses import replace
 from grammosaic.assistant.tools.dispatcher import REUSABLE_READS
 
 _LOCAL = (REUSABLE_READS - {"web.fetch"}) | {"code.read", "code.artifact", "code.execute"}
+_CONCURRENT_PAGES = 3
 
 
 def _group(agent, decisions, start, end):
@@ -29,9 +30,10 @@ def _group(agent, decisions, start, end):
         except (ValueError, TypeError, KeyError):
             break  # Let the usual ordered path diagnose malformed inputs.
         if name == "web.fetch":
-            if args["url"] in pages:
+            url = args["url"].strip().partition("#")[0]
+            if url in pages or len(pages) >= _CONCURRENT_PAGES:
                 break
-            pages.add(args["url"])
+            pages.add(url)
         else:
             if name == "code.execute" and any(
                 ref["reference"].partition("#")[0] not in agent.ctx.results
@@ -40,7 +42,7 @@ def _group(agent, decisions, start, end):
                 break
             local = key
         calls.append((key, name, args))
-    return calls if pages and local is not None else []
+    return calls if pages and len(calls) > 1 else []
 
 
 async def independent_calls(agent, decisions, start, end, refresh_research):
@@ -60,44 +62,52 @@ async def independent_calls(agent, decisions, start, end, refresh_research):
     calls = _group(agent, decisions, start, end)
     if not calls:
         return {}
-    key, name, args = next(call for call in calls if call[1] != "web.fetch")
-    if name == "code.execute" and calls[0][0] != key:
+    local = next((c for c in calls if c[1] != "web.fetch"), None)
+    if local and local[1] == "code.execute" and calls[0][0] != local[0]:
         # Only the first step has passed the runner's usual refresh point.
         refresh_research()
     ctx = agent.ctx
-    remote = replace(
-        ctx, results=ctx.results.copy(), loaded_evidence_refs=ctx.loaded_evidence_refs.copy(),
-        trace=[], progress=0,
-    )
-
-    def fetch():
-        return {
-            key: (args, agent.tools.call(remote, name, args))
-            for key, name, args in calls if name == "web.fetch"
-        }
-
-    pending = asyncio.get_running_loop().run_in_executor(None, fetch)
+    readers = {}
+    loop = asyncio.get_running_loop()
+    for key, name, args in calls:
+        if name == "web.fetch":
+            remote = replace(
+                ctx, results=ctx.results.copy(),
+                loaded_evidence_refs=ctx.loaded_evidence_refs.copy(), trace=[], progress=0,
+            )
+            readers[key] = (
+                remote, loop.run_in_executor(None, agent.tools.call, remote, name, args)
+            )
     trace_start = len(ctx.trace)
+    pending = asyncio.gather(*(job for _, job in readers.values()), return_exceptions=True)
     try:
-        local = agent.tools.call(ctx, name, args)
-        if not pending.done() and not ctx.cancelled.is_set():
-            await asyncio.wait({pending}, timeout=0.5)
-            if not pending.done() and not ctx.cancelled.is_set():
-                agent.emit("progress", {"text": "正在等待网页原文"})
+        if local:
+            _, name, args = local
+            outcome = agent.tools.call(ctx, name, args)
+            if not ctx.cancelled.is_set():
+                await asyncio.wait({pending}, timeout=0.5)
+                if not pending.done() and not ctx.cancelled.is_set():
+                    agent.emit("progress", {"text": "正在等待网页原文"})
     finally:
-        received = await pending
+        await pending
     agent.tools.check(ctx)
-    received[key] = (args, local)
-    for ref in remote.results:
-        if ref in ctx.results:
-            continue
-        ctx.results[ref] = remote.results[ref]
-        if ref in remote.loaded_evidence_refs:
-            ctx.loaded_evidence_refs.add(ref)
-    ctx.progress += remote.progress
     # Store events retain wall-clock completion order. The model and trace
     # retain request order, including when the page was a cache hit.
-    offset = next(i for i, call in enumerate(calls) if call[0] == key)
-    ctx.trace[trace_start:trace_start] = remote.trace[:offset]
-    ctx.trace.extend(remote.trace[offset:])
+    local_trace = ctx.trace[trace_start:]
+    ordered, received = [], {}
+    for key, name, args in calls:
+        if name != "web.fetch":
+            ordered.extend(local_trace)
+            received[key] = args, outcome
+            continue
+        remote, job = readers[key]
+        received[key] = args, job.result()
+        ordered.extend(remote.trace)
+        for ref, item in remote.results.items():
+            if ref not in ctx.results:
+                ctx.results[ref] = item
+                if ref in remote.loaded_evidence_refs:
+                    ctx.loaded_evidence_refs.add(ref)
+        ctx.progress += remote.progress
+    ctx.trace[trace_start:] = ordered
     return received

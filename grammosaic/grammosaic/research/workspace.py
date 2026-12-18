@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 from sqlalchemy import JSON, func, select, text
+from sqlalchemy.exc import OperationalError
 
 from grammosaic.app.research.contracts import ViewState
 from grammosaic.app.storage import (
@@ -16,10 +17,17 @@ from grammosaic.app.storage import (
     TaskRow,
 )
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
-from grammosaic.errors import AssetChangedError, ConflictError, NotFoundError, StaleVersionError
+from grammosaic.errors import (
+    AssetChangedError,
+    ConflictError,
+    NotFoundError,
+    ResearchReadInterrupted,
+    StaleVersionError,
+    UnreadableResearchError,
+)
 from grammosaic.platform.time import utc_now
 from grammosaic.research import choices
-from grammosaic.research.deletion import delete_research
+from grammosaic.research.deletion import creation_identity, delete_research, deletion_records
 from grammosaic.research.objects import ChoiceOrigin
 from grammosaic.research.operation_basis import record_operation, resolve_basis
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
@@ -35,6 +43,7 @@ def output(record, *, view=None):
 
     delegations = record.payload.get("delegations", [])
     return {
+        **record.payload,
         "pending_shelf_item_ids": [
             item["id"]
             for delegation in delegations
@@ -42,7 +51,6 @@ def output(record, *, view=None):
             for item in pending_shelf_items(record.payload, delegation)
         ],
         "id": record.id,
-        **record.payload,
         "analyses": record.payload.get("analyses", []),
         "files": record.payload.get("files", []),
         "version": record.version,
@@ -58,18 +66,30 @@ def validate_output(value):
     try:
         return ResearchOut.model_validate(value)
     except ValidationError as error:
-        raise ConflictError(
-            "保存内容不符合当前研究格式，无法打开；原资料保留，可新建研究。"
-        ) from error
+        raise UnreadableResearchError() from error
+
+
+def open_record(record):
+    """Apply the actual browser read contract, including the saved view."""
+    try:
+        value = output(record)
+    except (AttributeError, KeyError, TypeError) as error:
+        # The pending shelf projection can encounter a malformed nested record
+        # before the response model has had a chance to validate it.
+        raise UnreadableResearchError() from error
+    validate_output(value)
+    return value
 
 
 class ResearchService:
     def __init__(self, database, evidence, *, config=None):
         from grammosaic.config import ResourceConfig
         from grammosaic.research.code_scheduling import CalculationScheduler
+        from grammosaic.research.directory import ResearchDirectory
 
         self.config = config or ResourceConfig()
         self.database, self.evidence = database, evidence
+        self.directory = ResearchDirectory()
         self.numerical_executor = CalculationScheduler(self.config.calculation_slots)
 
     def exploration_assets(self):
@@ -78,9 +98,10 @@ class ResearchService:
         foundation.check()
         return foundation
 
-    def owned(self, session, owner, identity):
+    def owned(self, session, owner, identity, *, deleting=False):
+        query = deletion_records() if deleting else select(ResearchRecord)
         record = session.scalar(
-            select(ResearchRecord).where(
+            query.where(
                 ResearchRecord.id == identity, ResearchRecord.owner_id == owner
             )
         )
@@ -154,16 +175,21 @@ class ResearchService:
         return validated.model_dump() if normalized else value
 
     def list(self, owner):
-        from grammosaic.research.directory import owned_summaries
-
-        with self.database.session() as session:
-            return owned_summaries(session, owner)
+        try:
+            with self.database.session() as session:
+                session.execute(text("BEGIN"))
+                return self.directory.list(session, owner)
+        except (OperationalError, OSError) as error:
+            raise ResearchReadInterrupted() from error
 
     def get(self, owner, identity):
-        with self.database.session() as s:
-            value = output(self.owned(s, owner, identity))
-            validate_output(value)
-            return value
+        try:
+            with self.database.session() as s:
+                return open_record(self.owned(s, owner, identity))
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise UnreadableResearchError() from error
+        except (OperationalError, OSError) as error:
+            raise ResearchReadInterrupted() from error
 
     def history(self, owner, identity):
         with self.database.session() as s:
@@ -196,7 +222,8 @@ class ResearchService:
             ]
 
     def command(
-        self, owner, action, request, identity=None, proposal_id=None, *, task_context=None
+        self, owner, action, request, identity=None, proposal_id=None, *, task_context=None,
+        defer_cleanup=None,
     ):
         body = request.model_dump()
         if action == "view" and "continuity" not in request.view.model_fields_set:
@@ -229,7 +256,7 @@ class ResearchService:
             if previous is not None:
                 if action == "delete":
                     s.rollback()
-                    finish_deletion(self, previous["id"])
+                    finish_deletion(self, previous["id"], defer_cleanup=defer_cleanup)
                 return previous
             task = self.check_task(s, identity, task_context)
             origin = self.choice_origin(s, task)
@@ -237,7 +264,9 @@ class ResearchService:
                 from grammosaic.research.autoresearch import active_for_task
 
                 active_for_task(self.owned(s, owner, identity), task)
-            record = self.owned(s, owner, identity) if identity else None
+            record = (
+                self.owned(s, owner, identity, deleting=action == "delete") if identity else None
+            )
             result = (
                 delete_research(s, owner, record, body)
                 if action == "delete"
@@ -298,7 +327,8 @@ class ResearchService:
             )
             s.commit()
         if action == "delete":
-            finish_deletion(self, result["id"])
+            self.directory.discard(owner, identity)
+            finish_deletion(self, result["id"], defer_cleanup=defer_cleanup)
         return result
 
     def revision(self, session, record, reason):
@@ -318,7 +348,7 @@ class ResearchService:
         if action == "create":
             question = (body.get("question") or "").strip()
             r = ResearchRecord(
-                id=str(uuid4()),
+                id=creation_identity(s, owner, body["operation_id"]),
                 owner_id=owner,
                 version=1,
                 view_version=1,

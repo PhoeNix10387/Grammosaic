@@ -1,6 +1,7 @@
 """Real write lifetimes, release identity and shutdown of the single API worker."""
 
 import asyncio
+import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -164,3 +165,76 @@ def test_probes_require_the_candidate_on_both_ports(tmp_path, monkeypatch, bad):
         service_processes.check_endpoints(tmp_path, 3831, 3832, timeout=0)
     if not bad:
         assert len(seen) == 3
+
+
+def test_unversioned_rollback_matches_only_the_previously_observed_api(tmp_path, monkeypatch):
+    home = tmp_path / "frontend/dist/index.html"
+    home.parent.mkdir(parents=True)
+    home.write_bytes(b"former")
+    payload = b'{"paths":{"/api/auth/me":{}}}'
+    headers = {}
+
+    def open_url(url, timeout):
+        return nullcontext(SimpleNamespace(
+            status=200, geturl=lambda: url, headers=headers,
+            read=lambda: home.read_bytes() if url.endswith("/") else payload,
+        ))
+
+    monkeypatch.setattr(
+        service_processes.urllib.request, "build_opener", lambda *_: SimpleNamespace(open=open_url)
+    )
+    original = service_processes.capture_previous_api(tmp_path, 3832)
+    assert original is not None
+
+    def probe(**kw):
+        service_processes.check_endpoints(tmp_path, 3831, 3832, timeout=0, **kw)
+
+    with pytest.raises(RuntimeError, match="healthy"):
+        probe()  # A new candidate must always identify itself.
+    probe(previous_api=original)
+    headers["X-Grammosaic-Release"] = "unexpected"
+    with pytest.raises(RuntimeError, match="healthy"):
+        probe(previous_api=original)
+    headers.clear()
+    payload = b'{"paths":{"/removed":{}}}'
+    with pytest.raises(RuntimeError, match="healthy"):
+        probe(previous_api=original)
+
+
+def test_cli_proxy_probe_checks_the_first_hop_without_sending_credentials(monkeypatch):
+    from scripts.ops.serve_workspace import check_proxy
+
+    monkeypatch.delenv("GRAMMOSAIC_CODEX_PROXY_URL", raising=False)
+    assert not check_proxy()
+    with socket.socket() as proxy:
+        proxy.bind(("127.0.0.1", 0))
+        monkeypatch.setenv(
+            "GRAMMOSAIC_CODEX_PROXY_URL", f"http://user:never-print@127.0.0.1:{proxy.getsockname()[1]}"
+        )
+        with pytest.raises(RuntimeError, match="first hop") as exc:
+            check_proxy()
+        assert "never-print" not in str(exc.value)
+        proxy.listen()
+        assert check_proxy()
+        client, _ = proxy.accept()
+        with client:
+            assert client.recv(20) == b""
+
+
+def test_secure_session_is_not_replayed_on_cleartext_requests(tmp_path):
+    origin = "https://typology.example"
+    config = ResourceConfig(
+        runtime_root=tmp_path, database_url_override=None, extra_browser_origins=(origin,),
+        registration_invite_code="for-this-test", environment="production",
+    )
+    initialize_schema(config.database_url)
+    with TestClient(create_app(config, release_id="secure"), base_url=origin) as client:
+        result = client.post(
+            "/api/auth/register", headers={"Origin": origin},
+            json=dict(username="tester", password="testpass", invite_code="for-this-test"),
+        )
+        assert result.status_code == 200
+        cookie = result.headers["set-cookie"].lower()
+        assert "secure" in cookie and "httponly" in cookie
+        assert client.get("/api/auth/me").status_code == 200
+        assert client.get("http://typology.example/api/auth/me").status_code == 401

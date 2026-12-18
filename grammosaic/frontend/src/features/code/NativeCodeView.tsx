@@ -1133,7 +1133,7 @@ export function NativeCodeView({
             if (!event.shiftKey && !(event.target as Element).closest("[data-source-row], .native-code-legend, [data-role=category]")) choose([]);
           }}
           fill={plotColors.text}
-          fontFamily="system-ui, sans-serif"
+          fontFamily="var(--font-workbench, system-ui, sans-serif)"
           style={{ width: "100%" }}
         >
           <title>{value.title}</title>

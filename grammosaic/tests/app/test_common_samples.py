@@ -227,6 +227,23 @@ def test_cited_cell_reopens_same_reading_from_saved_sample_and_attachment(founda
         original["column"],
     )
     assert reading.metric == "row_proportion"
+    from grammosaic.research.quantity_readings import cited_quantities, quantity_text
+
+    (check,) = cited_quantities("row", receipt, f"/data/value/table/cells/{index}/row_proportion")
+    assert check.context["target"] == target.model_dump(mode="json", exclude_none=True)
+    assert check.values["members"] > check.values["numerator_weight"]
+    assert check.values["point"] == pytest.approx(
+        check.values["numerator_weight"] / check.values["denominator_weight"]
+    )
+    assert "每种语言等权" in quantity_text(check)
+    (other,) = cited_quantities(
+        "column", receipt, f"/data/value/table/cells/{index}/column_proportion"
+    )
+    assert other.values["denominator_weight"] == pytest.approx(
+        sum(c["weight"] for c in cells if c["column"] == original["column"])
+    )
+    assert "列内占比" in quantity_text(other)
+    assert not cited_quantities("whole", receipt, "/data/value/table")
     assert not target.overlaps(
         target.model_copy(
             update={"sample_reading": reading.model_copy(update={"weighting": "members"})}
@@ -244,6 +261,11 @@ def test_cited_cell_reopens_same_reading_from_saved_sample_and_attachment(founda
     (again,) = cited_objects({"tool": "workspace.reference", "data": {"value": saved}})
     assert again == target
     cell = saved["value"]["selected_cell"]
+    (reopened,) = cited_quantities(
+        "a", {"tool": "workspace.reference", "data": {"value": saved}}, ""
+    )
+    assert reopened.values == pytest.approx(check.values)
+    assert reopened.context["target"] == check.context["target"]
     assert cell["row_total"] == pytest.approx(
         sum(c["weight"] for c in cells if c["row"] == original["row"])
     )

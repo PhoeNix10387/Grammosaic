@@ -192,6 +192,68 @@ def test_title_is_not_a_source_passage(monkeypatch):
     assert public_document_reading(doc, "")["reading"]["scope"] == "title_only"
 
 
+@pytest.mark.parametrize("source", [
+    '<section role="doc-abstract"><p>Summary line.</p></section>',
+    '<meta name="citation_abstract" content="Summary line."><h1>Study</h1>',
+    '<h2>Abstract</h2><p>Summary line.</p>',
+])
+def test_abstract_is_readable_without_becoming_full_source_wording(source, monkeypatch):
+    from grammosaic.app.report_narrative import report_evidence
+    from grammosaic.assistant.tasks.writing_sources import located_writing_source
+    from grammosaic.research.web_readings import web_excerpt
+
+    page = "<title>Study</title>" + source
+    monkeypatch.setattr(
+        public_text, "download", lambda url, **kw: (url, "text/html", page.encode())
+    )
+    doc = saved(**public_text.acquire(URL)["value"])
+    info = compact(doc)["data"]["value"]
+    assert info["reading_scope"] == "abstract_only"
+    ref = info["passages"][-1]["passage_ref"]
+    pointer = ref.partition("#")[2]
+    assert web_excerpt(doc, pointer)["location"]["part"] == "abstract"
+    assert "Summary line." in resolve({ROOT: doc}, ref)
+    assert report_evidence(ref, doc, None).reading_scope == "abstract_only"
+    entry = located_writing_source(ref, {ROOT: doc}.get)
+    assert entry["citation"]["scope"] == "abstract_only"
+    assert "Abstract wording only" in entry["answers"]
+
+
+def test_article_has_individual_scope_for_abstract_and_following_method(monkeypatch):
+    body = "<h2>摘要</h2><p>摘要内容</p><h2>材料</h2><p>具体材料</p>"
+    monkeypatch.setattr(
+        public_text, "download", lambda url, **kw: (url, "text/html", body.encode())
+    )
+    doc = saved(**public_text.acquire(URL)["value"])
+    assert doc["data"]["value"]["reading_scope"] == "returned_page_text"
+    passage = public_document_reading(doc, "/data/value/passages/1")
+    assert passage["reading"]["scope"] == "abstract_only"
+    assert public_document_reading(doc, "/data/value/passages/3")["reading"]["scope"] == "page_read"
+
+
+@pytest.mark.parametrize("status,headers,reason", [
+    (404, {}, "http_404"),
+    (200, {"Content-Length": str(51 * 1024**2)}, "transfer_limit"),
+    (200, {"Content-Encoding": "br"}, "encoding"),
+    (200, {"Content-Type": "application/zip"}, "content_type"),
+])
+def test_fetch_failure_does_not_supply_source_wording(monkeypatch, status, headers, reason):
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *a, **kw: [(None,) * 4 + (("93.184.216.34", 443),)]
+    )
+
+    async def send(client, request, **kwargs):
+        return httpx.Response(
+            status, headers=headers, stream=httpx.ByteStream(b"not a quotation"), request=request
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    with pytest.raises(public_text.PageUnavailable) as exc:
+        public_text.acquire(URL)
+    assert exc.value.reason == reason
+    assert exc.value.code == "page_unavailable"
+
+
 def test_public_download_rechecks_redirects(monkeypatch):
     addresses = iter(["93.184.216.34", "127.0.0.1"])
     monkeypatch.setattr(

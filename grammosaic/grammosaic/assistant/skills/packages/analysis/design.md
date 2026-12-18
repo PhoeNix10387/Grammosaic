@@ -14,6 +14,10 @@ Locate the unit of the observation separately from the unit providing predictors
 
 Check the actual joint coverage, changes to membership, repeated contributions, and geographic or genealogical concentration when they bear on the interpretation. Distinguish lack of a source observation from deliberate scope, unsuitable definitions, unresolved matching and exclusions caused by this calculation. Use the sample readings under materials.
 
+## What could vary in a repetition?
+
+For generalization, identify shared outcomes, repeated links, common ancestry, geographic proximity and dominant groups that could move this contrast together. Inspect the support on each side. Justify which units can vary independently. A pair ID cannot account for two shared endpoints. Clustering by language leaves possible dependence between languages. Compare credible structures at the same target when the distinction matters. State when too few groups or overlapping patterns leave uncertainty unresolved. Distinguish the consequences of an assumed covariance from effects actually estimated with data.
+
 ## What varies where?
 
 A pooled contrast may concern differences between families, within families, or both. To investigate within-family comparisons, inspect which families have relevant variation and actual contrast support. For a continuous predictor use the group mean and the deviation from it on a common scale. For nominal measurements decompose indicator columns into compositions and deviations. Record the target population and the weights used to construct those means. A contrast of family means needs support across families too.

@@ -1,5 +1,6 @@
 """Fold isolation is exercised with the ordinary workspace, file resolution and scoring host."""
 
+import csv
 import json
 from uuid import uuid4
 
@@ -121,6 +122,50 @@ def test_worker_surfaces_and_exact_repeat(experiment):
     assert {a.name: a.sha256 for a in run.artifacts} == {a.name: a.sha256 for a in again.artifacts}
     with pytest.raises(InvalidInputError, match="no inline"):
         execute(inputs={"labels": ["all values"]})
+
+
+def test_host_blocks_shared_sources_without_exposing_them(experiment, tmp_path):
+    ctx, execute = experiment
+    with (tmp_path / "observations.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    for i, row in enumerate(rows):
+        row["sources"] = json.dumps([f"private-{i}", f"private-source-{max(1, i)}"])
+    path = tmp_path / "sources.csv"
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    with path.open("rb") as stream:
+        saved = save_upload(*ctx, stream, path.name, "data", uuid4().hex)
+    run = execute(
+        files=[dict(name="observations", kind="upload", file_id=saved["id"])],
+        code=SCRIPT.replace("len(rows)==4", "len(rows)==3").replace(
+            'assert all("y" not in r', 'assert all("private" not in str(r) and "y" not in r'
+        ),
+        assessment=study(designs=[dict(name="area", blocks=["area"], purge_links=["sources"])]),
+    )
+    assert run.status == "succeeded", (run.error, run.stderr)
+    path, _ = code.read_artifact(*ctx, run.id, "assessment-1.json")
+    folds = json.loads(path.read_bytes())["folds"]
+    assert len(folds) == 2
+    for part in folds:
+        assert part["selected"] == ["x"]
+        assert part["decisions"]["training_rows"] == 3
+        assert part["purged"] == [1 if 0 in part["test"] else 0]
+    path, _ = code.read_artifact(*ctx, run.id, "assessment.members.csv")
+    with path.open() as stream:
+        assert [json.loads(r["sources"]) for r in csv.DictReader(stream)] == [
+            json.loads(r["sources"]) for r in rows
+        ]
+
+
+@pytest.mark.parametrize("field", ["unit", "y", "language", "x", "alias", "area"])
+def test_host_only_link_is_not_a_released_predictor_or_group(field):
+    from research_methods.blind_prediction import PredictionStudy
+
+    spec = study(designs=[dict(name="area", blocks=["area"], purge_links=[field])])
+    with pytest.raises(ValueError, match="host-only|different variables"):
+        PredictionStudy.model_validate(spec)
 
 
 def test_error_in_one_fold_retains_every_held_out_unit(experiment):

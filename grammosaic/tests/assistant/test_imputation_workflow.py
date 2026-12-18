@@ -90,6 +90,11 @@ def test_imputation_returns_only_supported_estimates_and_traceable_donors(tools)
         assert protocol["known_target_units"] == len(observed)
         assert 0 < protocol["paired_scored_units"] <= protocol["masked_units"]
         assert protocol["paired_donor"]["units"] == protocol["paired_baseline"]["units"]
+        assert "unknown_links" not in protocol
+        assert protocol["masked_units"] + protocol["excluded_unknown_link_units"] + protocol[
+            "excluded_unknown_group_units"
+        ] == len(observed)
+    assert view["prediction_check"]["purge_links"] == ["linked_languages", "source_works"]
     lookup = ctx.results.get
 
     def read(pointer):
@@ -141,7 +146,7 @@ def test_native_scalars_keep_numeric_values_and_typed_event(monkeypatch, kind, e
         predictors=["x"],
         columns={"x": {"kind": "nominal"}, "y": {"kind": kind, "unit": "original_society_record"}},
         rows=rows,
-        summary={},
+        summary={"validation_links": {"linked_languages": 0, "source_works": 0}},
         details={"units": [{"unit_id": r["unit_id"]} for r in rows]},
     )
     monkeypatch.setattr(module, "read_imputation_population", lambda *args, **kw: pop)
@@ -210,11 +215,25 @@ def test_rank_candidates_inside_folds_for_societies(tools):
         predictor_columns=measures[1:],
     )
     fold = max(folds, key=lambda f: len(f["test_unit_ids"]))
-    training = [
+    axes = value["prediction_check"]["purge_links"]
+    assert axes == ["linked_languages", "source_works"]
+    assert audit["design"]["purge_links"] == axes
+    assert population.summary["validation_links"]["source_works"] == 1267
+    assert sum(len(f["purged_unit_ids"]) for f in folds) > 0
+    by_id = {r["unit_id"]: r for r in population.rows}
+    held = {k: set().union(*(by_id[uid][k] for uid in fold["test_unit_ids"])) for k in axes}
+    candidates = [
         r
         for r in population.rows
-        if r["target"] is not None and r["family"] is not None and r["family"] != fold["group"]
+        if r["target"] is not None
+        and r["family"] is not None
+        and r["family"] != fold["group"]
+        and all(r[k] for k in axes)
     ]
+    training = [r for r in candidates if all(held[k].isdisjoint(r[k]) for k in axes)]
+    assert set(fold["purged_unit_ids"]) == (
+        {r["unit_id"] for r in candidates} - {r["unit_id"] for r in training}
+    )
     assert len(training) == fold["train_units"]
     assert {r["unit_id"] for r in training}.isdisjoint(fold["test_unit_ids"])
     model = fit_donor_model(
@@ -223,7 +242,9 @@ def test_rank_candidates_inside_folds_for_societies(tools):
         predictor_kinds={k: "categorical" for k in measures[1:]},
         selection="training_ranked",
         selection_seed=42,
+        selection_design=audit["design"],
     )
+    assert model.selection == fold["selection"]
     assert model.selection["selected_predictors"] == fold["selected_predictors"]
     print(
         json.dumps(

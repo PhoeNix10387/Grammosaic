@@ -772,8 +772,8 @@ export function CodeRunReading({
               <pre>{execution.stderr || "无错误输出"}</pre>
               <ExecutionRecordPanel key={execution.id} run={execution} />
               <p>
-                退出码：{run.exit_code ?? "尚无"} · 时限{" "}
-                {execution.timeout_seconds} 秒
+                退出码：{run.exit_code ?? "尚无"}
+                {execution.timeout_seconds != null && `，时限 ${execution.timeout_seconds} 秒`}
               </p>
             </>
           )}

@@ -73,6 +73,9 @@ class Result(_Record):
     unit: Text | None = None
     target: Text | None = None
     contrast: Text | None = None
+    focal: Text | None = None
+    reference: Text | None = None
+    weighting: Text | None = None
     method: Text | None = None
     interval_method: Text | None = None
     point_status: (

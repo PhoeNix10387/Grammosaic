@@ -181,6 +181,9 @@ def test_reordered_percentages_can_be_read_without_stacking_distinct_denominator
         "3/4",
         "2/8",
     ]
+    v.chart.measure.weighting = "equal families"
+    assert resolve(v) is None
+    v.chart.measure.weighting = None
     v.rows[0][2] = "25.01"
     assert resolve(v) is None
 

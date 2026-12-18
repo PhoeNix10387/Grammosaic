@@ -48,12 +48,14 @@ it("defers hidden charts, applies latest counts on opening, resizes, and dispose
       <EChart label="当前记录" option={countBarOption(7, 20)} />
     </StrictMode>,
   );
+  node.style.fontFamily = '"Noto Sans CJK SC", "Noto Serif SC", sans-serif';
   width = 300;
   act(() => observers.at(-1)!.callback());
   await act(() => vi.dynamicImportSettled());
   expect(getInstanceByDom(node)).toBeDefined();
   const chart = getInstanceByDom(node)!;
   expect(chart.getOption()).toMatchObject({
+    textStyle: { fontFamily: getComputedStyle(node).fontFamily },
     series: [{ data: [7] }],
     aria: { enabled: true, description: "当前记录" },
   });

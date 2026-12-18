@@ -14,8 +14,9 @@ def register_tools(self):
         self.tools["web.fetch"] = Tool(
             "web.fetch", "Save untrusted wording from a public HTML page or text PDF. "
             "Use a public URL only, never private data. Reuses saved text. "
-            "Pair with independent local work in one batch. If a calculation needs this "
-            "source, inspect the saved text first. Read passages with evidence.find_passages.",
+            "Batch independent URLs and ready local work together. Read required wording first "
+            "with evidence.find_passages. An abstract supports only what it says. If unavailable, "
+            "locate a library copy or another public edition of the same work.",
             public_text.Fetch, c.ObjectOutput,
             lambda ctx, args: public_text.acquire(args.url.strip(), cancelled=ctx.cancelled),
             discovery_summary="Read a specific public page without a prior search.",
@@ -430,9 +431,8 @@ def register_tools(self):
             "For missing input layouts or read examples, follow input_manifest in detail_reads. "
             "inputs is a list of {name,value_json} explicit JSON values, not retrieved facts. "
             "Installed packages only; code has no direct network or credentials. "
-            "For longer calculations set background=true and timeout_seconds up to 3600; "
-            "the queued run is returned immediately and completion resumes the same work. "
-            "Requested timeouts over 120 seconds automatically use background execution. code.read reads actual status "
+            "Unfinished work continues automatically. For queued or running receipts keep "
+            "the original run ID, never resubmit. code.read reads actual status "
             "and code.stop cancels the owned run. "
             "The receipt shows status, stderr, exit_code, environment and products; stdout and "
             "original input bodies have exact detail references. Use input_refs to inspect "

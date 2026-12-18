@@ -7,6 +7,7 @@ Statistical tools for Python and R. Choose the sample, model and statistic to su
 | Saved tables, fits, draws or other artifacts | [Describe individual results, their provenance and scoped diagnostics](docs/results.md) |
 | Weighted observations or measurement columns | [Describe distributions, transform values and reduce dimensions](docs/measurements.md#description-transformation-and-dimension-reduction) |
 | Tree paths, coordinates or multiple contributions per observation | [Build dependence structures and align observations](docs/dependence.md#phylogeny-space-and-observation-mapping) |
+| A target average or contrast under repeated, related observations | [Inspect group concentration, crossed scores and covariance sensitivity](docs/dependence.md#uncertainty-at-a-fixed-target) |
 | Posterior draws, thresholds or residual scales | [Calculate predictions, likelihoods and paired score differences](docs/prediction.md#posterior-draws-and-predictive-comparisons) |
 | Replicated observations or pointwise log likelihoods | [Check a feature of the observed data or evaluate held-out prediction](docs/prediction.md#predictive-checks-and-held-out-evaluation) |
 | A language-level response and predictor declarations | [Freeze and fit Bayesian regressions](docs/regression.md), including Bernoulli, Gaussian and ordinal outcomes |

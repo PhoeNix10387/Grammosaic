@@ -91,16 +91,27 @@ class DurableTools(ResearchTools):
                 )
             if allowed is not True:
                 raise ToolFailure("invalid_authorization", "This study no longer permits web access")
+            timing["web_attempt"] = uuid4().hex
         accepted = self.emit(
             "tool_started",
             {
                 "tool": name,
                 "arguments": arguments,
+                **timing,
             },
         )
         if accepted is False:
             ctx.cancel()
             raise ToolFailure("cancelled", "Task stopped before tool execution")
+
+        if name == "web.fetch":
+            try:
+                return handler(ctx, parsed)
+            except ToolFailure as exc:
+                if reason := getattr(exc, "reason", None):
+                    timing["web_failure"] = reason
+                raise
+
         def retrieve():
             start = time.monotonic()
             try:

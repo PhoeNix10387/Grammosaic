@@ -202,6 +202,9 @@ def reading_text(item):
                 item.label,
                 item.target,
                 item.contrast,
+                f"考察{item.focal}" if item.focal else None,
+                f"参照为{item.reference}" if item.reference else None,
+                f"权重规则为{item.weighting}" if item.weighting else None,
                 values,
                 item.unit,
                 item.scope,
@@ -270,3 +273,39 @@ def calculation_list(science, link):
             parts.append(f"<dt>{label}　{escape(name)}</dt><dd><code>{escape(ref)}</code></dd>")
         parts.append("</dl></details>")
     return "".join(parts) + "</section>"
+
+
+def cited_values(claim, evidence, records, link, linked):
+    """The same local proof for a cited mark and its use via a frozen judgment."""
+    from grammosaic.research.quantity_readings import quantity_text
+
+    notes = {}
+    readings = [
+        q for ref in claim.evidence_refs for q in getattr(evidence.get(ref), "quantities", ())
+    ]
+    readings.extend(
+        q
+        for use in claim.judgment_uses
+        for q in getattr(records.get(use.record_id), "quantity_readings", ())
+    )
+    for q in readings:
+        text = quantity_text(q)
+        if not text or not q.context.get("target"):
+            continue
+        target = RecordTarget.model_validate(q.context["target"])
+        label = {
+            "plotted_value": "对应图中选区",
+            "sample_rate": "交叉表原格",
+            "table_cell": "原表单元格",
+        }[q.kind]
+        address = target.model_dump_json(exclude_none=True)
+        notes[address, text] = (
+            escape(text) if address in linked else link(target, label, reading=text)
+        )
+    if not notes:
+        return ""
+    return (
+        '<details class="quantity-sources"><summary>核对数值和范围</summary>'
+        + "".join(f"<p>{note}</p>" for note in notes.values())
+        + "</details>"
+    )

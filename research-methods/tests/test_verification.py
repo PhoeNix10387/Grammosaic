@@ -3,7 +3,7 @@ from itertools import product
 import pytest
 
 from research_methods.identification import Unknown, configurations
-from research_methods.verification import Check, Finding, Verification
+from research_methods.verification import Check, Finding, SourceModel, Verification
 
 
 def domain(fn, **opts):
@@ -106,3 +106,78 @@ def test_adoption_can_overturn_a_tentative_prediction_but_not_a_guarantee():
     assert all(o["direction"] == "below" for o in result["outcomes"])
     assert sum(o["probability"] for o in result["outcomes"]) == pytest.approx(1)
     assert updated.assess(a)["guaranteed_gain"] == 0
+
+
+def test_lookup_risk_accounts_for_missing_wrong_and_contradictory_answers():
+    original = domain(lambda d: d["a"])
+    state = original.uncertain(model="equally likely configurations", weight=lambda _: 1)
+    weak = SourceModel(a, availability=0.8, accuracy=0.75)
+    risk = state.assess(weak)
+    assert risk["risk"] == 0.25
+    assert risk["expected_reduction"] == pytest.approx(0.8 * 0.25**2)
+    assert risk["per_cost"] == pytest.approx(0.025)
+    assert "Jackson" in risk["references"][0]["citation"]
+    miss = state.suppose(weak, None)
+    assert miss.masses == state.masses
+    assert miss.attempts == ((weak, None),)
+    with pytest.raises(ValueError, match="twice"):
+        miss.assess(weak)
+    after = state.suppose(weak, {"a": 1})
+    assert after.estimate == pytest.approx(0.75)
+    independently_checked = SourceModel(again, 1, 0.75)
+    assert after.suppose(independently_checked, {"a": 0}).estimate == pytest.approx(0.5)
+    assert after.assess(independently_checked)["previous"][0]["answer"] == {"a": 1}
+    assert original.history == () and original.assess(a)["before"]["cases"] == 4
+    assert state.assess(SourceModel(a, 0, 1))["expected_reduction"] == 0
+    assert state.assess(SourceModel(a, 1, 0.5))["expected_reduction"] == 0
+    assert state.assess(SourceModel(Check("free", ("a",), 0), 1, 1))["per_cost"] is None
+
+
+def test_source_risk_matches_forward_update_even_for_impossible_reported_pairs():
+    study = domain(
+        lambda d: 7 * d["a"] - d["b"], reject=lambda d: "same source" if d["a"] != d["b"] else None
+    )
+    state = study.uncertain(model="prior odds", weight=lambda d: 3.0 if d["a"] else 7.0)
+    pair = SourceModel(Check("joint", ("a", "b"), 3), 0.68, 0.82)
+    info = state.assess(pair)
+    assert len(info["outcomes"]) == 5
+    assert sum(o["probability"] for o in info["outcomes"]) == pytest.approx(1)
+    remaining = 0
+    for r in info["outcomes"]:
+        later = state.suppose(pair, r["answer"])
+        assert r["estimate"] == pytest.approx(later.estimate)
+        remaining += r["probability"] * later.risk
+    assert info["expected_reduction"] == pytest.approx(state.risk - remaining)
+    assert state.suppose(pair, dict(a=0, b=1)).estimate == pytest.approx(state.estimate)
+    assert len(study.assess(pair.check)["outcomes"]) == 2
+    fixed = study.revise(Finding("first", "adopted", "confirmed", {"a": 1}))
+    known = fixed.uncertain(model="fixed", weight=lambda _: 2)
+    assert known.assess(pair)["expected_reduction"] == 0
+    assert known.suppose(pair, dict(a=0, b=0)).estimate == 6
+    with pytest.raises(ValueError, match="No feasible"):
+        known.suppose(SourceModel(a, 1, 1), dict(a=0))
+
+
+def test_source_models_require_a_defined_target_a_declared_prior_and_possible_replies():
+    with pytest.raises(ValueError, match="defined"):
+        domain(lambda d: 1 if d["a"] else "unknown").uncertain(model="equal", weight=lambda _: 1)
+    study = domain(lambda d: d["a"])
+    for weight in (float("nan"), float("inf"), -1, 0):
+        with pytest.raises(ValueError):
+            study.uncertain(model="equal", weight=lambda _, w=weight: w)
+    with pytest.raises(ValueError, match="assumptions"):
+        study.uncertain(model="", weight=lambda _: 1)
+    state = study.uncertain(model="large", weight=lambda _: 1e308)
+    assert state.estimate == 0.5
+    for rate in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError):
+            SourceModel(a, rate, 1)
+        with pytest.raises(ValueError):
+            SourceModel(a, 1, rate)
+    for reply in (None, dict(a=True), dict(a=-1), {}, dict(b=1)):
+        with pytest.raises(ValueError):
+            state.suppose(SourceModel(a, 1, 0.86), reply)
+    with pytest.raises(ValueError):
+        state.suppose(SourceModel(a, 0, 1), dict(a=1))
+    with pytest.raises(ValueError):
+        state.assess(SourceModel(Check("typo", ("x",)), 1, 0.5))

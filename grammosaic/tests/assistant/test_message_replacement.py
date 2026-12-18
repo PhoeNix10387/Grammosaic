@@ -539,7 +539,11 @@ def test_edit_withdraws_its_question_revision_without_rewriting_another_question
         assert [i.model_dump(mode="json") for i in items] == [original, independent]
 
 
-def test_replaced_question_with_same_script_discards_its_working_inputs(action_lab):
+@pytest.mark.parametrize("delete_before_worker_returns", [False, True])
+def test_replaced_question_with_same_script_discards_its_working_inputs(
+    action_lab, delete_before_worker_returns
+):
+    from grammosaic.app.storage import CodeRunRow
     from grammosaic.research import code, code_workspace
     from tests.fixtures.workspace import ManualExecutor
 
@@ -574,7 +578,23 @@ def test_replaced_question_with_same_script_discards_its_working_inputs(action_l
     latest = next(
         item.editable_message for item in store.summaries(lab.owner, rid) if item.id == task["id"]
     )
-    replace_message(store, lab.owner, rid, edit(lab, latest.event_id))
-    queued.run()
+    replacement, _ = replace_message(store, lab.owner, rid, edit(lab, latest.event_id))
+    if not delete_before_worker_returns:
+        queued.run()
     assert code.working_copy_source(*scope, "reuse.py")[1] == before.id
     assert code.read_run(*scope, before.id).inputs == {"n": 5}
+    with store.database.session() as session:
+        assert session.get(CodeRunRow, retry.id) is None
+    # A withdrawn run may no longer be listed but still has frozen inputs on disk.
+    root = lab.config.runtime_root / "code-runs" / rid
+    assert (root / retry.id / "input.json").is_file()
+    assert store.write(
+        replacement["id"], replacement["generation"], "result", {}, status="succeeded"
+    )
+    version = lab.a.get(lab.root).json()["version"]
+    lab.a.request("DELETE", lab.root, json=op(expected_version=version)).raise_for_status()
+    assert not root.exists()
+    if delete_before_worker_returns:
+        queued.run()
+    assert not root.exists()
+    assert lab.a.get(lab.root + "/code-runs/" + before.id).status_code == 404

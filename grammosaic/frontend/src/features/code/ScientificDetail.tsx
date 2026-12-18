@@ -16,6 +16,10 @@ const impact: Record<string, string> = {
 const valueLabels: Record<string, string> = {
   point: "估计",
   denominator: "分母",
+  numerator_weight: "分子权重和",
+  denominator_weight: "分母权重和",
+  fit_count: "用于拟合",
+  average_count: "用于平均",
   numerator: "分子",
   unit_count: "观察数",
   members: "实际成员",
@@ -161,7 +165,8 @@ export function predictionAxis(items: Item[]) {
   const first = items[0];
   if (!first?.unit || !first.target || items.length < 2 ||
     !items.every(row => row.kind === "validation" && row.unit === first.unit &&
-      row.target === first.target && row.contrast === first.contrast && row.method === first.method)) return;
+      row.target === first.target && row.contrast === first.contrast && row.method === first.method &&
+      row.focal === first.focal && row.reference === first.reference && row.weighting === first.weighting)) return;
   const points = items.map(predictionScore).filter((n): n is number => n != null);
   if (points.length < 2) return;
   const limit = Math.max(...points.map(Math.abs));
@@ -303,6 +308,10 @@ export function ScientificDetail({
       {item.target && item.target !== title && <p>{item.target}</p>}
       {prediction && item.method && <p>{item.method}</p>}
       {item.contrast && <p>{item.contrast}</p>}
+      {(item.focal || item.reference) && (
+        <p>{[item.focal && "考察" + item.focal, item.reference && "参照为" + item.reference].filter(Boolean).join("，")}</p>
+      )}
+      {item.weighting && <p>权重规则为{item.weighting}</p>}
       {prediction && <PredictionReading item={item} open={open}/>}
       {item.scope && <p>{item.scope}</p>}
       {(!prediction || predictionScore(item) == null || item.interval_status) && <ResultNumbers item={item} />}

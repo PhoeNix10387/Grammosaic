@@ -59,6 +59,7 @@ export function standaloneReportHtml(report: ProgressReport): string {
     if (node.hasAttribute("data-reading-label")) node.replaceWith(node.textContent ?? "");
     else node.remove();
   });
+  const restrictedParagraphs = new Set<HTMLParagraphElement>();
   for (const anchor of document.querySelectorAll("a[href]")) {
     const raw = anchor.getAttribute("href") ?? "";
     if (raw.startsWith("#")) continue;
@@ -71,9 +72,18 @@ export function standaloneReportHtml(report: ProgressReport): string {
     if (!path.startsWith("/api/researches/")) continue;
     changed = true;
     const text = document.createElement("span");
-    text.textContent = (anchor.textContent ?? "") + "（原件须在获授权的研究中查看）";
+    const paragraph = !anchor.closest(".evidence-links") && anchor.closest("p");
+    text.textContent = anchor.textContent;
+    if (paragraph) restrictedParagraphs.add(paragraph);
+    else text.append("（原件须在获授权的研究中查看）");
     if (anchor.id) text.id = anchor.id;
     anchor.replaceWith(text);
+  }
+  for (const paragraph of restrictedParagraphs) {
+    const note = document.createElement("small");
+    note.className = "source-access";
+    note.textContent = "工作台中的原件仅限获授权的研究成员查阅。";
+    paragraph.append(note);
   }
   changed = arrangeReportNotes(document) || changed;
   const stamp = document.querySelector("body > header > .report-meta");
@@ -254,6 +264,7 @@ export const reportKey = (research: string, id: string) => JSON.stringify([resea
 function useReportPosition(content: Document | undefined, key: string, active: boolean, positions: ReportPositions,
   onRead?: (position: EditionPosition) => void) {
   const notify = useRef(onRead);
+  const recordReview = useRef<((review?: string) => void) | null>(null);
   notify.current = onRead;
   useLayoutEffect(() => {
     const view = content?.defaultView;
@@ -266,8 +277,7 @@ function useReportPosition(content: Document | undefined, key: string, active: b
     let engaged = false;
     let frame = 0;
     const engage = () => { engaged = true; };
-    const remember = () => {
-      frame = 0;
+    const remember = (review: string | undefined, publish: boolean) => {
       if (!width || width !== view.innerWidth || !view.innerHeight) return;
       const edge = readingInset(content);
       const visible = (el: Element) => {
@@ -279,15 +289,21 @@ function useReportPosition(content: Document | undefined, key: string, active: b
         ? anchors.indexOf(focused)
         : view.scrollY ? anchors.findIndex(visible) : -1;
       const position = {
-        review: positions.get(key)?.review,
+        review,
         anchor, top: anchors[anchor]?.getBoundingClientRect().top ?? 0,
         scroll: Math.max(0, view.scrollY), expanded: sections.map(el => el.open),
       };
       positions.set(key, position);
-      if (engaged) notify.current?.(position);
+      if (publish) notify.current?.(position);
     };
+    // The review controls are outside the frame. They need not trigger an
+    // in-frame gesture or a scroll. Save the passage and its position together.
+    recordReview.current = review => remember(review, true);
     const schedule = () => {
-      if (!frame) frame = view.requestAnimationFrame(remember);
+      if (!frame) frame = view.requestAnimationFrame(() => {
+        frame = 0;
+        remember(positions.get(key)?.review, engaged);
+      });
     };
     const restore = () => {
       engaged = false;
@@ -314,6 +330,7 @@ function useReportPosition(content: Document | undefined, key: string, active: b
     content.addEventListener("focusin", schedule);
     content.addEventListener("toggle", schedule, true);
     return () => {
+      recordReview.current = null;
       if (frame) view.cancelAnimationFrame(frame);
       for (const action of actions) view.removeEventListener(action, engage, true);
       view.removeEventListener("scroll", schedule);
@@ -322,6 +339,7 @@ function useReportPosition(content: Document | undefined, key: string, active: b
       content.removeEventListener("toggle", schedule, true);
     };
   }, [content, key, active, positions]);
+  return (review?: string) => recordReview.current?.(review);
 }
 
 export function SavedReportPreview({
@@ -402,7 +420,7 @@ export function SavedReportPreview({
   } | null>(null);
   const [places] = useState<ReportPositions>(() => positions ?? new Map());
   const editionKey = reportKey(report.research_id, report.id);
-  useReportPosition(content, editionKey, active, places, onRead);
+  const rememberReview = useReportPosition(content, editionKey, active, places, onRead);
   useEffect(() => {
     if (!active || !content) return;
     return followContents(content);
@@ -543,12 +561,7 @@ export function SavedReportPreview({
       {interactive && <PassageNavigator
         key={"review"+editionKey}
         resume={places.get(editionKey)?.review}
-        remember={review=>{
-          const place = places.get(editionKey) ?? {anchor:-1,top:0,scroll:0,expanded:[]};
-          const next = { ...place, review };
-          places.set(editionKey, next);
-          if (active && review && review !== place.review) onRead?.(next);
-        }}
+        remember={rememberReview}
         content={content} active={active} changes={preview.changes}
         unplaced={preview.unplaced} inset={readingInset}
       />}

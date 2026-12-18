@@ -1,11 +1,14 @@
 """A readable result and its exact checks, both from one frozen comparison."""
 
+from decimal import Decimal
 from html import escape
+from itertools import groupby
 
 from grammosaic.research.key_comparisons import (
     ComparisonRowCount,
     ResolvedComparisonGroup,
     ResolvedKeyComparison,
+    ResolvedWeightedComparisonGroup,
     percent_text,
 )
 from grammosaic.research.objects import RecordTarget
@@ -64,8 +67,49 @@ def _count_source(source):
     )
 
 
-def render_comparison(comparison: ResolvedKeyComparison, *, charts, link, attachments, record=None):
-    """Keep the population, estimand and reading scale outside the disclosure."""
+def _groups(comparison):
+    return [comparison.focal, *([comparison.reference] if comparison.reference else [])]
+
+
+def _shared_context(item):
+    """Share a printed heading, never infer shared members from equal totals."""
+    comparison, record = item
+    groups = []
+    for group in _groups(comparison):
+        denominator = group.denominator
+        if (
+            record is None
+            and isinstance(group, ResolvedComparisonGroup)
+            and isinstance(denominator, list)
+            and len(denominator) == 1
+            and isinstance(group.numerator, list)
+            and len(group.numerator) == 1
+            and group.numerator[0].row_index == denominator[0].row_index
+        ):
+            # One plot may encode an outcome per row, repeating each group's
+            # total. Only the heading is common. Each row keeps both addresses.
+            denominator = tuple(
+                (cell.run_id, cell.artifact_name, cell.column)
+                for cell in (group.numerator[0], denominator[0])
+            )
+        total = (group.denominator_weight if isinstance(group, ResolvedWeightedComparisonGroup)
+                 else group.denominator_count)
+        groups.append((group.label, denominator, total))
+    return (
+        record.id if record else None,
+        comparison.kind, comparison.scope, comparison.weighting, comparison.member_source, groups,
+    )
+
+
+def _weight(number):
+    """Mark rounding explicitly. Exact decimal cells remain in the disclosure."""
+    compact = format(number, ".6g")
+    if number == Decimal(compact):
+        return compact
+    return "≈" + compact
+
+
+def _row(comparison, record, *, charts, link, attachments):
     from grammosaic.app.code_reports import render_weighted_sources
 
     def value(text, target, *, chart=False):
@@ -75,44 +119,77 @@ def render_comparison(comparison: ResolvedKeyComparison, *, charts, link, attach
             target, label = record, "查看比较依据"
         return link(target, label, reading=text) if target else escape(text)
 
-    groups = [comparison.focal]
-    if comparison.reference:
-        groups.append(comparison.reference)
+    groups = _groups(comparison)
     cells, sources = [], []
     for group in groups:
         label = escape(group.label)
         rate = f"{percent_text(group.rate)}%"
-        counts = ""
         if isinstance(group, ResolvedComparisonGroup):
-            counts = f"<small>{group.numerator_count}/{group.denominator_count}</small>"
+            counts = f"{group.numerator_count}/{group.denominator_count}"
             sources.append(
                 f"<li>{label}　分子取自{escape(_count_source(group.numerator))}，"
                 f"分母取自{escape(_count_source(group.denominator))}。</li>"
             )
-        cells.append(
-            f"<div><dt>{label}</dt><dd>{value(rate, _table_rows([group]))}{counts}</dd></div>"
-        )
+        else:
+            counts = f"权重和 {_weight(group.numerator_weight)}/{_weight(group.denominator_weight)}"
+        cells.append((label, value(rate, _table_rows([group])) + f"<small>{counts}</small>"))
     if comparison.difference is not None:
         table = _table_rows(groups)
         chart = _plotted_rows(table, charts) if table else None
         change = percent_text(comparison.difference, signed=True) + " 个百分点"
-        cells.append(
-            '<div class="contrast"><dt>前者减后者</dt>'
-            f"<dd>{value(change, chart or table, chart=bool(chart))}</dd></div>"
-        )
+        cells.append(("前者减后者", value(change, chart or table, chart=bool(chart))))
 
-    scope = comparison.scope.rstrip("。，；：")
     if comparison.weighting:
-        scope += "。加权方式为" + comparison.weighting.rstrip("。，；：")
         details = render_weighted_sources(comparison, attachments)
     else:
         details = (
             "<details><summary>计算与原表位置</summary>"
             f"<p>{escape(comparison.caption)}</p><ul>" + "".join(sources) + "</ul></details>"
         )
+    return escape(comparison.outcome), cells, details
+
+
+def _reading(items, **context):
+    first = items[0][0]
+    scope = first.scope.rstrip("。，；：")
+    if first.weighting:
+        scope += "。加权方式为" + first.weighting.rstrip("。，；：")
+    population = f'<p class="comparison-scope">{escape(scope)}。</p>'
+    rows = [_row(c, target, **context) for c, target in items]
+    if len(rows) == 1:
+        outcome, cells, details = rows[0]
+        values = "".join(f"<div><dt>{name}</dt><dd>{v}</dd></div>" for name, v in cells)
+        return (
+            f'<div class="comparison-reading"><p class="comparison-outcome">{outcome}</p>'
+            f"<dl>{values}</dl>{population}{details}</div>"
+        )
+
+    headers = "".join(f'<th scope="col">{name}</th>' for name, _ in rows[0][1])
+    body, checks = [], []
+    for outcome, cells, details in rows:
+        values = "".join(f"<td>{value}</td>" for _, value in cells)
+        body.append(f'<tr><th scope="row">{outcome}</th>{values}</tr>')
+        checks.append(details.replace("</summary>", f"　{outcome}</summary>", 1))
     return (
-        '<div class="comparison-reading">'
-        f'<p class="comparison-outcome">{escape(comparison.outcome)}</p>'
-        "<dl>" + "".join(cells) + "</dl>"
-        f'<p class="comparison-scope">{escape(scope)}。</p>' + details + "</div>"
+        f'<div class="comparison-reading">{population}'
+        f'<table class="comparison-results"><thead><tr><th scope="col">比较项</th>{headers}'
+        "</tr></thead><tbody>" + "".join(body) + "</tbody></table>" + "".join(checks) + "</div>"
+    )
+
+
+def render_comparisons(selected, *, charts, link, attachments, identify=None):
+    """Group adjacent outcomes at one use, never across separate claims or figures."""
+    html = []
+    for _, adjacent in groupby(selected, key=_shared_context):
+        items = list(adjacent)
+        reading = _reading(items, charts=charts, link=link, attachments=attachments)
+        if identify:
+            reading = f'<div id="{identify(items)}">{reading}</div>'
+        html.append(reading)
+    return "".join(html)
+
+
+def render_comparison(comparison: ResolvedKeyComparison, *, charts, link, attachments, record=None):
+    return render_comparisons(
+        [(comparison, record)], charts=charts, link=link, attachments=attachments
     )

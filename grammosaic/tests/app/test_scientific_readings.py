@@ -249,11 +249,12 @@ def test_pointer_and_indices_cannot_be_reinterpreted():
 def test_standard_and_unregistered_estimators_share_originals_and_navigation(analysis):
     scope, run, read, client, _ = analysis
     first = run(r"""
-import numpy as np, statsmodels.api as sm
+import numpy as np
+from statsmodels.regression.linear_model import OLS
 from research_methods.results import save_results
 x=np.tile([0,1,2],3)
 y=np.array([2,3,4, 3,4,5, 0,3,6])
-fit=sm.OLS(y,sm.add_constant(x)).fit()
+fit=OLS(y,np.column_stack((np.ones_like(x),x))).fit()
 np.savetxt("outputs/languages.csv",np.column_stack([np.repeat([1,2,3],3),x,y]),
            fmt="%d",header="group,x,y",delimiter=",",comments="")
 np.savetxt("outputs/result.csv",[[fit.params[1],*fit.conf_int()[1]]],
@@ -302,6 +303,13 @@ json.dump(dict(title="Slopes by group", items=[dict(
         "status": "ok",
         "result_ref": "compare",
     }
+    from grammosaic.research.quantity_readings import cited_quantities
+
+    (reading,) = cited_quantities("p", receipt, "/data/value/results/items/0/values/point")
+    assert reading.values == {"point": 1}
+    assert reading.semantics["method"] == "Median of group endpoint changes per unit"
+    assert reading.context["original"]["pointer"] == "/result"
+    assert "basis" not in reading.context
     handles = EvidenceHandles()
     handles.register(receipt)
     ref = handles.decode("E1.change1")
@@ -476,6 +484,35 @@ write_completions({"base":base,"scenario":scenario,"blocked":blocked},
         read(result.id, name, result_keys=["scenario"])["results"]["items"][0]["values"]["missing"]
         == 1
     )
+
+
+def test_crossed_sampling_reports_both_margins_and_a_missing_interval_without_an_iid_fallback(
+    analysis,
+):
+    scope, run, *_ = analysis
+    result = run(r"""
+from research_methods.completion import Population
+from research_methods.completion_analysis import analyze
+from grammosaic.research.completion_views import write_completions
+rows = [dict(unit_id=str(i), target=i//2, society=i, constant=1) for i in range(4)]
+plan=Population.from_rows(rows, kind="binary",levels=[0,1]).complete_case()
+links=[dict(member_id=f"{i}-{j}", unit_id=str(i), society=i, language=j, constant=1)
+       for i in range(4) for j in range(2)]
+def measured(group):
+    return analyze(plan, estimand="记录中符合条件的比例", event=1, members=links, cluster=group)
+write_completions({"配对":measured(("language","society")),
+                   "单一组":measured(("constant","society"))},title="分组依据",unit="proportion")
+""")
+    checked = code_results.read_results(*scope, result.id, "completion.science.json")
+    assert not checked.unreadable
+    joint, single = checked.items
+    assert joint.values["point"] == single.values["point"] == 0.5
+    assert "cluster_count" not in joint.values and joint.values["first_clusters"] == 2
+    assert joint.values["second_clusters"] == 4 and joint.values["cluster_cells"] == 8
+    assert "同一语言和同一社会" in joint.interval_method
+    assert any("10.1198/jbes" in item.url for item in joint.references)
+    assert single.values["first_clusters"] == 1 and "lower" not in single.values
+    assert any("只剩一组" in d.message for d in single.diagnostics)
 
 
 def test_completion_evidence_distinguishes_recorded_from_simulated_and_restricted(tmp_path):

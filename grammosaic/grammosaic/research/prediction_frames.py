@@ -10,7 +10,12 @@ from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 from grammosaic.errors import InvalidInputError
 
 from .imputation_population import read_imputation_population
-from .sample_validation_data import masking_rows, read_sample_validation_data, resolve_column
+from .sample_validation_data import (
+    masking_rows,
+    read_sample_validation_data,
+    resolve_column,
+    source_work_keys,
+)
 
 
 def _only(keys):
@@ -22,19 +27,15 @@ def eligibility_rows(pop):
     """Resolve language aliases from actual accepted links, never a guessed nearest language."""
     for observation, unit in zip(pop.rows, pop.details["units"], strict=True):
         grain = pop.columns[pop.target]["unit"]
-        languages = {
-            link["language_key"]
-            for info in unit["auxiliary"].values()
-            for endpoint in info["endpoints"]
-            for link in endpoint["correspondences"]
-            if link["fixed_match"]
-        }
+        languages = observation["linked_languages"]
         yield dict(
             unit_id=observation["unit_id"],
             object_key=unit["object_key"],
             label=unit.get("label"),
             language=unit["object_key"] if grain == LANGUAGE else _only(languages),
             society=unit["object_key"] if grain == SOCIETY else None,
+            linked_languages=languages,
+            source_works=observation["source_works"],
             family=observation["family"],
             area=observation["area"],
             target=observation["target"],
@@ -114,6 +115,12 @@ def prediction_frame(service, owner, study, request):
                     object_key=_only(r["object_keys"][target] for r in members),
                     language=_only(r["language_id"] for r in members),
                     society=_only(r["society_id"] for r in members),
+                    linked_languages=sorted(
+                        {r["language_id"] for r in members if r["language_id"]}
+                    ),
+                    source_works=source_work_keys(
+                        r["lineage"].get(col) for r in members for col in (target, *predictors)
+                    ),
                     family=obs["family"],
                     area=obs["area"],
                     target=obs["target"],

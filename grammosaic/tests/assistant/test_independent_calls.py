@@ -14,7 +14,7 @@ from grammosaic.app.research.contracts.research import EditResearch
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tools.handlers import public_text
 from grammosaic.assistant.tools.types import ToolFailure
-from grammosaic.assistant.workflows.independent_calls import _group
+from grammosaic.assistant.workflows.independent_calls import _group, independent_calls
 from grammosaic.research import code
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import start, tools
@@ -141,6 +141,64 @@ def test_preflight_respects_dependencies_write_barriers_and_repeat_reads():
     assert len(_group(agent, [page, ready], 0, 2)) == 2
     agent.requirements.allowed_tools = ["web.fetch"]
     assert not _group(agent, [page, ready], 0, 2)
+
+
+def test_independent_pages_keep_request_order_scope_and_each_failure(action_lab, monkeypatch):
+    lab = action_lab
+    row = start(lab)
+    tool, ctx = tools(lab, row)
+    started = threading.Barrier(3)
+    released = threading.Event()
+    urls = [URL + ending for ending in ("/a", "/b", "/c")]
+    requests = []
+
+    def download(url, **kwargs):
+        requests.append(url)
+        started.wait(timeout=7)
+        if url == urls[0]:
+            assert released.wait(5)
+            return url, "text/html", b"<p>Chapter</p>"
+        if url == urls[1]:
+            raise public_text.PageUnavailable("transfer_limit", "Too large")
+        return url, "text/html", b'<section role="doc-abstract">Abstract text</section>'
+
+    record = tool.on_tool_completed
+
+    def completed(ctx, name, args, *args2, **kwargs):
+        result = record(ctx, name, args, *args2, **kwargs)
+        if args["url"] == urls[1]:
+            released.set()
+        return result
+
+    monkeypatch.setattr(public_text, "download", download)
+    monkeypatch.setattr(tool, "on_tool_completed", completed)
+    agent = SimpleNamespace(
+        ctx=ctx, tools=tool,
+        requirements=SimpleNamespace(allowed_tools=None, background_delivery=False),
+        call_arguments=lambda step: step.arguments,
+    )
+    calls = [
+        (SimpleNamespace(step=SimpleNamespace(
+            kind="tool", name="web.fetch", arguments={"url": url},
+        )), f"call{i}") for i, url in enumerate(urls)
+    ]
+    receipts = asyncio.run(independent_calls(agent, calls, 0, len(calls), None))
+    assert sorted(requests) == urls
+    assert list(receipts) == ["call0", "call1", "call2"]
+    assert [r["arguments"]["url"] for r in ctx.trace] == urls
+    assert [r.status for _, r in receipts.values()] == ["ok", "error", "ok"]
+    assert receipts["call2"][1].data["value"]["reading_scope"] == "abstract_only"
+    assert set(ctx.results) == {receipts[key][1].result_ref for key in ("call0", "call2")}
+    events = lab.a.get(f"{lab.root}/tasks/{row['id']}/events").json()
+    by_attempt = {e["data"]["web_attempt"]: e["data"]["arguments"]["url"]
+                  for e in events if e["kind"] == "tool_started"}
+    assert len(by_attempt) == 3
+    failed, = [e["data"] for e in events if e["data"].get("status") == "error"]
+    assert by_attempt[failed["web_attempt"]] == urls[1]
+    assert failed["web_failure"] == "transfer_limit"
+    cached = tool.call(ctx, "web.fetch", {"url": urls[0]})
+    assert cached.result_ref == receipts["call0"][1].result_ref
+    assert len(requests) == 3
 
 
 def test_current_web_permission_is_checked_before_transfer(action_lab, monkeypatch):

@@ -109,6 +109,12 @@ def _comparisons(ctx, comparisons, requested=None):
     from grammosaic.research.code import read_artifact, read_table_selection
 
     for comparison in comparisons:
+        if source := comparison.get("member_source"):
+            target = _code(source["run_id"], source["artifact_name"])
+            if not requested or target.overlaps(requested):
+                yield EvidenceLink(
+                    role="cited", label="逐项贡献原表", target=target, detail=source["unit"]
+                )
         for key, title in (("focal", "本组"), ("reference", "参照")):
             group = comparison.get(key)
             if not group:
@@ -755,6 +761,7 @@ def _read_other(ctx, trace):
         return
     if t.kind == "record":
         from grammosaic.research.memory_contracts import reading_status
+        from grammosaic.research.quantity_readings import quantity_notes
         from grammosaic.research.records import read
 
         record = read(*ctx, t.id)
@@ -769,10 +776,37 @@ def _read_other(ctx, trace):
             "text": record.content or record.text,
             "record_type": record.record_type,
             "status": reading_status(record),
-            **({"uses": [{"question": use.question, "status": use.status} for use in record.question_uses]}
-               if record.question_uses else {}),
+            **(
+                {
+                    "uses": [
+                        {"question": use.question, "status": use.status}
+                        for use in record.question_uses
+                    ]
+                }
+                if record.question_uses
+                else {}
+            ),
             "comparisons": [c.caption for c in comparisons],
         }
+        if not t.pointer and (notes := quantity_notes(record.quantity_readings)):
+            trace.original["quantities"] = notes
+            for quantity in record.quantity_readings:
+                source = quantity.context.get("original") or {}
+                if quantity.kind == "plotted_value" and source.get("column"):
+                    _append(
+                        trace.inputs,
+                        EvidenceLink(
+                            role="cited",
+                            label=quantity.semantics["label"],
+                            target=RecordTarget(
+                                kind="code",
+                                id=source["run_id"],
+                                artifact_name=source["artifact_name"],
+                                row_indices=source["row_indices"],
+                                column=source["column"],
+                            ),
+                        ),
+                    )
         trace.inputs.extend(_comparisons(ctx, [c.model_dump(mode="json") for c in comparisons]))
         if not t.pointer:
             for source in record.evidence_objects:

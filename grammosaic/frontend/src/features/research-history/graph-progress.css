@@ -84,7 +84,7 @@
   color: #12675d;
   border-radius: 5px;
   padding: 2px 7px;
-  font: 500 13px/1.55 sans-serif;
+  font: 500 13px/1.55 var(--font-workbench);
   white-space: nowrap;
   flex: none;
 }

@@ -323,7 +323,10 @@ it("requires a second delete action, focuses cancel and returns focus to its tri
   fireEvent.click(trigger);
   expect(remove).not.toHaveBeenCalled();
   expect(screen.getByText(/无法在工作台中恢复/)).toBeTruthy();
-  expect(screen.getByText(/本地助手记录.*恢复备份时仍会排除这项研究/)).toBeTruthy();
+  const details = screen.getByText("哪些副本会保留？").closest("details")!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toMatch(/本地助手记录.*草稿/);
+  expect(details.textContent).toMatch(/已下载.*其他设备.*模型或外部服务.*备份.*排除这项研究/);
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "取消" }),
   );
@@ -516,6 +519,42 @@ it("clears parent feedback when moving from an unrelated failed action to a new 
   );
 });
 
+it("explains an unavailable collection once and focuses the new study action", async () => {
+  const note = "保存的原资料仍保留。";
+  const items = studies.map((item) => ({
+    ...item, available: false, unavailable_reason: note,
+  }));
+  render(<ResearchPicker {...defaults()} items={items} remove={vi.fn()} />);
+  expect(screen.getAllByText(note)).toHaveLength(1);
+  expect(screen.getAllByRole("article")).toHaveLength(items.length);
+  expect(screen.getByRole("textbox", { name: "查找研究" })).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "新建研究" })));
+});
+
+it("puts readable and retryable results first and describes a shared limitation only once", () => {
+  const note = "在当前版本中无法打开，原资料仍保留。";
+  const items = studies.map((item, index) => {
+    if (index === 4) return item;
+    if (index === 2) return { ...item, available: null, unavailable_reason: "可以重试" };
+    return { ...item, available: false, unavailable_reason: note };
+  });
+  render(<ResearchPicker {...defaults()} items={items} />);
+  const summaries = screen.getAllByRole("article").map((row) =>
+    within(row).getByRole("button", { name: /^Relationship question/ }),
+  );
+  expect(summaries.map((button) => button.getAttribute("title")))
+    .toEqual([2, 4, 0, 1, 3, 5].map((i) => items[i].title));
+  const shared = screen.getByText(note).closest("p")!;
+  expect(shared.textContent).toBe("以下 4 项研究" + note);
+  for (const button of summaries.slice(2)) {
+    expect(button.getAttribute("aria-describedby")).toBe(shared.id);
+  }
+  expect(screen.getByText("可以重试")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", { name: "查找研究" }), { target: { value: "question 3" } });
+  expect(screen.getAllByRole("article")).toHaveLength(1);
+  expect(screen.getByRole("note").textContent).toBe(note);
+});
+
 it("shows unavailable research without opening it and preserves delete and creation actions", async () => {
   const remove = vi.fn().mockResolvedValue(undefined);
   const props = defaults();
@@ -564,4 +603,15 @@ it("only fills the draft when choosing an example and protects a custom question
   fireEvent.click(screen.getByRole("switch", { name: "允许本研究搜索公开网页" }));
   fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
   await waitFor(() => expect(props.create).toHaveBeenCalledWith("我的问题", false));
+});
+
+it("skips an unreadable first row and keeps a pending check selectable", async () => {
+  const props = defaults();
+  const pending = {...studies[1], available: null, unavailable_reason: "点击研究重试"};
+  render(<ResearchPicker {...props} items={[{...studies[0], available:false}, pending]} />);
+  const retry = screen.getByRole("button", {name:/^Relationship question 1/});
+  expect(document.activeElement).toBe(retry);
+  expect(screen.getByText("点击研究重试")).toBeTruthy();
+  fireEvent.click(retry);
+  await waitFor(() => expect(props.select).toHaveBeenCalledWith(pending));
 });

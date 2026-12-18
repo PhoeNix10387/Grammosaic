@@ -184,3 +184,25 @@ dialog.reading-update-window {
     padding-inline: 8px;
   }
 }
+.reading-unit-changes p {
+  margin-block: .65em;
+}
+.reading-unit-changes table {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.reading-unit-changes .evidence-button {
+  display: block;
+  margin: 4px 0 0;
+  white-space: nowrap;
+}
+.reading-unit-changes :is(th, td) {
+  overflow-wrap: anywhere;
+}
+.reading-unit-pages {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: center;
+  font-size: var(--text-control);
+}

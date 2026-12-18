@@ -23,7 +23,7 @@
     },
     {
       "id": "materials",
-      "version": "1.0.32",
+      "version": "1.0.34",
       "summary": "Connect constructs to interpretable materials, samples, scopes and derived measurements",
       "files": [
         "SKILL.md",
@@ -67,11 +67,11 @@
         "validation": "Test auxiliary predictions or adaptive selection in isolated code.execute folds with shared endpoint and support audits",
         "imputation": "Check auxiliary support. Validate and pool imputation scenarios for society observations only"
       },
-      "sha256": "ca5539d6e29814505beffc3eee4042641afd3fcf4d0f87ea71c2fcbd3c0390e2"
+      "sha256": "4a87cd2432d760d038cfeecfaa71356ca57e8f79eae9df34befa74bcbaec4edf"
     },
     {
       "id": "analysis",
-      "version": "1.2.0",
+      "version": "1.2.2",
       "summary": "Define the comparison and choose methods for the data. Run, check and interpret calculations in Python or R",
       "files": [
         "SKILL.md",
@@ -106,7 +106,7 @@
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "baa923bb1c1224668cc04423d6fc6cca35710088186475ee4b77f273d0b8aedf"
+      "sha256": "2c576cb2fe00ee76c2e3921055804d88c1bea59be801554b68a2711eda95e4ca"
     },
     {
       "id": "workbench",
@@ -136,7 +136,7 @@
     },
     {
       "id": "reporting",
-      "version": "1.4.4",
+      "version": "1.4.5",
       "summary": "Explain substantive findings and uncertainty, correct interpretations and deliver evidence-based research narratives",
       "files": [
         "SKILL.md",
@@ -149,7 +149,7 @@
         "entry": "General interpretation, uncertainty, shared findings and final numerical-result delivery",
         "report": "Write a standalone report for a typologist new to the study: read definitions and sample context, explain comparisons, and connect original figures to supported findings"
       },
-      "sha256": "414687f44f720cd141caae199c6d8ed745e87749cc76f022174ee69cd4304be1"
+      "sha256": "3eebf012128b54d83f30fb06cd47087a4bdf6367fa0c4bd47216ca10d17d0f25"
     },
     {
       "id": "literature",

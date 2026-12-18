@@ -50,7 +50,8 @@ export function EChart({
             if (disposed) return;
             loading = false;
             if (node.clientWidth <= 0 || node.clientHeight <= 0) return;
-            instance.current = init(node, undefined, { renderer: "svg" });
+            const fontFamily = getComputedStyle(node).fontFamily;
+            instance.current = init(node, { textStyle: { fontFamily } }, { renderer: "svg" });
             apply(instance.current);
           })
           .catch(() => {

@@ -6,8 +6,6 @@ from sqlalchemy import event
 
 from grammosaic.platform.study_queue import StudyQueue
 
-SYNC_TIMEOUT_SECONDS = 120
-
 
 class CalculationScheduler:
     """Share one queue on small hosts, or reserve a place for each duration class."""
@@ -19,12 +17,16 @@ class CalculationScheduler:
         self._pending = {}
 
     def submit_run(self, run, fn, *args):
-        # Only a time allowance and the declared multi-fold protocol are known
-        # before launch. Never infer cost from a title, model family or language.
-        extended = run.timeout_seconds > SYNC_TIMEOUT_SECONDS or run.assessment is not None
-        lane = self.long if extended else self.short
+        # Prefer the independent lane for deliberately asynchronous work.
+        lane = self.long if run.background or run.assessment is not None else self.short
         identity = run.id
         with self._lock:
+            # A long interactive fit must not monopolize all interactive work.
+            if (
+                lane is self.short and self.short is not self.long
+                and self.short.busy() and not self.long.busy()
+            ):
+                lane = self.long
             future = lane.submit(run.research_id, fn, *args)
             self._pending[identity] = future
 

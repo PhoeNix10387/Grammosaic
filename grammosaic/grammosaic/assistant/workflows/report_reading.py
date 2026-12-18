@@ -11,6 +11,8 @@ class _ReportText(HTMLParser):
         self.include_details = include_details
         self.details = []
         self.summary_depths = []
+        self.last_image = None
+        self.figure_caption = None
 
     def handle_starttag(self, tag, attrs):
         if tag == "details":
@@ -19,7 +21,12 @@ class _ReportText(HTMLParser):
             self.summary_depths.append(len(self.details))
         if self._folded():
             return
-        if tag in {"head", "script", "style", "svg"}:
+        values = dict(attrs)
+        if (
+            tag in {"head", "script", "style", "svg"}
+            or (tag == "span" and "hidden" in values)
+            or (tag == "a" and "citation-return" in values.get("class", "").split())
+        ):
             if tag == "svg" and not self.hidden:
                 label = dict(attrs).get("aria-label")
                 if label:
@@ -27,6 +34,8 @@ class _ReportText(HTMLParser):
             self.hidden.append(tag)
         if self.hidden:
             return
+        if tag == "figcaption" and self.last_image is not None:
+            self.figure_caption = len(self.parts)
         if tag in {
             "p",
             "div",
@@ -48,6 +57,7 @@ class _ReportText(HTMLParser):
         if tag in {"td", "th", "dd", "small"}:
             self.parts.append("\t")
         if tag == "img" and dict(attrs).get("alt"):
+            self.last_image = len(self.parts) + 1
             self.parts.extend(["\n", dict(attrs)["alt"], "\n"])
 
     def _folded(self):
@@ -72,6 +82,17 @@ class _ReportText(HTMLParser):
             if tag == self.hidden[-1]:
                 self.hidden.pop()
             return
+        if tag == "figcaption" and self.figure_caption is not None:
+            # A chart uses its visible caption as the image fallback too.
+            if (
+                self.last_image is not None
+                and self.last_image + 2 == self.figure_caption
+                and "".join(self.parts[self.figure_caption:]).strip() == self.parts[self.last_image]
+            ):
+                self.parts[self.last_image] = ""
+            self.figure_caption = None
+        if tag == "figure":
+            self.last_image = None
         if tag in {
             "p",
             "div",
@@ -167,12 +188,16 @@ class _FigureText(HTMLParser):
         self.stack = []
         self.hidden = 0
         self.outer_details = []
+        self.descriptions = {}
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if self.current is None and tag == "details":
             self.outer_details.append("open" in attrs)
         if tag == "figure" and self.current is None and all(self.outer_details):
+            anchor = attrs.get("aria-describedby")
+            if anchor and anchor.startswith("figure-reading-"):
+                self.descriptions[len(self.figures)] = anchor
             self.current = {
                 "figure_id": attrs.get("id") or f"figure-{len(self.figures) + 1}",
                 "position": len(self.figures) + 1,
@@ -258,7 +283,44 @@ def report_figures(html):
     parser = _FigureText()
     parser.feed(html)
     parser.close()
+    if parser.descriptions:
+        _attach_figure_readings(html, parser)
     return parser.figures
+
+
+def _attach_figure_readings(html, parser):
+    """Follow only figure-local comparisons and shared report conditions.
+
+    Do not follow arbitrary links (e.g. a bibliography or a raw attachment).
+    Underlying chart data remain available through the figure itself.
+    """
+    from bs4 import BeautifulSoup
+
+    document = BeautifulSoup(html, "html.parser")
+    blocks = {
+        block["id"]: block
+        for block in document.select(
+            "div.figure-reading[id], div.judgment-basis[id], div[id^=report-comparison-]"
+        )
+        if not block.find_parent(["details", "template", "script", "style"])
+        and not block.has_attr("hidden")
+        and not block.find_parent(hidden=True)
+    }
+    for position, anchor in parser.descriptions.items():
+        if (reading := blocks.get(anchor)) is None or position >= len(parser.figures):
+            continue
+        targets = dict.fromkeys(
+            link["data-report-target"]
+            for link in reading.select(".basis-links [data-report-target]")
+        )
+        parts = [report_body(str(reading))]
+        for target in targets:
+            if target.startswith(("report-basis-", "report-comparison-")) and target in blocks:
+                parts.append(report_body(str(blocks[target])))
+        figure = parser.figures[position]
+        history = reading.find_previous_sibling("p", class_="past-judgment")
+        preface = report_body(str(history)) if history else ""
+        figure["text"] = "\n".join(filter(None, [preface, figure["text"], *parts]))
 
 
 def report_feedback(result, value, *, value_ref=None):

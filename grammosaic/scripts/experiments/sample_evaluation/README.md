@@ -38,3 +38,29 @@ echo "$out/report.html"
 | replay.py 与 check_intervals.R | 每种条件前十个独立总体从种子复算，逐项比对，再导出各次补全供 R 由原始计数和群体残差重算 |
 
 方法依据与范围见[补全与推断](../../../../research-methods/docs/completion.md)及[主动查证](../../../../research-methods/docs/verification.md)。本地验收索引见[第二阶段第 17 批](../../../docs/plans/research-system-redesign.md#第-17-批统计方法的独立评价)。
+
+## 依赖结构的复核
+
+[固定设计](dependence.md)单列区间适用条件。先完成上面的名录核对和公开生成实验。开发环境中从应用根目录运行下式，`out` 指向包含 `estimate/dependent` 和 `frame.csv` 的实验目录。新输出目录与旧实验目录分开。
+
+```bash
+python -m scripts.experiments.sample_evaluation.dependence ../research-data "$out" "$new_output"
+```
+
+输出的 `members.json` 给出逐条纳入关系和排除原因，`estimates.csv` 与 `metrics.json` 保留所有场景的分母、不可估计数、宽度、精度和配对差。每场景的 NPZ 分开保留均值和各个区间的半宽，空区间为 NaN。重新执行时按原树和原坐标构造生成协方差，用[统计包的独立投影与得分计算](../../../../research-methods/docs/dependence.md)核对。已知生成分量只用于模型校准参照，不能将其作为实际研究的可用估计量。
+
+## 社会侧的遮盖、估计和资料核查
+
+[固定的三部分设计](society.md)规定候选、关系划分、生成机制、主指标和失败分母。在同一环境下，`out` 为上文已有的名录及逐次模拟目录，`rep` 为新的隔离输出目录。在应用根目录执行。原名录和早期试验原始轨迹分别用于冻结校验和历史复算，历史复算保留当时的选择规则。
+
+```bash
+python -m scripts.experiments.sample_evaluation.social_background ../research-data "$out" "$rep"
+python -m scripts.experiments.sample_evaluation.social_prediction "$rep"
+python -m scripts.experiments.sample_evaluation.social_estimation historical "$out" "$rep"
+python -m scripts.experiments.sample_evaluation.social_estimation "$rep" 5
+python -m scripts.experiments.sample_evaluation.source_value "$rep"
+```
+
+`catalogue.json` 和 `background.json` 保留测量含义、提名和排除理由、原记录及书目标识。`masked/` 含每折独立训练、剔除、留出成员和预测，重复划分时可以核对同一社会。`earlier.csv` 与 `estimates.csv` 分别使用旧轨迹与本次重新生成的总体。末尾参数为进程数。二者都须连同交付数、模拟标准误和区间覆盖率阅读。`source-trials.jsonl.gz` 逐题保留各策略共用的隐藏真值与潜在回答，`source-results.json` 同时给出成本、误差以及把答复误当确证时的错误。
+
+[覆盖范围对照](conditional_prediction.md)在主分析后另行提出。使用 `python -m scripts.experiments.sample_evaluation.conditional_prediction "$rep"` 在相同划分上比较按支持情况使用扩展分组或原基准的策略。`conditional/` 中的改善只说明这些遮盖任务下的预测表现。它不构成对未知记录、实际插补后估计或新的独立研究的保证。

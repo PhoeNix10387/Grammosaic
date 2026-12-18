@@ -8,7 +8,7 @@ from tests.fixtures.assistant.advice import driver
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 
 
-def test_long_assistant_request_queues_without_shortening_timeout(clients, monkeypatch):
+def test_immediate_background_does_not_require_a_time_estimate(clients, monkeypatch):
     from grammosaic.assistant.tools.dispatcher import ResearchTools
     from tests.fixtures.workspace import ManualExecutor, create
 
@@ -20,11 +20,11 @@ def test_long_assistant_request_queues_without_shortening_timeout(clients, monke
     tools = ResearchTools(service, config)
     ctx = tools.begin(client.get("/api/auth/me").json()["id"], rid)
     receipt = tools.call(ctx, "code.execute", {
-        "title": "Synthetic", "language": "python", "code": "print(1)", "timeout_seconds": 121,
+        "title": "Synthetic", "language": "python", "code": "print(1)", "background": True,
     })
     assert receipt.status == "ok", receipt.error
     run = receipt.data["value"]
-    assert (run["background"], run["timeout_seconds"], run["status"]) == (True, 121, "queued")
+    assert (run["background"], run["timeout_seconds"], run["status"]) == (True, None, "queued")
     assert len(queue.jobs) == 1
 
 

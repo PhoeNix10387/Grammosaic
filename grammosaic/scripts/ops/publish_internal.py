@@ -12,7 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -31,6 +31,7 @@ from scripts.ops.service_processes import (
     NAME,
     STOP_SECONDS,
     Services,
+    capture_previous_api,
     check_endpoints,
     process_environment,
 )
@@ -98,12 +99,25 @@ def frontend_environment(runtime_root, frontend_port=FRONTEND_PORT, backend_port
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--if-idle", action="store_true", help="Defer handover while research work is active")
-    parser.add_argument("--build-only", action="store_true", help="Save a complete release and recovery backup without switching or starting the service")
+    parser.add_argument(
+        "--build-only", action="store_true",
+        help="Save release software and a SQLite backup without switching or starting the service",
+    )
+    parser.add_argument(
+        "--recovery-target", type=Path,
+        help="Save a verified private workspace snapshot outside the installation while stopped",
+    )
     parser.add_argument("--verification-root", type=Path, help="Initialize a new isolated runtime for a verification build")
     parser.add_argument("--frontend-port", type=int, default=FRONTEND_PORT)
     parser.add_argument("--backend-port", type=int, default=BACKEND_PORT)
     args = parser.parse_args()
     config = ResourceConfig()
+    if args.recovery_target:
+        if args.build_only:
+            parser.error("A workspace snapshot requires a stopped handover, not --build-only")
+        if (args.recovery_target.exists() or args.recovery_target.is_symlink()
+                or args.recovery_target.resolve().is_relative_to(config.runtime_root.resolve())):
+            parser.error("Choose a new private recovery directory outside the runtime")
     ports = {args.frontend_port, args.backend_port}
     service_ports = {FRONTEND_PORT, BACKEND_PORT}
     if args.verification_root:
@@ -268,7 +282,8 @@ def publish(config, args, scratch, destination):
         f'export CODEX_HOME={shlex.quote(assistant_runtime["codex_home"])}\n'
         'if [[ "${1:-}" == "--check" ]]; then exec python -m scripts.ops.serve_workspace; fi\n'
         "exec python -m uvicorn scripts.ops.serve_workspace:create_published_app "
-        f"--factory --host 127.0.0.1 --port {args.backend_port} --workers {API_WORKERS}\n"
+        f"--factory --host 127.0.0.1 --port {args.backend_port} --workers {API_WORKERS} "
+        "--no-access-log\n"
     )
     frontend_env = frontend_environment(config.runtime_root, args.frontend_port, args.backend_port)
     frontend_launcher = release / "launch-frontend.sh"
@@ -381,6 +396,7 @@ def activate(release, destination, config, args, hashes, assistant_runtime):
     assistant_runtime.update(checks.pop("cli"))
     if checks["cuda_visible_devices"] != gpu:
         raise RuntimeError("Launcher changed the selected retrieval device")
+    last = {}
     if previous and (previous / "manifest.json").exists():
         last = json.loads((previous / "manifest.json").read_bytes()).get("service") or {}
         if last.get("cli_proxy_configured") and not checks["cli_proxy_configured"]:
@@ -395,15 +411,37 @@ def activate(release, destination, config, args, hashes, assistant_runtime):
 
     uploads = config.runtime_root / "uploads"
     # Avoid closing the write path while an existing research job needs its user.
-    if args.if_idle or existing.get(NAME) == "online":
+    online = existing.get(NAME) == "online"
+    drain_first = online and not last.get("write_barrier")
+    previous_api = None
+    if args.if_idle or online:
         require_idle(path, uploads)
+    if drain_first:
+        if not checks["cli_proxy_configured"] and services.proxy_configured():
+            raise RuntimeError("The service's configured CLI proxy is missing")
+        previous_api = capture_previous_api(previous, args.backend_port)
+        check_endpoints(
+            previous, args.frontend_port, args.backend_port, timeout=5,
+            active={name for name in existing if existing[name] == "online"},
+            previous_api=previous_api,
+        )
     prepared = scratch / destination.name
     temporary = scratch / definition.name
     temporary.write_text(next_definition)
     with (
         pause_writes(config.runtime_root, timeout=0 if args.if_idle else 15),
+        ExitStack() as switch,
         closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as watcher,
     ):
+        handover = replacing(
+            services, existing, previous, previous_definition, scratch, args,
+            previous_api=previous_api,
+        )
+        # A running version that cannot observe admission.lock must close its
+        # listener and finish accepted writes BEFORE taking the recovery point.
+        if drain_first:
+            undo = switch.enter_context(handover)
+        expected = dict.fromkeys(existing, "stopped") if drain_first else existing
         # A late background commit or external writer invalidates this recovery point.
         original = watcher.execute("PRAGMA data_version").fetchone()
 
@@ -411,26 +449,39 @@ def activate(release, destination, config, args, hashes, assistant_runtime):
             if watcher.execute("PRAGMA data_version").fetchone() != original:
                 raise SystemExit("Release deferred: database changed during handover")
 
-        if args.if_idle or existing.get(NAME) == "online":
+        if args.if_idle or online:
             require_idle(path, uploads)
         save_release(release, prepared, path, hashes, assistant_runtime, service=checks)
         unchanged()
-        if services.states() != existing:
+        if services.states() != expected:
             raise SystemExit("Release deferred: service state changed during backup")
-        with replacing(services, existing, previous, previous_definition, scratch, args):
+        if not drain_first:
+            undo = switch.enter_context(handover)
+        unchanged()
+        if previous:
+            from scripts.ops.run_directories import group_registered_runs
+
+            group_registered_runs(config.runtime_root, path, undo)
             unchanged()
-            prepared.rename(destination)
-            point_to(current, destination)
-            temporary.replace(definition)
-            initialize_schema(str(target_db.url))
-            for name in existing:
-                services.run("delete", name)
-            for name in APPS:
-                services.start(name)
-            check_endpoints(destination, args.frontend_port, args.backend_port)
-            if services.states() != {name: "online" for name in APPS}:
-                raise RuntimeError("Published processes did not remain online")
-            services.run("save")
+        prepared.rename(destination)
+        point_to(current, destination)
+        temporary.replace(definition)
+        initialize_schema(str(target_db.url))
+        if args.recovery_target:
+            from scripts.ops.restore_workspace import snapshot_runtime
+
+            snapshot_runtime(
+                config.runtime_root, args.recovery_target, database=path,
+                release=destination.name, foundation=checks["foundation"],
+            )
+        for name in existing:
+            services.run("delete", name)
+        for name in APPS:
+            services.start(name)
+        check_endpoints(destination, args.frontend_port, args.backend_port)
+        if services.states() != {name: "online" for name in APPS}:
+            raise RuntimeError("Published processes did not remain online")
+        services.run("save")
     print(
         f"Published frontend {args.frontend_port} and local API {args.backend_port}, "
         f"release {destination.name}, SQLite recovery verified"
@@ -448,14 +499,21 @@ def point_to(current, target):
 
 
 @contextmanager
-def replacing(services, existing, previous, previous_definition, scratch, args):
+def replacing(
+    services, existing, previous, previous_definition, scratch, args, *, previous_api=None,
+):
     current = services.root / "current-release"
     definition = services.definition
+    undo = ExitStack()
     try:
         services.stop(existing)
-        yield
+        if services.states() != dict.fromkeys(existing, "stopped"):
+            raise RuntimeError("Original processes did not stop")
+        yield undo
     except BaseException:
         services.remove()
+        # Restore original file locations before the old application can read them.
+        undo.close()
         if current.is_symlink() and current.resolve() != previous:
             if previous:
                 point_to(current, previous)
@@ -470,7 +528,10 @@ def replacing(services, existing, previous, previous_definition, scratch, args):
         services.restore(existing, scratch)
         active = {name for name, state in existing.items() if state == "online"}
         if active:
-            check_endpoints(previous, args.frontend_port, args.backend_port, active=active)
+            check_endpoints(
+                previous, args.frontend_port, args.backend_port, active=active,
+                previous_api=previous_api,
+            )
         raise
 
 

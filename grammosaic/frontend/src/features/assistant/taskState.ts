@@ -29,18 +29,22 @@ export function deliveredAnswerText(task: Task | undefined, events: Event[]): st
       && typeof data.text === "string" && data.text.trim()) return data.text;
 }
 
-/** Only name saved objects that can be opened while a turn is still working. */
+/** A task can stop after some of its products have become readable. */
 export function readableWorkLabel(task?: Task) {
-  if (!task || (task.status !== "running" && task.status !== "failed")) return;
+  if (!task || !["running", "failed", "interrupted", "stopped"].includes(task.status)) return;
   const counts = { "张图": 0, "张数表": 0, "份报告": 0, "项结果": 0 };
   for (const {target, artifact_category} of task.products ?? []) {
+    if (target.kind === "code" && !target.artifact_name) continue;
     if (target.kind === "visualization" || artifact_category === "figure") counts["张图"]++;
     else if (artifact_category === "table") counts["张数表"]++;
     else if (target.kind === "report") counts["份报告"]++;
     else if (artifact_category === "work") counts["项结果"]++;
   }
   const items = Object.entries(counts).filter(([,n]) => n).map(([unit,n]) => `${n} ${unit}`);
-  if (items.length) return items.join("、") + (task.status === "failed" ? "可查看，本轮未完成" : "可查看");
+  if (!items.length) return;
+  if (task.status === "stopped" || task.status === "interrupted")
+    return `本轮${labels[task.status]}，${items.join("、")}仍可查看`;
+  return items.join("、") + (task.status === "failed" ? "可查看，本轮未完成" : "可查看");
 }
 
 /** Final branch decisions take precedence; an empty answer does not erase saved discovery progress. */

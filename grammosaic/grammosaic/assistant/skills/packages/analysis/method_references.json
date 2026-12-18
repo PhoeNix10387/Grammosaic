@@ -1,5 +1,8 @@
 {
   "methods": [
+    "cluster-variance",
+    "multiway-clustering",
+    "spherical-exponential",
     "glm-link",
     "inla",
     "ordinal-logit",
@@ -15,6 +18,9 @@
     "predictive-mean-matching"
   ],
   "design": [
+    "cluster-variance",
+    "multiway-clustering",
+    "spherical-exponential",
     "glm-link",
     "inla",
     "phylogenetic-bm",

@@ -41,8 +41,12 @@ export async function request<T>(
     return decode(response);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    if (response.status === 401)
+    if (response.status === 401 && !path.startsWith("/auth/")) {
       window.dispatchEvent(new Event("session-expired"));
+      throw new ApiError(401, readsOnly
+        ? "会话已过期，请重新登录。"
+        : "会话已过期，请重新登录后核对操作结果。", body?.code);
+    }
     const gatewayError = [502, 503, 504].includes(response.status);
     const fallback = gatewayError
       ? readsOnly

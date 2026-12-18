@@ -54,6 +54,24 @@ def test_corrected_state_transmits_changed_records_removals_and_order():
     assert render(prompt, make(("b", "expert correction"), ("a", "unrelated"))) == []
 
 
+def test_compaction_reissues_the_current_selected_rows_and_decision_not_the_old_turn():
+    state = {
+        "current_request": {"task_id": "task"},
+        "requested_reads": [{"selection": {"members": 408}, "result_ref": "E12#/rows"}],
+        "selected_recommendation": {"text": "compare the two groups"},
+        "research_state": {"requirements": [{"id": "scope", "text": "six orders"}]},
+        "recent_conversation": [{"text": "obsolete denominator"}],
+    }
+    prompt = HostedPrompt({}, [], None, {}, EvidenceHandles())
+    render(prompt, state)
+    assert render(prompt, state) == []
+    prompt.state["compacted"] = True
+    delta = str(render(prompt, state))
+    assert "408" in delta and "E12#/rows" in delta and "two groups" in delta
+    assert "six orders" in delta and "obsolete denominator" not in delta
+    assert render(prompt, state) == []
+
+
 def test_hosted_web_directory_defers_unread_links_but_keeps_assigned_sources():
     prompt = HostedPrompt({}, [], SkillRegistry(), {}, EvidenceHandles())
     hit = {
@@ -79,6 +97,33 @@ def test_hosted_web_directory_defers_unread_links_but_keeps_assigned_sources():
     follow_frame = {"saved_evidence": []}
     follow._locate_evidence(follow_frame)
     assert follow_frame["source_recovery"] == frame["source_recovery"]
+
+
+def test_thread_skips_seen_receipts_but_not_new_locations_or_citation_scope():
+    handles = EvidenceHandles()
+    first = HostedPrompt({}, [], SkillRegistry(), {}, handles)
+    entry = {"result_ref": "E1", "tool": "code.execute", "status": "ok"}
+    first.extend([{"type": "function_call", "name": "code__execute",
+                   "call_id": "compute", "arguments": "{}"}])
+    first.append_output("compute", {**entry, "data": {"text": "the original contents"}})
+    first.messages("guidance", [], [entry])
+    assert "original contents" not in str(first.state)
+
+    follow = HostedPrompt({}, [], SkillRegistry(), first.state, handles)
+    location = {**entry, "result_ref": "E1#/data/table"}
+    host = {"tool": "variables.source", "result_ref": "E2"}
+    frame = {"saved_evidence": [entry, location, host]}
+    follow._locate_evidence(frame)
+    assert frame["saved_evidence"] == [location, host]
+    citation = {**entry, "available_for_writing": True, "reading": {"scope": "abstract_only"}}
+    frame = {"saved_evidence": [citation]}
+    follow._locate_evidence(frame)
+    assert frame["saved_evidence"][0]["reading"] == citation["reading"]
+    for state in ({}, {**first.state, "compacted": True}):
+        rebuilt = HostedPrompt({}, [], SkillRegistry(), state, EvidenceHandles())
+        frame = {"saved_evidence": [entry]}
+        rebuilt._locate_evidence(frame)
+        assert frame["saved_evidence"] == [entry]
 
 
 def test_compaction_reopens_sources_without_replaying_search_results():
@@ -169,7 +214,15 @@ def test_plain_delivery_keeps_suggestions_and_opens_only_the_selected_record():
     agent.interrupted_work = {"original_task": "a"}
     assert "interrupted_work_disposition" in _hosted_menu(agent)["finish"]["properties"]
     agent.apply(Decision(step={"kind": "tools", "names": ["finish.report"]}))
-    assert "LiteratureSynthesis" in _hosted_menu(agent)["finish"]["$defs"]
+    attached = _hosted_menu(agent)["finish"]
+    assert "LiteratureSynthesis" in attached["$defs"]
+    assert not {"direction", "activity_update"} & attached["properties"].keys()
+    agent.apply(Decision(step={"kind": "tools", "names": ["finish.activity", "finish.direction"]}))
+    combined = _hosted_menu(agent)["finish"]
+    assert {"report", "activity_update", "direction"} <= combined["properties"].keys()
+    agent.close_stage_contracts()
+    closed = _hosted_menu(agent)["finish"]["properties"]
+    assert not {"report", "activity_update", "direction"} & closed.keys()
 
 
 def test_script_table_and_full_inputs_share_the_same_executor_with_scoped_permissions():

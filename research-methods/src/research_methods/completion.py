@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import Any
 
+from .holdouts import Holdout
 from .imputation import Scalar, _category, _finite, _value, donor_sets
 from .method_references import method_references
 
@@ -175,8 +176,16 @@ class Population:
             event = self.levels[-1]
         if event is not None and _category(event) not in set(map(_category, self.levels)):
             raise ValueError("Use an original level for the sensitivity event")
+        split_keys = set()
+        if options.get("selection_design") is not None:
+            inner = Holdout.model_validate(options["selection_design"])
+            split_keys.update(inner.blocks + inner.within + inner.purge_links)
+            if split_keys & {self.target, "target", "predictors"}:
+                raise ValueError("Use grouping fields independent of the target")
+            split_keys -= {"unit_id", "area", "family"}
         inputs = [
             dict(
+                **{name: self.row(k)[name] for name in split_keys},
                 unit_id=k,
                 target=v,
                 family=self.row(k).get("family"),
@@ -225,6 +234,7 @@ class Population:
                     references=(
                         "hot-deck",
                         "bayesian-bootstrap",
+                        *(["blocked-validation"] if options.get("selection_design") else []),
                         *(["imputation-shift"] if shift else []),
                         *(["delta-adjustment"] if tilt else []),
                         *(

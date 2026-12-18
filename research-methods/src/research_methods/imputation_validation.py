@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from math import fsum, isfinite
 from statistics import mean
 
+from .holdouts import Holdout, link_membership
 from .imputation import (
     _GROUPS,
     Scalar,
@@ -182,15 +183,18 @@ def _score_fold(
     selection,
     selection_seed,
     required_predictors,
+    selection_design,
+    train_rows,
 ):
     model = fit_donor_model(
-        [_model_row(unit, predictor_kinds) for unit in train],
+        train_rows,
         target_kind=target_kind,
         predictor_kinds=predictor_kinds,
         donor_group=donor_group,
         selection=selection,
         selection_seed=selection_seed,
         required_predictors=required_predictors,
+        selection_design=selection_design,
     )
     kind = model.target_kind
     baseline = (
@@ -214,23 +218,36 @@ def _score_fold(
                 unsupported_reason=distribution["reason"],
             )
         )
-    return cases, [name for name, _ in model.predictor_kinds]
+    return cases, model.selection
 
 
-def _evaluate(units, group_key, *, within, seed, kind, model_options):
+def _evaluate(units, group_key, *, within, seed, kind, model_options, rows, links, unresolved):
     partitions, excluded = _split(units, group_key, within=within, seed=seed)
     event = model_options["event"]
     grouped = defaultdict(list)
     folds = []
     for group, partition, train, test in partitions:
-        cases, selected = _score_fold(train, test, selection_seed=seed, **model_options)
+        held_links = set().union(*(links[u.unit_id] for u in test))
+        purged = [u.unit_id for u in train if not held_links.isdisjoint(links[u.unit_id])]
+        if purged:
+            blocked = set(purged)
+            train = [u for u in train if u.unit_id not in blocked]
+        cases, audit = _score_fold(
+            train,
+            test,
+            selection_seed=seed,
+            train_rows=[rows[u.unit_id] for u in train],
+            **model_options,
+        )
         grouped[group].extend(cases)
         folds.append(
             {
                 "group": group,
                 "partition": partition,
                 "train_units": len(train),
-                "selected_predictors": selected,
+                "purged_unit_ids": purged,
+                "selected_predictors": audit["selected_predictors"],
+                "selection": audit,
                 "test_unit_ids": [unit.unit_id for unit in test],
                 **_summarize(cases, kind, event),
             }
@@ -239,7 +256,10 @@ def _evaluate(units, group_key, *, within, seed, kind, model_options):
     return {
         "group_key": group_key,
         "training_membership": "other_partition_same_group" if within else "other_groups",
-        "known_target_units": len(units),
+        "known_target_units": len(units) + len(unresolved),
+        "excluded_unknown_link_units": len(unresolved),
+        "unknown_links": unresolved,
+        "purged_training_appearances": sum(len(f["purged_unit_ids"]) for f in folds),
         "excluded_unknown_group_units": len(excluded),
         "excluded_unknown_group_unit_ids": excluded,
         "fold_count": len(folds),
@@ -262,10 +282,13 @@ def validate_imputation(
     seed: int = 0,
     selection: str = "prespecified",
     required_predictors=(),
+    purge_links=(),
+    selection_design: Holdout | None = None,
 ) -> dict:
     """Score held-out known targets using training-fold donor distributions."""
     if type(seed) is not int or seed < 0:
         raise ValueError("seed must be a nonnegative integer")
+    rows = tuple(rows)
     kind, predictors, units = _configuration(rows, target_kind, predictor_kinds, "family_area")
     if not isinstance(donor_group, str) or donor_group not in _GROUPS:
         raise ValueError("donor_group must be none, family, area or family_area")
@@ -278,10 +301,32 @@ def validate_imputation(
     ):
         raise ValueError("event must be a finite scalar category for a categorical target")
 
+    fields = list(dict.fromkeys(purge_links))
+    if isinstance(purge_links, str) or set(fields) & {
+        "target",
+        "unit_id",
+        "predictors",
+        "family",
+        "area",
+    }:
+        raise ValueError("Use separate link fields with lists of identifiers")
+    by_id = {r["unit_id"]: r for r in rows}
+    links, unresolved = {}, {}
+    for u in units:
+        if u.target is not None:
+            links[u.unit_id], missing = link_membership(by_id[u.unit_id], fields)
+            if missing:
+                unresolved[u.unit_id] = missing
+    if selection_design is not None:
+        selection_design = Holdout.model_validate(selection_design)
+        if selection != "training_ranked" or set(fields) - set(selection_design.purge_links):
+            raise ValueError("Inner selection must be training_ranked and respect all outer links")
+    elif selection == "training_ranked" and fields:
+        selection_design = Holdout(name="training", purge_links=fields, folds=3)
     observed = [
         _Unit(unit.unit_id, unit.target, unit.predictors, *unit.groups)
         for unit in units
-        if unit.target is not None
+        if unit.target is not None and unit.unit_id not in unresolved
     ]
     options = {
         "target_kind": target_kind,
@@ -290,6 +335,7 @@ def validate_imputation(
         "event": event,
         "selection": selection,
         "required_predictors": list(required_predictors),
+        "selection_design": selection_design,
     }
     return {
         "method": "masked_donor_imputation_validation_v1",
@@ -297,17 +343,26 @@ def validate_imputation(
         "predictor_kinds": options["predictor_kinds"],
         "donor_group": donor_group,
         "selection": selection,
-        "required_predictors": list(required_predictors),
+        "required_predictors": options["required_predictors"],
+        "purge_links": fields,
         "event": event,
         "seed": seed,
         "nominal_predictive_coverage": _PREDICTIVE_COVERAGE,
         "input_rows": len(units),
         "target_units": len(units),
-        "known_target_units": len(observed),
-        "missing_target_units": len(units) - len(observed),
+        "known_target_units": len(links),
+        "missing_target_units": len(units) - len(links),
         "protocols": {
             name: _evaluate(
-                observed, group_key, within=within, seed=seed, kind=kind, model_options=options
+                observed,
+                group_key,
+                within=within,
+                seed=seed,
+                kind=kind,
+                model_options=options,
+                rows=by_id,
+                links=links,
+                unresolved=unresolved,
             )
             for name, group_key, within in (
                 ("within_family", "family", True),

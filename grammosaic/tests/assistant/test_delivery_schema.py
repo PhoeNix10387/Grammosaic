@@ -166,8 +166,11 @@ def test_conversational_finish_supports_citations_and_explicit_full_contract_dis
         "workspace.read", "finish.report"
     ]
     assert agent.requirements.allowed_tools == ["workspace.read"]
-    assert native_finish() == full
+    assert "activity_update" not in native_finish()["properties"]
+    assert native_finish()["properties"]["report"] == full["properties"]["report"]
     assert open_names(["finish.report"]) == {"opened_tools": [], "already_available": ["finish.report"]}
+    assert open_names(["finish.activity"]) == {"opened_tools": ["finish.activity"]}
+    assert native_finish() == full
 
 
 @pytest.mark.parametrize(

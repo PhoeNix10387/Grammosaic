@@ -14,7 +14,7 @@ from grammosaic import assistant
 from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, bound_user_message
 from grammosaic.app.storage import CodeRunRow, EventRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.interjections import work_ended
-from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.errors import ConflictError, NotFoundError, diagnostic
 
 log = logging.getLogger(__name__)
 
@@ -197,8 +197,10 @@ def recover_notices(runtime):
     for owner, research_id, context in _pending_contexts(runtime):
         try:
             _deliver(runtime, owner, research_id, context, recovering=True)
-        except (ConflictError, NotFoundError):
-            log.warning("Could not restore delivery for research %s", research_id, exc_info=True)
+        except (ConflictError, NotFoundError) as error:
+            log.warning(
+                "Could not restore delivery for research %s (%s)", research_id, diagnostic(error)
+            )
 
 
 def _enqueue(runtime, owner, research_id, context, run_id=None):
@@ -208,9 +210,11 @@ def _enqueue(runtime, owner, research_id, context, run_id=None):
         future = runtime.turns.submit(
             research_id, _deliver, runtime, owner, research_id, dict(context), run_id
         )
-    except RuntimeError:
+    except RuntimeError as error:
         if not getattr(runtime, "closing", False):
-            log.exception("Cannot schedule background code delivery for research %s", research_id)
+            log.error(
+                "Cannot schedule background delivery for %s (%s)", research_id, diagnostic(error)
+            )
         return
 
     def finished(value):
@@ -218,8 +222,8 @@ def _enqueue(runtime, owner, research_id, context, run_id=None):
             return
         try:
             value.result()
-        except Exception:
-            log.exception("Background code continuation failed for research %s", research_id)
+        except Exception as error:
+            log.error("Background code delivery failed for %s (%s)", research_id, diagnostic(error))
 
     future.add_done_callback(finished)
 

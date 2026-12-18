@@ -150,3 +150,45 @@ it("counts repeated judgments once without merging unrelated passages", () => {
     "2 处待核对",
   );
 });
+
+it("separates changed weights from membership and links the two original rows after paging", async () => {
+  const source = detailed.matched![0];
+  const rate = (index: number, weight: string) => ({
+    index, weight, group: "focal" as const, value: "yes",
+  });
+  const paired: ReadingUpdate = {
+    ...update,
+    matched: [{
+      ...source,
+      after: { ...source.after, weighting: "每种语言等权" },
+      contributions: {
+        target: "有记录的配对", unit: "配对", shared: 40, keys: ["语言", "社会"],
+        before_table: ["first", "original.csv"], after_table: ["next", "reviewed.csv"],
+        delta: 0.031, parts: {
+          removed: 0, added: 0, observations_first: 0, observations_second: 0,
+          weights_first: 0.031, weights_second: 0.031, interaction: 0,
+        },
+        changes: Array.from({ length: 21 }, (_, i) => ({
+          keys: ["L" + i, "S" + i], changes: ["weight"],
+          before: rate(i, "1"), after: rate(39 - i, "0.5"),
+        })),
+      },
+    }],
+  };
+  check.mockResolvedValueOnce([update]).mockResolvedValueOnce([paired]);
+  render(view());
+  fireEvent.click(await screen.findByRole("button", { name: "对照两次结果" }));
+  expect(await screen.findByText(/共有 40 条记录，退出 0 条，加入 0 条/)).toBeTruthy();
+  expect(screen.getByText("+3.1 个百分点")).toBeTruthy();
+  const toggle = screen.getByText("核对成员和计算");
+  expect(toggle.closest("details")?.open).toBe(false);
+  fireEvent.click(toggle);
+  expect(screen.getByText(/两种顺序给出相同的贡献/)).toBeTruthy();
+  expect(screen.queryByText("L20 / S20")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  expect(screen.getByText("L20 / S20")).toBeTruthy();
+  expect(screen.getByText("原表第 21 条")).toBeTruthy();
+  expect(screen.getByText("新表第 20 条")).toBeTruthy();
+  expect(screen.queryByText("L0 / S0")).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+});

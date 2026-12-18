@@ -8,8 +8,10 @@ import {
   type ResearchQuestion,
 } from "../../shared/api/researchActions";
 import type { Study } from "../../shared/study";
+import { interruptedOriginal } from "./pairedReadings";
 import {
   useAssistantPhase,
+  LastConfirmation,
   AssistantOperationHistory,
   AssistantWebSources,
   interimActivityEvents,
@@ -165,7 +167,7 @@ function taskSummary(
 }
 
 export type ResearchWorkStatusProps = {
-  discussionVisible?: boolean;
+  visibleDiscussionId?: string;
   submitting?: boolean;
   connectionError?: string;
   onStopTask?: (task: Task) => void | Promise<unknown>;
@@ -183,7 +185,7 @@ export type ResearchWorkStatusProps = {
 
 /** Research-wide work summary with the original discussion and records on demand. */
 export function ResearchWorkStatus({
-  discussionVisible = false,
+  visibleDiscussionId,
   submitting = false,
   connectionError,
   onStopTask,
@@ -288,12 +290,17 @@ export function ResearchWorkStatus({
       (study.server.materials ?? []).map((item) => [item.id, item.name]),
     ),
   }, workUnknown);
-  const queuedQuestion =
-    foreground?.status === "running" &&
-    tasks.find(
-      (item) =>
-        item.origin === "user" && !item.worker && item.status === "queued",
-    );
+  const discussionVisible = !!task && visibleDiscussionId === task.id;
+  const queuedQuestions = foreground?.status === "running"
+    ? tasks.filter(item => item.research_id === foreground.research_id &&
+        item.origin === "user" && !item.worker && item.status === "queued")
+    : [];
+  const queuedQuestion = queuedQuestions[0];
+  const awaitingHandoff = foreground && queuedQuestions.some(
+    item => interruptedOriginal(item, [foreground]) === foreground,
+  );
+  const showQueue = queuedQuestion &&
+    (queuedQuestions.length > 1 || visibleDiscussionId !== queuedQuestion.id);
   const message = latestMessage(task, activity.events);
   const savedOnFailure = savedWorkOnFailure(task, activity.events);
   const taskFailure =
@@ -421,11 +428,13 @@ export function ResearchWorkStatus({
     : pendingSubmission
       ? "正在确认发送"
       : foreground
-        ? (!activePhase &&
+        ? (!activePhase && !phase?.quietSince &&
             !discussionVisible &&
             readableWorkLabel(foreground)) ||
           foregroundSummary
-        : taskWarning ||
+        : (!discussionVisible && !outcome && !activeBackground &&
+            task?.status === "interrupted" && readableWorkLabel(task)) ||
+          taskWarning ||
           (task?.result?.report_review_wait ? summary : undefined) ||
           activeBackground?.text ||
           summary;
@@ -433,7 +442,7 @@ export function ResearchWorkStatus({
     ? "unknown"
     : pendingSubmission
       ? "queued"
-      : foreground?.status === "running" && phase && !phase.active
+      : foreground?.status === "running" && phase && (!phase.active || phase.quietSince)
         ? "waiting"
         : (foreground?.status ??
           (outcome && !failedCalculation
@@ -587,6 +596,9 @@ export function ResearchWorkStatus({
   const mainSummary = (
     <>
       {primary}
+      {phase?.quietSince && !discussionVisible && (
+        <> <LastConfirmation at={phase.quietSince} /></>
+      )}
       {workUnknown && lastUpdatedAt && (
         <>
           {" "}
@@ -602,9 +614,11 @@ export function ResearchWorkStatus({
       )}
     </>
   );
+  const queuedLabel = queuedQuestions.length > 1 ? `另有 ${queuedQuestions.length} 条消息排队中`
+    : awaitingHandoff ? "追问已排队" : "下一条消息已排队";
   const extraStatus = [
     submitting && foreground ? "正在确认发送" : "",
-    queuedQuestion ? "你的消息已收到，等待接续" : "",
+    showQueue ? queuedLabel : "",
     pending.length ? `有 ${pending.length} 项待回答` : "",
     questionError ? "待答状态待确认" : "",
     secondaryWarning,
@@ -620,7 +634,7 @@ export function ResearchWorkStatus({
   const waitingHere = waitingForExpert && !activeBackground && pending.some(question =>
     question.origin.task_id === task?.id && question.origin.generation === task?.generation && question.blocking,
   );
-  const showSummary = workUnknown || pendingSubmission || !!queuedQuestion ||
+  const showSummary = workUnknown || pendingSubmission || !!showQueue ||
     (!waitingHere && !(discussionVisible && foreground?.status === "running"));
   const details = detailsOpen && (
     <div className="research-work-details-body">
@@ -877,9 +891,9 @@ export function ResearchWorkStatus({
         <span className="research-work-dot" aria-hidden="true" />
         {showSummary && (
           <span className="research-work-summary" role="status">
-            {queuedQuestion && discussionVisible && !workUnknown ? "你的消息已收到，等待接续" : <>
+            {showQueue && discussionVisible && !workUnknown ? queuedLabel : <>
               {mainSummary}
-              {queuedQuestion && "，你的消息已收到，等待接续"}
+              {showQueue && !workUnknown && `，${queuedLabel}`}
             </>}
           </span>
         )}
@@ -897,7 +911,7 @@ export function ResearchWorkStatus({
         {workUnknown && !lastUpdatedAt && (
           <span className="research-work-note">尚未收到状态</span>
         )}
-        {workTitle && !(foreground && discussionVisible) && (
+        {workTitle && !(foreground && (discussionVisible || awaitingHandoff || phase?.quietSince)) && (
           <span className="research-work-name" title={workTitle}>
             {workTitle}
           </span>
@@ -957,6 +971,7 @@ export function ResearchWorkStatus({
           <button
             type="button"
             title={stopTarget.worker ? "停止该子任务"
+              : queuedQuestion ? "停止当前任务，保留已保存的成果，排队的消息仍会处理"
               : stopTarget.status === "waiting_for_input" ? "结束这轮等待，已有成果仍可查看"
               : "停止当前讨论任务，保留已保存的成果"}
             disabled={stopDisabled || stop?.pending}
@@ -966,6 +981,8 @@ export function ResearchWorkStatus({
               ? "正在确认停止"
               : stopTarget.worker
                 ? "停止子任务"
+                : awaitingHandoff ? "停止原任务"
+                : queuedQuestion ? "停止当前任务"
                 : activeBackground && !foreground
                   ? "停止讨论"
                   : "停止"}

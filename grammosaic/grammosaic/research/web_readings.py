@@ -110,7 +110,7 @@ def web_excerpt(saved, pointer):
     if saved.get("tool") != "web.fetch":
         return None
     reading = public_document_reading(saved, pointer)
-    if not reading or reading["reading"]["scope"] != "page_read":
+    if not reading or reading["reading"]["scope"] not in {"page_read", "abstract_only"}:
         return None
     location = reading["reading"].get("location") or {}
     index = location.get("passage_index")

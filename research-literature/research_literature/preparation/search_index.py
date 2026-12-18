@@ -60,6 +60,7 @@ def _schema(db: sqlite3.Connection) -> None:
             section_json TEXT NOT NULL, text TEXT NOT NULL
         );
         CREATE INDEX passages_document ON passages(document_id);
+        CREATE INDEX passages_work ON passages(work_id);
         CREATE VIRTUAL TABLE fts_words USING fts5(
             text, content='passages', content_rowid='ordinal',
             tokenize='unicode61 remove_diacritics 2'

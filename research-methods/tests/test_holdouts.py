@@ -154,3 +154,43 @@ def test_similarity_is_computed_on_training_with_repeated_support():
     assert result["exact"]["minimum_recode_errors"] == 0
     assert result["near"]["minimum_recode_errors"] == 1
     assert result["name"]["repeated_rows"] == 0
+
+
+def test_multi_source_overlap_uses_any_shared_identifier_and_preserves_id_types():
+    frame = rows()[:10]
+    for r, s in zip(
+        frame,
+        (["x", 1, 1], '[1, "y"]', ["1"], ["z", "x"], [], None, "", "[]", [None, "x"], ["   "]),
+        strict=True,
+    ):
+        r.update(originals=s)
+    trial = split(frame, purge_links=["originals"])
+    assert trial.ineligible == {i: "unresolved_group:originals" for i in range(4, 10)}
+    parts = {p.test: p for p in trial.partitions}
+    assert parts[(0,)].train == (2,)
+    assert parts[(0,)].purged == (1, 3)
+    # Do not purge a training row connected only through another, already purged row.
+    assert parts[(1,)].train == (2, 3)
+    assert parts[(1,)].purged == (0,)
+    assert parts[(2,)].train == (0, 1, 3)
+    assert parts[(3,)].purged == (0,)
+    assert "originals" not in parts[(0,)].shared
+    masked = split(frame, purge_links=["originals"], within=["language"])
+    assert masked.ineligible[0] == "no_training_peer"
+    assert masked.ineligible[1] == "no_training_peer"
+
+
+def test_several_links_are_independent_axes_and_are_not_available_for_stratifying():
+    frame = rows()[:4]
+    for i, r in enumerate(frame):
+        r.update(book=[i // 2], fieldwork=[i % 2])
+    plan = split(frame, purge_links=["book", "fieldwork"])
+    assert all(p.train == (3 - p.test[0],) for p in plan.partitions)
+    for key in ("language", "id", "y"):
+        with pytest.raises(ValueError, match="separate"):
+            split(frame, purge_links=[key])
+    with pytest.raises(ValueError, match="Missing link column"):
+        split(frame, purge_links=["absent"])
+    for x in ("a,b", '"word"', {"key": 1}, [[2]], "[Infinity]"):
+        with pytest.raises(ValueError):
+            split([{**frame[0], "book": x}], purge_links=["book"])

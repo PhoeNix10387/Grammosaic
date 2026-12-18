@@ -34,9 +34,15 @@ def write_assessment(out, run, frame, plans):
     identities = [k for k in ("label", "society", "language", "object_key") if k in frame[0]]
     ordered = [*identities, task.target, *task.available[0], *task.audit, task.unit]
     for design in task.designs:
-        ordered.extend(design.blocks + design.within)
+        ordered.extend(design.blocks + design.within + design.purge_links)
     columns = dict.fromkeys(ordered)
-    safe = [{k: r.get(k) for k in columns} for r in frame]
+    safe = [
+        {
+            k: json.dumps(r[k], ensure_ascii=False) if isinstance(r.get(k), list) else r.get(k)
+            for k in columns
+        }
+        for r in frame
+    ]
     _csv(out / "assessment.members.csv", safe)
     _json(
         out / "assessment.design.json",

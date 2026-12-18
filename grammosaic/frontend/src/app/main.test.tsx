@@ -9,7 +9,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./main";
+import { SessionPaused } from "../shared/session";
 import { ApiError } from "../shared/api/client";
+import { BrowserDrafts } from "../shared/browserDrafts";
 
 const mocks = vi.hoisted(() => ({ request: vi.fn(), load: vi.fn() }));
 vi.mock("react-dom/client", () => ({
@@ -36,6 +38,9 @@ vi.mock("./Workspace", () => ({
   }) => (
     <div>
       Opened {study.id}
+      <SessionPaused.Consumer>
+        {(paused) => paused ? <span>Polling paused</span> : null}
+      </SessionPaused.Consumer>
       <button onClick={choose}>Choose research</button>
     </div>
   ),
@@ -50,18 +55,21 @@ vi.mock("./ResearchPicker", () => ({
     items,
     select,
     remove,
+    error,
   }: {
-    items: { id: string; available: boolean }[];
-    select: (item: { id: string; available: boolean }) => void;
-    remove: (item: { id: string; available: boolean }) => Promise<void>;
+    items: { id: string; available: boolean | null }[];
+    select: (item: { id: string; available: boolean | null }) => void;
+    remove: (item: { id: string; available: boolean | null }) => Promise<void>;
+    error?: string;
   }) => (
     <div>
       Research list
+      {error && <p role="alert">{error}</p>}
       {items.map((item) => (
         <div key={item.id}>
           <button
             key={item.id}
-            disabled={!item.available}
+            disabled={item.available === false}
             onClick={() => select(item)}
           >
             Open {item.id}
@@ -79,12 +87,13 @@ beforeEach(() => {
   mocks.request.mockReset();
   mocks.load.mockResolvedValue({});
   sessionStorage.clear();
+  localStorage.clear();
 });
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
 });
-function setup(available: boolean) {
+function setup(available: boolean | null) {
   const summary = {
     id: "saved",
     title: "Saved research",
@@ -133,7 +142,99 @@ it("loads full details when opening a list entry", async () => {
   await waitFor(() =>
     expect(sessionStorage.getItem("research:user")).toBe("saved"),
   );
-  expect(mocks.request).toHaveBeenCalledWith("/researches/saved");
+  expect(mocks.request).toHaveBeenCalledWith(
+    "/researches/saved", expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
+function removalEvent(id: string, owner = "user") {
+  window.dispatchEvent(new StorageEvent("storage", {
+    key: "grammosaic.drafts." + owner + ":deleted", newValue: id,
+  }));
+}
+
+it("closes a deleted study only for the correct owner and clears its report address", async () => {
+  setup(true);
+  sessionStorage.setItem("research:user", "saved");
+  render(<App />);
+  await screen.findByText("Opened saved");
+  window.history.replaceState(null, "", "#study=saved&report=r1&basis=0");
+  act(() => {
+    removalEvent("saved", "another");
+    removalEvent("sibling");
+  });
+  expect(screen.getByText("Opened saved")).toBeTruthy();
+  act(() => removalEvent("saved"));
+  expect(screen.queryByText("Opened saved")).toBeNull();
+  expect(screen.queryByText("Open saved")).toBeNull();
+  expect(screen.getByText("Research list")).toBeTruthy();
+  expect(sessionStorage.getItem("research:user")).toBeNull();
+  expect(window.location.hash).toBe("");
+});
+
+it("never reopens a removed research from a late successful read", async () => {
+  setup(true);
+  const read = mocks.request.getMockImplementation()!;
+  let finish!: (data: unknown) => void;
+  mocks.request.mockImplementation((path: string, init?: RequestInit) =>
+    path === "/researches/saved" ? new Promise(resolve => { finish = resolve; }) : read(path, init));
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Open saved" }));
+  act(() => removalEvent("saved"));
+  await act(async () => finish({ id: "saved", version: 1, view_version: 1 }));
+  expect(screen.queryByText("Opened saved")).toBeNull();
+  expect(screen.queryByText("Open saved")).toBeNull();
+  expect(sessionStorage.getItem("research:user")).toBeNull();
+});
+
+it("reconciles drafts left by an offline browser without discarding an unreadable study", async () => {
+  setup(false);
+  const book = new BrowserDrafts("user");
+  book.write("question", "saved", { prompt: "kept" });
+  book.write("question", "removed", { prompt: "deleted" });
+  book.write("creating", "", { id: "removed", create: { question: "old" } });
+  render(<App />);
+  await screen.findByText("Research list");
+  expect(book.read("question", "saved")).toEqual({prompt: "kept"});
+  expect(book.read("question", "removed")).toBeUndefined();
+  expect(book.read("creating")).toBeUndefined();
+});
+
+it("keeps the active-task explanation distinct from a version conflict", async () => {
+  setup(true);
+  const read = mocks.request.getMockImplementation()!;
+  mocks.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") throw new ApiError(409, "请先停止正在进行的任务。", "research_busy");
+    return read(path, init);
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Delete saved" }));
+  await screen.findByText("请先停止正在进行的任务。");
+  expect(screen.getByText("Open saved")).toBeTruthy();
+  expect(mocks.request.mock.calls.filter(([path]) => path === "/researches")).toHaveLength(1);
+});
+
+it("ignores an earlier directory response after a user has opened a study", async () => {
+  setup(true);
+  const read = mocks.request.getMockImplementation()!;
+  let finish!: (value: unknown[]) => void;
+  let started: AbortSignal | undefined;
+  mocks.request.mockImplementation((path: string, init?: RequestInit) => {
+    if (path === "/researches" && !started) {
+      started = init?.signal ?? undefined;
+      return new Promise((resolve) => { finish = resolve; });
+    }
+    return read(path, init);
+  });
+  render(<App />);
+  await waitFor(() => expect(started).toBeDefined());
+  fireEvent.click(screen.getByRole("button", {name: "打开或新建研究"}));
+  fireEvent.click(await screen.findByRole("button", {name: "Open saved"}));
+  await screen.findByText("Opened saved");
+  expect(started?.aborted).toBe(true);
+  await act(async () => finish([{ id: "outdated", available: true }]));
+  expect(screen.queryByText("Research list")).toBeNull();
+  expect(screen.getByText("Opened saved")).toBeTruthy();
 });
 
 for (const outcome of [
@@ -272,7 +373,10 @@ it("does not leave an expired-session alert on the current study after reauthent
     throw new ApiError(401, "Authentication required");
   });
   fireEvent.click(screen.getByRole("button", { name: "Choose research" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Auth" }));
+  const auth = await screen.findByRole("button", { name: "Auth" });
+  expect(screen.getByText("Polling paused")).toBeTruthy();
+  fireEvent.click(auth);
+  expect(screen.queryByText("Polling paused")).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByText("Opened saved")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Choose research" }));
@@ -302,4 +406,63 @@ it("preserves authorization errors during deletion reconciliation", async () => 
   expect(
     mocks.request.mock.calls.filter(([path]) => path === "/researches"),
   ).toHaveLength(2);
+});
+
+it("never auto-opens an unconfirmed study and allows the owner to retry", async () => {
+  setup(null);
+  sessionStorage.setItem("research:user", "saved");
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Open saved" });
+  expect(mocks.request.mock.calls.map(([path]) => path)).not.toContain("/researches/saved");
+  fireEvent.click(button);
+  await screen.findByText("Opened saved");
+});
+
+it.each([true, false])("refreshes a changed study when opening it (automatic %s)", async (automatic) => {
+  setup(true);
+  if (automatic) sessionStorage.setItem("research:user", "saved");
+  const read = mocks.request.getMockImplementation()!;
+  let changed = false;
+  mocks.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === "/researches/saved") {
+      changed = true;
+      throw new ApiError(409, "保存内容无法打开", "research_unreadable");
+    }
+    if (changed && path === "/researches") return [
+      { id: "saved", version: 2, available: false }, { id: "other", available: true },
+    ];
+    return read(path, init);
+  });
+  render(<App />);
+  if (!automatic) fireEvent.click(await screen.findByRole("button", { name: "Open saved" }));
+  await screen.findByText("保存内容无法打开");
+  expect(screen.getByRole("button", {name: "Open saved"}).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", {name: "Open other"}).hasAttribute("disabled")).toBe(false);
+});
+
+it("does not strand a study when the detail request is interrupted", async () => {
+  setup(true);
+  sessionStorage.setItem("research:user", "saved");
+  const read = mocks.request.getMockImplementation()!;
+  let attempt = 0;
+  mocks.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === "/researches/saved" && ++attempt === 1)
+      throw new ApiError(503, "暂时无法读取研究", "research_read_interrupted");
+    return read(path, init);
+  });
+  render(<App />);
+  await screen.findByText("暂时无法读取研究");
+  fireEvent.click(screen.getByRole("button", { name: "Open saved" }));
+  await screen.findByText("Opened saved");
+  expect(attempt).toBe(2);
+});
+
+it("retries the essential workbench data after the first load was interrupted", async () => {
+  setup(true);
+  mocks.load.mockRejectedValueOnce(new Error("材料读取中断"));
+  render(<App />);
+  await screen.findByText("材料读取中断");
+  fireEvent.click(screen.getByRole("button", { name: "打开或新建研究" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open saved" }));
+  await screen.findByText("Opened saved");
 });

@@ -1,13 +1,16 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { SessionPaused } from "../../shared/session";
 import { request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
 
 type Status = components["schemas"]["RetrievalStatus"];
 
 export function RetrievalStatus() {
+  const paused = useContext(SessionPaused);
   const [status, setStatus] = useState<Status>();
   const [error, setError] = useState("");
   useEffect(() => {
+    if (paused) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -30,7 +33,7 @@ export function RetrievalStatus() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, []);
+  }, [paused]);
   if (!error && (!status || status.state === "ready")) return null;
   return (
     <div

@@ -74,6 +74,11 @@ class PredictionStudy(BaseModel):
         axes = set(self.audit)
         for design in self.designs:
             axes.update(design.blocks + design.within)
+        links = {k for design in self.designs for k in design.purge_links}
+        if links & (axes | candidates | {self.target, self.unit}):
+            raise ValueError(
+                "Holdout link fields are host-only. Keep them separate from model inputs."
+            )
         if axes & (self.available[1].keys() | {self.target}):
             raise ValueError(
                 "Use grouping fields independent of the outcome and excluded nominations."

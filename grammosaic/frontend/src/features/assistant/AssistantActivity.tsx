@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { SessionPaused } from "../../shared/session";
 import { request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
 import { ResearchMarkdown } from "./ResearchMarkdown";
@@ -33,6 +34,7 @@ export function useAssistantEvents(
   task?: Task,
   enabled = true,
 ): AssistantEventState {
+  const paused = useContext(SessionPaused);
   const key = JSON.stringify([research, task?.id, task?.generation]);
   const scope = JSON.stringify([research, task?.id]);
   const [attempt, setAttempt] = useState(0);
@@ -60,7 +62,7 @@ export function useAssistantEvents(
     Number.isInteger(value.generation) &&
     value.generation! <= task.generation;
   useEffect(() => {
-    if (!task || !enabled) return;
+    if (!task || !enabled || paused) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const previousRead =
@@ -78,12 +80,14 @@ export function useAssistantEvents(
         ? 0
         : previous.reduce((max, event) => Math.max(max, event.id), 0);
     function publish(error: boolean) {
-      if (!error) lastUpdatedAt = new Date().toISOString();
+      // A successful empty poll confirms the connection, not new research work.
+      const saved = [...events.values()].sort((a, b) => a.id - b.id);
+      if (!error) lastUpdatedAt = saved.at(-1)?.at ?? lastUpdatedAt;
       const value = {
         key,
         scope,
         generation: task?.generation,
-        events: [...events.values()].sort((a, b) => a.id - b.id),
+        events: saved,
         lastUpdatedAt,
       };
       received.current = value;
@@ -95,7 +99,7 @@ export function useAssistantEvents(
         do {
           next = await request<Event[]>(
             `/researches/${encodeURIComponent(research)}/tasks/${encodeURIComponent(task!.id)}/events?after=${cursor}`,
-            { signal: controller.signal },
+            { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]) },
           );
           if (controller.signal.aborted) return;
           const previous = cursor;
@@ -125,7 +129,7 @@ export function useAssistantEvents(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [key, task?.status, attempt, enabled]);
+  }, [key, task?.status, attempt, enabled, paused]);
   return {
     ...(history?.key === key || retiredHistory(history)
       ? history!
@@ -388,6 +392,7 @@ type Operation = {
   quiet: boolean;
   count: number;
   questionKey?: string;
+  webAttempt?: string;
 };
 function operations(events: Event[], names: ActivityNames, live: boolean) {
   const result: Operation[] = [];
@@ -402,6 +407,7 @@ function operations(events: Event[], names: ActivityNames, live: boolean) {
         generation: event.generation,
         ...toolLabel(event, names),
         questionKey,
+        webAttempt: typeof event.data.web_attempt === "string" ? event.data.web_attempt : undefined,
         at: event.at,
         state: "running",
         count: 1,
@@ -414,6 +420,7 @@ function operations(events: Event[], names: ActivityNames, live: boolean) {
           (item) =>
             item.tool === tool &&
             item.generation === event.generation &&
+            item.webAttempt === event.data.web_attempt &&
             item.state === "running",
         );
       const item = operation ?? {
@@ -470,12 +477,17 @@ function timestamp(at?: string) {
   return (
     <time dateTime={at} title={new Date(at).toLocaleString()}>
       {new Date(at).toLocaleTimeString([], {
+        hourCycle: "h23",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
       })}
     </time>
   );
+}
+
+export function LastConfirmation({ at }: { at: string }) {
+  return <span className="assistant-confirmation">上次确认 {timestamp(at)}</span>;
 }
 function operationState(item: Operation) {
   if (item.state === "failed") return "失败";
@@ -562,6 +574,7 @@ const webScopes: Record<string, string> = {
   search_snippet: "搜索摘录",
   citation_only: "仅有链接",
   title_only: "仅返回标题",
+  abstract_only: "仅返回摘要",
   page_read: "已保存网页片段",
   returned_page_text: "已返回网页正文",
 };
@@ -605,12 +618,14 @@ export function AssistantWebSources({ events, completed, failuresOnly }: {
   const textCount = scopedFetches.filter((source) => source.scope === "returned_page_text").length;
   const leads = new Set(sources.filter(s => s.scope === "search_snippet" || s.scope === "citation_only").map(s => s.url));
   const titleCount = scopedFetches.filter((source) => source.scope === "title_only").length;
+  const abstractCount = scopedFetches.filter((source) => source.scope === "abstract_only").length;
   const unavailableCount = fetches.filter((event) =>
     event.data.status === "error" || event.data.error,
   ).length;
   const summary = [
     leads.size && `发现 ${leads.size} 个网页线索`,
     textCount && `获取正文 ${textCount} 次`,
+    abstractCount && `仅返回摘要 ${abstractCount} 次`,
     titleCount && `仅返回标题 ${titleCount} 次`,
     unavailableCount && `未取回网页 ${unavailableCount} 次`,
   ].filter(Boolean).join("，");
@@ -655,24 +670,35 @@ const phaseEvents = new Set([
   "stopped",
 ]);
 
-/** Polling replaces the event array, but a receipt without a newer event is
- * still the same wait. Time alone is never evidence of a failure or retry. */
+/** Use the saved event time across reloads, tab switches and polling. A quiet
+ * period changes the reading advice, never the result or the execution state. */
 export function useAssistantPhase(
   task: Task | undefined, events: Event[], names: ActivityNames, unavailable: boolean,
 ) {
   const phase = task && assistantPhase(task, events, names);
-  const receipt = phase && "onLongWait" in phase && !unavailable
-    ? JSON.stringify([task?.id, task?.generation, phase.event.id])
+  const event = phase?.event;
+  const since = !unavailable && phase?.active && task?.status !== "stopping"
+    ? event?.at ?? (task?.status === "queued" ? task.updated_at ?? task.created_at : undefined)
     : undefined;
+  const receipt = since && JSON.stringify([task?.id, task?.generation, event?.id, since]);
   const [waiting, setWaiting] = useState<string>();
   useEffect(() => {
-    if (!receipt) return;
-    const timer = setTimeout(() => setWaiting(receipt), 60_000);
+    if (!receipt || !since) return;
+    const elapsed = Date.now() - Date.parse(since);
+    if (!Number.isFinite(elapsed)) return;
+    if (elapsed >= 60_000) {
+      setWaiting(receipt);
+      return;
+    }
+    const timer = setTimeout(() => setWaiting(receipt), 60_000 - Math.max(0, elapsed));
     return () => clearTimeout(timer);
-  }, [receipt]);
-  return receipt && waiting === receipt && phase && "onLongWait" in phase
-    ? { ...phase, label: phase.onLongWait }
-    : phase;
+  }, [receipt, since]);
+  const quietSince = receipt && waiting === receipt ? since : undefined;
+  return phase && {
+    ...phase,
+    label: quietSince && "onLongWait" in phase ? phase.onLongWait : phase.label,
+    quietSince,
+  };
 }
 
 export function assistantPhase(task: Task, events: Event[], names: ActivityNames = {}) {
@@ -687,8 +713,8 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
         ? "等待补充回答"
         : undefined;
   const current = {
-    label: task.status === "queued" && task.interrupted_work
-      ? "已收到，当前这一步保存后先回答你"
+    label: task.status === "queued" && task.origin === "user"
+      ? "已收到请求，正在排队"
       : task.status === "succeeded" && waiting ? waiting : labels[task.status],
     event,
     active: pollingStatuses.has(task.status),
@@ -751,11 +777,20 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
           : event.data.code === "provider_overloaded" ? "模型服务繁忙"
           : event.data.code === "provider_connection" ? "模型连接中断"
           : "模型请求暂遇问题";
-        return label(`${reason}，正在自动重试`);
+        return {
+          ...label(`${reason}，正在自动重试`),
+          onLongWait: `${reason}，尚未恢复响应`,
+        };
       }
-      if (event.data.state === "resumed") return label("助手已恢复响应");
+      if (event.data.state === "resumed") return {
+        ...label("助手已恢复响应"), onLongWait: "助手恢复响应后，暂时没有新进展",
+      };
+      if (event.data.state === "responding") return {
+        ...label(confirmed ? `${confirmed}，助手正在处理` : "助手正在处理本轮问题"),
+        onLongWait: confirmed ? `${confirmed}，暂时没有新进展` : "暂时没有新进展",
+      };
       if (event.data.state === "accepted") {
-        const wait = "已等待超过一分钟，助手尚未回复";
+        const wait = "助手已接收，暂时没有新进展";
         return {
           ...label(preparing ?? "助手正在工作"),
           onLongWait: confirmed ? `${confirmed}。${wait}` : wait,
@@ -763,12 +798,16 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
       }
       return label(preparing ?? "助手正在工作");
     case "model_started":
-      return label(preparing ?? (event.data.source === "surrogate" ? "正在连接助手" : "助手正在工作"));
+      return label(event.data.source === "surrogate"
+        ? confirmed ? `${confirmed}，正在连接助手` : "正在连接助手"
+        : preparing ?? "助手正在工作");
     case "model_completed":
       if (Array.isArray(event.data.web_sources) && event.data.web_sources.length > 0)
         return label("已记录网页线索");
       return label(confirmed ?? "助手正在工作");
     case "model_failed":
+      if (event.data.outcome === "unknown")
+        return label("尚未收到完整答复，正在核对任务状态", false);
       return label("模型请求失败，正在确认任务状态", false);
     case "tool_started":
       return label(toolLabel(event, names, task).label);
@@ -782,6 +821,7 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
         return label("执行未完成，正在处理反馈", false);
       if (event.data.tool === "web.fetch" && Array.isArray(event.data.web_sources)) {
         const scope = record(event.data.web_sources[0]).scope;
+        if (scope === "abstract_only") return label("网页仅返回摘要");
         return label(
           scope === "title_only"
             ? "网页仅返回标题"
@@ -951,6 +991,9 @@ export function AssistantActivity({
   onRefreshStatus,
   onRetryTask,
   retryTaskDisabled,
+  onStop,
+  stopDisabled,
+  waitingOnOriginal,
 }: {
   task: Task;
   events: Event[];
@@ -961,6 +1004,9 @@ export function AssistantActivity({
   onRefreshStatus?: () => void;
   onRetryTask?: () => Promise<unknown>;
   retryTaskDisabled?: boolean;
+  onStop?: () => void;
+  stopDisabled?: boolean;
+  waitingOnOriginal?: boolean;
   managed?: boolean;
 }) {
   const transportError = error || !!connectionError;
@@ -969,10 +1015,12 @@ export function AssistantActivity({
     event => event.generation === task.generation && event.kind === "work_intent",
   )?.data.text;
   const terminal = terminalStatuses.has(task.status);
-  const live = phase.active && !transportError;
-  const phaseLabel = task.status === "failed"
-    ? readableWorkLabel(task) ?? "本轮任务失败"
-    : phase.label;
+  const live = phase.active && !transportError && !phase.quietSince;
+  const phaseLabel = waitingOnOriginal
+    ? "追问已排队，等助手处理完当前这一步"
+    : terminal
+      ? readableWorkLabel(task) ?? (task.status === "failed" ? "本轮任务失败" : phase.label)
+      : phase.label;
   const items = managed ? [] : operations(currentStageEvents(events), names, phase.active);
   // The audit trail keeps both attempts. Only unresolved questions belong in the status.
   const savedQuestions = new Set<string>();
@@ -1002,8 +1050,20 @@ export function AssistantActivity({
         <strong>
           {transportError && !terminal ? `上次确认的状态：${phaseLabel}` : phaseLabel}
         </strong>
-        {!managed && timestamp(phase.event?.at)}
+        {!managed && !phase.quietSince && timestamp(phase.event?.at)}
       </div>
+      {!transportError && (phase.quietSince || (task.status === "queued" && onStop)) && (
+        <p className="assistant-wait-note">
+          {phase.quietSince && <LastConfirmation at={phase.quietSince} />}
+          {onStop && (
+            <button type="button" className="text-button" disabled={stopDisabled}
+              title={task.status === "queued" ? "只取消这条消息，不影响正在进行的任务" : "停止当前任务，保留已保存的成果"}
+              onClick={onStop}>
+              {waitingOnOriginal ? "停止这条追问" : task.status === "queued" ? "取消排队" : "停止本轮"}
+            </button>
+          )}
+        </p>
+      )}
       {terminal && task.error && (
         <p className="assistant-activity-error" role="alert">{task.error}</p>
       )}

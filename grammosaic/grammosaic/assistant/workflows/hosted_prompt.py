@@ -63,7 +63,8 @@ def _after_compaction(previous, frame):
     """Refresh current science and exact readers, keeping removals visible in the delta."""
     previous = dict(previous)
     for field in (
-        "current_request", "previous_subject", "references", "object_readings", "inquiry",
+        "current_request", "previous_subject", "references", "requested_reads", "object_readings",
+        "selected_recommendation", "current_measurements", "inquiry",
         "research_memory", "memory_reader", "memory_refresh_note", "history_reader", "on_demand",
         "source_recovery", "saved_evidence", "evidence_scopes", "source_access",
         "current_work", "completed_code_runs", "completed_work", "delegated_request", "delegation",
@@ -84,7 +85,9 @@ class HostedPrompt(ResearchPrompt):
         self.exchanges = []
         self.state = state
         self.question_sent = False
-        self.seen_refs = set()
+        # Only receipts delivered to this exact thread are already available.
+        # The address book also contains host-only and historical locations.
+        self.seen_refs = set() if state.get("compacted") else set(state.get("seen_refs", ()))
         self.shared_replies = set()
         self.handles = handles
         self.has_sources = state.get("has_sources", False)
@@ -173,6 +176,8 @@ class HostedPrompt(ResearchPrompt):
             })
         self.question_sent = True
         self.state = {"guidance": _digest(guidance), "frame": snapshot}
+        if self.seen_refs:
+            self.state["seen_refs"] = sorted(self.seen_refs)
         if self.has_sources:
             self.state["has_sources"] = True
         for item in self.exchanges:
@@ -294,6 +299,8 @@ class HostedConversation(ModelExchange):
             # The next decision rebuilds these fields from the *then current*
             # projection, not a copy of today's claims or yesterday's selection.
             self.surface.state["compacted"] = True
+            self.surface.state.pop("seen_refs", None)
+            self.surface.seen_refs.clear()
         self.save_state({**self.surface.state, "addresses": self.handles.thread_addresses()})
         return result
 

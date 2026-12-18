@@ -808,6 +808,7 @@ Path("outputs/scores.csv").write_text("case,delta\nall,3\none,2\ntwo,1\n")
 save_results("outputs/compare.science.json",title="Score differences",
     items=[dict(key=name, kind="score", label=label, target=name, scope=scope,
                 contrast="增加世系类型后减去基线", method="逐例留出预测",
+                focal="新增预测项", reference="只有截距", weighting="每个观察单位一次",
                 source=dict(file="scores.csv",rows=[i]), fields=dict(point="delta"),
                 diagnostics=([dict(affects="prediction", message="第二个对象的预测不可靠")] if i!=1 else []))
            for i,(name,label,scope) in enumerate([("all","预测总分差","同一批两种语言"),
@@ -838,6 +839,10 @@ save_results("outputs/compare.science.json",title="Score differences",
     assert expected[0]["values"] == {"point": "3"}
     assert expected[0]["semantics"]["contrast"] == "增加世系类型后减去基线"
     assert expected[0]["context"]["target"]["pointer"] == "/items/0"
+    assert expected[0]["semantics"]["weighting"] == "每个观察单位一次"
+    assert expected[0]["semantics"]["reference"] == "只有截距"
+    assert expected[0]["context"]["original"]["row_indices"] == [0]
+    assert len(expected[0]["context"]["original"]["sha256"]) == 64
     assert expected[0]["context"]["diagnostics"][0]["affects"] == "prediction"
     memory = call(tools, ctx, "research.memory").data["value"]["entries"]
     assert next(r for r in memory if r["id"] == saved["id"])["quantity_readings"] == expected

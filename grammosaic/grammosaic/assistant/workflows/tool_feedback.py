@@ -192,7 +192,10 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
         return None
     original = original if original is not None else result_lookup(root)
     name = original["tool"]
-    if name in {"code.artifact", "research.record.read", "research.record.save"}:
+    if name in {
+        "code.artifact", "research.record.read", "research.record.save",
+        "exploration.sample", "workspace.reference", "data.connections",
+    }:
         from grammosaic.research.quantity_readings import cited_quantities
 
         readings = cited_quantities(reference, original, pointer)

@@ -1,8 +1,11 @@
-"""Delete one owned research inside its caller’s operation transaction."""
+"""Create and revoke study identities inside their caller's operation transaction."""
 
+import json
 from datetime import UTC, datetime
+from uuid import UUID, uuid5
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.orm import load_only
 
 from grammosaic.app.storage import (
     ActivitySourceRow,
@@ -13,6 +16,7 @@ from grammosaic.app.storage import (
     InquiryRevisionRow,
     JudgmentChangeRow,
     MemoryRow,
+    PrivacyDomain,
     ProposalRecord,
     ReceiptRecord,
     ReductionRow,
@@ -20,21 +24,37 @@ from grammosaic.app.storage import (
     ResearchActionRow,
     ResearchActivityRow,
     ResearchDeletion,
+    ResearchRecord,
     RevisionRecord,
     TaskRow,
     TransformRow,
     VisualizationRow,
 )
-from grammosaic.errors import ConflictError
+from grammosaic.errors import ConflictError, DeletedCreationError, ResearchBusyError
+
+
+def creation_identity(session, owner, operation_id):
+    """A late retry must still identify a study after erasure of its original receipt."""
+    installation = session.scalars(select(PrivacyDomain.id)).one()
+    identity = str(uuid5(UUID(installation), json.dumps([owner, operation_id])))
+    if session.get(ResearchDeletion, identity) is not None:
+        raise DeletedCreationError
+    return identity
+
+
+def deletion_records():
+    """Ownership and the optimistic version suffice even if a stored body is unreadable."""
+    return select(ResearchRecord).options(
+        load_only(ResearchRecord.id, ResearchRecord.owner_id, ResearchRecord.version)
+    )
 
 
 def delete_research(s, owner, record, body):
-    if body["expected_version"] != record.version:
-        raise ConflictError("Research version changed")
-    active_tasks = {"queued", "running", "waiting_for_input", "stopping"}
+    from grammosaic.assistant.tasks.store import ACTIVE
+
     if s.scalar(
         select(TaskRow.id)
-        .where(TaskRow.research_id == record.id, TaskRow.status.in_(active_tasks))
+        .where(TaskRow.research_id == record.id, TaskRow.status.in_(ACTIVE))
         .limit(1)
     ) or s.scalar(
         select(CodeRunRow.id)
@@ -44,7 +64,9 @@ def delete_research(s, owner, record, body):
         )
         .limit(1)
     ):
-        raise ConflictError("先停止此研究正在运行的助手任务或分析，再删除研究。")
+        raise ResearchBusyError
+    if body["expected_version"] != record.version:
+        raise ConflictError("研究已发生变化，请核对后再删除。")
 
     identity = record.id
     s.add(ResearchDeletion(research_id=identity, deleted_at=datetime.now(UTC).isoformat()))

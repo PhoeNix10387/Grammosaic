@@ -4,6 +4,7 @@
 
 Use `code.execute` with explicit original input files. The independent `research_methods` library is an optional implementation path; suitable external libraries or direct code are also legitimate. When using the shared implementation, import its public interface rather than application services or private adapters. Select the operation from the scientific question before choosing an implementation. Available entry points include:
 
+- `research_methods.dependence.inference.ClusterDesign` for concentration and one- or two-way clustered scores. `completion_analysis.analyze` can take two crossed cluster columns. `variance_projection` in the inference module checks fixed means and contrasts under supplied group, branch and spatial variances; it does not fit them. Read analysis/design for the scientific choice.
 - `research_methods.descriptive.weighted_distribution` and `weighted_contingency` for explicit weighted observations.
 - `research_methods.transforms.numerical_value`, `formula`, and `composite_value` for fixed transformations; `research_methods.reduction.fit_reduction_values` and `project_reduction_values` for PCA/MCA/FAMD and projection using saved parameters.
 - `research_methods.predictive.check_replications` for a scalar statistic on observed and replicated outcomes; `source(Sys.getenv("RESEARCH_VALIDATION_R"))` exposes `psis_loo` for actual pointwise joint-draw log likelihoods. Read `analysis/diagnostics` for input meaning.

@@ -220,7 +220,6 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         self.discussion_objects = set()
         self._opened_controls = set()
         self._execution_profile = None
-        self._activity_delivery = False
         self._writing_links = {}
         self._writing_literature = []
         self.requirements = requirements or TaskRequirements()
@@ -402,9 +401,11 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         definitions = report.pop("$defs", {})
         parameters.setdefault("$defs", {}).update(definitions)
         parameters["properties"]["report"] = {"anyOf": [report, {"type": "null"}]}
-        if self.brief_delivery:
-            if not self._activity_delivery:
-                parameters["properties"].pop("activity_update")
+        # A cited attachment, a research decision and an activity are independent.
+        # An explicit selection opens only that part of the delivery contract.
+        if self.brief_delivery and "finish.activity" not in self._opened_controls:
+            parameters["properties"].pop("activity_update")
+        if self.brief_delivery and "finish.report" not in self._opened_controls:
             # A local answer can cite evidence directly. Keep specialized structured
             # attachments discoverable without making every reader carry their forms.
             report["properties"] = {
@@ -455,16 +456,17 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             )
         elif hosted and self.brief_delivery:
             if "finish.direction" not in controls and "workspace__inquiry__save" not in dispatch:
-                parameters["properties"].pop("report")
+                if "finish.report" not in controls:
+                    parameters["properties"].pop("report")
                 if parameters["properties"].pop("direction", None):
                     description += (
                         " To open or revise a question, link an analysis or keep cited findings, "
                         "open finish.direction with tools alongside your reads."
                     )
-            description += (
-                " Use tools for finish.report (structured attachments) or "
-                "finish.activity (activity update)."
-            )
+            if "finish.report" not in controls:
+                description += " Open finish.report only for structured attachments."
+            if "finish.activity" not in controls:
+                description += " Open finish.activity to update an activity."
         add("finish", parameters, {"kind": "finish"}, description)
         if not self.requirements.background_delivery and getattr(self.ctx, "_discovery_batches", None):
             from grammosaic.assistant.variables.batch import screening_schema
@@ -758,18 +760,12 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 receipt.update(
                     unavailable_tools=opened["unavailable_tools"], diagnostic=opened["diagnostic"]
                 )
-            if "finish.activity" in controls:
-                if self._activity_delivery or not self.brief_delivery:
-                    available.add("finish.activity")
+            for control in sorted(controls):
+                if not self.brief_delivery or control in self._opened_controls:
+                    available.add(control)
                 else:
-                    receipt["opened_tools"].append("finish.activity")
-                self._activity_delivery = True
-            if "finish.report" in controls:
-                if self.brief_delivery:
-                    receipt["opened_tools"].append("finish.report")
-                else:
-                    available.add("finish.report")
-                self.brief_delivery = False
+                    receipt["opened_tools"].append(control)
+                    self._opened_controls.add(control)
             if available:
                 receipt["already_available"] = sorted(available)
             return receipt
@@ -2117,7 +2113,6 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     }
                 if stage_boundary:
                     self.close_stage_contracts()
-                    self._activity_delivery = False
                     self.brief_delivery = (
                         ordinary_turn(surface.frame) and not self.current_delegation()
                         and not self.requirements.structured_delivery and self.ctx.worker_scope is None

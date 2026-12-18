@@ -123,7 +123,7 @@ it("reads a frozen code execution and its explicitly referenced original artifac
           language: "python",
           code: "print(2)",
           fresh_inputs: false,
-          timeout_seconds: 30,
+          auto_background: false,
           background: false,
           status: "succeeded",
           created_at: "2026-10-22T00:00:00Z",

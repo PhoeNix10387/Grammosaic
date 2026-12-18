@@ -13,6 +13,7 @@ import numpy as np
 from scipy.optimize import linprog
 from scipy.stats import t
 
+from .holdouts import Holdout, split_records
 from .missing import pool_scalar_estimates
 
 type Scalar = str | int | float | bool
@@ -204,11 +205,21 @@ def fit_donor_model(
     selection="prespecified",
     selection_seed=0,
     required_predictors=(),
+    selection_design=None,
 ):
     """Fit support and donor cells using observed training rows only."""
+    rows = tuple(rows)
     kind, predictors, units = _configuration(rows, target_kind, predictor_kinds, donor_group)
     model, _ = _select_model(
-        units, kind, predictors, donor_group, selection, selection_seed, required_predictors
+        units,
+        kind,
+        predictors,
+        donor_group,
+        selection,
+        selection_seed,
+        required_predictors,
+        rows,
+        selection_design,
     )
     return model
 
@@ -331,7 +342,81 @@ def _predictive_loss(model, unit, forecasts):
     return max(0.0, 1 + squared_mass - 2 * probabilities.get(_category(unit.target), 0))
 
 
-def _select_model(units, kind, predictors, group, selection, seed, required_predictors):
+def _selection_folds(units, rows, design, seed):
+    if design is None:
+        return [_ranking_holdout(units, seed)], {}
+    spec = Holdout.model_validate(design)
+    labelled = [u for u in units if u.target is not None and None not in u.groups]
+    original = {r["unit_id"]: r for r in rows}
+    data = [original[u.unit_id] for u in labelled]
+    split = split_records(data, unit="unit_id", target="target", design=spec, seed=seed)
+    folds, diagnostics = [], []
+    for part in split.partitions:
+        folds.append(
+            (
+                [labelled[i] for i in part.train],
+                [labelled[i] for i in part.test],
+            )
+        )
+        diagnostics.append(
+            dict(train=len(part.train), held_out=len(part.test), purged=len(part.purged))
+        )
+    return folds, dict(
+        design=spec.model_dump(),
+        folds=diagnostics,
+        not_tested=dict(Counter(split.ineligible.values())),
+    )
+
+
+def _rank(folds, predictors, kind, group, locked, audit):
+    """Compare loss only on the same baseline-supported labels, within training."""
+    baseline_losses = []
+    losses = {i: [] for i in range(len(predictors)) if i not in locked}
+    for training, held_out in folds:
+
+        def evaluate(columns, training=training, held_out=held_out):
+            fitted = _fit(
+                _project(training, columns), kind, tuple(predictors[i] for i in columns), group
+            )
+            forecasts = {}
+            return [_predictive_loss(fitted, row, forecasts) for row in _project(held_out, columns)]
+
+        baseline = evaluate(locked)
+        eligible = [i for i, loss in enumerate(baseline) if loss is not None]
+        baseline_losses.extend(baseline[i] for i in eligible)
+        for i, values in losses.items():
+            candidate = evaluate(tuple(sorted((*locked, i))))
+            values.extend(candidate[j] for j in eligible)
+    best = mean(baseline_losses) if baseline_losses else None
+    audit.update(
+        held_out_count=sum(len(test) for _, test in folds),
+        baseline_supported_count=len(baseline_losses),
+        baseline_loss=best,
+        loss="absolute_error" if kind == "numeric" else "multiclass_brier",
+    )
+    chosen = locked
+    for index, outcomes in losses.items():
+        available = [i for i, v in enumerate(outcomes) if v is not None]
+        paired = mean(outcomes[i] for i in available) if available else None
+        score = paired if len(available) == len(baseline_losses) else None
+        audit["candidate_scores"].append(
+            dict(
+                predictor=predictors[index][0],
+                supported_count=len(available),
+                loss=score,
+                paired_loss=paired,
+                paired_baseline=mean(baseline_losses[i] for i in available) if available else None,
+            )
+        )
+        if len(available) >= 2 and score is not None and score < best:
+            best = score
+            chosen = tuple(sorted((*locked, index)))
+    return chosen
+
+
+def _select_model(
+    units, kind, predictors, group, selection, seed, required_predictors, rows, design
+):
     if selection not in ("prespecified", "training_ranked"):
         raise ValueError("selection must be prespecified or training_ranked")
     if type(seed) is not int or seed < 0:
@@ -350,54 +435,11 @@ def _select_model(units, kind, predictors, group, selection, seed, required_pred
         "selection_seed": seed if selection == "training_ranked" else None,
     }
     if selection == "training_ranked":
-        training, held_out = _ranking_holdout(units, seed)
-
-        def fit(columns):
-            return _fit(
-                _project(training, columns), kind, tuple(predictors[i] for i in columns), group
-            )
-
-        baseline = fit(locked)
-        assessed = []
-        baseline_forecasts = {}
-        for unit, projected in zip(held_out, _project(held_out, locked), strict=True):
-            loss = _predictive_loss(baseline, projected, baseline_forecasts)
-            if loss is not None:
-                assessed.append((unit, loss))
-        baseline_loss = mean(loss for _, loss in assessed) if assessed else None
-        audit.update(
-            held_out_count=len(held_out),
-            baseline_supported_count=len(assessed),
-            baseline_loss=baseline_loss,
-            loss="absolute_error" if kind == "numeric" else "multiclass_brier",
-        )
-        indices = locked
-        best = baseline_loss
-        for index, predictor in enumerate(predictors):
-            if index in locked:
-                continue
-            candidate_indices = tuple(sorted((*locked, index)))
-            candidate = fit(candidate_indices)
-            forecasts = {}
-            outcomes = [
-                _predictive_loss(candidate, row, forecasts)
-                for row in _project([unit for unit, _ in assessed], candidate_indices)
-            ]
-            supported = sum(loss is not None for loss in outcomes)
-            score = (
-                mean(
-                    fallback if loss is None else loss
-                    for loss, (_, fallback) in zip(outcomes, assessed, strict=True)
-                )
-                if assessed
-                else None
-            )
-            audit["candidate_scores"].append(
-                {"predictor": predictor[0], "supported_count": supported, "loss": score}
-            )
-            if supported >= 2 and score < best:
-                best = score
-                indices = candidate_indices
+        folds, details = _selection_folds(units, rows, design, seed)
+        audit.update(details)
+        indices = _rank(folds, predictors, kind, group, locked, audit)
+    elif design is not None:
+        raise ValueError("An inner holdout applies only to training_ranked selection")
     selected = tuple(predictors[index] for index in indices)
     audit["selected_predictors"] = [name for name, _ in selected]
     projected = _project(units, indices)
@@ -541,8 +583,10 @@ def donor_sets(
     variance_cluster="none",
     selection="prespecified",
     required_predictors=(),
+    selection_design=None,
 ):
     """Draw once per original unit without assuming a downstream analysis."""
+    rows = tuple(rows)
     kind, predictors, units = _configuration(
         rows,
         target_kind,
@@ -562,7 +606,15 @@ def donor_sets(
         raise ValueError("Categorical target proportions require a fixed event and accept log odds")
     event_key = None if event is None else _category(_value(event, kind, "event"))
     model, projected = _select_model(
-        units, kind, predictors, donor_group, selection, seed, required_predictors
+        units,
+        kind,
+        predictors,
+        donor_group,
+        selection,
+        seed,
+        required_predictors,
+        rows,
+        selection_design,
     )
     observed = [unit for unit in units if unit.target is not None]
     matches = []
@@ -718,6 +770,7 @@ def multiple_imputation(
     variance_cluster="none",
     selection="prespecified",
     required_predictors=(),
+    selection_design=None,
 ):
     """Impute supported missing targets and pool one supported-population scalar."""
     rows = tuple(rows)
@@ -734,6 +787,7 @@ def multiple_imputation(
         variance_cluster=variance_cluster,
         selection=selection,
         required_predictors=required_predictors,
+        selection_design=selection_design,
     )
     group = _GROUPS[result["variance_cluster"]]
     units = {r["unit_id"]: _unit(r, result["target_kind"], (), (), group) for r in rows}

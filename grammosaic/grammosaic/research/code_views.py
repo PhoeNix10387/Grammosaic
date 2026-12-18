@@ -311,6 +311,9 @@ class VisualSourceSnapshot(MemberBinding):
 
 
 class VisualObjectSnapshot(Model):
+    # Verified support for one plotted row only. Member tables can contain
+    # several roles, so their lengths alone are never evidence of a rate.
+    support: dict[str, JsonValue] = Field(default_factory=dict, exclude_if=lambda v: not v)
     id: str
     label: str
     unit: str
@@ -320,6 +323,7 @@ class VisualObjectSnapshot(Model):
 
 class CodeVisualSelection(Model):
     title: str
+    source_sha256: str | None = Field(default=None, exclude_if=lambda v: v is None)
     encoding: dict[str, JsonValue] = Field(default_factory=dict, exclude_if=lambda v: not v)
     items: list[VisualObjectSnapshot]
 
@@ -413,7 +417,7 @@ def _current_file(service, run, name):
     return _safe_file(_root(service, run.research_id, run.id) / "work" / "outputs", name)
 
 
-def _read_sources(service, owner, research_id, run, objects, *, collecting=False):
+def _read_sources(service, owner, research_id, run, objects, *, collecting=False, digests=None):
     """Read each original table once, even when many marks share its records."""
     from grammosaic.research.code import read_artifact, read_table_selection
 
@@ -431,6 +435,11 @@ def _read_sources(service, owner, research_id, run, objects, *, collecting=False
     for (run_id, name), indices in requests.items():
         if collecting and run_id == run.id:
             path = _current_file(service, run, name)
+        elif digests is not None:
+            from grammosaic.research.code import verified_artifact
+
+            path, saved = verified_artifact(service, owner, research_id, run_id, name)
+            digests[(run_id, name)] = saved.sha256
         else:
             path, _ = read_artifact(service, owner, research_id, run_id, name)
         selection = read_table_selection(path, sorted(indices))
@@ -579,7 +588,9 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False, 
         )
         return read_table_selection(comparison_path, indices)
 
-    key_comparisons = resolve_key_comparisons(view.key_comparisons, read_comparison_table)
+    key_comparisons = resolve_key_comparisons(
+        view.key_comparisons, read_comparison_table, verify_members=authoring or collecting
+    )
     key_comparisons.extend(
         read_key_comparison_refs(service, owner, research_id, view.comparison_refs)
     )
@@ -866,6 +877,15 @@ def attach_views(service, owner, research_id, run):
         artifact.view = summary
 
 
+def _plot_support(view, item):
+    from grammosaic.research.chart_reading import plotted_support
+
+    indices = chart_source_rows(view.chart, item)
+    if len(indices) != 1:
+        return {}
+    return plotted_support(view, indices[0])
+
+
 def read_visual_selection(service, owner, research_id, run_id, name, selection_ids):
     from grammosaic.research.code import read_artifact, read_run
 
@@ -875,13 +895,17 @@ def read_visual_selection(service, owner, research_id, run_id, name, selection_i
     path, _ = read_artifact(service, owner, research_id, run_id, name)
     view = CodeView.model_validate_json(path.read_text())
     by_id = {item.id: item for item in view.selections}
-    if view.chart.contributions or any(i not in by_id for i in selection_ids):
+    has_support = view.key_comparisons or view.comparison_refs or any(
+        src.member_role for i in selection_ids if i in by_id for src in by_id[i].sources
+    )
+    if has_support or view.chart.contributions or any(i not in by_id for i in selection_ids):
         view = _resolve_chart(service, owner, research_id, run, view)
         by_id = {item.id: item for item in view.selections}
     if len(set(selection_ids)) != len(selection_ids) or any(i not in by_id for i in selection_ids):
         raise ConflictError("所选对象不属于这份原视图，请重新选择。")
     objects = [by_id[i] for i in selection_ids]
-    tables = _read_sources(service, owner, research_id, run, objects)
+    digests = {}
+    tables = _read_sources(service, owner, research_id, run, objects, digests=digests)
     items = []
     for item in objects:
         sources = []
@@ -902,7 +926,8 @@ def read_visual_selection(service, owner, research_id, run_id, name, selection_i
             )
         items.append(
             VisualObjectSnapshot(
-                id=item.id, label=item.label, unit=item.unit, sources=sources, members=item.members
+                id=item.id, label=item.label, unit=item.unit, sources=sources, members=item.members,
+                support=_plot_support(view, item) if isinstance(view, ResolvedCodeView) else {},
             )
         )
     encoding = view.chart.model_dump(
@@ -936,7 +961,10 @@ def read_visual_selection(service, owner, research_id, run_id, name, selection_i
                 for row in table[1].values()
                 if row[index] in originals
             }
-    return CodeVisualSelection(title=view.title, encoding=encoding, items=items)
+    return CodeVisualSelection(
+        title=view.title, encoding=encoding, items=items,
+        source_sha256=digests.get((encoding["source"]["run_id"], view.chart.source.artifact_name)),
+    )
 
 
 CodeViewSummary.model_rebuild()

@@ -103,6 +103,25 @@ it("keeps positions, public citations and diagnostics in the download without pr
   expect(report.html).toContain("/api/researches/");
 });
 
+it("keeps the sentence intact and explains access once in each affected paragraph", () => {
+  const table = (id: string) =>
+    `<a id="${id}" href="/api/researches/r/files/${id}/download">《${id}.csv》</a>`;
+  const report = {
+    ...saved("tables"),
+    html: `<section><div class="report-claim"><p>关联${table("A")}和${table("B")}。</p>
+      <p>其中${table("C")}按社会计数。</p><p>另有公开资料。</p></div></section>`,
+  };
+  const html = standaloneReportHtml(report);
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const paragraphs = doc.querySelectorAll("p");
+  expect(paragraphs[0].textContent).toMatch(/^关联《A.csv》和《B.csv》。/);
+  expect(paragraphs[0].querySelectorAll(".source-access")).toHaveLength(1);
+  expect(paragraphs[1].querySelector(".source-access")?.textContent).toContain("获授权");
+  expect(paragraphs[2].querySelector(".source-access")).toBeNull();
+  expect(doc.getElementById("B")?.textContent).toBe("《B.csv》");
+  expect(html).not.toContain("/api/");
+});
+
 it("opens a cited private PDF page outside the sandboxed report document", () => {
   const path = "/api/researches/r/files/file-a/original#page=2";
   const report = {
@@ -1092,6 +1111,52 @@ it("retains each objection once with its own scope while review of a passage pro
   view.rerender(preview(2));
   expect(doc.querySelectorAll(".reading-change")).toHaveLength(0);
   expect(doc.querySelectorAll("[data-citation-key]")).toHaveLength(3);
+});
+
+it("keeps the cited caption and the review explanation together across intervening comparisons", () => {
+  const path = "findings[0].artifacts[0]";
+  const report = {
+    ...saved("old"),
+    html: `<html><head></head><body><div class="report-figure">
+      <figure><figcaption>各地区的可比样本</figcaption></figure>
+      <div class="figure-reading"><p>分地区比较</p>
+        <span data-cited-judgment="r1" data-citation-key="a"></span>
+      </div></div></body></html>`,
+    affected_passages: {
+      [path]: {status:"review" as const, citations:{a:{
+        record_id:"r1", claim_path:path, question_id:"q", question:"地区差异如何？",
+        historical:false, current_id:"r1", retired:false, needs_review:true,
+        summary:"", reason:"有三种语言的归属需要重新核对。",
+      }}},
+    },
+  };
+  const onRead = vi.fn();
+  render(<SavedReportPreview report={report} onOriginal={vi.fn()} onRead={onRead} />);
+  const frame = screen.getByTitle("研究报告预览") as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.body.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").body.innerHTML;
+  const view = frame.contentWindow!;
+  view.scrollBy = (options?: number | ScrollToOptions, y?: number) => {
+    const delta = typeof options === "number" ? y : options?.top;
+    Object.defineProperty(view, "scrollY", { value: view.scrollY + (delta ?? 0), configurable: true });
+  };
+  Object.defineProperty(view, "innerHeight", { value: 712, configurable: true });
+  fireEvent.load(frame);
+
+  const caption = doc.querySelector("figcaption")!;
+  const note = doc.querySelector(".reading-change")!;
+  const reason = note.querySelector(".change-reason")!;
+  caption.getBoundingClientRect = () => new DOMRect(0, 500, 600, 53);
+  note.getBoundingClientRect = () => new DOMRect(0, 880, 600, 180);
+  reason.getBoundingClientRect = () => new DOMRect(0, 960, 600, 46);
+  fireEvent.click(screen.getByRole("button", { name: "定位到该段" }));
+  const delta = view.scrollY;
+  expect(caption.getBoundingClientRect().top - delta).toBeGreaterThanOrEqual(16);
+  expect(note.getBoundingClientRect().bottom - delta).toBeLessThanOrEqual(view.innerHeight);
+  expect(note.contains(doc.activeElement)).toBe(true);
+  expect(onRead).toHaveBeenLastCalledWith(expect.objectContaining({ review: path, scroll: delta }));
+  fireEvent.click(screen.getByRole("button", { name: "收起" }));
+  expect(onRead).toHaveBeenLastCalledWith(expect.objectContaining({ review: undefined, scroll: delta }));
 });
 
 it("cycles through updated passages and skips a stale record key even at the end of a report", () => {

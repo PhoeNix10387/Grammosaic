@@ -107,7 +107,8 @@ function explain(parent: HTMLElement, links: Link[], canOpen: boolean) {
 }
 
 export function passageStart(marker: HTMLElement) {
-  const caption = marker.closest("figcaption");
+  const caption = marker.closest("figcaption") ?? marker.closest(".figure-reading")
+    ?.closest(".report-figure")?.querySelector("figcaption");
   if (caption) return caption;
   for (let el=marker.previousElementSibling; el; el=el.previousElementSibling) {
     if (el.matches(".report-claim,p,figcaption,h2,h3,figure")) {

@@ -28,6 +28,7 @@
 | `research_data/source_catalog.py` | `source_directory()` 列出每个公开来源是否可读原表、检索测量及定位原语言或社会对象 |
 | `research_data/access.py` | Python 数据读取入口 |
 | `research_data/discovery.py` | 测量、编码、正文分节及关联的只读投影 |
+| `research_data/snapshot.py` | `prepared_digest(path)` 计算已完成预处理的只读库内容摘要，供工作台核对迁址与重建后的资料 |
 | `research_data/tools.py` | Agent 工具定义与调用入口 |
 | `research_data/cli.py` | 命令行入口 |
 | `docs/design.md` | 来源、关联与研究采用的边界 |
@@ -38,6 +39,8 @@
 关系入口：[对象谱系参照](associations/language-references/README.md)、[语言—社会](associations/language-society/README.md)、[地理 Area](associations/geographic-areas/README.md)。
 
 项目发行名为 `research-data`，Python 导入名为 `research_data`。
+
+工作台按来源分别核对六个公开数据库与三类关联。摘要包括来源版本、固定归档摘要、处理规则、表字段、行定位和按行读取的值。缺失、重复和二进制资料都参与核对。安装路径、固定归档的下载时点和 SQLite 索引布局不改变内容身份。重新安装后需同时核对来源与关联，单独恢复某张表不能证明研究输入一致。
 
 ## 开发验证
 

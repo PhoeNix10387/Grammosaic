@@ -70,14 +70,21 @@ def _endpoint(row):
     )
 
 
-def _observation_time(row):
-    """A value's published year is not the society focal year or fieldwork date."""
+def _observation_metadata(row):
+    """Retain D-PLACE work identifiers and value dates independently of measurement values."""
     raw = row.raw_record or {}
-    if row.source != "dplace" or "year" not in raw:
+    if row.source != "dplace":
         return {}
+    result = {}
+    if "source" in raw:
+        # CLDF source references can cite distinct pages of the same work.
+        works = {s.partition("[")[0].strip() for s in (raw["source"] or "").split(";")}
+        result["source_works"] = sorted(works - {""})
+    if "year" not in raw:
+        return result
     year = raw["year"]
     literal = str(year).strip() if year is not None else ""
-    return {
+    return result | {
         "observation_time": {
             "source": "dplace",
             "field": "year",
@@ -114,7 +121,7 @@ def _record(card, row):
                     **({"roles": roles[key]} if roles[key] else {}),
                     object_key=original.object_key,
                     observation_id=original.observation_id,
-                    **_observation_time(original),
+                    **_observation_metadata(original),
                     source=dict(source=original.source, version=original.source_version),
                     location=item.location.model_dump(mode="json") if item.location else None,
                     uploaded_file=item.uploaded_file,
@@ -131,7 +138,7 @@ def _record(card, row):
         object_key=row.object_key,
         observation_id=row.observation_id,
         status=row.status,
-        **_observation_time(row),
+        **_observation_metadata(row),
         **({"transform_reason": row.transform_reason} if row.transform_reason else {}),
         value=row.value,
         raw_code=row.model_dump(mode="json", include={"raw_code"})["raw_code"],

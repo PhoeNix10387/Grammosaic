@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import ipaddress
 import socket
+import threading
 from contextlib import suppress
 from urllib.parse import urldefrag
 
@@ -12,6 +13,17 @@ from pydantic import Field
 
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.platform.contracts import Model
+
+_MAX_BYTES = 50 * 1024**2
+_PDF_READ = threading.Lock()
+
+
+class PageUnavailable(ToolFailure):
+    """No usable reading. Keep the failure class distinct from a search result."""
+
+    def __init__(self, reason, message):
+        super().__init__("page_unavailable", message)
+        self.reason = reason
 
 
 class Fetch(Model):
@@ -53,9 +65,15 @@ def download(address, *, cancelled=None):
     """Called off the decision loop. Close an idle HTTP stream when its owner stops."""
     try:
         return asyncio.run(_download(address, cancelled))
-    except (OSError, httpx.HTTPError, httpx.InvalidURL, ValueError, UnicodeError) as exc:
-        raise ToolFailure(
-            "page_unavailable", "Could not retrieve this public source. No text saved."
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise PageUnavailable(
+            "timeout",
+            "Source timed out. No text saved. Try a library copy or another public edition."
+        ) from exc
+    except (OSError, httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        raise PageUnavailable(
+            "connection", "Could not reach the source. No text saved. Check the address or "
+            "locate the same work in the library or at another public source."
         ) from exc
 
 
@@ -90,24 +108,32 @@ async def _transfer(address, cancelled):
                 if response.has_redirect_location:
                     url = url.join(response.headers["location"])
                     continue
-                if (
-                    response.status_code != 200
-                    or response.headers.get("content-encoding", "identity") != "identity"
-                ):
-                    raise ToolFailure(
-                        "page_unavailable",
-                        f"Cannot save source text (HTTP {response.status_code}).",
+                if response.status_code != 200:
+                    raise PageUnavailable(
+                        f"http_{response.status_code}",
+                        f"HTTP {response.status_code}. No text saved. Look for the work by title "
+                        "or DOI in the library or an accessible repository.",
                     )
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise PageUnavailable(
+                        "encoding", "Unsupported content encoding. Use an HTML or text PDF copy."
+                    )
+                def too_large():
+                    return PageUnavailable(
+                        "transfer_limit", "Source exceeds the transfer limit. No text saved. "
+                        "Look for the relevant chapter, a smaller edition or a library copy."
+                    )
+
+                length = response.headers.get("content-length", "")
+                if length.isdecimal() and int(length) > _MAX_BYTES:
+                    raise too_large()
                 body = bytearray()
                 async for chunk in response.aiter_raw():
-                    if len(body) + len(chunk) > 50 * 1024**2:
-                        raise ToolFailure(
-                            "page_unavailable",
-                            "Page exceeds transfer limits. No partial copy saved.",
-                        )
+                    if len(body) + len(chunk) > _MAX_BYTES:
+                        raise too_large()
                     body.extend(chunk)
                 return str(url), response.headers.get("content-type", ""), bytes(body)
-    raise ToolFailure("page_unavailable", "Too many redirects. No text saved.")
+    raise PageUnavailable("redirects", "Too many redirects. Locate a direct public edition.")
 
 
 def _pdf(body):
@@ -143,7 +169,9 @@ def _pdf(body):
                 "missing_text_pages": empty,
             }
     except (ValueError, RuntimeError, pymupdf.FileDataError) as exc:
-        raise ToolFailure("page_unavailable", "No readable text PDF was obtained.") from exc
+        raise PageUnavailable(
+            "unreadable_pdf", "No readable text PDF. Try an HTML or library edition."
+        ) from exc
 
 
 def _html(body, content_type):
@@ -160,20 +188,29 @@ def _html(body, content_type):
             body = body.decode("utf-8-sig")
     soup = BeautifulSoup(body, "html.parser", from_encoding=encoding)
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    abstract = soup.find("meta", attrs={"name": "citation_abstract"})
+    abstract_text = (abstract.get("content") or "").strip() if abstract else ""
     for node in soup.select("script,style,noscript,template,head,svg,title"):
         node.decompose()
-    passages, locations, path, buffer = [], [], [], []
+    passages, locations, headings, buffer = [], [], [], []
+    in_abstract = False
 
     def flush(location=None):
         if text := "".join(buffer).strip():
             passages.append(text + "\n")
-            locations.append({"section_path": path, **(location or {})})
+            path = [heading for _, heading in headings]
+            place = {"section_path": path, **(location or {})}
+            if in_abstract or any(
+                name.strip(" .:：").casefold() in {"abstract", "摘要"} for name in path
+            ):
+                place["part"] = "abstract"
+            locations.append(place)
         buffer.clear()
 
     from bs4.element import Comment, NavigableString
 
     def visit(node):
-        nonlocal path
+        nonlocal headings, in_abstract
         if isinstance(node, Comment):
             return
         if isinstance(node, NavigableString):
@@ -199,11 +236,17 @@ def _html(body, content_type):
         if node.name in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             flush()
             heading = node.get_text(" ", strip=True)
-            path = path[: int(node.name[1]) - 1] + [heading]
+            level = int(node.name[1])
+            headings = [(n, h) for n, h in headings if n < level] + [(level, heading)]
             buffer.append(heading)
             flush({"heading": heading})
             return
-        block = node.name in {
+        marked = (
+            node.get("role") == "doc-abstract" or node.get("itemprop") == "abstract"
+            or node.name == "abstract" or node.get("id") == "abstract"
+            or "abstract" in (node.get("class") or [])
+        )
+        block = marked or node.name in {
             "div",
             "article",
             "p",
@@ -216,14 +259,25 @@ def _html(body, content_type):
         }
         if block:
             flush()
+        previous, previous_headings = in_abstract, headings
+        in_abstract = previous or marked
         for child in node.children:
             visit(child)
         if block:
             flush()
+        in_abstract = previous
+        if marked:
+            headings = previous_headings
 
     tables = []
     visit(soup.body or soup)
     flush()
+    if abstract_text and not any(
+        not place.get("heading") and text.strip() != title
+        for text, place in zip(passages, locations, strict=True)
+    ):
+        passages.append(abstract_text)
+        locations.append({"part": "abstract", "metadata": "citation_abstract"})
     return {"format": "html", "title": title, "passages": passages, "locations": locations}
 
 
@@ -233,26 +287,38 @@ def acquire(address, *, cancelled=None):
         raise ToolFailure("cancelled", "Stopped before reading the downloaded page")
     kind = mime.partition(";")[0].lower().strip()
     if body.startswith(b"%PDF-") or kind == "application/pdf":
-        page = _pdf(body)
+        # Network transfers can overlap. Keep the PDF parser single-threaded.
+        with _PDF_READ:
+            if cancelled is not None and cancelled.is_set():
+                raise ToolFailure("cancelled", "Stopped before reading the PDF")
+            page = _pdf(body)
     elif kind in {"text/html", "application/xhtml+xml"}:
         page = _html(body, mime)
     else:
-        raise ToolFailure(
-            "page_unavailable", "Choose a public HTML page or PDF with embedded text."
+        raise PageUnavailable(
+            "content_type", "Unsupported format. Choose a public HTML page or a PDF with "
+            "embedded text. A dataset or download link is not source wording."
         )
     if not page["passages"]:
         raise ToolFailure(
             "not_found", "No readable source text. Image-only pages were not transcribed."
         )
-    title_only = len(page["passages"]) == 1 and (
-        page["passages"][0].strip() == page["title"].strip() or page["locations"][0].get("heading")
-    )
+    body_parts = [
+        location.get("part")
+        for text, location in zip(page["passages"], page["locations"], strict=True)
+        if not location.get("heading") and text.strip() != page["title"].strip()
+    ]
+    scope = "returned_page_text"
+    if not body_parts:
+        scope = "title_only"
+    elif all(part == "abstract" for part in body_parts):
+        scope = "abstract_only"
     return {
         "value": {
             **page,
             "url": address,
             "final_url": final,
             "sha256": hashlib.sha256(body).hexdigest(),
-            "reading_scope": "title_only" if title_only else "returned_page_text",
+            "reading_scope": scope,
         }
     }

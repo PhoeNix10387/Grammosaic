@@ -23,7 +23,8 @@ from grammosaic.assistant.tasks.usage import (
 CANONICAL_REQUEST_FIELDS = ("tools", "schema", "input")
 
 
-def read_tasks(database, users, *, codex_steps=None, unattributed=None, researches=None):
+def read_tasks(database, users, *, codex_steps=None, unattributed=None, researches=None,
+               selected_threads=None):
     """Keep amounts spanning missing receipts out of individual task generations."""
     if unattributed is None:
         unattributed = {}
@@ -142,6 +143,15 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                 if metrics.get("codex_not_sent"):
                     stats["not_sent"] += 1
                     continue
+                thread = metrics.get("codex_thread_id")
+                if selected_threads is not None and isinstance(thread, str) and thread:
+                    selected_threads.add(thread)
+                for key in ("codex_retry_notices", "codex_prompt_characters", "request_characters"):
+                    if type(metrics.get(key)) is int and metrics[key] >= 0:
+                        stats[key] += metrics[key]
+                        stats[key + "_observations"] += 1
+                if metrics.get("codex_context_compacted"):
+                    stats["codex_compaction_signals"] += 1
                 interval = codex_usage_delta(metrics, threads[research])
                 receipt = interval.tokens if interval and not interval.spans_gap else None
                 if interval and interval.spans_gap:
@@ -164,6 +174,10 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                     codex_steps.append({
                         "task": task, "generation": generation, "call": call, "kind": kind,
                         "usage": receipt, "weighted_tokens": weighted_receipt(receipt, None),
+                        **{k: metrics[k] for k in (
+                            "codex_prompt_characters", "request_characters", "codex_retry_notices",
+                            "codex_process_reused", "codex_context_compacted", "codex_resumed",
+                        ) if k in metrics},
                     })
                 continue
             if call:
@@ -210,7 +224,7 @@ def request_components(request):
         yield kind, item
     tools = request.get("tools") or []
     if isinstance(tools, dict):
-        # A resumed CLI thread receives names for restore/remove, never the old definitions.
+        # A restored tool can also specify the previously seen set of fields.
         for action in ("restore", "remove"):
             for name in tools.get(action, []):
                 yield "tool_" + action, name
@@ -249,9 +263,16 @@ def saved_request(compressed, inline):
         if not {"upsert", "remove"} <= tools.keys() <= {"upsert", "remove", "restore"}:
             return None
         for action, entries in tools.items():
-            expected = dict if action == "upsert" else str
-            if not isinstance(entries, list) or not all(isinstance(x, expected) for x in entries):
+            if not isinstance(entries, list):
                 return None
+            for entry in entries:
+                if action == "restore" and isinstance(entry, dict):
+                    if (set(entry) != {"name", "fields"} or not isinstance(entry["name"], str)
+                            or not isinstance(entry["fields"], list) or not entry["fields"]
+                            or not all(isinstance(field, str) for field in entry["fields"])):
+                        return None
+                elif not isinstance(entry, dict if action == "upsert" else str):
+                    return None
     elif tools is not None and not isinstance(tools, list):
         return None
     return request
@@ -369,10 +390,66 @@ def request_carryover(database, users):
     return report
 
 
+def compaction_receipts(paths, selected_threads):
+    """Audit explicit CLI rollouts separately. Cumulative counters may overlap these receipts."""
+    receipts = {}
+    counts = Counter()
+    for path in paths:
+        with path.open("rb") as stream:
+            for line in stream:
+                if b'"compacted"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    counts["unreadable"] += 1
+                    continue
+                if not isinstance(row, dict) or row.get("type") != "compacted":
+                    continue
+                data = row.get("payload")
+                record = data.get("latest_token_usage_record") if isinstance(data, dict) else None
+                if not isinstance(record, dict):
+                    counts["unidentified"] += 1
+                    continue
+                thread = record.get("thread_id")
+                if not isinstance(thread, str) or thread not in selected_threads:
+                    continue
+                response = data.get("compaction_response_id")
+                usage = record.get("usage")
+                if (
+                    not isinstance(response, str) or not response
+                    or record.get("response_id") != response
+                    or not isinstance(usage, dict)
+                ):
+                    counts["unconfirmed"] += 1
+                    continue
+                values = tuple(
+                    usage.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens")
+                )
+                if any(type(v) is not int or v < 0 for v in values) or values[1] > values[0]:
+                    counts["unconfirmed"] += 1
+                    continue
+                if receipts.setdefault(response, values) != values:
+                    receipts[response] = None
+    for receipt in receipts.values():
+        if receipt is None:
+            counts["conflicting"] += 1
+            continue
+        inputs, cached, outputs = receipt
+        counts.update(confirmed=1, input_tokens=inputs, cache_hit_tokens=cached,
+                      cache_miss_tokens=inputs - cached, output_tokens=outputs)
+    return {"included_in_totals": False, "observations": counts}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
     parser.add_argument("--user", action="append", default=[])
+    parser.add_argument(
+        "--compaction-rollout", action="append", type=Path, default=[],
+        help="Read an explicit CLI rollout for separate compaction receipts in selected threads. "
+             "Never adds them to the journal totals.",
+    )
     parser.add_argument(
         "--researches", action="store_true", help="Include totals by research across tasks"
     )
@@ -392,18 +469,23 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     codex_steps = [] if args.codex_steps else None
+    selected_threads = set() if args.compaction_rollout else None
     unattributed = {}
     researches = {}
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         tasks = read_tasks(
             db, args.user, codex_steps=codex_steps,
-            unattributed=unattributed, researches=researches,
+            unattributed=unattributed, researches=researches, selected_threads=selected_threads,
         )
         wire = request_carryover(db, args.user) if args.wire else None
     total = Counter()
     for stats in researches.values():
         total.update(stats)
     report = {"task_generations": len(tasks), "totals": total}
+    if args.compaction_rollout:
+        report["compaction_receipts"] = compaction_receipts(
+            args.compaction_rollout, selected_threads
+        )
     if args.researches:
         report["researches"] = researches
     if unattributed:

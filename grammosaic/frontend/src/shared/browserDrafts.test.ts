@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { BrowserDrafts } from "./browserDrafts";
+import { BrowserDrafts, followingKey } from "./browserDrafts";
 import { readComposer, writeComposer } from "../features/assistant/composerDraft";
 import { stageFile } from "../app/researchStart";
 
@@ -33,6 +33,45 @@ it("separates tabs, owners, formal answers, pending operations and the new quest
   expect(one.read("delivery", "r")).toBeUndefined();
   expect(one.read("question", "r")).toBeUndefined();
   expect(other.read("question", "r")).toEqual({ text: "different" });
+});
+
+it("forgets just the deleted research across tabs, even with a damaged unrelated draft", () => {
+  const first = new BrowserDrafts("a");
+  first.write("creating", "", { id: "elsewhere" });
+  const broken = Object.keys(localStorage).find(key => key.endsWith(':["creating",""]'))!;
+  localStorage.setItem(broken, "{");
+  first.write("delivery", "gone", { pending: "private" });
+  first.write("reader", "gone", { page: "private" });
+  first.write("interest", "", { question: "new" });
+  first.write("question", "sibling", { prompt: "keep" });
+  sessionStorage.clear();
+  const other = new BrowserDrafts("a");
+  const removed = vi.fn();
+  const disconnect = other.connect(undefined, removed);
+  sessionStorage.setItem("research:a", "gone");
+  localStorage.setItem(followingKey("a", "gone"), "paused");
+  other.write("creating", "", { id: "gone", question: "private" });
+  other.write("question", "gone", { prompt: "private" });
+  first.removeResearch("gone");
+  window.dispatchEvent(new StorageEvent("storage", { key: "grammosaic.drafts.a:deleted", newValue: "gone" }));
+  other.write("question", "gone", { prompt: "late" });
+  other.write("creating", "", { id: "gone", question: "late" });
+  expect(removed).toHaveBeenCalledExactlyOnceWith("gone");
+  expect(sessionStorage.getItem("research:a")).toBeNull();
+  expect(JSON.stringify(localStorage)).not.toMatch(/private|gone|late/);
+  expect(first.read("question", "sibling")).toEqual({ prompt: "keep" });
+  expect(first.read("interest")).toEqual({ question: "new" });
+  disconnect();
+});
+
+it("reconciles a paused study even without a draft, within its own account only", () => {
+  const book = new BrowserDrafts("reader");
+  localStorage.setItem(followingKey("reader", "one"), "paused");
+  localStorage.setItem(followingKey("reader:other", "two"), "paused");
+  expect(book.savedResearches()).toEqual(new Set(["one"]));
+  book.removeResearch("one");
+  expect(localStorage.getItem(followingKey("reader", "one"))).toBeNull();
+  expect(localStorage.getItem(followingKey("reader:other", "two"))).toBe("paused");
 });
 
 it("remembers an explicit decision to exclude the canvas before the first word is typed", () => {

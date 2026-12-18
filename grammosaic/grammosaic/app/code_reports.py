@@ -206,7 +206,10 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
     return saved
 
 
-def render_saved_artifact(item, caption="", *, anchor=None, chart_tables=None, rendered_chart_tables=None):
+def render_saved_artifact(
+    item, caption="", *, anchor=None, chart_tables=None, rendered_chart_tables=None,
+    described_by=None,
+):
     media = item["media_type"]
     data = item["content_base64"]
     title = escape(caption or item["name"])
@@ -271,7 +274,11 @@ def render_saved_artifact(item, caption="", *, anchor=None, chart_tables=None, r
             if rendered_chart_tables is not None:
                 rendered_chart_tables.add(key)
             source += render_chart_data(data, anchor, description)
-    return "<figure>" + body + "<figcaption>" + title + "</figcaption>" + source + "</figure>"
+    description = f' aria-describedby="{escape(described_by, quote=True)}"' if described_by else ""
+    return (
+        f"<figure{description}>" + body + "<figcaption>" + title + "</figcaption>"
+        + source + "</figure>"
+    )
 
 
 def render_chart_data(data, anchor, description=""):

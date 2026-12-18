@@ -2842,6 +2842,23 @@ export interface components {
             /** Scores */
             scores: components["schemas"]["CategoryScore"][];
         };
+        /** ChangeParts */
+        ChangeParts: {
+            /** Removed */
+            removed: number;
+            /** Added */
+            added: number;
+            /** Observations First */
+            observations_first: number;
+            /** Weights Second */
+            weights_second: number;
+            /** Weights First */
+            weights_first: number;
+            /** Observations Second */
+            observations_second: number;
+            /** Interaction */
+            interaction: number;
+        };
         /** ChangedBasis */
         ChangedBasis: {
             target: components["schemas"]["RecordTarget"];
@@ -2885,6 +2902,11 @@ export interface components {
              * @description Population over which this quantity was summarized.
              */
             scope?: string | null;
+            /**
+             * Weighting
+             * @description Contribution rule of the displayed estimate, distinct from its unit.
+             */
+            weighting?: string | null;
             /**
              * Estimate
              * @description Point statistic, e.g. posterior median of within-draw differences.
@@ -3216,11 +3238,8 @@ export interface components {
              * @default false
              */
             background: boolean;
-            /**
-             * Timeout Seconds
-             * @default 30
-             */
-            timeout_seconds: number;
+            /** Timeout Seconds */
+            timeout_seconds?: number | null;
             /** Code */
             code?: string | null;
         };
@@ -3467,11 +3486,13 @@ export interface components {
              * @default false
              */
             background: boolean;
+            /** Timeout Seconds */
+            timeout_seconds?: number | null;
             /**
-             * Timeout Seconds
-             * @default 30
+             * Auto Background
+             * @default false
              */
-            timeout_seconds: number;
+            auto_background: boolean;
             /** Code */
             code: string;
             /** Resolved Operation Basis */
@@ -3674,6 +3695,8 @@ export interface components {
         CodeVisualSelection: {
             /** Title */
             title: string;
+            /** Source Sha256 */
+            source_sha256?: string | null;
             /** Encoding */
             encoding?: {
                 [key: string]: components["schemas"]["JsonValue"];
@@ -4057,6 +4080,47 @@ export interface components {
              */
             denominator: components["schemas"]["ComparisonCell"][] | components["schemas"]["ComparisonRowCount"];
         };
+        /**
+         * ComparisonMemberSource
+         * @description One saved row per observational unit in this comparison's eligible set.
+         */
+        ComparisonMemberSource: {
+            /** Run Id */
+            run_id: string;
+            /** Artifact Name */
+            artifact_name: string;
+            /**
+             * Target
+             * @description Stable estimand definition: population, measurement versions, coding and reference direction. Retain only while those are unchanged, independent of the chart title.
+             */
+            target: string;
+            /**
+             * Unit
+             * @description Observation unit and identifier namespace, across both editions.
+             */
+            unit: string;
+            /**
+             * Keys
+             * @description Original columns jointly identifying one stable unit. Include both IDs for pair units.
+             */
+            keys: string[];
+            /** @description Exact code counted in the numerator. */
+            event: components["schemas"]["ComparisonCondition"];
+            /** @description Filter defining the focal subset. */
+            focal?: components["schemas"]["ComparisonCondition"] | null;
+            /** @description Other group. Omit for a contrast with the overall baseline. */
+            reference?: components["schemas"]["ComparisonCondition"] | null;
+            /**
+             * Weight Column
+             * @description Original contribution per unit.
+             */
+            weight_column?: string | null;
+            /**
+             * Assignment Column
+             * @description Optional assignment for a stable unit, independent of identity.
+             */
+            assignment_column?: string | null;
+        };
         /** ComparisonObservation */
         ComparisonObservation: {
             /** Observation Id */
@@ -4306,6 +4370,34 @@ export interface components {
             /** View Version */
             view_version: number;
             value: components["schemas"]["ResearchContinuity"];
+        };
+        /** ContributionChange */
+        ContributionChange: {
+            /** Unit */
+            unit: string;
+            /** Target */
+            target: string;
+            /** Keys */
+            keys: string[];
+            /** Shared */
+            shared: number;
+            /** Before Table */
+            before_table: [
+                string,
+                string
+            ];
+            /** After Table */
+            after_table: [
+                string,
+                string
+            ];
+            /** Changes */
+            changes: components["schemas"]["UnitChange"][];
+            /** Delta */
+            delta: number;
+            parts?: components["schemas"]["ChangeParts"] | null;
+            /** Limitation */
+            limitation?: string | null;
         };
         /** ContributionReading */
         ContributionReading: {
@@ -5751,6 +5843,11 @@ export interface components {
             /** Within */
             within?: string[];
             /**
+             * Purge Links
+             * @description Host-only fields containing lists of shared identifiers, e.g. original sources. Purge training units sharing any listed ID with test units. Empty lists are unresolved.
+             */
+            purge_links?: string[];
+            /**
              * Folds
              * @description Omit for one fold per primary block.
              */
@@ -5992,6 +6089,8 @@ export interface components {
         };
         /** KeyComparison */
         KeyComparison: {
+            /** @description Optional saved unit table for checking membership, contributions and revisions. */
+            member_source?: components["schemas"]["ComparisonMemberSource"] | null;
             /**
              * Kind
              * @description A single proportion, a focal group versus the overall baseline, or a focal group versus another explicitly named reference group.
@@ -6255,6 +6354,9 @@ export interface components {
         MatchedComparison: {
             before: components["schemas"]["GraphComparison"];
             after: components["schemas"]["GraphComparison"];
+            contributions?: components["schemas"]["ContributionChange"] | null;
+            /** Limitation */
+            limitation?: string | null;
             /** Members */
             members?: components["schemas"]["MembershipChange"][] | null;
         };
@@ -7741,6 +7843,8 @@ export interface components {
             after: components["schemas"]["ComparisonEdition"];
             /** Matched */
             matched?: components["schemas"]["MatchedComparison"][];
+            /** Separate Reason */
+            separate_reason?: string | null;
         };
         /**
          * RecordTarget
@@ -8699,8 +8803,11 @@ export interface components {
             version: number;
             /** Updated At */
             updated_at: string;
-            /** Available */
-            available: boolean;
+            /**
+             * Available
+             * @description True after a successful read, false for unreadable saved content, null if the check was interrupted and can be retried.
+             */
+            available: boolean | null;
             /** Unavailable Reason */
             unavailable_reason?: string | null;
             /** Questions */
@@ -8859,6 +8966,8 @@ export interface components {
         };
         /** ResolvedKeyComparison */
         ResolvedKeyComparison: {
+            /** @description Optional saved unit table for checking membership, contributions and revisions. */
+            member_source?: components["schemas"]["ComparisonMemberSource"] | null;
             /**
              * Kind
              * @description A single proportion, a focal group versus the overall baseline, or a focal group versus another explicitly named reference group.
@@ -9313,6 +9422,16 @@ export interface components {
             column_labels: {
                 [key: string]: string;
             };
+            /** Row Totals */
+            row_totals: {
+                [key: string]: number;
+            };
+            /** Column Totals */
+            column_totals: {
+                [key: string]: number;
+            };
+            /** Total */
+            total: number;
             /** Cells */
             cells: components["schemas"]["SampleCell"][];
         };
@@ -9689,6 +9808,12 @@ export interface components {
             target?: string | null;
             /** Contrast */
             contrast?: string | null;
+            /** Focal */
+            focal?: string | null;
+            /** Reference */
+            reference?: string | null;
+            /** Weighting */
+            weighting?: string | null;
             /** Scope */
             scope?: string | null;
             /** Method */
@@ -10858,6 +10983,31 @@ export interface components {
             /** Successor */
             successor?: string | null;
         };
+        /** UnitChange */
+        UnitChange: {
+            /** Keys */
+            keys: string[];
+            /** Changes */
+            changes: ("joined" | "left" | "value" | "weight" | "group" | "assignment")[];
+            before?: components["schemas"]["UnitReading"] | null;
+            after?: components["schemas"]["UnitReading"] | null;
+        };
+        /** UnitReading */
+        UnitReading: {
+            /** Index */
+            index: number;
+            /** Value */
+            value: string;
+            /** Weight */
+            weight: string;
+            /** Assignment */
+            assignment?: string | null;
+            /**
+             * Group
+             * @enum {string}
+             */
+            group: "focal" | "reference" | "other";
+        };
         /** UploadInput */
         UploadInput: {
             /** Name */
@@ -11272,6 +11422,10 @@ export interface components {
         };
         /** VisualObjectSnapshot */
         VisualObjectSnapshot: {
+            /** Support */
+            support?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
             /** Id */
             id: string;
             /** Label */

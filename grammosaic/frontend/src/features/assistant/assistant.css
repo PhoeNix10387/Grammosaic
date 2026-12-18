@@ -681,6 +681,20 @@
   overflow-wrap: anywhere;
   font-weight: 550;
 }
+.assistant-wait-note {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 4px 0 0 15px;
+}
+.assistant-confirmation {
+  font-size: var(--text-small);
+  font-weight: 400;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .assistant-activity time,
 .assistant-interim-message > time {
   flex-shrink: 0;

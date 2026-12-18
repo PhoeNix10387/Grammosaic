@@ -69,7 +69,7 @@ export function LiteratureLocations({
             <span>{position(entry)}</span>
             {researchId &&
               entry.origin === "web" &&
-              entry.scope === "page_read" &&
+              (entry.scope === "page_read" || entry.scope === "abstract_only") &&
               pointer?.startsWith("/data/value/passages/") && (
                 <TraceButton
                   research={researchId}

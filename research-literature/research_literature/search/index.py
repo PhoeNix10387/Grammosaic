@@ -205,6 +205,33 @@ class LiteratureSearchIndex:
             best = sorted(best, key=lambda item: (-item[1], item[0]))[:limit]
         return best
 
+    def _lexical_channel(self, table, match, limit, allowed):
+        # BM25 uses corpus statistics. Removing out-of-scope rows preserves the
+        # relative order and scores of all remaining rows, including ties.
+        query = (
+            f"SELECT rowid,bm25({table}) FROM {table} WHERE {table} MATCH ? "
+            f"ORDER BY bm25({table}),rowid"
+        )
+        if allowed is None:
+            return list(self.db.execute(query + " LIMIT ?", (match, limit)))
+        # Drive the lookup from the inverted index. An IN subquery on FTS rowid
+        # makes SQLite scan all passage bodies and reopen the FTS cursor per row.
+        # Continue to exhaustion when the selected works rank below the first page.
+        hits = []
+        rows = self.db.execute(query, (match,))
+        while candidates := rows.fetchmany(64):
+            works = dict(self.db.execute(
+                "SELECT ordinal,work_id FROM passages WHERE ordinal IN "
+                "(SELECT value FROM json_each(?))",
+                (json.dumps([ordinal for ordinal, _ in candidates]),),
+            ))
+            for ordinal, score in candidates:
+                if works[ordinal] in allowed:
+                    hits.append((ordinal, score))
+                    if len(hits) == limit:
+                        return hits
+        return hits
+
     def lexical(
         self, query: str, limit: int = 20, *, work_ids: list[str] | None = None
     ) -> list[tuple[int, float]]:
@@ -217,26 +244,13 @@ class LiteratureSearchIndex:
             for word in _WORDS.findall(_HAN.sub(" ", query))
             if word.casefold() not in _COMMON
         ]
-        scope = ""
-        parameters = []
-        if work_ids is not None:
-            scope = (
-                " AND rowid IN (SELECT ordinal FROM passages WHERE work_id IN "
-                "(SELECT value FROM json_each(?)))"
-            )
-            parameters.append(json.dumps(work_ids))
-        parameters.append(limit)
+        allowed = None if work_ids is None else set(work_ids)
         channels = {}
         for table, terms in (("fts_words", words), ("fts_trigrams", phrases)):
             if not terms:
                 continue
             match = " OR ".join(f'"{term}"' for term in sorted(set(terms)))
-            rows = self.db.execute(
-                f"SELECT rowid,bm25({table}) FROM {table} WHERE {table} MATCH ? "
-                f"{scope} ORDER BY bm25({table}),rowid LIMIT ?",
-                [match, *parameters],
-            )
-            channels[table] = [(int(row), float(score)) for row, score in rows]
+            channels[table] = self._lexical_channel(table, match, limit, allowed)
         if len(channels) <= 1:
             return next(iter(channels.values()), [])
         # BM25 scores from different tokenizers are not directly comparable.

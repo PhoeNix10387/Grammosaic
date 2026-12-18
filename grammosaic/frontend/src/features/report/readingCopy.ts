@@ -20,11 +20,11 @@ function attachment(link: HTMLAnchorElement): Attachment {
     ?.textContent?.trim();
   const item: Attachment = {
     filename,
-    purpose: link.closest("details[id^=report-chart-data-]")
+    purpose: link.closest("[id^=report-chart-data-]")
       ? figure
         ? figure + " 的绘图数据"
         : "绘图数据"
-      : link.closest(".comparison-reading")
+      : link.closest(".comparison-reading, .comparison-check")
         ? "引用的原表单元格"
         : "随文附件",
   };
@@ -113,7 +113,8 @@ const allowed = new Set(
 const classes = new Set(
   (
     "report-eyebrow report-meta report-claim report-figure report-note-call report-attachment " +
-    "finding figure-number comparison-reading comparison-scope comparison-outcome contrast " +
+    "finding figure-number figure-reading comparison-reading comparison-scope comparison-outcome " +
+    "comparison-results contrast citation-location judgment-basis basis-number basis-links source-access " +
     "qualification judgment-limit source-position citation-return result-reading source-label plot-origin"
   ).split(" "),
 );
@@ -163,6 +164,15 @@ function removeConcealedText(doc: Document) {
 }
 
 function prune(doc: Document) {
+  // A return route is visible only when its fragment is targeted. Keep the
+  // local endpoints, not hidden source markup or the original link text.
+  const returns = new Map<Element, string>();
+  for (const back of doc.querySelectorAll<HTMLAnchorElement>(
+    'span.citation-location[id] + a.citation-return[href^="#"]',
+  )) {
+    returns.set(back.previousElementSibling!, back.getAttribute("href")!.slice(1));
+    back.remove();
+  }
   doc
     .querySelectorAll(
       "[hidden],[inert],[aria-hidden=true],template,noscript,script,form,textarea,button,input," +
@@ -184,11 +194,23 @@ function prune(doc: Document) {
   }
   // The human-readable source note stays with its citation. Lists of files,
   // embedded tables and technical details do not travel as hidden appendices.
+  for (const checks of doc.querySelectorAll("details.figure-checks")) {
+    const name = checks.querySelector(":scope > .plot-origin");
+    if (name) checks.before(name);
+  }
   for (const fold of doc.querySelectorAll("details")) {
     if (fold.matches(".report-fold, #research-sources details, #report-notes details")) {
       fold.querySelector(":scope > summary")?.remove();
       fold.replaceWith(...Array.from(fold.childNodes));
     } else fold.remove();
+  }
+  for (const [marker, caller] of returns) {
+    if (!marker.isConnected || !doc.getElementById(caller)) continue;
+    const back = doc.createElement("a");
+    back.className = "citation-return";
+    back.setAttribute("href", "#" + caller);
+    back.textContent = "返回正文";
+    marker.after(back);
   }
 }
 
@@ -241,6 +263,12 @@ export async function readingCopy(html: string, date: string, render = paint) {
       ids.set(key, key === "report-notes" ? key : "passage-" + (ids.size + 1));
     }
   }
+  for (const figure of doc.querySelectorAll("figure[aria-describedby]")) {
+    const key = figure.getAttribute("aria-describedby")!;
+    if (doc.getElementById(key)?.matches(".figure-reading") && !ids.has(key)) {
+      ids.set(key, "passage-" + (ids.size + 1));
+    }
+  }
   const images: { source: Element; result: HTMLImageElement }[] = [];
   function copy(original: Node, parent: Element) {
     if (original.nodeType === Node.TEXT_NODE) {
@@ -261,6 +289,12 @@ export async function readingCopy(html: string, date: string, render = paint) {
     if (id && !output.getElementById(id)) element.id = id;
     for (const item of original.classList) if (classes.has(item)) element.classList.add(item);
     if (kind === "nav") element.setAttribute("aria-label", "报告目录");
+    if (kind === "figure") {
+      const key = ids.get(original.getAttribute("aria-describedby") ?? "");
+      if (key) element.setAttribute("aria-describedby", key);
+    }
+    const scope = original.getAttribute("scope");
+    if (kind === "th" && (scope === "row" || scope === "col")) element.setAttribute("scope", scope);
     if (kind === "a") {
       const raw = original.getAttribute("href") ?? "";
       const target = raw.startsWith("#") && ids.get(raw.slice(1));

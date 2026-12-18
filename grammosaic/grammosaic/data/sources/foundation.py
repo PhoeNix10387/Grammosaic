@@ -68,43 +68,46 @@ class FoundationData:
         self.root = Path(root).expanduser().resolve()
 
     @cached_property
-    def _release(self):
+    def _installation(self):
+        """Pin live files on first use, even for a schema-only request."""
         from research_data.linking import (
             open_geographic_areas,
             open_language_references,
             open_language_society,
         )
+        files = {}
 
-        files, versions = {}, {}
+        def include(name, reader):
+            files[name] = (reader.path, signature(reader.path))
+
         for database in DATABASES:
             with self.open(database) as reader:
-                files[reader.path] = signature(reader.path)
-                versions[database] = {
-                    "source": source_version(reader),
-                    "format": reader.metadata.get("format"),
-                    "prepared_file": list(files[reader.path][2:4]),
-                }
+                include(database, reader)
         for name, opener in (
             ("areas", open_geographic_areas),
             ("references", open_language_references),
             ("matching", open_language_society),
         ):
             with opener(root=self.root) as reader:
-                files[reader.path] = signature(reader.path)
-                versions[name] = {
-                    "format": reader.metadata.get("format"),
-                    "prepared_file": list(files[reader.path][2:4]),
-                }
-        # Local prepared-release identity; source/object identity is carried separately.
-        return identity(versions), files
+                include(name, reader)
+        return files
 
-    @property
+    @cached_property
     def id(self):
-        return self._release[0]
+        """Only a frozen result or explicit activation needs the portable row digest."""
+        from research_data.snapshot import prepared_digest
+
+        self.check()
+        versions = {
+            name: prepared_digest(path)
+            for name, (path, _) in self._installation.items()
+        }
+        self.check()
+        return identity(versions)
 
     def check(self):
         try:
-            changed = any(signature(path) != stamp for path, stamp in self._release[1].items())
+            changed = any(signature(path) != stamp for path, stamp in self._installation.values())
         except OSError as error:
             raise FrozenAssetChangedError("Prepared foundation file is unavailable") from error
         if changed:

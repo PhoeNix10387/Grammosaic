@@ -35,7 +35,10 @@ _LABELS = {
     "observed_weight_sum": "被记录者的分析权重之和",
     "within_sets": "有可用抽样方差的份数",
     "missing_variance_share": "补值不确定性占总方差的比例",
-    "cluster_count": "估计误差的独立组数",
+    "cluster_count": "估计误差时采用的组数",
+    "first_clusters": "第一种分组的组数",
+    "second_clusters": "第二种分组的组数",
+    "cluster_cells": "两种分组的组合数",
     "adjustable": "假设能影响的社会",
     "within_variance": "补全内部方差均值",
     "between_variance": "补全之间的方差",
@@ -230,11 +233,11 @@ def _numbers(a):
         row["within_sets"] = sum(
             not isinstance(r, str) and r.variance is not None and not r.problem for r in a.sets
         )
-    if a.sets and a.design["cluster"]:
-        # Includes nonrespondents in the linearization of fitted response rates.
-        dfs = {r.df for r in a.sets if not isinstance(r, str) and r.df is not None}
-        if len(dfs) == 1:
-            row["cluster_count"] = int(dfs.pop()) + 1
+    # Number of groups is not recoverable from the reference degrees of freedom.
+    if len(a.cluster_counts) == 1:
+        row["cluster_count"] = a.cluster_counts[0]
+    elif len(a.cluster_counts) == 3:
+        row["first_clusters"], row["second_clusters"], row["cluster_cells"] = a.cluster_counts
     if s.method == "weighted" and a.sets and not a.design["custom"] and not a.design["contrast"]:
         row["observed_weight_sum"] = (
             sum(cell["weighted_denominator"] for cell in a.sets[0].counts)
@@ -294,7 +297,17 @@ def _warnings(a):
     if a.summary["failed"]:
         yield "point", "存在计算失败的补全，未单独合并成功的结果。"
     if a.summary["status"] == "point_only":
-        yield "interval", "抽样方差或相关分组缺乏支持，只展示点估计。"
+        issues = {r.problem for r in a.sets if not isinstance(r, str) and r.problem}
+        reasons = {
+            "insufficient_groups": "有一种分组只剩一组，无法用组间差异估计误差。",
+            "ambiguous_response_cluster": "同一原记录跨越多个组，无法把记录机会的校正分配到各组。",
+            "unlinked_repeated_outcome": "同一观测被重复使用，两种分组都没有保留这种联系。",
+            "missing_cluster": "部分记录缺少用于估计误差的组别。",
+            "missing_or_crossed_cluster": "部分记录的组别缺失或同一原记录被分在不同组。",
+            "invalid_sampling_variance": "按当前分组未能得到可靠的正方差，不能把误差当成零。",
+        }
+        detail = "".join(reasons.get(k, "") for k in sorted(issues))
+        yield "interval", (detail or "抽样方差或相关分组缺乏支持。") + "只展示点估计。"
 
 
 def _scope(a):
@@ -383,8 +396,13 @@ def write_completions(
             if s.repetitions
             else "单次估计的抽样区间。"
         )
-        if a.design["cluster"]:
-            interval += f"按 {a.design['cluster']} 分组估计误差。"
+        if grouping := a.design["cluster"]:
+            names = {"language": "语言", "society": "社会", "area": "地区", "family": "语系"}
+            if isinstance(grouping, tuple):
+                first, second = (names.get(c, c) for c in grouping)
+                interval += f"同时考虑同一{first}和同一{second}内的关联，重合部分只计一次。"
+            else:
+                interval += f"按{names.get(grouping, grouping)}分组估计误差。"
         items.append(
             dict(
                 key=label,

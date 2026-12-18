@@ -1134,7 +1134,7 @@ def reference_code_submission(result, call_id, exchanges):
     # Whole-field equality also preserves redacted scientific declarations.
     fields = [key for key in (
         "code", "science_choices", "title", "language", "analysis_id",
-        "timeout_seconds", "background", "files", "operation_basis",
+        "background", "files", "operation_basis",
     ) if key in value and key in submitted and _same_json(value[key], submitted[key])]
     if not fields:
         return result

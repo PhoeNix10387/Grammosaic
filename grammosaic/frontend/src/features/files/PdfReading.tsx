@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { SessionPaused } from "../../shared/session";
 import { filesApi, type PreparedPdf } from "../../shared/api/files";
 
 const PAGE_SIZE = 12;
@@ -15,6 +16,7 @@ function excerpt(text: string, query: string) {
 }
 
 export function PdfReading({ research, file }: { research: string; file: string }) {
+  const paused = useContext(SessionPaused);
   const [contents, setContents] = useState<PreparedPdf | null>(null);
   const [error, setError] = useState("");
   const [term, setTerm] = useState("");
@@ -26,6 +28,7 @@ export function PdfReading({ research, file }: { research: string; file: string 
   const [passageError, setPassageError] = useState("");
 
   useEffect(() => {
+    if (paused) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
@@ -33,6 +36,7 @@ export function PdfReading({ research, file }: { research: string; file: string 
         const value = await filesApi.prepared(research, file, { view: "contents" });
         if (!active) return;
         setContents(value);
+        setError("");
         if (value.status === "queued" || value.metadata?.status === "pending") {
           timer = setTimeout(() => void load(), 2000);
         }
@@ -45,7 +49,7 @@ export function PdfReading({ research, file }: { research: string; file: string 
       active = false;
       clearTimeout(timer);
     };
-  }, [research, file]);
+  }, [research, file, paused]);
 
   useEffect(() => {
     if (!search.query) return;

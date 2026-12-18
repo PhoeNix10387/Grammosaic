@@ -13,6 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -172,6 +173,10 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
     assert frontend["script"] == "caddy" and frontend["cwd"] == str(config.runtime_root / "current-release")
     launcher = (release / "launch.sh").read_text()
     assert "--host 127.0.0.1 --port 9020" in launcher
+    assert "--no-access-log" in launcher
+    assert "--no-access-log" in (
+        Path(__file__).resolve().parents[2] / "scripts/dev/run_api.sh"
+    ).read_text()
     assert "export GRAMMOSAIC_CODEX_MODE=continuous" in launcher
     assert commands[-1] == ["pm2", "save"]
     for path in (database, release / "accounts-before.sqlite3"):
@@ -273,6 +278,7 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
     root = publication.config.runtime_root
     old_release = root / "releases/previous"
     old_release.mkdir(parents=True)
+    (old_release / "manifest.json").write_text(json.dumps({"service": {"write_barrier": True}}))
     current = root / "current-release"
     current.symlink_to(old_release, target_is_directory=True)
     definition = root / "internal-service.json"
@@ -518,6 +524,134 @@ def test_new_release_cannot_redirect_an_existing_store(publication):
     redirected = config.model_copy(update={"database_url_override": "sqlite:///another.db"})
     with pytest.raises(RuntimeError, match="active research database"):
         publish_internal.installed_settings(redirected, old)
+
+
+@pytest.mark.parametrize(
+    "outcome", ["accepted", "new_job", "backup_failure", "health_failure", "lost_proxy"]
+)
+def test_first_handover_closes_original_listener_before_backup(publication, monkeypatch, outcome):
+    """A pre-barrier API can still confirm a write between the idle check and SIGINT."""
+    root = publication.config.runtime_root
+    previous = root / "releases/previous"
+    previous.mkdir(parents=True)
+    (root / "current-release").symlink_to(previous)
+    (previous / "manifest.json").write_text(json.dumps({"release": previous.name}))
+    (root / "internal-service.json").write_text(json.dumps({
+        "apps": [{"name": name} for name in publish_internal.APPS]
+    }))
+    active = dict.fromkeys(publish_internal.APPS, "online")
+    publication.states.update(active)
+    db = publication.database
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE workspace_tasks(status TEXT)")
+        connection.execute("CREATE TABLE workspace_code_runs(payload JSON)")
+    stop = publish_internal.Services.stop
+    backup = publish_internal.backup_sqlite
+    calls = []
+
+    def draining(services, existing):
+        stop(services, existing)
+        with sqlite3.connect(db) as connection:
+            connection.execute("INSERT INTO preserved_research VALUES ('accepted during drain')")
+            if outcome == "new_job":
+                connection.execute("INSERT INTO workspace_tasks VALUES ('queued')")
+        calls.append("drained")
+
+    def stopped_backup(source, target):
+        assert publication.states == dict.fromkeys(active, "stopped")
+        calls.append("backup")
+        if outcome == "backup_failure":
+            raise OSError("interrupted backup")
+        backup(source, target)
+
+    def endpoints(release, *ports, previous_api=None, **kwargs):
+        if release == previous:
+            assert previous_api == b"before"
+            calls.append("original")
+        else:
+            assert previous_api is None
+            calls.append("candidate")
+            if outcome == "health_failure":
+                raise RuntimeError("health failure")
+
+    monkeypatch.setattr(publish_internal, "capture_previous_api", lambda *a: b"before")
+    monkeypatch.setattr(publish_internal, "check_endpoints", endpoints)
+    monkeypatch.setattr(publish_internal.Services, "stop", draining)
+    monkeypatch.setattr(publish_internal, "backup_sqlite", stopped_backup)
+    monkeypatch.setattr(publish_internal, "initialize_schema", lambda url: None)
+    if outcome == "lost_proxy":
+        run = publish_internal.subprocess.run
+
+        def missing_proxy(cmd, **kwargs):
+            result = run(cmd, **kwargs)
+            if cmd[-1] == "--check":
+                result.stdout = json.dumps({
+                    **json.loads(result.stdout), "cli_proxy_configured": False
+                })
+            return result
+
+        monkeypatch.setattr(publish_internal.subprocess, "run", missing_proxy)
+        monkeypatch.setattr(publish_internal.Services, "proxy_configured", lambda _: True)
+        with pytest.raises(RuntimeError, match="proxy is missing"):
+            publish_internal.main()
+        assert not calls
+        assert publication.states == active
+        return
+    if outcome == "accepted":
+        publish_internal.main()
+        assert calls == ["original", "drained", "backup", "candidate"]
+        assert (root / "current-release").resolve() != previous
+        with sqlite3.connect(root / "current-release/accounts-before.sqlite3") as conn:
+            assert conn.execute("SELECT count(*) FROM preserved_research").fetchone() == (2,)
+    else:
+        error, message = {
+            "new_job": (SystemExit, "active assistant"),
+            "backup_failure": (OSError, "interrupted backup"),
+            "health_failure": (RuntimeError, "health failure"),
+        }[outcome]
+        with pytest.raises(error, match=message):
+            publish_internal.main()
+        assert calls[:2] == ["original", "drained"] and calls[-1] == "original"
+        assert ("backup" in calls) == (outcome != "new_job")
+        assert (root / "current-release").resolve() == previous
+    assert publication.states == active
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT count(*) FROM preserved_research").fetchone() == (2,)
+
+
+def test_run_placement_only_moves_registered_directories_and_is_reversible(tmp_path):
+    from contextlib import ExitStack
+
+    from scripts.ops.run_directories import group_registered_runs
+
+    database = tmp_path / "account.sqlite3"
+    study, run, unknown = str(uuid4()), uuid4().hex, uuid4().hex
+    base = tmp_path / "code-runs"
+    (base / unknown).mkdir(parents=True)
+    (base / run).mkdir()
+    (base / run / "script").write_text("echo")
+    original = (base / run).stat().st_ino
+    with sqlite3.connect(database) as db:
+        db.execute("CREATE TABLE workspace_researches(id)")
+        db.execute("CREATE TABLE workspace_code_runs(id, research_id, payload)")
+        db.execute("INSERT INTO workspace_researches VALUES(?)", (study,))
+        db.execute("INSERT INTO workspace_code_runs VALUES(?,?,?)",
+                   (run, study, json.dumps({"id": run, "research_id": study})))
+    with ExitStack() as undo:
+        assert group_registered_runs(tmp_path, database, undo) == 1
+        assert (base / study / run).stat().st_ino == original
+        assert not (base / run).exists()
+        assert (base / unknown).is_dir()
+        assert group_registered_runs(tmp_path, database, undo) == 0
+    assert (base / run / "script").read_text() == "echo"
+    (base / study / run).symlink_to(base / unknown)
+    with ExitStack() as undo, pytest.raises(ValueError, match="redirected"):
+        group_registered_runs(tmp_path, database, undo)
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE workspace_code_runs SET payload='{}'")
+    with ExitStack() as undo, pytest.raises(ValueError, match="ownership"):
+        group_registered_runs(tmp_path, database, undo)
+    assert (base / run).stat().st_ino == original
 
 
 def test_lost_proxy_blocks_promotion_before_shutdown(publication, monkeypatch):

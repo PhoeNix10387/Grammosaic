@@ -24,7 +24,7 @@ import { AssistantPageLinks } from "./AssistantPageLinks";
 import type { Event, Task } from "./taskState";
 import type { Study } from "../../shared/study";
 import { useAssistant, type Assistance } from "./useAssistant";
-import { request } from "../../shared/api/client";
+import { ApiError, request } from "../../shared/api/client";
 
 vi.mock("../../shared/api/client", async () => ({
   ...(await vi.importActual<typeof import("../../shared/api/client")>(
@@ -131,6 +131,7 @@ it("shows grounded activity labels for web search, limited reads and unavailable
 });
 
 it("uses confirmed model and research operations for current progress", () => {
+  vi.setSystemTime(new Date(event(10, "model_progress").at));
   const phases = [
     [event(1, "model_progress", { state: "queued" }), "正在排队，等待助手"],
     [event(2, "model_progress", { state: "retrying", code: "provider_overloaded" }),
@@ -189,6 +190,18 @@ it("shows saved source links for stopped history and distinguishes limited readi
   expect(screen.getByText("仅返回标题")).toBeTruthy();
   expect(screen.getAllByText("WALS Online")).toHaveLength(2);
   expect(screen.queryByText("Skip")).toBeNull();
+});
+
+it("keeps an abstract separate from a full-page reading", () => {
+  const events = [event(1, "tool_completed", {
+    tool: "web.fetch", status: "ok",
+    web_sources: [{ url: "https://example.org/work", title: "Study", scope: "abstract_only" }],
+  })];
+  render(<AssistantWebSources events={events} completed />);
+  expect(screen.getByText("仅返回摘要 1 次")).toBeTruthy();
+  expect(screen.getByText("仅返回摘要")).toBeTruthy();
+  expect(screen.queryByText(/获取正文/)).toBeNull();
+  expect(assistantPhase(task, events).label).toBe("网页仅返回摘要");
 });
 
 it("shows visible explanations in the running Assistant body and deduplicates the final answer", async () => {
@@ -398,7 +411,8 @@ label:"查看共同样本比较图",target:{kind:"code",id:"comparison",artifact
   expect(screen.getByText(message)).toBeTruthy();
 });
 
-it("replays an unconfirmed retry receipt and rejects a fresh retry of a superseded failure", async () => {
+it.each([Error("lost receipt"), new ApiError(408, "lost receipt")])(
+  "replays an unconfirmed retry with its original operation ID after %s", async (lost) => {
   const failed = { ...task, status: "failed", version: 4, created_at: "2026-10-24T10:00:00Z" } as Task;
   const waiting = { ...failed, status: "waiting_for_input", version: 6, generation: 2 } as Task;
   const study = {
@@ -407,7 +421,7 @@ it("replays an unconfirmed retry receipt and rejects a fresh retry of a supersed
   } as unknown as Study;
   let current = failed;
   const post = vi.fn()
-    .mockRejectedValueOnce(Error("lost receipt"))
+    .mockRejectedValueOnce(lost)
     .mockResolvedValueOnce(waiting);
   mock.mockImplementation(async (url, init) => {
     if (String(url).endsWith("/continue")) return post(init?.body);
@@ -546,6 +560,26 @@ it("shows model failure without a pulsing working indicator", () => {
     ]),
   );
   expect(screen.getByRole("status").textContent).toContain("模型请求失败");
+  expect(view.container.querySelector("[data-active]")).toBeNull();
+});
+
+it("does not turn an unknown model outcome into a confirmed model failure", () => {
+  const view = render(activity([event(1, "model_failed", { outcome: "unknown" })]));
+  const state = screen.getByRole("status").textContent;
+  expect(state).toContain("尚未收到完整答复");
+  expect(state).not.toMatch(/失败|重试/);
+  expect(view.container.querySelector("[data-active]")).toBeNull();
+});
+
+it.each(["interrupted", "stopped"] as const)("keeps readable tables visible after %s", status => {
+  const products = [
+    { label: "已生成", artifact_category: "table" as const, target: { kind: "code" as const, id: "run", artifact_name: "result.csv" } },
+    { label: "进行中", artifact_category: "table" as const, target: { kind: "code" as const, id: "pending" } },
+  ];
+  const view = render(<AssistantActivity task={{ ...task, status, products }} events={[]} error={false} />);
+  expect(screen.getByRole("status").textContent).toContain(
+    status === "interrupted" ? "本轮已中断，1 张数表仍可查看" : "本轮已停止，1 张数表仍可查看",
+  );
   expect(view.container.querySelector("[data-active]")).toBeNull();
 });
 
@@ -987,6 +1021,7 @@ it("grounds ongoing work and the last confirmed reading in the current operation
 });
 
 it("keeps a successful schema reading visible until computation actually starts", () => {
+  vi.setSystemTime(new Date(event(4, "model_progress").at));
   const directory = event(1, "tool_started", {tool: "data.source_schema", arguments: {}});
   expect(assistantPhase(task, [directory]).label).toBe("正在查看可用数据来源");
   const start = event(1, "tool_started", {tool: "data.source_schema", arguments: {source: "wals", table: null}});
@@ -1005,22 +1040,90 @@ it("keeps a successful schema reading visible until computation actually starts"
 
 it("times the same accepted step through polling and only announces an explicit retry", () => {
   const accepted = event(4, "model_progress", {state: "accepted"});
+  vi.setSystemTime(new Date(accepted.at));
   const events = [event(3, "tool_completed", {tool:"code.artifact",status:"ok"}), accepted];
   const view = render(activity(events));
   const current = () => screen.getByRole("status").textContent;
   act(() => vi.advanceTimersByTime(59_000));
-  expect(current()).not.toContain("一分钟");
+  expect(screen.queryByText("上次确认")).toBeNull();
   view.rerender(activity(events.map(e=>({...e}))));
   act(() => vi.advanceTimersByTime(1_000));
-  expect(current()).toContain("已读取分析产物。已等待超过一分钟，助手尚未回复");
+  expect(current()).toContain("已读取分析产物。助手已接收，暂时没有新进展");
+  expect(screen.getByText("上次确认").querySelector("time")?.dateTime).toBe(accepted.at);
   expect(current()).not.toContain("重试");
   view.rerender(activity([...events, event(5,"model_progress",{state:"retrying"})]));
   expect(current()).toContain("正在自动重试");
   view.rerender(activity([...events, event(6,"model_progress",{state:"accepted"})]));
-  expect(current()).not.toContain("一分钟");
+  expect(screen.queryByText("上次确认")).toBeNull();
   view.rerender(activity([...events, event(7,"tool_started",{tool:"code.execute"})]));
   act(() => vi.advanceTimersByTime(61_000));
-  expect(current()).not.toContain("一分钟");
+  expect(current()).toContain("运行分析");
+  expect(current()).not.toMatch(/失败|重试/);
+});
+
+it("recovers a long wait from the receipt time, then clears it on actual new activity", () => {
+  const retry = event(2, "model_progress", { state: "retrying", code: "provider_connection" });
+  vi.setSystemTime(new Date(Date.parse(retry.at) + 615_000));
+  const stop = vi.fn();
+  const panel = (events: Event[], error = false) => (
+    <AssistantActivity task={task} events={events} error={error} managed onStop={stop} />
+  );
+  const view = render(panel([retry]));
+  expect(screen.getByRole("status").textContent).toContain("尚未恢复响应");
+  expect(screen.getByText("上次确认").querySelector("time")?.dateTime).toBe(retry.at);
+  fireEvent.click(screen.getByRole("button", {name: "停止本轮"}));
+  expect(stop).toHaveBeenCalledOnce();
+  view.rerender(panel([retry], true));
+  expect(screen.getByRole("status").textContent).toContain("上次确认的状态");
+  expect(screen.queryByRole("button", {name: "停止本轮"})).toBeNull();
+  view.rerender(panel([retry]));
+  expect(screen.getByText("上次确认")).toBeTruthy();
+  for (let i = 0; i < 22; i++) {
+    const step = event(3 + i, "model_progress", {state: i === 0 ? "resumed" : "responding"});
+    view.rerender(panel([retry, {...step, at: new Date().toISOString()}]));
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(screen.queryByText("上次确认")).toBeNull();
+    expect(screen.getByRole("status").textContent).not.toMatch(/失败|重试|没有新进展/);
+  }
+});
+
+it("does not refresh the last confirmation on empty polls", async () => {
+  const received = event(5, "model_progress", { state: "resumed" });
+  mock.mockResolvedValueOnce([received]).mockResolvedValue([]);
+  const { result } = renderHook(() => useAssistantEvents("research", task));
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_500); });
+  expect(mock.mock.calls.length).toBeGreaterThan(1);
+  expect(result.current.lastUpdatedAt).toBe(received.at);
+});
+
+it("reconnects a stalled progress read from its cursor without replaying a command", async () => {
+  const accepted = event(5, "model_progress", { state: "accepted" });
+  const resumed = event(6, "model_progress", { state: "responding" });
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  try {
+    mock.mockImplementationOnce(async (_path, init) => {
+      await new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(Error("lost"))));
+      return [];
+    });
+    const { result, unmount } = renderHook(() => useAssistantEvents("research", task));
+    expect(timeout).toHaveBeenCalledWith(30_000);
+    await act(async () => deadline.abort());
+    expect(result.current.error).toBe(true);
+    mock.mockResolvedValueOnce([accepted]).mockRejectedValueOnce(Error("offline"))
+      .mockResolvedValueOnce([accepted, resumed]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(result.current.error).toBe(true);
+    expect(result.current.lastUpdatedAt).toBe(accepted.at);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+    expect(result.current.error).toBe(false);
+    expect(result.current.events).toEqual([accepted, resumed]);
+    expect(mock.mock.calls.map(([url]) => url.split("after=")[1])).toEqual(["0", "0", "5", "5"]);
+    expect(mock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+    unmount();
+  } finally {
+    timeout.mockRestore();
+  }
 });
 
 it("restores saved work after service interruption without a late result or a past attempt", async () => {

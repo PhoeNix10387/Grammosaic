@@ -36,6 +36,7 @@ with LiteratureKnowledgeBase(Path("library")) as library:
 
 - `catalogue(query="", priority=None, *, categories=None, work_ids=None)`按作品身份稳定排列。
 - `lexical(query, limit=20, *, categories=None, work_ids=None, priority=None)`按关键词相关性返回。
+  限定作品范围时仍按全库相同的 BM25 统计量与段落序号排序。索引按排名逐批核对作品身份，直至集齐所需条数或读完所有命中。读取批量不限制可发现的段落。空的作品清单返回空集。
 - `hybrid(query, vector, limit=20, *, categories=None, work_ids=None, priority=None)`以RRF融合词汇与向量候选。
 - `categories`取并集，再与`work_ids`及显式`priority`取交集。`None`不限，空列表匹配空范围。范围在各通道取候选之前生效。`priority="P1"`表示只搜P1；未设置则包含全部等级及未分类作品。
 - 搜索与原文的`source.classification`返回类别、优先级和理由。分类是馆藏信息，具体研究如何利用它由消费者决定。

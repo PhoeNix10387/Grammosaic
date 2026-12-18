@@ -355,7 +355,10 @@ def test_pending_closure_can_accompany_interim_report_but_cannot_complete_resear
 
 
 def test_report_hides_objection_only_when_all_challenged_findings_are_checked():
-    from grammosaic.app.report_narrative import research_limits
+    from bs4 import BeautifulSoup
+
+    from grammosaic.app.report_judgments import ReportCitation
+    from grammosaic.app.report_narrative import ReportDraft, render_narrative, research_limits
 
     concern = dict(
         question="Does family composition explain the pooled relationship?",
@@ -389,18 +392,32 @@ def test_report_hides_objection_only_when_all_challenged_findings_are_checked():
     second = finding("second", checked=False)
     materials = SimpleNamespace(records=[objection, standalone, first, second])
     assert concern["question"] in research_limits(materials)
-    from grammosaic.app.report_judgments import ReportCitation
-    from grammosaic.app.report_narrative import judgment_limits
 
     def local_notes(identity):
-        selected = ReportCitation(record_id=identity, claim_path="answer")
-        return judgment_limits([selected], {record.id: record for record in materials.records})
+        # Inspect the published use, excluding the report-wide discussion.
+        materials.judgment_citations = [ReportCitation(record_id=identity, claim_path="answer")]
+        materials.evidence = []
+        materials.narrative = ReportDraft(
+            title="Two findings",
+            answer=dict(
+                text="The pooled comparison remains.",
+                basis="inference",
+                qualification="Pooled sample only.",
+                evidence_refs=["read#/data/value"],
+                judgment_uses=[{"record_id": identity}],
+            ),
+        )
+        doc = BeautifulSoup(render_narrative(materials, "today"), "html.parser")
+        answer = doc.select_one("#research-answer")
+        assert answer.select_one("[data-cited-judgment]")["data-cited-judgment"] == identity
+        return answer.get_text()
 
     assert concern["question"] not in local_notes("first")
     assert concern["question"] in local_notes("second")
     assert standalone.concern.question not in local_notes("second")
     materials.records[-1] = finding("second", checked=True, outcome="pending")
     assert concern["question"] in research_limits(materials)
+    assert concern["question"] in local_notes("second")
     materials.records[-1] = finding("second", checked=True)
     assert concern["question"] not in research_limits(materials)
     assert concern["question"] not in local_notes("second")

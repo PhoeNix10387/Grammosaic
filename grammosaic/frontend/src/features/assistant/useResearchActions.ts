@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { SessionPaused } from "../../shared/session";
 import { useBrowserDrafts } from "../../shared/browserDrafts";
 import { ApiError, operationId, request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
@@ -21,6 +22,7 @@ export function useResearchActions(
   beforeReply?: () => Promise<void>,
   pollTag?: string,
 ) {
+  const paused = useContext(SessionPaused);
   const [state, setState] = useState<{
     key: string;
     value: ResearchActionState;
@@ -187,7 +189,7 @@ export function useResearchActions(
     setLast(undefined);
   }, [research]);
   useEffect(() => {
-    if (!key) {
+    if (!key || paused) {
       setLoading(false);
       return;
     }
@@ -220,7 +222,7 @@ export function useResearchActions(
       clearTimeout(timer);
       controller.current?.abort();
     };
-  }, [refresh, task?.status, task?.updated_at]);
+  }, [refresh, task?.status, task?.updated_at, paused]);
 
   const validate = (command: Pending, value: ResearchActionValue) => {
     if (!("research_id" in value) || value.research_id !== research)

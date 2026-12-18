@@ -148,6 +148,7 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
     | { weighting?: string; estimand?: string }
     | undefined;
   const comparisons = original.comparisons as string[] | undefined;
+  const quantities = original.quantities as string[] | undefined;
   if (value.excerpt?.row) return <CitedRows research={research} items={[{row:value.excerpt.row,index:0}]}/>;
   if (value.excerpt?.message_id) return <CitedMessage research={research} excerpt={value.excerpt} index={0}/>;
   if (value.excerpt && value.target.kind==="measurement") {
@@ -202,6 +203,12 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
       {comparisons?.map((caption, index) => (
         <p key={index}>{caption}</p>
       ))}
+      {!!quantities?.length && (
+        <details>
+          <summary>核对数值和范围</summary>
+          {quantities.map((line) => <p key={line}>{line}</p>)}
+        </details>
+      )}
       {original.count != null && (
         <p>
           共 {String(original.count)} 条记录

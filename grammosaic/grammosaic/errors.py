@@ -1,3 +1,16 @@
+from traceback import walk_tb
+
+
+def diagnostic(error):
+    """Report the failure site without copying input values or exception text into shared logs."""
+    location = ""
+    for frame, number in walk_tb(error.__traceback__):
+        module = frame.f_globals.get("__name__", "")
+        if module.startswith("grammosaic."):
+            location = f" at {module}.{frame.f_code.co_name}:{number}"
+    return type(error).__name__ + location
+
+
 class GrammosaicError(Exception):
     code = "request_failed"
     user_message = "The request could not be completed."
@@ -37,6 +50,28 @@ class ConflictError(GrammosaicError):
     code = "conflict"
     user_message = "The request conflicts with the current state."
     status_code = 409
+
+
+class ResearchBusyError(ConflictError):
+    code = "research_busy"
+    user_message = "请先停止这项研究中仍在进行或等待答复的任务，再删除研究。"
+
+
+class DeletedCreationError(GrammosaicError):
+    code = "research_deleted"
+    user_message = "这次创建的研究已删除。如需重新开始，请新建研究。"
+    status_code = 410
+
+
+class UnreadableResearchError(ConflictError):
+    code = "research_unreadable"
+    user_message = "在当前版本中无法打开，原资料仍保留。"
+
+
+class ResearchReadInterrupted(GrammosaicError):
+    code = "research_read_interrupted"
+    user_message = "暂时无法读取研究，请稍后重试。"
+    status_code = 503
 
 
 class StaleVersionError(ConflictError):

@@ -17,8 +17,27 @@ Gain is the reduction of the feasible width conditional on a successful, conclus
 
 A finding records the source, assessment and rationale. Only adopted facts condition the new state. The prior state is unchanged. Conflicting readings require adjudication. A scenario is never a new source observation. Apply accepted corrections through the study's evidence workflow and recompute the domain if the frame or measurement changes.
 
+## Incomplete or fallible sources
+
+For a scalar target with a defined value in every surviving configuration, compare **expected squared error** under an explicitly named joint distribution. In the following example the prior gives equal weight to every surviving assignment. The rates are design assumptions.
+
+```python
+from research_methods.verification import SourceModel
+
+plan = state.uncertain(model="uniform on feasible assignments", weight=lambda d: 1)
+source = SourceModel(first, availability=.8, accuracy=.75)
+comparison = plan.assess(source)
+if_found = plan.suppose(source, {"a": 1})
+if_missing = plan.suppose(source, None)
+```
+
+Retrieval is independent of the truth. A reply is a joint answer to all keys. With the given conditional probability it is exactly correct. Otherwise it is uniformly drawn from the other tuples of declared alternatives, including tuples impossible as true assignments. Separate sources must be conditionally independent given the facts. A missing reply consumes the lookup without changing the distribution. Reusing the same named reply twice is invalid.
+
+The estimate is the posterior mean. Risk is the corresponding variance. For possible replies including nonresponse, `expected_reduction` sums their predictive probabilities times the squared movement in the conditional mean. This equals the current variance minus the expected posterior variance. `per_cost` divides by attempted cost when positive. These quantities can help compare one-step choices. They provide neither a worst-case bound nor an optimal adaptive policy. Keep conditional readings in this hypothetical plan. Only independently verified observations may enter the research decision. Compare plausible priors, error rates and availability before recommending a lookup. Correlated sources or outcome-dependent nonresponse require a different likelihood.
+
 ## Method references
 
+- [Jackson et al. (2019)](https://doi.org/10.1080/01621459.2018.1562932) develop value-of-information analysis under an explicit loss. Source accuracy, accessibility and the error distribution are study assumptions.
 - [Manski (2005)](https://doi.org/10.1016/j.ijar.2004.10.006) motivates the identified set. The lookup costs, joint partitions and scoring choices are study-specific.
 
 ## Revising a plan

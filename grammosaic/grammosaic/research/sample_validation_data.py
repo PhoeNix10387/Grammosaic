@@ -64,6 +64,19 @@ def _frozen_records(service, study, sample):
     return records, by_object
 
 
+def source_work_keys(records):
+    """Union of frozen D-PLACE works for a target and the nominated observations."""
+    works = set()
+    for r in records:
+        if r:
+            for reading in [r, *r.get("inputs", [])]:
+                if "source_works" in reading:
+                    if not reading["source_works"]:
+                        return []
+                    works.update(reading["source_works"])
+    return sorted(works)
+
+
 def _attribute(rows, name, read_assets_id):
     known = {row[name] for row in rows if row and row.get(name) is not None}
     if len(known) != 1:
@@ -116,7 +129,8 @@ def _project_members(sample, members, weighting, observation_index):
         language_keys = language_source_keys(member)
         family, family_source = _attribute(
             [r for key in language_keys for r in by_object[LANGUAGE].get(key, ())]
-            if language else observations.values(),
+            if language
+            else observations.values(),
             "family_root",
             sample["read_assets_id"],
         )

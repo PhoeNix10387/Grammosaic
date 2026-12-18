@@ -23,6 +23,7 @@ import { ApiError, request } from "../../shared/api/client";
 import type { Study } from "../../shared/study";
 import { useState } from "react";
 import { Modal } from "../../shared/Modal";
+import { SessionPaused } from "../../shared/session";
 import {
   AssistantHome,
   ModalAssistantProvider,
@@ -314,6 +315,33 @@ it.each([
   });
   expect(result.current.connectionError).toBe("");
   expect(result.current.error).toBe("");
+  unmount();
+});
+
+it("preserves answers and stops polling until the same account signs back in", async () => {
+  let paused = false;
+  const task = { id: "previous", research_id: "r", created_at: "2026-12-18T09:15:00Z", generation: 1, status: "succeeded",
+    origin: "user", question: "这份清单里有几种语言？", references: [], version: 1 };
+  mock.mockResolvedValueOnce([task]).mockResolvedValueOnce([
+    task, { ...task, id: "next", created_at: "2026-12-18T09:16:00Z" },
+  ]);
+  const { result, rerender, unmount } = renderHook(() => useAssistant(study), {
+    wrapper: ({children}) => <SessionPaused.Provider value={paused}>{children}</SessionPaused.Provider>,
+  });
+  await act(async () => {});
+  expect(result.current.tasks).toEqual([task]);
+  paused = true;
+  rerender();
+  window.dispatchEvent(new Event("online"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(90000); });
+  expect(mock).toHaveBeenCalledTimes(1);
+  expect(result.current.tasks).toEqual([task]);
+  paused = false;
+  rerender();
+  expect(result.current.tasks).toEqual([task]);
+  await act(async () => {});
+  expect(mock).toHaveBeenCalledTimes(2);
+  expect(result.current.tasks.map(t => t.id)).toEqual(["previous", "next"]);
   unmount();
 });
 

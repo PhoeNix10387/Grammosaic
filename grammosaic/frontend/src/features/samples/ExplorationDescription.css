@@ -49,9 +49,7 @@
   margin: 10px auto;
 }
 .description-plot text {
-  font:
-    11px system-ui,
-    sans-serif;
+  font: 11px var(--font-workbench);
   fill: #50695d;
 }
 .description-axis line {
@@ -630,7 +628,7 @@
 }
 .description-main.is-small-multiples h3 { min-height: 2.6em; margin: 0; line-height: 1.35; overflow-wrap: anywhere; }
 .distribution-axis-label {
-  font: 12px/1.18 system-ui, sans-serif;
+  font: 12px/1.18 var(--font-workbench);
   text-align: center;
   overflow-wrap: anywhere;
   color: var(--color-plot-ink);

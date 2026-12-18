@@ -263,7 +263,6 @@ run_worker(fit,predict)
         code=script,
         language="python",
         files=[frame],
-        timeout_seconds=60,
         assessment=dict(
             target="target",
             unit="unit_id",

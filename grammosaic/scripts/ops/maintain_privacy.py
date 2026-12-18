@@ -11,7 +11,8 @@ from pathlib import Path
 
 from grammosaic.config import ResourceConfig
 from grammosaic.platform.database import Database, sqlite_file
-from grammosaic.research.privacy import before_recovery
+from grammosaic.research.privacy import before_recovery, journal_path, read_decisions
+from grammosaic.research.private_files import remaining_areas
 
 RETENTION_DAYS = 30
 STAMP = r"\d{8}T\d{12}"
@@ -63,18 +64,41 @@ def expired_backups(root, installation, *, now=None):
         yield path
 
 
+def pending_cleanup(root, installation, pending):
+    """Only report a study identity and broad categories that still need checking."""
+    if not pending:
+        return []
+    try:
+        domain, recorded = read_decisions(journal_path(root))
+        if domain != installation:
+            recorded = {}
+    except (KeyError, TypeError, ValueError, OSError):
+        recorded = {}
+    details = []
+    for rid in pending:
+        areas = remaining_areas(root, rid)
+        if rid not in recorded:
+            areas.append("journal")
+        details.append({"research_id": rid, "areas": areas or ["verification"]})
+    return details
+
+
 def maintain(config, *, retry=False, expire=False):
     root = config.runtime_root.resolve()
     path = sqlite_file(config.database_url, writable=retry).path
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        (installation,) = db.execute("SELECT id FROM privacy_domain").fetchone()
-        (pending,) = db.execute("SELECT count(*) FROM privacy_deletions WHERE pending").fetchone()
     if retry:
         database = Database(config.database_url)
         try:
-            pending = before_recovery(database, root)
+            before_recovery(database, root)
         finally:
             database.dispose()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        (installation,) = db.execute("SELECT id FROM privacy_domain").fetchone()
+        (revoked,) = db.execute("SELECT count(*) FROM privacy_deletions").fetchone()
+        pending = [rid for rid, in db.execute(
+            "SELECT research_id FROM privacy_deletions WHERE pending ORDER BY research_id"
+        )]
     expired = []
     for backup in expired_backups(root, installation):
         if backup.samefile(path):
@@ -83,7 +107,10 @@ def maintain(config, *, retry=False, expire=False):
         if expire:
             backup.unlink()
     return {
-        "pending": pending,
+        "revoked": revoked,
+        "completed": revoked - len(pending),
+        "pending": len(pending),
+        "pending_cleanup": pending_cleanup(root, installation, pending),
         "retention_days": RETENTION_DAYS,
         "removed" if expire else "eligible": sorted(expired),
     }

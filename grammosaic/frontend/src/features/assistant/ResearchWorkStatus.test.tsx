@@ -109,7 +109,14 @@ function openDetails() {
   fireEvent.click(screen.getByRole("button", { name: "工作详情" }));
   return within(screen.getByRole("region", { name: "工作状态" }));
 }
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function readAt(at: string) {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse(at));
+}
 
 it("leaves the work surface clear before the first task and shows its first submission immediately", async () => {
   const empty = props({ task: undefined, tasks: [] });
@@ -137,14 +144,34 @@ it("announces a readable table from the HUD while the discussion is closed", asy
   });
   const options = props({ task: current, tasks: [current] });
   const view = render(
-    <ResearchWorkStatus {...options} discussionVisible={false} />,
+    <ResearchWorkStatus {...options} />,
   );
   await act(async () => {});
   expect(screen.getByRole("status").textContent).toBe("1 张数表可查看");
   fireEvent.click(screen.getByRole("button", { name: "打开对应讨论" }));
   expect(options.onOpenTask).toHaveBeenCalled();
-  view.rerender(<ResearchWorkStatus {...options} discussionVisible />);
+  view.rerender(<ResearchWorkStatus {...options} visibleDiscussionId={current.id} />);
   expect(screen.queryByText("1 张数表可查看")).toBeNull();
+});
+
+it("distinguishes a quiet connection and a readable interrupted result in the HUD", async () => {
+  const current = task("current", "running", {
+    products: [{ label: "成员", artifact_category: "table", target: {kind: "code", id: "run", artifact_name: "members.csv"} }],
+  });
+  const values = props({ task: current, tasks: [current] });
+  values.study.server.delegations = [];
+  readAt("2026-11-19T07:47:00Z");
+  const event = {
+    id: 1, generation: 1, at: "2026-11-19T07:45:00Z",
+    kind: "model_progress", data: { state: "retrying", code: "provider_connection" },
+  };
+  const view = render(<ResearchWorkStatus {...values} activity={{ ...values.activity, events: [event] }} />);
+  await act(async () => {});
+  expect(screen.getByRole("status").textContent).toContain("尚未恢复响应");
+  expect(screen.getByRole("region", { name: "当前研究工作" }).dataset.state).toBe("waiting");
+  const interrupted = { ...current, status: "interrupted" as const };
+  view.rerender(<ResearchWorkStatus {...values} task={interrupted} tasks={[interrupted]} />);
+  expect(screen.getByRole("status").textContent).toContain("本轮已中断，1 张数表仍可查看");
 });
 
 it("shows confirmed model retry and script edit in the HUD with the discussion closed", async () => {
@@ -158,6 +185,7 @@ it("shows confirmed model retry and script edit in the HUD with the discussion c
   });
   const values = props({ task: current, tasks: [current] });
   const at = "2026-11-19T07:45:00Z";
+  readAt(at);
   const retry = {
     id: 1,
     generation: 1,
@@ -175,7 +203,6 @@ it("shows confirmed model retry and script edit in the HUD with the discussion c
   const view = render(
     <ResearchWorkStatus
       {...values}
-      discussionVisible={false}
       activity={{ ...values.activity, events: [retry] }}
     />,
   );
@@ -186,7 +213,6 @@ it("shows confirmed model retry and script edit in the HUD with the discussion c
   view.rerender(
     <ResearchWorkStatus
       {...values}
-      discussionVisible={false}
       activity={{ ...values.activity, events: [retry, edit] }}
     />,
   );
@@ -220,7 +246,7 @@ it("resumes the stopped research delegation from the HUD", async () => {
 
 it("leaves the live phase to the visible discussion and retains controls and unresolved states", async () => {
   const view = render(
-    <ResearchWorkStatus {...props({ discussionVisible: true })} />,
+    <ResearchWorkStatus {...props({ visibleDiscussionId: "current" })} />,
   );
   await act(async () => {});
   const hud = within(screen.getByRole("region", { name: "当前研究工作" }));
@@ -231,7 +257,7 @@ it("leaves the live phase to the visible discussion and retains controls and unr
   view.rerender(
     <ResearchWorkStatus
       {...props({
-        discussionVisible: true,
+        visibleDiscussionId: "current",
         task: task("current", "failed", { error: "Calculation failed" }),
       })}
     />,
@@ -241,7 +267,7 @@ it("leaves the live phase to the visible discussion and retains controls and unr
   view.rerender(
     <ResearchWorkStatus
       {...props({
-        discussionVisible: true,
+        visibleDiscussionId: "current",
         task: task("current", "waiting_for_input"),
       })}
     />,
@@ -298,6 +324,7 @@ it("does not revive a superseded active parent when the newer continuation compl
 });
 
 it("keeps work status and original discussion without listing internal tool operations", async () => {
+  readAt("2026-10-24T10:01:10Z");
   const values = props({
     activity: {
       events: [
@@ -348,6 +375,7 @@ it("keeps work status and original discussion without listing internal tool oper
 });
 
 it("shows the committed report wait before the task list refreshes and switches on continuation", async () => {
+  readAt("2026-11-19T07:45:00Z");
   const values = props({ onStopTask: vi.fn() });
   const at = "2026-11-19T07:45:00Z";
   const view = render(
@@ -778,7 +806,7 @@ it("keeps a stopped calculation and a separate pending question visible together
   const values = props({
     task: current,
     tasks: [current],
-    discussionVisible: true,
+    visibleDiscussionId: "current",
     study: {
       server: {
         id: "research",
@@ -862,7 +890,7 @@ it("keeps a worker out of the main conversation and exposes its actual backgroun
         task: parent,
         tasks: [parent],
         workerTasks: [worker],
-        discussionVisible: true,
+        visibleDiscussionId: parent.id,
       })}
     />,
   );
@@ -881,7 +909,7 @@ it("keeps a worker out of the main conversation and exposes its actual backgroun
         workerTasks: [
           { ...worker, status: "failed", error: "一份原文无法读取" },
         ],
-        discussionVisible: true,
+        visibleDiscussionId: parent.id,
       })}
     />,
   );
@@ -925,7 +953,7 @@ it("keeps unresolved scientific review visible and shows its actual treatment", 
             parent_id: parent.id,
           }),
         ],
-        discussionVisible: true,
+        visibleDiscussionId: parent.id,
       })}
     />,
   );
@@ -1040,6 +1068,7 @@ it("counts only the explicit worker continuation and keeps received work in hist
 });
 
 it("keeps submission, accepted queue and active task distinct", async () => {
+  readAt("2026-10-24T10:00:00Z");
   const values = props({ task: undefined, tasks: [], submitting: true });
   const view = render(<ResearchWorkStatus {...values} />);
   expect(screen.getByRole("status").textContent).toBe("正在确认发送");
@@ -1068,7 +1097,7 @@ it("keeps submission, accepted queue and active task distinct", async () => {
 
 it("stops the exact current task and distinguishes failed acknowledgement, stopping and stopped", async () => {
   const onStopTask = vi.fn().mockRejectedValueOnce(new Error("停止回执未读到"));
-  const values = props({ onStopTask, discussionVisible: true });
+  const values = props({ onStopTask, visibleDiscussionId: "current" });
   const view = render(<ResearchWorkStatus {...values} />);
   fireEvent.click(screen.getByRole("button", { name: "停止" }));
   expect(onStopTask).toHaveBeenCalledWith(values.task);
@@ -1167,6 +1196,31 @@ it("keeps the last question available for reading when a later check cannot conf
   expect(details.queryByRole("button", { name: "回答此问题" })).toBeNull();
 });
 
+it("separates the original task control from the visible question, by study and attempt", async () => {
+  const original = task("current", "running", { origin: "user" });
+  const queued = task("followup", "queued", {
+    origin: "user", interrupted_work: { task_id: original.id, generation: original.generation },
+  });
+  const stop = vi.fn().mockResolvedValue(undefined);
+  const panel = (others: Task[], visibleDiscussionId = queued.id) => (
+    <ResearchWorkStatus {...props({task: original, tasks: [original, ...others],
+      visibleDiscussionId, onStopTask: stop})} />
+  );
+  const view = render(panel([queued]));
+  await act(async () => {});
+  expect(screen.getByRole("status").textContent).not.toContain("已排队");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "停止原任务" })));
+  expect(stop).toHaveBeenCalledExactlyOnceWith(original);
+  view.rerender(panel([queued], original.id));
+  expect(screen.getByRole("status").textContent).toBe("追问已排队");
+  const stale = { ...queued, interrupted_work: {task_id: original.id, generation: 0} };
+  view.rerender(panel([stale, { ...queued, research_id: "other" }]));
+  expect(screen.getByRole("button", { name: "停止当前任务" })).toBeTruthy();
+  view.rerender(panel([stale, { ...queued, id: "newer" }]));
+  expect(screen.getByRole("button", { name: "停止原任务" })).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toContain("另有 2 条消息排队中");
+});
+
 it("shows the running fit explanation and the queued question in the same HUD line", async () => {
   const explaining = task("explanation", "running", {
     origin: "host_continuation",
@@ -1186,7 +1240,7 @@ it("shows the running fit explanation and the queued question in the same HUD li
   render(<ResearchWorkStatus {...values} />);
   await act(async () => {});
   expect(screen.getByRole("status").textContent).toBe(
-    "正在整理后台计算结果，你的消息已收到，等待接续",
+    "正在整理后台计算结果，下一条消息已排队",
   );
   const button = screen.getByRole("button", { name: "打开对应讨论" });
   openDetails();
@@ -1211,6 +1265,7 @@ it("keeps the provider failure visible and leaves retry to the researcher", asyn
 it("shows the confirmed schema reading in the closed discussion HUD during the next model call", async () => {
   const options = props();
   const at = "2026-12-11T04:19:35Z";
+  readAt(at);
   const events = [
     {
       id: 1,
@@ -1237,7 +1292,6 @@ it("shows the confirmed schema reading in the closed discussion HUD during the n
   render(
     <ResearchWorkStatus
       {...options}
-      discussionVisible={false}
       activity={{ ...options.activity, events }}
     />,
   );

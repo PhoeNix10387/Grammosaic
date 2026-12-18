@@ -80,6 +80,14 @@
 .research-picker-dialog .research-choice:is(:hover,:focus-visible):not(:disabled) {
   background: var(--color-surface-soft);
 }
+.research-picker-dialog .picker-row[data-unreadable] .research-choice {
+  padding-block: 12px;
+  gap: 3px;
+  color: var(--color-text-secondary);
+  opacity: 1;
+  cursor: default;
+}
+.picker-row[data-unreadable] .picker-question { font-weight: 400; }
 .research-choice .picker-current { color: var(--color-primary); font-weight: 600; }
 .picker-question {
   display: -webkit-box;
@@ -219,13 +227,36 @@
   padding: 16px 0;
   text-align: center;
 }
+.modal.research-picker-dialog.picker-delete-dialog {
+  --picker-margin: 28px;
+  width: min(560px, calc(100vw - 48px));
+}
+.picker-confirm .picker-scroll {
+  line-height: 1.75;
+  padding-block: 22px;
+}
 .picker-confirm blockquote {
-  margin: 20px 0 0;
-  padding: 12px 16px;
-  border-radius: var(--radius-control);
-  background: #fbf5f3;
+  margin: 0;
+  font: 550 20px/1.55 var(--research-reading-title-font);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.picker-confirm p {
+  margin: 10px 0 0;
+}
+.picker-confirm details {
+  margin-top: 14px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+.picker-confirm summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--color-link, var(--color-text));
+}
+.picker-confirm summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .picker-confirm .danger {
   color: #fff;
@@ -247,11 +278,14 @@
 
 .picker-unavailable {
   grid-column: 1 / -1;
-  margin: 0 12px 12px;
+  margin: 0 16px 14px;
   color: var(--color-text-secondary);
-  font-size: var(--text-small);
+  font-size: var(--text-control);
   overflow-wrap: anywhere;
 }
+.picker-row:has(.picker-unavailable) .research-choice { padding-bottom: 6px; }
+.picker-list > .picker-unavailable { margin-block: 0 4px; }
+.picker-row + .picker-unavailable { margin-top: 18px; }
 
 .picker-imprint { display: flex; align-items: center; gap: 8px; font: 600 23px/1.25 var(--font-imprint); letter-spacing: -.025em; order: -1; }
 .picker-imprint::after { content: ""; width: 1px; height: 20px; background: var(--color-border); margin-left: 9px; }

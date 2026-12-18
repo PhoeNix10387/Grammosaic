@@ -83,7 +83,8 @@ class UploadPreparation:
 
         from grammosaic.app.storage import ResearchRecord
 
-        if not self.service.config.web_available or (directory / "prepare").read_text() != "registry":
+        if (not self.service.config.web_available
+                or (directory / "prepare").read_text() != "registry"):
             return False
         with self.service.database.session() as session:
             return session.scalar(
@@ -92,6 +93,20 @@ class UploadPreparation:
             ) is True
 
     def run(self, directory, kind):
+        from grammosaic.errors import NotFoundError
+        from grammosaic.research.private_files import writing
+
+        try:
+            with writing(self.service, directory.parent.name, "uploads", owner=None):
+                self._prepare(directory, kind)
+        except (NotFoundError, FileNotFoundError):
+            # The study disappeared between scheduling and admission.
+            return
+        finally:
+            with self.lock:
+                self.active.discard((directory, kind))
+
+    def _prepare(self, directory, kind):
         try:
             module_root = str(Path(__file__).resolve().parents[2])
             env = {
@@ -105,16 +120,19 @@ class UploadPreparation:
                 command,
                 cwd=directory,
                 env=env,
+                # Parser diagnostics can include excerpts from the uploaded document.
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 check=True,
             )
-        except (OSError, subprocess.CalledProcessError):
+        except (OSError, subprocess.CalledProcessError) as error:
             if directory.is_dir():
-                log.warning("Upload %s preparation failed for %s", kind, directory.name)
+                log.warning(
+                    "Upload %s preparation failed for %s (%s)",
+                    kind, directory.name, type(error).__name__,
+                )
                 with suppress(FileNotFoundError):
                     save(directory, kind, {"status": "failed"})
-        finally:
-            with self.lock:
-                self.active.discard((directory, kind))
 
     def recover(self, service):
         from grammosaic.app.storage import ResearchRecord

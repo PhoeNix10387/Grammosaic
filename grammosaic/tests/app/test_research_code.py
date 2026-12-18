@@ -2,6 +2,7 @@
 # ruff: noqa: F401,F811
 
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -92,6 +93,57 @@ def test_restore_checks_saved_code_artifacts_before_exposing_the_copy(coding, tm
     with pytest.raises(ValueError, match="differs"):
         restore_runtime(config.runtime_root, target, current=config.runtime_root)
     assert not target.exists()
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_automatic_handoff_reuses_running_process_and_operation(coding, monkeypatch, stop):
+    service, owner, rid, client, *_ = coding
+    started, release = threading.Event(), threading.Event()
+    calls, deliveries = [], []
+    scheduler = service.numerical_executor
+    submit = scheduler.submit_run
+    jobs = []
+
+    def occupied(*args):
+        calls.append(1)
+        started.set()
+        assert release.wait(15)
+        return 0
+
+    def observe(*args):
+        job = submit(*args)
+        jobs.append(job)
+        assert started.wait(15)
+        return job
+
+    monkeypatch.setattr(code, "_invoke", occupied)
+    monkeypatch.setattr(code, "FOREGROUND_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(scheduler, "submit_run", observe)
+    monkeypatch.setattr(service, "code_completed", lambda *args: deliveries.append(args[2]))
+    cmd = command("print('once')")
+    try:
+        run = code.execute(service, owner, rid, cmd)
+        assert run.status == "running" and run.auto_background and run.background
+        assert code.execute(service, owner, rid, cmd).id == run.id
+        if stop:
+            response = client.post(f"/api/researches/{rid}/code-runs/{run.id}/stop")
+            assert response.json()["status"] == "stopped"
+    finally:
+        release.set()
+    final = jobs[0].result(10)
+    assert final.status == ("stopped" if stop else "succeeded")
+    assert final.started_at == run.started_at
+    assert code.execute(service, owner, rid, cmd).id == run.id
+    assert len(jobs) == len(calls) == 1
+    assert deliveries == ([] if stop else [run.id])
+
+
+def test_completion_winning_handoff_is_returned_inline(coding):
+    service, owner, rid, *_ = coding
+    run = code.execute(service, owner, rid, command("print(42)"))
+    observed = code._continue_in_background(service, owner, run)
+    assert observed.status == "succeeded" and not observed.background
+    assert observed.stdout.strip() == "42"
 
 
 def test_code_failure_timeout_and_stop(coding):

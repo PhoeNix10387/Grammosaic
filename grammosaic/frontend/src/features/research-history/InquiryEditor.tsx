@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, operationId } from "../../shared/api/client";
 import { workspaceApi, type InquiryContent, type InquiryItem, type InquiryOverview } from "../../shared/api/workspace";
 import { Icon } from "../../shared/Icon";
-import { measurementKey, sameTable, roles } from "./inquiryLayout";
+import { analysisName, measurementKey, sameTable, roles } from "./inquiryLayout";
 
 type Question = Extract<InquiryContent, { kind: "question" }>;
 type Concept = Extract<InquiryContent, { kind: "concept" }>;
@@ -36,12 +36,13 @@ function QuestionFields({ value, change, overview, id, choose, clarification, cl
     </label>}
     {overview.analyses.length > 0 && <fieldset><legend>用哪些分析回答这个问题</legend>
       {overview.analyses.map(analysis => {
+        const name = analysisName(analysis, overview);
         const use = uses.find(item => item.analysis_id === analysis.id);
         const index = analysis.tables.findIndex(table => use?.table && sameTable(table, use.table));
         return <div key={analysis.id} className="inquiry-option">
           <label><input type="checkbox" checked={!!use} onChange={e => setUse(analysis.id,
             e.target.checked ? { analysis_id: analysis.id, purpose: "" } : undefined)} />
-            <span>{analysis.title}{overview.analyses.filter(a => a.title === analysis.title).length > 1 &&
+            <span>{name}{overview.analyses.some(a => a.id !== analysis.id && analysisName(a, overview) === name) &&
               <small>　{analysis.id.slice(-8)}</small>}</span>
           </label>
           {use && <div className="inquiry-use-fields">

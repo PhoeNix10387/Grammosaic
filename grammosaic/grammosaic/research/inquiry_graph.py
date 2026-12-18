@@ -112,6 +112,8 @@ def graph_findings(analyses, entries, *, grouped):
         ]
         cited = linked(entry.evidence_objects)
         for item in entry.key_comparisons:
+            if item.member_source and (analysis := owners.get(("code", item.member_source.run_id))):
+                cited.add(analysis)
             for group in (item.focal, item.reference):
                 if group:
                     for source in (group.numerator, group.denominator):

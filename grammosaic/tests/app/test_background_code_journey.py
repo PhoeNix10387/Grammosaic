@@ -60,7 +60,7 @@ def feedback(request, call_id):
     return value["data"]["value"]
 
 
-@pytest.mark.parametrize("pause", ["live", "exit", "registered", "notified", "closing"])
+@pytest.mark.parametrize("pause", ["live", "auto", "exit", "registered", "notified", "closing"])
 def test_real_background_code_native_tools_resume_original_request_once(
     clients, monkeypatch, pause
 ):
@@ -108,8 +108,7 @@ def test_real_background_code_native_tools_resume_original_request_once(
                                 "from pathlib import Path\n"
                                 "Path('outputs/synthetic.csv').write_text('category,value\\na,2\\n')\n"
                             ),
-                            "background": True,
-                            "timeout_seconds": 300,
+                            "background": pause != "auto",
                         },
                         "execute-once",
                     )
@@ -206,10 +205,23 @@ def test_real_background_code_native_tools_resume_original_request_once(
             operation_id=uuid4().hex, expected_version=research["version"], question=original
         ),
     )
-    # Keep the long-calculation lane occupied until the queued state has been
-    # observed, even on a cold filesystem. The finally block always releases it.
+    # Hold all slots until the queued state and handoff are observed.
+    submitted = []
+    submit = service.numerical_executor.submit_run
+
+    def track(*args):
+        future = submit(*args)
+        submitted.append(future)
+        return future
+
+    monkeypatch.setattr(service.numerical_executor, "submit_run", track)
     release_numerical = threading.Event()
-    blocker = service.numerical_executor.long.submit("other-study", release_numerical.wait)
+    if pause == "auto":
+        monkeypatch.setattr(code, "FOREGROUND_WAIT_SECONDS", 0.05)
+    blockers = [
+        lane.submit("other-study", release_numerical.wait)
+        for lane in {service.numerical_executor.long, service.numerical_executor.short}
+    ]
     try:
         # Run the actual foreground worker synchronously. Its background code
         # receipt returns before the numerical executor is released.
@@ -229,7 +241,11 @@ def test_real_background_code_native_tools_resume_original_request_once(
             if pause == "notified":
                 patch.setattr(runtime, "submit", pause_here)
             release_numerical.set()
-            assert blocker.result(timeout=5)
+            assert all(blocker.result(timeout=5) for blocker in blockers)
+            # The delivery clock starts after the actual worker, including a
+            # possible cold inventory of installed packages, has returned.
+            assert len(submitted) == 1
+            submitted[0].result(timeout=180)
             if pause in {"exit", "registered", "notified"}:
                 assert stopped_at_boundary.wait(10)
                 runtime.close()
@@ -243,7 +259,7 @@ def test_real_background_code_native_tools_resume_original_request_once(
             futures = list(runtime.active.values())
         for future in futures:
             future.result(timeout=10)
-        if pause != "live":
+        if pause not in {"live", "auto"}:
             restarted.close()
             assert not restart().active
         with service.database.session() as session:
@@ -308,6 +324,7 @@ def test_real_background_code_native_tools_resume_original_request_once(
             assert {"code.read", "code.artifact", "chart.save"} <= child_reads
         saved = read_run(service, owner, research["id"], run_id)
         assert saved.status == "succeeded" and saved.background
+        assert saved.auto_background == (pause == "auto")
         path, _ = read_artifact(service, owner, research["id"], run_id, "synthetic.csv")
         assert path.read_text() == table
         assert saved.artifacts[0].sha256 == hashlib.sha256(table.encode()).hexdigest()

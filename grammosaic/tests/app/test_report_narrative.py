@@ -381,7 +381,7 @@ def test_only_equivalent_local_comparison_replaces_a_plot_formula():
     from types import SimpleNamespace
 
     from grammosaic.app.report_narrative import render_narrative
-    from grammosaic.assistant.workflows.report_reading import report_body
+    from grammosaic.assistant.workflows.report_reading import report_body, report_figures
 
     comparison = saved_comparison("有效记录", (9, 12), (4, 13))
     record = SimpleNamespace(
@@ -408,6 +408,8 @@ def test_only_equivalent_local_comparison_replaces_a_plot_formula():
     body = report_body(html)
     assert "第一组\t75.0%\t9/12" in body and "参照组\t30.8%\t4/13" in body
     assert body.count("+44.2 个百分点") == 1
+    reading, = report_figures(html)
+    assert "+44.2 个百分点" in reading["text"] and "9/12" in reading["text"]
     assert "第 1 条" not in body and "第 1 条" in report_body(html, include_details=True)
     assert 'selection_ids&quot;:[&quot;left&quot;,&quot;right&quot;]' in html
     for other in (
@@ -416,6 +418,26 @@ def test_only_equivalent_local_comparison_replaces_a_plot_formula():
     ):
         fig["chart_comparisons"] = [other.model_dump()]
         assert render_narrative(materials, "today").count('class="comparison-reading"') == 2
+
+    # If a combined table contains an extra outcome, reading the first plot
+    # must not attribute its neighbour's result to that plot.
+    second = saved_comparison("有效记录", (1, 12), (3, 13))
+    second.outcome = "另一项结果"
+    for group in (second.focal, second.reference):
+        group.numerator[0].column = "other"
+    record.key_comparisons.append(second)
+    refs = draft.findings[0].claim.comparison_refs
+    refs.append(refs[0].model_copy(update={"comparison_index": 1}))
+    fig["chart_comparisons"] = [comparison.model_dump()]
+    html = render_narrative(materials, "today")
+    assert 'class="comparison-results"' in html
+    reading, = report_figures(html)
+    assert "9/12" in reading["text"] and "另一项结果" not in reading["text"]
+    fig["chart_comparisons"].append(second.model_dump())
+    html = render_narrative(materials, "today")
+    assert html.count('class="comparison-reading"') == 1
+    reading, = report_figures(html)
+    assert "9/12" in reading["text"] and "另一项结果" in reading["text"]
 
 
 def test_comparison_can_only_link_a_unique_plot_of_the_exact_rows():
@@ -523,3 +545,124 @@ def test_shared_comparison_used_as_history_in_a_caption_and_current_in_the_answe
     assert 'data-citation-key="answer:finding"' in html
     assert "research-limitations" not in html and "research-process" not in html
     assert html.index("回顾当时的判断") < html.index("早期的解释")
+    from grammosaic.assistant.workflows.report_reading import report_figures
+
+    figure, = report_figures(html)
+    assert figure["text"].startswith("回顾当时的判断")
+
+
+def test_shared_conditions_return_to_every_use_and_follow_figure_reading():
+    from types import SimpleNamespace
+
+    from bs4 import BeautifulSoup
+
+    from grammosaic.app.report_judgments import ReportCitation
+    from grammosaic.app.report_narrative import render_narrative
+    from grammosaic.assistant.workflows.report_reading import report_body, report_figures
+
+    record = SimpleNamespace(
+        id="estimate", qualification="Each language counts once.",
+        limitations=["No contrast within a single family."], question_uses=[],
+        fact_checks=[SimpleNamespace(reason="Check identifier changes.")],
+        action="note", concern=None, title="A finding", status="active",
+    )
+    scope = "Only island languages."
+    draft = ReportDraft(
+        title="A question",
+        findings=[ReportFinding(
+            title="First comparison", claim=claim("First result."),
+            artifacts=[dict(run_id="plot", name="plot.svg", caption="Island observations.")],
+        )],
+        answer=claim("Interpretation."),
+    )
+    uses = [
+        ReportCitation(
+            claim_path=path, record_id=record.id, question_id="q",
+            decision_id="d1", scope_limit=scope,
+        )
+        for path in ("answer", "findings[0].claim", "findings[0].artifacts[0]")
+    ]
+    materials = SimpleNamespace(
+        narrative=draft, records=[record], evidence=[], judgment_citations=uses,
+        code_artifacts=[
+            dict(
+                run_id="plot", name="plot.svg", media_type="image/svg+xml",
+                content_base64="PHN2Zy8+",
+            )
+        ],
+    )
+    html = render_narrative(materials, "today")
+    doc = BeautifulSoup(html, "html.parser")
+    assert len(doc.select(".judgment-basis")) == 1
+    assert len(doc.select("[data-cited-judgment]")) == 3
+    assert doc.select_one("article .judgment-basis")
+    assert doc.select_one("#research-answer .basis-links")
+    assert html.count(record.qualification) == html.count(record.limitations[0]) == 1
+    assert html.count(scope) == html.count("待复核　Check identifier changes.") == 3
+    assert html.count("Synthetic evidence boundary.") == 2
+    calls = doc.select(".basis-links a")
+    assert len(calls) == 2
+    for link in calls:
+        target = doc.find(id=link["href"][1:])
+        assert target.parent["id"] == link["data-report-target"]
+        assert target.find_next_sibling("a")["href"] == "#" + link["id"]
+    text = report_body(html)
+    assert text.count("Island observations.") == 1 and "返回正文" not in text
+    figure, = report_figures(html)
+    for value in [record.qualification, record.limitations[0], scope, "Check identifier changes."]:
+        assert figure["text"].count(value) == 1
+    assert "First result." not in figure["text"]
+    for field in ("question_id", "decision_id", "scope_limit", "record_id"):
+        # A matching sentence is not itself a shared condition.
+        materials.judgment_citations = [uses[0].model_copy(update={field: "other"}), *uses[1:]]
+        materials.records = [record, SimpleNamespace(**{**vars(record), "id": "other"})]
+        changed = render_narrative(materials, "today")
+        assert changed.count(record.qualification) == 2
+        assert "参见" not in changed.split('id="research-answer"')[1]
+    record.qualification = record.fact_checks[0].reason
+    assert render_narrative(materials, "today").count("待复核　Check identifier changes.") == 3
+
+
+def test_plot_outcomes_share_only_their_local_heading_and_preserve_source_rows():
+    from bs4 import BeautifulSoup
+
+    from grammosaic.app.report_comparisons import render_comparisons
+    from grammosaic.assistant.workflows.report_reading import report_body
+
+    first = saved_comparison("同一范围", (0, 14), (1, 95))
+    second = saved_comparison("同一范围", (6, 14), (7, 95))
+    second.outcome = "另一项 <对照>"
+    for group in (second.focal, second.reference):
+        group.numerator[0].row_index += 2
+        group.denominator[0].row_index += 2
+
+    def read(other):
+        positions = []
+
+        def collect(target, _label, *, reading):
+            positions.append(target.row_indices)
+            return reading
+
+        result = render_comparisons(
+            [(first, None), (other, None)], charts=[], link=collect, attachments={},
+        )
+        return result, positions
+
+    html, positions = read(second)
+    assert positions == [[0], [1], [0, 1], [2], [3], [2, 3]]
+    doc = BeautifulSoup(html, "html.parser")
+    assert len(doc.select("table.comparison-results tr")) == 3
+    assert len(doc.select(".comparison-scope")) == 1
+    assert [cell.text for cell in doc.select("td small")] == ["0/14", "1/95", "6/14", "7/95"]
+    assert "另一项 &lt;对照&gt;" in html
+    assert "第 3 条" not in report_body(html)
+    assert "第 3 条" in report_body(html, include_details=True)
+    for other in [
+        saved_comparison("同一范围", (6, 14), (7, 95), source="different"),
+        saved_comparison("同一范围", (6, 14), (7, 96)),
+        saved_comparison("不同范围", (6, 14), (7, 95)),
+        second.model_copy(update={"reference": second.focal, "focal": second.reference}),
+    ]:
+        source, _ = read(other)
+        assert source.count('class="comparison-scope"') == 2
+        assert "comparison-results" not in source

@@ -13,6 +13,7 @@ from scipy.special import expit
 from scipy.stats import t
 
 from .completion import Scenario
+from .dependence.inference import ClusterDesign
 from .imputation import _category, _finite
 from .method_references import method_references
 from .missing import pool_scalar_estimates
@@ -27,6 +28,7 @@ class Estimate:
     df: float | None = None
     counts: list[dict] = field(default_factory=list)
     problem: str | None = None
+    cluster_counts: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,14 @@ class Analysis:
     sets: tuple[Estimate | str, ...]
     summary: dict
     references: list[dict]
+
+    @property
+    def cluster_counts(self):
+        """Group support from the score partitions, never inferred from pooled df."""
+        counts = {
+            s.cluster_counts for s in self.sets if isinstance(s, Estimate) and s.cluster_counts
+        }
+        return next(iter(counts)) if len(counts) == 1 else ()
 
     @property
     def included_keys(self):
@@ -189,6 +199,35 @@ def _separation(x, y):
     return result.success
 
 
+def _two_way(members, indices, score, columns, totals, adjusted):
+    # A repeated outcome cannot have independent copies. Either dimension
+    # may keep it together. Estimated response-rate corrections are per
+    # original and cannot be assigned to a varying pair by fiat.
+    values = {}
+    labels = []
+    for row in members if adjusted else (members[i] for i in indices):
+        k = row["unit_id"]
+        if k not in totals:
+            continue
+        pair = tuple(row.get(c) for c in columns)
+        sets = values.setdefault(k, (set(), set()))
+        for group, label in zip(sets, pair, strict=True):
+            group.add(label)
+        labels.append(pair)
+    if adjusted:
+        if any(len(s) != 1 for sets in values.values() for s in sets):
+            return None, None, "ambiguous_response_cluster", ()
+        labels = [tuple(next(iter(group)) for group in values[k]) for k in totals]
+        score = list(totals.values())
+    elif any(len(a) > 1 and len(b) > 1 for a, b in values.values()):
+        return None, None, "unlinked_repeated_outcome", ()
+    try:
+        design = ClusterDesign(*zip(*labels, strict=True))
+    except ValueError:
+        return None, None, "missing_cluster", ()
+    return (*design.variance(score), design.counts)
+
+
 def _variance(scenario, members, indices, score, cluster):
     # First aggregate repeated contributions of one original. With estimated
     # response rates include the linearization term for all members of each cell.
@@ -205,6 +244,8 @@ def _variance(scenario, members, indices, score, cluster):
             if sizes[g]:
                 response = float(k in total)
                 total[k] -= (response - scenario.chances[k]) * sums[g] / sizes[g]
+    if isinstance(cluster, tuple):
+        return _two_way(members, indices, score, cluster, total, bool(scenario.cells))
     if cluster is not None:
         labels = {}
         for row in members:
@@ -213,23 +254,24 @@ def _variance(scenario, members, indices, score, cluster):
                 continue
             label = row.get(cluster)
             if label is None or not str(label).strip() or labels.setdefault(k, label) != label:
-                return None, None, "missing_or_crossed_cluster"
+                return None, None, "missing_or_crossed_cluster", ()
         scores = defaultdict(float)
         for k, value in total.items():
             scores[labels[k]] += value
     else:
         scores = total
     n = len(scores)
+    counts = (n,) if cluster is not None else ()
     if n < 2:
-        return None, None, "insufficient_groups"
+        return None, None, "insufficient_groups", counts
     # Summing within saturated cells can leave only roundoff. Compare to the
     # unaggregated score scale, so a change of measurement units is immaterial.
     if sum(map(abs, scores.values())) <= 32 * np.finfo(float).eps * np.abs(score).sum():
-        return None, n - 1, "invalid_sampling_variance"
+        return None, n - 1, "invalid_sampling_variance", counts
     u = float(n / (n - 1) * sum(v * v for v in scores.values()))
     if not isfinite(u) or u <= 0:
-        return None, n - 1, "invalid_sampling_variance"
-    return u, n - 1, None
+        return None, n - 1, "invalid_sampling_variance", counts
+    return u, n - 1, None, counts
 
 
 def _summary(fits, estimand, mass):
@@ -295,10 +337,19 @@ def analyze(
     """Analyze repeated completions on a common scale, then transform the pooled contrast.
 
     difference=(column,positive,reference). standard fixes the stratum masses.
+    cluster is an independent grouping column or two crossed columns (a, b).
     contrast maps numeric terms to coefficient multipliers. fit(rows) receives
     analysis_value and analysis_weight and returns Estimate for the entire set.
     """
     frame = scenario.population
+    if isinstance(cluster, (list, tuple)):
+        cluster = tuple(cluster)
+        if (
+            len(cluster) != 2
+            or not all(isinstance(c, str) and c.strip() for c in cluster)
+            or cluster[0] == cluster[1]
+        ):
+            raise ValueError("Use two distinct columns for crossed clusters")
     if not estimand.strip() or not 0 < mass < 1:
         raise ValueError("Name the estimand and choose an interval mass strictly between 0 and 1")
     if frame.levels and (
@@ -354,6 +405,8 @@ def analyze(
     refs = list(scenario.references)
     if not fit:
         refs.append("cluster-variance")
+        if isinstance(cluster, tuple):
+            refs.append("multiway-clustering")
         if contrast:
             refs.append("glm-link")
     w = np.array(
@@ -394,8 +447,8 @@ def analyze(
                     point, score, counts = (_coefficient if contrast else _quantity)(
                         y, w, rows, design
                     )
-                    u, df, problem = _variance(scenario, all_rows, indices, score, cluster)
-                    result = Estimate(point, u, df, counts, problem)
+                    u, df, problem, groups = _variance(scenario, all_rows, indices, score, cluster)
+                    result = Estimate(point, u, df, counts, problem, groups)
                 if not isfinite(result.point):
                     raise ValueError("Nonfinite estimate")
                 if result.variance is not None and (

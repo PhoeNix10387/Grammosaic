@@ -5,6 +5,7 @@ import json
 import os
 import signal
 from collections import deque
+from time import monotonic
 from uuid import UUID
 
 from grammosaic.platform.codex_web import WebSearch
@@ -19,7 +20,15 @@ _USAGE_FIELDS = {
     "cacheWriteInputTokens": "cache_write_input_tokens", "outputTokens": "output_tokens",
     "reasoningOutputTokens": "reasoning_output_tokens",
 }
-_RESPONSE_DELTAS = {"item/agentMessage/delta", "item/reasoning/summaryTextDelta"}
+_RESPONSE_DELTAS = {
+    "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
+}
+# Only activity of the accepted turn can advance its progress clock. A CLI
+# health check is a local read, never another turn or evidence of new work.
+_ACTIVITY_INTERVAL = 30
+_QUIET_INTERVAL = 60
+_STATUS_TIMEOUT = 30
+_IDLE_GRACE = 5
 
 
 def cli_permissions(web):
@@ -77,6 +86,7 @@ class CodexSession:
         self.process = None
         self.thread = None
         self.request_id = 0
+        self._retired_checks: set[int] = set()
         self.web = WebSearch()
 
     def reset_receipt(self, expected):
@@ -88,6 +98,7 @@ class CodexSession:
 
     async def close(self):
         proc, self.process, self.thread = self.process, None, None
+        self._retired_checks.clear()
         if proc is None:
             return
         try:
@@ -114,13 +125,26 @@ class CodexSession:
             raise _failure("Unexpected native request")
         return event
 
-    async def _rpc(self, method, params, *, early=None):
-        self.request_id += 1
-        await self._send({"id": self.request_id, "method": method, "params": params})
+    async def _receive(self):
+        # Real activity can overtake a local status query. Only its specific
+        # late reply can be ignored, including during the next turn/start.
         while True:
             msg = await self._read()
+            if msg.get("id") not in self._retired_checks:
+                return msg
+            self._retired_checks.remove(msg["id"])
+
+    async def _request(self, method, params):
+        self.request_id += 1
+        await self._send({"id": self.request_id, "method": method, "params": params})
+        return self.request_id
+
+    async def _rpc(self, method, params, *, early=None):
+        request = await self._request(method, params)
+        while True:
+            msg = await self._receive()
             if "id" in msg:
-                if msg["id"] != self.request_id or "error" in msg:
+                if msg["id"] != request or "error" in msg:
                     raise _failure(msg.get("error"), resuming=method == "thread/resume")
                 return msg["result"]
             if early is not None and msg.get("method") in {
@@ -182,6 +206,7 @@ class CodexSession:
             await self.close()
         self.web = current
         self.reset_receipt(expected)
+        self.receipt["codex_prompt_characters"] = len(prompt)
         early = deque()
         async with asyncio.timeout(timeout):
             turn = await self._start(executable, cwd, env, expected, prompt, schema, early)
@@ -191,48 +216,86 @@ class CodexSession:
         body, _ = await self._completion(turn, early, timeout, on_progress=on_progress)
         return body, dict(self.receipt)
 
-    async def _completion(self, turn, early, timeout, *, on_progress=None):
-        # The CLI owns scheduling and retries once it acknowledges the turn.
-        # Bound the transport wait, not the lifetime of a healthy running turn.
+    async def _turn_events(self, turn, early, timeout):
+        """Read notifications and local health checks from the same stream."""
+        interval = min(timeout, _QUIET_INTERVAL)
+        deadline = monotonic() + interval
+        check = None
         idle = False
-        message = usage = None
-        usage_complete = False
-        retry_code = terminal_error = None
-        receipt = getattr(self, "receipt", {})
+        seen_items = set()
         while True:
             if early:
                 event = early.popleft()
             else:
                 try:
-                    async with asyncio.timeout(timeout):
-                        event = await self._read()
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    async with asyncio.timeout(remaining):
+                        event = await self._receive()
                 except TimeoutError:
-                    if idle:
+                    if check is not None or idle:
                         raise
-                    async with asyncio.timeout(timeout):
-                        probe = await self._rpc("thread/read", {
+                    # A check never starts another turn, nor does its reply
+                    # confirm research progress. Do not buffer output behind it.
+                    limit = min(timeout, _STATUS_TIMEOUT)
+                    deadline = monotonic() + limit
+                    async with asyncio.timeout(limit):
+                        check = await self._request("thread/read", {
                             "threadId": self.thread, "includeTurns": False,
-                        }, early=early)
-                    thread = probe["thread"]
-                    if thread["id"] != self.thread:
-                        raise _failure("Thread identity mismatch during status check")
-                    state = thread["status"]["type"]
-                    if state not in {"active", "idle"}:
-                        raise _failure("CLI lost the active turn")
-                    # An idle reply and the terminal notification may cross.
-                    idle = state == "idle"
+                        })
                     continue
+            if "id" in event:
+                if check is None or event["id"] != check or "error" in event:
+                    raise _failure(event.get("error"))
+                check = None
+                thread = event["result"]["thread"]
+                if thread["id"] != self.thread:
+                    raise _failure("Thread identity mismatch during status check")
+                state = thread["status"]["type"]
+                if state not in {"active", "idle"}:
+                    raise _failure("CLI lost the active turn")
+                # Idle and the terminal notification can cross on the wire.
+                idle = state == "idle"
+                deadline = monotonic() + (min(timeout, _IDLE_GRACE) if idle else interval)
+                continue
             method, p = event.get("method"), event.get("params") or {}
             if p.get("threadId") != self.thread:
                 continue
-            if method == "turn/completed" and p["turn"]["id"] == turn:
+            done = method == "turn/completed"
+            if (p["turn"]["id"] if done else p.get("turnId")) != turn:
+                continue
+            activity = method in _RESPONSE_DELTAS and bool(p.get("delta"))
+            if method in {"item/started", "item/completed"}:
+                item = p["item"]
+                identity = item.get("id") or item.get("call_id")
+                if item["type"] in {"reasoning", "agentMessage", "webSearch"}:
+                    activity = not identity or (method, identity) not in seen_items
+                    if identity:
+                        seen_items.add((method, identity))
+            if activity or done:
+                if check is not None:
+                    self._retired_checks.add(check)
+                    check = None
+                if not idle:
+                    deadline = monotonic() + interval
+            yield method, p, activity
+            if done:
+                return
+
+    async def _completion(self, turn, early, timeout, *, on_progress=None):
+        message = usage = None
+        usage_complete = False
+        retry_code = terminal_error = None
+        receipt = getattr(self, "receipt", {})
+        last_notice = monotonic()
+        async for method, p, activity in self._turn_events(turn, early, timeout):
+            if method == "turn/completed":
                 if usage_complete:
                     receipt.pop("codex_usage_incomplete", None)
                 if p["turn"]["status"] != "completed":
                     raise _failure(p["turn"].get("error") or terminal_error)
                 break
-            if p.get("turnId") != turn:
-                continue
             if method == "thread/compacted" or (
                 method in {"item/started", "item/completed"}
                 and p.get("item", {}).get("type") == "contextCompaction"
@@ -240,6 +303,8 @@ class CodexSession:
                 receipt["codex_context_compacted"] = True
             if method == "error":
                 if p.get("willRetry") is True:
+                    # Notifications are not necessarily distinct provider requests.
+                    receipt["codex_retry_notices"] = receipt.get("codex_retry_notices", 0) + 1
                     code = codex_failure_code(p.get("error"))
                     if on_progress is not None and code != retry_code:
                         on_progress("retrying", code)
@@ -247,16 +312,24 @@ class CodexSession:
                 elif p.get("willRetry") is False:
                     terminal_error = p.get("error")
                 continue
-            if retry_code and method in _RESPONSE_DELTAS:
-                if on_progress is not None:
-                    on_progress("resumed")
-                retry_code = None
-            if method in ("item/started", "item/completed"):
-                item = p["item"]
-                if retry_code and item["type"] in {"reasoning", "agentMessage", "webSearch"}:
+            # Never persist text fragments or count accounting events, repeated
+            # retries or another turn's output as a response. Record at most one
+            # additional activity notice per interval during a long response.
+            if activity:
+                now = monotonic()
+                if retry_code:
                     if on_progress is not None:
                         on_progress("resumed")
                     retry_code = None
+                    last_notice = now
+                elif method not in _RESPONSE_DELTAS and p["item"]["type"] == "webSearch":
+                    last_notice = now  # WebSearch reports the actual action below.
+                elif now - last_notice >= _ACTIVITY_INTERVAL:
+                    if on_progress is not None:
+                        on_progress("responding")
+                    last_notice = now
+            if method in ("item/started", "item/completed"):
+                item = p["item"]
                 if item["type"] == "webSearch":
                     self.web.observe(item, done=method == "item/completed")
                 elif item["type"] not in ("userMessage", "reasoning", "contextCompaction", "agentMessage"):

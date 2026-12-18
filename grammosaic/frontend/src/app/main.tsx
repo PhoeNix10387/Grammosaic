@@ -2,6 +2,7 @@ import { beginResearch, startRequest, type ResearchStart, type StagedFile } from
 import { BrowserDrafts, DraftContext, sessionValue } from "../shared/browserDrafts";
 import { Modal } from "../shared/Modal";
 import { LocalAccount } from "../shared/ActionHint";
+import { SessionPaused } from "../shared/session";
 import { Icon } from "../shared/Icon";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -90,6 +91,20 @@ export function App() {
   const [user, setUser] = useState<User>();
   const drafts = React.useMemo(() => user?.id ? new BrowserDrafts(user.id) : undefined, [user?.id]);
   const [confirmExit, setConfirmExit] = useState(false);
+  const [auth, setAuth] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [data, setData] = useState<WorkspaceData>();
+  const [original, setOriginal] = useState<{ study: string; target: FindingOriginal }>();
+  const [research, setResearch] = useState<Research>();
+  const [items, setItems] = useState<ResearchSummary[]>([]);
+  const [picker, setPicker] = useState<{ unsentMessage?: boolean; removed?: boolean } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const deletePending = React.useRef(new Map<string, string>());
+  const pendingRead = React.useRef<AbortController | undefined>(undefined);
+  const [createPending, setCreatePending] = useState<ResearchStart>();
+  const [startStatus, setStartStatus] = useState("");
+  const [preview, setPreview] = useState<{research: string; file:string}>();
   useEffect(() => drafts?.connect(() => {
     setUser(undefined);
     setResearch(undefined);
@@ -98,17 +113,38 @@ export function App() {
     setPicker(null);
     setConfirmExit(false);
     setAuth(true);
-  }), [drafts]);
-  const [auth, setAuth] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const [data, setData] = useState<WorkspaceData>();
-  const [original, setOriginal] = useState<{ study: string; target: FindingOriginal }>();
-  const [research, setResearch] = useState<Research>();
-  const [items, setItems] = useState<ResearchSummary[]>([]);
-  const [picker, setPicker] = useState<{ unsentMessage?: boolean } | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const deletePending = React.useRef(new Map<string, string>());
+  }, (id) => {
+    const local = deletePending.current.delete(id);
+    setCreatePending((plan) => plan?.id === id ? undefined : plan);
+    setPreview((file) => file?.research === id ? undefined : file);
+    setOriginal((entry) => entry?.study === id ? undefined : entry);
+    setItems((list) => list.filter((row) => row.id !== id));
+    if (reportAddress()?.study === id)
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    if (research?.id === id) {
+      setResearch(undefined);
+      setPicker({ removed: !local });
+      setError("");
+    }
+  }), [drafts, research?.id]);
+
+  const readDirectory = async (signal?: AbortSignal) => {
+    const known = drafts?.savedResearches();
+    const rows = await request<ResearchSummary[]>("/researches", signal ? { signal } : undefined);
+    if (!signal?.aborted && drafts && known) {
+      // A full directory includes unreadable studies. Do not infer deletion from a
+      // failed request, a missing child object, or a filtered list in the picker.
+      const listed = new Set(rows.map(({ id }) => id));
+      for (const id of known) if (!listed.has(id)) drafts.removeResearch(id);
+    }
+    return rows.filter(({ id }) => !drafts?.wasDeleted(id));
+  };
+  const beginRead = () => {
+    pendingRead.current?.abort();
+    pendingRead.current = new AbortController();
+    return pendingRead.current.signal;
+  };
+  useEffect(() => () => pendingRead.current?.abort(), [user?.id]);
   // The authentication dialog handles a rejected read. Keep an unresolved
   // write or a save conflict visible independently of signing back in.
   const showReadError = (cause: unknown) => {
@@ -121,77 +157,121 @@ export function App() {
       .then(setUser)
       .catch(() => setAuth(true))
       .finally(() => setLoaded(true));
-    const expired = () => setAuth(true);
+    const expired = () => {
+      pendingRead.current?.abort();
+      setAuth(true);
+    };
     window.addEventListener("session-expired", expired);
     return () => window.removeEventListener("session-expired", expired);
   }, []);
   const choose = async (unsentMessage = false) => {
+    const signal = beginRead();
     try {
       setError("");
-      setItems(await request<ResearchSummary[]>("/researches"));
+      const [d, list] = await Promise.all([
+        data ?? httpAdapter.load(signal),
+        readDirectory(signal),
+      ]);
+      if (signal.aborted) return;
+      setData(d);
+      setItems(list.filter(({ id }) => !drafts?.wasDeleted(id)));
       setPicker({ unsentMessage });
     } catch (e) {
-      showReadError(e);
+      if (!signal.aborted) showReadError(e);
     }
   };
+  const failedOpen = async (id: string, cause: unknown, signal: AbortSignal) => {
+    if (signal.aborted) return;
+    if (cause instanceof ApiError && (cause.status === 404 || cause.code === "research_unreadable")) {
+      // A restore, deletion or change can land between the list and the GET.
+      // Only a confirmed problem with this saved study should disable its row.
+      setItems((rows) => cause.status === 404
+        ? rows.filter((r) => r.id !== id)
+        : rows.map((r) => r.id === id
+            ? { ...r, available: false, unavailable_reason: cause.message }
+            : r));
+      try {
+        const fresh = await readDirectory(signal);
+        if (!signal.aborted) setItems(fresh);
+      } catch {
+        // Keep the direct response. A failed refresh says nothing about other studies.
+      }
+    }
+    if (!signal.aborted) showReadError(cause);
+  };
   const select = async (r: ResearchSummary) => {
+    const signal = beginRead();
     setError("");
     try {
-      const current = await request<Research>("/researches/" + r.id);
+      const current = await request<Research>("/researches/" + r.id, { signal });
+      if (signal.aborted || drafts?.wasDeleted(r.id)) return;
       setResearch(current);
+      setOriginal(undefined);
       setPreview(undefined);
       sessionValue("research:" + user!.id, current.id);
       setPicker(null);
     } catch (e) {
-      showReadError(e);
+      await failedOpen(r.id, e, signal);
     }
   };
   useEffect(() => {
-    if (!user) return;
+    if (!user || research) return;
     const resume = drafts?.read<ResearchStart>("creating");
     setCreatePending(resume);
-    const c = new AbortController();
+    const signal = beginRead();
     Promise.all([
-      httpAdapter.load(c.signal),
-      request<ResearchSummary[]>("/researches", { signal: c.signal }),
+      httpAdapter.load(signal),
+      readDirectory(signal),
     ])
       .then(async ([d, list]) => {
+        if (signal.aborted) return;
         setData(d);
-        setItems(list);
+        setItems(list.filter(({ id }) => !drafts?.wasDeleted(id)));
         const address = reportAddress();
         const previous = address?.study ?? sessionValue("research:" + user.id);
         if (resume?.create && !address) {
           setPicker({});
           return;
         }
-        const found = list.find((r) => r.id === previous && r.available);
-        if (found) {
-          setPicker({});
-          const current = await request<Research>("/researches/" + found.id, {
-            signal: c.signal,
-          });
+        const found = list.find((r) => r.id === previous && !drafts?.wasDeleted(r.id));
+        if (found?.available === true) {
+          let current: Research;
+          try {
+            current = await request<Research>("/researches/" + found.id, { signal });
+          } catch (e) {
+            if (!signal.aborted) setPicker({});
+            await failedOpen(found.id, e, signal);
+            return;
+          }
+          if (signal.aborted || drafts?.wasDeleted(found.id)) return;
           if (address) {
-            const report = await reportApi.read(found.id, address.report, c.signal);
-            setOriginal({study: found.id, target: reportOriginal(report, address.index)});
+            try {
+              const report = await reportApi.read(found.id, address.report, signal);
+              if (signal.aborted || drafts?.wasDeleted(found.id)) return;
+              setOriginal({study: found.id, target: reportOriginal(report, address.index)});
+            } catch (e) {
+              if (signal.aborted) return;
+              setPicker({});
+              showReadError(e);
+              return;
+            }
           }
           setResearch(current);
           setPicker(null);
         } else {
           setPicker({});
-          if (address) setError("当前账户无法打开这份报告所属的研究。");
+          if (address) setError(found?.unavailable_reason ?? "当前账户无法打开这份报告所属的研究。");
         }
       })
       .catch((e) => {
-        if (e.name !== "AbortError") setError(e.message);
+        if (signal.aborted) return;
+        showReadError(e);
       });
-    return () => c.abort();
-  }, [user?.id]);
-  const [createPending, setCreatePending] = useState<ResearchStart>();
-  const [startStatus, setStartStatus] = useState("");
-  const [preview, setPreview] = useState<{research: string; file:string}>();
+  }, [user]);
   const enterCreated = (r: Research, showFile?: string) => {
     setCreatePending(undefined);
     drafts?.write("creating","",undefined);
+    if (drafts?.wasDeleted(r.id)) return;
     drafts?.write("interest","",undefined);
     setResearch(r);
     setPreview(showFile ? {research:r.id,file:showFile} : undefined);
@@ -199,6 +279,7 @@ export function App() {
     sessionValue("research:" + user!.id, r.id);
   };
   const rememberStart = (plan: ResearchStart) => {
+    if (plan.id && drafts?.wasDeleted(plan.id)) return;
     drafts?.write("creating","",plan);
     drafts?.write("interest","",undefined);
     setCreatePending(plan);
@@ -214,6 +295,10 @@ export function App() {
       const r = await beginResearch(plan, rememberStart, setStartStatus);
       enterCreated(r, !question.trim() ? r.files?.[0]?.id : undefined);
     } catch (e) {
+      if (e instanceof ApiError && e.code === "research_deleted") {
+        setCreatePending(undefined);
+        drafts?.write("creating", "", undefined);
+      }
       setError((e as Error).message);
     } finally {
       setStartStatus("");
@@ -225,14 +310,7 @@ export function App() {
     const operation_id = deletePending.current.get(r.id) ?? operationId();
     deletePending.current.set(r.id, operation_id);
     const finishRemoval = () => {
-      deletePending.current.delete(r.id);
-      drafts?.clear(r.id);
-      if (createPending?.id === r.id) setCreatePending(undefined);
-      setItems((current) => current.filter((item) => item.id !== r.id));
-      if (research?.id === r.id) {
-        setResearch(undefined);
-        sessionValue("research:" + user!.id,null);
-      }
+      drafts?.removeResearch(r.id);
     };
     try {
       await request(`/researches/${r.id}`, {
@@ -241,7 +319,10 @@ export function App() {
       });
       finishRemoval();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 0) {
+      if (drafts?.wasDeleted(r.id) || (e instanceof ApiError && e.status === 404 && e.code === "not_found")) {
+        finishRemoval();
+        return;
+      } else if (e instanceof ApiError && e.status === 0) {
         let message =
           "无法确认删除结果，研究列表已保留。请恢复连接后重试确认。";
         // A timed out DELETE may still commit; only repeat bounded, read-only checks.
@@ -271,8 +352,12 @@ export function App() {
         throw new Error(message);
       } else if (e instanceof ApiError && e.status === 409) {
         deletePending.current.delete(r.id);
+        if (e.code === "research_busy") {
+          setError(e.message);
+          throw e;
+        }
         try {
-          setItems(await request<ResearchSummary[]>("/researches"));
+          setItems(await readDirectory());
         } catch {
           /* Keep the current list. */
         }
@@ -303,19 +388,21 @@ export function App() {
     <DraftContext.Provider value={drafts}>
       {user && research && data ? (
         <LocalAccount.Provider value={user.id}>
-        <Active
-          key={`${user.id}:${research.id}:${research.version}:${research.view_version}`}
-          research={research}
-          original={original?.study === research.id ? original.target : undefined}
-          preview={preview?.research === research.id ? preview.file : undefined}
-          data={data}
-          user={user}
-          choose={(unsentMessage) => void choose(unsentMessage)}
-          logout={async () => {
-            if (drafts?.hasDrafts()) setConfirmExit(true);
-            else await logout();
-          }}
-        />
+          <SessionPaused.Provider value={auth}>
+            <Active
+              key={`${user.id}:${research.id}:${research.version}:${research.view_version}`}
+              research={research}
+              original={original?.study === research.id ? original.target : undefined}
+              preview={preview?.research === research.id ? preview.file : undefined}
+              data={data}
+              user={user}
+              choose={(unsentMessage) => void choose(unsentMessage)}
+              logout={async () => {
+                if (drafts?.hasDrafts()) setConfirmExit(true);
+                else await logout();
+              }}
+            />
+          </SessionPaused.Provider>
         </LocalAccount.Provider>
       ) : user ? (
         <EmptyWorkbench open={() => void choose()} />
@@ -324,7 +411,7 @@ export function App() {
       ) : (
         <AuthLoading />
       )}
-      {error && (
+      {error && !picker && (
         <div className="save-warning" role="alert">
           {error}
           <button onClick={() => setError("")}>关闭</button>
@@ -338,6 +425,7 @@ export function App() {
           items={items}
           currentId={research?.id}
           unsentMessage={picker.unsentMessage}
+          removedElsewhere={picker.removed}
           select={select}
           create={create}
           remove={remove}

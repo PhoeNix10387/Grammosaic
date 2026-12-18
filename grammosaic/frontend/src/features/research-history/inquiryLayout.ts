@@ -6,7 +6,7 @@ import type {
   PathTarget,
 } from "../../shared/api/workspace";
 
-export type Analysis = InquiryOverview["analyses"][number];
+export type Analysis = InquiryOverview["analyses"][number] & { runLabel?: string };
 export type Fact = NonNullable<InquiryOverview["findings"]>[number];
 export type Contrast = NonNullable<Fact["comparisons"]>[number];
 export type Branch = InquiryItem & {
@@ -28,7 +28,7 @@ export function analysisName(analysis: Analysis, overview: InquiryOverview, fact
     v.run_id === run && v.artifact_name === file));
   if (cited) return cited.title;
   if (fact) return fact.title || "分析依据";
-  return figures?.length === 1 ? figures[0].title : title;
+  return figures?.length === 1 ? figures[0].title : analysis.runLabel || title;
 }
 
 export const roles = {

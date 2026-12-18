@@ -10,7 +10,49 @@ For R, source the packaged `dependence/components.R`. Inside Grammosaic use `sou
 - `align_observations(B, source_keys, target_keys)` reorders or repeats rows of a saved basis. Keep its key table with the Matrix Market file, which stores matrix entries without observation identities.
 - `observation_projection(object_keys, weights)` maps contribution rows to observations. It returns a sparse weight matrix, sorted object keys, the object index for each row and the first row for each object. Use it when the design calls for aggregation with those weights.
 
+## Uncertainty at a fixed target
+
+A description of a fixed set of observed societies can end with its counts and denominator. For inference, state which observations or groups would vary in repetitions. Changing a weight can change that target. Altering a sampling variance alone keeps the estimate fixed. Neither treatment establishes how records entered the sample or proves a mechanism.
+
+### Score aggregation
+
+```python
+from research_methods.dependence.inference import ClusterDesign, variance_projection
+
+design = ClusterDesign(["l1", "l1", "l2", "l3"], ["s1", "s2", "s2", "s3"])
+profile = design.concentration([1, 1, 1, 1])
+variance, df, problem = design.variance([0.10, 0.05, -0.05, -0.10])
+```
+
+Give one or two grouping vectors in observation order. For a weighted mean the scalar influence of row i is its fraction of total weight times its deviation from that mean. For a mean contrast use signed, separately normalized contributions around the respective group means. For an estimated response weight or coefficient use the appropriate estimator's influence, including nuisance estimation. Raw responses are not scores. When available use [analyze](completion.md) to derive these contributions directly.
+
+For each partition, sum scores within its groups. Multiply the sum of squared group totals by G/(G−1). With two crossed dimensions, add their two terms and subtract the intersection term once, with its own G. A pair ID alone clusters only the intersection. The t reference with minimum marginal group count minus one degrees of freedom is a working approximation. Small numbers of independent groups, highly concentrated mass, or dependence across labels can make it unreliable. Fewer than two groups in a dimension or nonpositive variance gives a reason and no variance. `variances(X)` accepts rows by repetitions, returning NaN for those columns. Do not replace them with zero, try narrower groups until an interval appears, or silently drop them in coverage calculations.
+
+`concentration(mass)` returns counts, positive-mass counts, the largest share and the sum of squared shares of nonnegative mass for each dimension and then the intersection. The default is row counts. These diagnostics are neither degrees of freedom nor a count of independent languages. Inspect contrast support on both sides. When two rows carry the same original response, account for it even if the associated language or society changes. Clustering by family and area allows dependence within those labels. Shared deep branch history and geographically close observations across a boundary need not obey such partitions.
+
+### Sensitivity to shared variation
+
+```python
+members = {"a": 0.5, "b": 0.5}
+terms = {"language": (0.2, {"a": "l1", "b": "l1"})}
+points = {"a": (16.0, -7.0), "b": (16.0, -8.0)}
+reading = variance_projection(members, independent=0.5, grouped=terms,
+                              spatial=(0.3, 1000.0, points))
+```
+
+`coefficients` maps each stable contribution ID to a fixed, possibly signed coefficient. For a weighted mean use normalized weights. The component variances are supplied assumptions on the outcome scale, in squared outcome units. Each achieves the stated marginal variance for every row. Components are additive and mutually independent. The projected variance of the linear statistic with coefficient vector a is aᵀΣa.
+
+- `independent` supplies the diagonal contribution. `grouped` maps distinct term names to (variance, labels by ID). A shared group has the same random effect in all its rows.
+- `phylogeny=(variance, ordered_keys, basis)` uses the normalized branch loadings above. Keys give the exact order of the basis rows. The calculation squares the norm of the transposed factor times a. Preserve the actual root and state any donor or grouping assumptions.
+- `spatial=(variance, scale_km, coordinates)` expects latitude and longitude by ID in degrees. Correlation is exp(−d/scale) for great-circle distance d in km, with mean Earth radius 6,371.0088 km. A common point shares this effect completely. The exponential correlation and its e-folding scale are distinct from a fitted SPDE and its range parameter.
+
+Read `terms`, `variance`, `diagonal_only` and `ratio` together. The denominator of the ratio removes covariance while preserving marginal variances. Shared variation may cancel in a difference. Vary plausible components and scales, including zero, before attributing sensitivity. Positive total marginal variance is required. The function does not fit components, account for estimating coefficients or return a calibrated interval. A latent Gaussian variance cannot be plugged in as a binary response variance. Use a joint generative model for that transformation.
+
 ## Method references
+
+One-way inference aggregates influence within independent groups. Crossed clustering uses inclusion and exclusion. [Cameron & Miller (2015)](https://doi.org/10.3368/jhr.50.2.317), [Cameron, Gelbach & Miller (2011)](https://doi.org/10.1198/jbes.2010.07136). The finite-sample factors and reference degrees of freedom are working choices.
+
+The great-circle exponential is an admissible correlation on a sphere. The choice of locations, scale and variance belongs to the specific scientific model. [Gneiting (2013)](https://doi.org/10.3150/12-BEJSP06).
 
 A Brownian tree model relates covariance to shared branch history. Global-root scaling, grafting and unit marginal variance in the supplied basis are implementation decisions. [Felsenstein (1985)](https://doi.org/10.1086/284325), [Freckleton (2012)](https://doi.org/10.1111/j.2041-210X.2012.00220.x).
 

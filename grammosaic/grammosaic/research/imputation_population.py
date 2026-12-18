@@ -14,6 +14,7 @@ from grammosaic.research.sample_validation_data import (
     _attribute,
     _observation_key,
     resolve_column,
+    source_work_keys,
 )
 
 MISSING = {"no_observation", "source_missing", "unknown"}
@@ -416,6 +417,19 @@ def read_imputation_population(
                 column_hazards.get(column),
             )
         observed = status == "usable"
+        endpoints = [e for info in auxiliary.values() for e in info["endpoints"]]
+        linked = {
+            link["language_key"]
+            for e in endpoints
+            for link in e["correspondences"]
+            if link["fixed_match"] and link["language_key"]
+        }
+        works = source_work_keys(
+            [
+                *records,
+                *(r for e in endpoints if e["status"] == "usable" for r in e["records"]),
+            ]
+        )
         rows.append(
             dict(
                 unit_id=unit_id,
@@ -423,12 +437,16 @@ def read_imputation_population(
                 predictors=values,
                 family=family,
                 area=area,
+                linked_languages=sorted(linked),
+                source_works=works,
             )
         )
         units.append(
             dict(
                 **provenance,
                 target_group="observed" if observed else "missing",
+                linked_languages=sorted(linked),
+                source_works=works,
                 family=family,
                 family_source=family_source,
                 area=area,
@@ -446,6 +464,10 @@ def read_imputation_population(
         },
         eligible=len(rows),
         target_observed=observed,
+        validation_links={
+            field: sum(r["target"] is not None and bool(r[field]) for r in rows)
+            for field in ("linked_languages", "source_works")
+        },
         target_missing=len(rows) - observed,
         target_missing_by_status=dict(
             sorted(

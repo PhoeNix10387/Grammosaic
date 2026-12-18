@@ -9,7 +9,8 @@
   --text-section: 18px;
   --leading-control: 1.5;
   --leading-prose: 1.8;
-  --font-workbench: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  /* Resolve missing Han glyphs before a generic UI face can substitute a box. */
+  --font-workbench: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "DejaVu Sans", "Noto Serif SC", system-ui, sans-serif;
   --font-imprint: Georgia, "Times New Roman", serif;
   --research-reading-title-font: Georgia, "Times New Roman", "Noto Serif SC", "Songti SC", SimSun, serif;
   --research-reading-title-size: clamp(25px, 3.5cqi, 39px);

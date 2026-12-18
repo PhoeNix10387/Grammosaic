@@ -159,3 +159,30 @@ it("retains visible numbers, references and pixels without data, hidden fields o
   await expect(readingCopy('<img src="https://invalid.example/a.png"/>', "日期")).rejects.toThrow();
   await expect(readingCopy(html, "日期", async () => "data:text/csv,X")).rejects.toThrow();
 });
+
+it("keeps shared conditions reachable in both directions without carrying hidden text into the copy", async () => {
+  const html =
+    '<section><div class="judgment-basis" id="report-basis-1">' +
+    '<span id="trip-1" class="citation-location"></span><a class="citation-return" style="display:none" href="#origin-1">private</a>' +
+    '<span id="trip-2" class="citation-location"></span><a class="citation-return" style="display:none" href="#origin-2">private</a>' +
+    '<p class="judgment-limit">每种语言只计一次。</p></div>' +
+    '<figure aria-describedby="figure-reading-1"><figcaption>两组</figcaption></figure>' +
+    '<div id="figure-reading-1" class="figure-reading"><table class="comparison-results">' +
+    '<tr><th scope="row">计数</th><td>20/88</td></tr></table>' +
+    '<p class="basis-links"><a id="origin-1" href="#trip-1">说明 1</a></p></div>' +
+    '<p class="basis-links"><a id="origin-2" href="#trip-2">说明 1</a></p></section>';
+  const copy = await readingCopy(html, "日期");
+  expect(copy).not.toMatch(/private|origin-1|trip-1|figure-reading-1/);
+  const doc = new DOMParser().parseFromString(copy, "text/html");
+  const links = doc.querySelectorAll<HTMLAnchorElement>(".basis-links a");
+  expect(links).toHaveLength(2);
+  for (const link of links) {
+    const stop = doc.getElementById(link.getAttribute("href")!.slice(1))!;
+    expect(stop.closest(".judgment-basis")?.textContent).toContain("每种语言只计一次");
+    expect(stop.nextElementSibling?.textContent).toBe("返回正文");
+    expect(stop.nextElementSibling?.getAttribute("href")).toBe("#" + link.id);
+  }
+  const data = doc.querySelector("figure")!.getAttribute("aria-describedby")!;
+  expect(doc.getElementById(data)?.querySelector("td")?.textContent).toBe("20/88");
+  expect(doc.querySelector(".comparison-results th")?.getAttribute("scope")).toBe("row");
+});
