@@ -263,12 +263,12 @@ def request_carryover(database, users):
         " AND u.username COLLATE NOCASE IN (" + ",".join("?" for _ in users) + ")" if users else ""
     )
     rows = database.execute(
-        """SELECT e.task_id, e.generation, r.compressed,
+        f"""SELECT e.task_id, e.generation, r.compressed,
                   CASE WHEN r.event_id IS NULL THEN json_extract(e.payload,'$.data') END
            FROM workspace_task_events e JOIN workspace_tasks t ON t.id=e.task_id
            JOIN workspace_researches s ON s.id=t.research_id JOIN users u ON s.owner_id=u.id
            LEFT JOIN workspace_model_requests r ON r.event_id=e.id
-           WHERE json_extract(e.payload,'$.kind')='model_started'"""
+           WHERE {RECEIPT_KIND_SQL}='model_started'"""
         + condition
         + " ORDER BY e.task_id,e.generation,e.id",
         users,

@@ -263,6 +263,37 @@ def test_wire_rejects_unreadable_tool_changes_instead_of_counting_object_keys():
         assert saved_request(None, json.dumps({"input": [], "tools": invalid})) is None
 
 
+def test_wire_counts_sent_requests_after_rewrite_but_keeps_generations_separate():
+    db = request_archive()
+    request = {"input": [{"role": "user", "content": "仅用于离线核对"}]}
+    events = [
+        (1, {"kind": "withdrawn", "call_kind": "model_started", "data": {"call_id": "a"}}),
+        (1, {"kind": "withdrawn", "call_kind": "model_progress", "data": {}}),
+        (1, {"kind": "withdrawn", "call_kind": "model_started", "data": {"call_id": "b"}}),
+        (1, {"kind": "withdrawn", "data": {}}),
+        (2, {"kind": "model_started", "data": request}),
+    ]
+    for event_id, (generation, event) in enumerate(events, 1):
+        db.execute(
+            "INSERT INTO workspace_task_events VALUES ('t',?,?,?)",
+            (generation, event_id, json.dumps(event)),
+        )
+        if event.get("call_kind") == "model_started":
+            db.execute(
+                "INSERT INTO workspace_model_requests VALUES (?,?)",
+                (event_id, zlib.compress(json.dumps(request).encode())),
+            )
+    totals = read_tasks(db, ["reader"])
+    wire = request_carryover(db, ["reader"])
+    assert wire["available"] == sum(row["model_started"] for row in totals.values()) == 3
+    assert wire["unavailable"] == 0
+    assert wire["comparable_pairs"] == wire["adjacent_pairs"] == 1
+    assert wire["generation_coverage"]["with_model_start"] == 2
+    assert "仅用于离线核对" not in json.dumps(wire, ensure_ascii=False)
+    assert request_carryover(db, ["other"])["available"] == 0
+    db.close()
+
+
 def test_confirmed_interval_goes_to_research_once_without_guessing_per_task_cost(tmp_path, capsys):
     from scripts.check.assistant_cost import main
 
